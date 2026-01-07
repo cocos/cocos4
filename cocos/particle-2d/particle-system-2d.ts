@@ -872,8 +872,12 @@ export class ParticleSystem2D extends UIRenderer {
         super.destroyRenderData();
     }
 
+    getAssembler (): IAssembler {
+        return ParticleSystem2D.Assembler.getAssembler(this);
+    }
+
     protected override _flushAssembler (): void {
-        const assembler = ParticleSystem2D.Assembler.getAssembler(this);
+        const assembler = this.getAssembler();
 
         if (this._assembler !== assembler) {
             this._assembler = assembler;

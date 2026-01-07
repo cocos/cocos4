@@ -46,6 +46,7 @@ import { TrackEntryListeners } from './track-entry-listeners';
 import { setPropertyEnumType } from '../core/internal-index';
 import { RenderData } from '../2d/renderer/render-data';
 import { SPINE_VERSION } from './lib/spine-version';
+import { IAssembler } from '../2d/renderer/base';
 
 function isSkeletonDataValid (skeletonData: SkeletonData | null): skeletonData is SkeletonData {
     return !!skeletonData && !skeletonData.isEmpty();
@@ -1171,8 +1172,13 @@ export class Skeleton extends UIRenderer {
         }
     }
 
+    getAssembler (): IAssembler {
+        return Skeleton.Assembler.getAssembler(this);
+    }
+
     protected _flushAssembler (): void {
-        const assembler = Skeleton.Assembler.getAssembler(this);
+        const assembler = this.getAssembler();
+
         if (this._assembler !== assembler) {
             this._assembler = assembler;
         }
