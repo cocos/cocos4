@@ -24,7 +24,7 @@
  THE SOFTWARE.
 */
 
-import { EDITOR_NOT_IN_PREVIEW, HTML5, NATIVE } from 'internal:constants';
+import { EDITOR_NOT_IN_PREVIEW, HTML5, NATIVE, WECHAT } from 'internal:constants';
 import { AccelerometerInputSource, GamepadInputDevice, HMDInputDevice, HandheldInputDevice,
     HandleInputDevice, KeyboardInputSource, MouseInputSource, TouchInputSource } from 'pal/input';
 import { touchManager } from '../../pal/input/touch-manager';
@@ -380,9 +380,15 @@ export class Input {
         }
 
         if (sys.hasFeature(sys.Feature.EVENT_MOUSE)) {
+            // Game View still needs mouse-to-touch simulation even when INPUT_TOUCH is true.
+            // WeChat PC already maps left mouse clicks to touch events.
+            // https://developers.weixin.qq.com/minigame/dev/guide/open-ability/pc-game.html
+            const shouldSimulateTouch = !(WECHAT && sys.hasFeature(sys.Feature.INPUT_TOUCH));
             mouseInput.on(InputEventType.MOUSE_DOWN, (event): void => {
-                self._needSimulateTouchMoveEvent = true;
-                self._simulateEventTouch(event);
+                if (shouldSimulateTouch) {
+                    self._needSimulateTouchMoveEvent = true;
+                    self._simulateEventTouch(event);
+                }
                 self._dispatchEventMouse(event);
             });
             mouseInput.on(InputEventType.MOUSE_MOVE, (event): void => {
@@ -392,8 +398,10 @@ export class Input {
                 self._dispatchEventMouse(event);
             });
             mouseInput.on(InputEventType.MOUSE_UP, (event): void => {
-                self._needSimulateTouchMoveEvent = false;
-                self._simulateEventTouch(event);
+                if (shouldSimulateTouch) {
+                    self._needSimulateTouchMoveEvent = false;
+                    self._simulateEventTouch(event);
+                }
                 self._dispatchEventMouse(event);
             });
             mouseInput.on(InputEventType.MOUSE_WHEEL, (event): void => {

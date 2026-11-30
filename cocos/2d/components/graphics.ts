@@ -32,6 +32,7 @@ import { Color, warnID, cclegacy } from '../../core';
 import { scene } from '../../render-scene';
 import type { IBatcher } from '../renderer/i-batcher';
 import { LineCap, LineJoin } from '../assembler/graphics/types';
+import { MAX_VERTEX_COUNT, MAX_INDEX_COUNT } from '../assembler/graphics/constants';
 import { Impl } from '../assembler/graphics/webgl/impl';
 import { Material, RenderingSubMesh } from '../../asset/assets';
 import { Format, PrimitiveMode, Attribute, Device, BufferUsageBit, BufferInfo, MemoryUsageBit, deviceManager } from '../../gfx';
@@ -39,21 +40,33 @@ import { vfmtPosColor, getAttributeStride, getComponentPerVertex } from '../rend
 import { NativeUIModelProxy } from '../renderer/native-2d';
 import { RenderEntity, RenderEntityType } from '../renderer/render-entity';
 import type { GraphicsAssembler } from '../assembler/graphics/webgl/graphics-assembler';
+import type { MeshRenderData } from '../renderer/render-data';
+import type { InputAssembler } from '../../gfx';
 
 const attributes = vfmtPosColor.concat([
     new Attribute('a_dist', Format.R32F),
 ]);
 
 const componentPerVertex = getComponentPerVertex(attributes);
+const alphaOffset = 6; // position.xyz, color.rgba, distance
 
 const stride = getAttributeStride(attributes);
 
+// Grow only, by powers of two, so a changing geometry does not re-create the GPU buffer every frame.
+function growCapacity (needed: number, current: number, max: number): number {
+    let cap = Math.max(current, 1);
+    while (cap < needed) {
+        cap *= 2;
+    }
+    return Math.min(cap, max);
+}
+
 /**
  * @en
- * Graphics component.
+ * Graphics component. Fill and stroke alpha are multiplied by the node's cascaded UI opacity at draw time.
  *
  * @zh
- * 自定义图形类。
+ * 自定义图形组件。绘制时，填充和描边的 alpha 会乘以节点的累计 UI 透明度。
  */
 @ccclass('cc.Graphics')
 @help('i18n:cc.Graphics')
@@ -224,6 +237,8 @@ export class Graphics extends UIRenderer {
     protected _isNeedUploadData = true;
 
     private _graphicsUseSubMeshes: RenderingSubMesh[] = [];
+    private _uploadedOpacity = 1;
+    private _opacityScratch: Float32Array | null = null;
 
     //nativeObj
     protected declare _graphicsNativeProxy: NativeUIModelProxy;
@@ -301,6 +316,7 @@ export class Graphics extends UIRenderer {
             this.impl = null;
         }
 
+        this._opacityScratch = null;
         super.onDestroy();
     }
 
@@ -555,6 +571,7 @@ export class Graphics extends UIRenderer {
         }
 
         this.impl.clear();
+        this._opacityScratch = null;
         this._isDrawing = false;
         if (JSB) {
             this._graphicsNativeProxy.clear();// need native
@@ -635,7 +652,7 @@ export class Graphics extends UIRenderer {
     /**
      * @deprecated since v3.7.0, this is an engine private interface that will be removed in the future.
      */
-    public activeSubModel (idx: number): void {
+    public activeSubModel (idx: number, vertexCount = 1, indexCount = 1): void {
         if (!this.model) {
             warnID(4500, this.node.name);
             return;
@@ -646,13 +663,13 @@ export class Graphics extends UIRenderer {
             const vertexBuffer = gfxDevice.createBuffer(new BufferInfo(
                 BufferUsageBit.VERTEX | BufferUsageBit.TRANSFER_DST,
                 MemoryUsageBit.DEVICE,
-                65536 * stride, // Uint16 can address 65536 vertices (indices 0–65535)
+                growCapacity(vertexCount, 0, MAX_VERTEX_COUNT) * stride,
                 stride,
             ));
             const indexBuffer = gfxDevice.createBuffer(new BufferInfo(
                 BufferUsageBit.INDEX | BufferUsageBit.TRANSFER_DST,
                 MemoryUsageBit.DEVICE,
-                65536 * Uint16Array.BYTES_PER_ELEMENT * 2,  // Uint16 can address 65536 vertices (indices 0–65535)
+                growCapacity(indexCount, 0, MAX_INDEX_COUNT) * Uint16Array.BYTES_PER_ELEMENT,
                 Uint16Array.BYTES_PER_ELEMENT,
             ));
 
@@ -664,50 +681,86 @@ export class Graphics extends UIRenderer {
         }
     }
 
-    protected _uploadData (): void {
-        const impl = this.impl;
-        if (!impl) {
+    protected _uploadData (opacity = this.node._uiProps.opacity): void {
+        if (!this.impl || !this.model) {
             return;
         }
 
-        const renderDataList = impl && impl.getRenderDataList();
-        if (renderDataList.length <= 0 || !this.model) {
-            return;
-        }
-
+        const renderDataList = this.impl.getRenderDataList();
         const subModelList = this.model.subModels;
         for (let i = 0; i < renderDataList.length; i++) {
             const renderData = renderDataList[i];
-            const ia = subModelList[i].inputAssembler;
-            if (renderData.lastFilledVertex === renderData.vertexStart) {
-                continue;
+            const indexCount = renderData.indexStart;
+            const vertexCount = indexCount ? renderData.vertexStart : 0;
+            const newSubModel = i >= subModelList.length;
+            if (newSubModel) {
+                this.activeSubModel(i, vertexCount, indexCount);
             }
-
-            const vb = new Float32Array(renderData.vData.buffer, 0, renderData.vertexStart * componentPerVertex);
-            ia.vertexBuffers[0].update(vb);
-            ia.vertexCount = renderData.vertexStart;
-            const ib = new Uint16Array(renderData.iData.buffer, 0, renderData.indexStart);
-            ia.indexBuffer!.update(ib);
-            ia.indexCount = renderData.indexStart;
-            renderData.lastFilledVertex = renderData.vertexStart;
-            renderData.lastFilledIndex = renderData.indexStart;
+            const ia = subModelList[i].inputAssembler;
+            const verticesChanged = newSubModel || renderData.lastFilledVertex !== vertexCount;
+            const indicesChanged = newSubModel || renderData.lastFilledIndex !== indexCount;
+            if (verticesChanged || indicesChanged) {
+                this._ensureCapacity(renderData, ia);
+            }
+            if (vertexCount && (verticesChanged || opacity !== this._uploadedOpacity)) {
+                ia.vertexBuffers[0].update(this._getUploadVertices(renderData, vertexCount, opacity));
+            }
+            if (verticesChanged) {
+                ia.vertexCount = vertexCount;
+                renderData.lastFilledVertex = vertexCount;
+            }
+            if (indicesChanged) {
+                if (indexCount) ia.indexBuffer!.update(renderData.iData.subarray(0, indexCount));
+                ia.indexCount = indexCount;
+                renderData.lastFilledIndex = indexCount;
+            }
         }
 
+        this._uploadedOpacity = opacity;
         this._isNeedUploadData = false;
     }
 
+    private _getUploadVertices (data: MeshRenderData, vertexCount: number, opacity: number): Float32Array {
+        const raw = new Float32Array(data.vData.buffer, data.vData.byteOffset, vertexCount * componentPerVertex);
+        if (opacity === 1) return raw;
+
+        // Keep the retained paint colors intact so each fade starts from its original alpha.
+        if (!this._opacityScratch || this._opacityScratch.length < raw.length) {
+            this._opacityScratch = new Float32Array(growCapacity(vertexCount, 0, MAX_VERTEX_COUNT) * componentPerVertex);
+        }
+        const output = this._opacityScratch.subarray(0, raw.length);
+        output.set(raw);
+        for (let i = alphaOffset; i < output.length; i += componentPerVertex) {
+            output[i] = raw[i] * opacity;
+        }
+        return output;
+    }
+
+    /**
+     * Grow only, never shrink: the capacity is reused after clear().
+     */
+    private _ensureCapacity (renderData: MeshRenderData, ia: InputAssembler): void {
+        const vb = ia.vertexBuffers[0];
+        const vbStride = vb.stride;
+        if (renderData.vertexStart * vbStride > vb.size) {
+            const count = growCapacity(renderData.vertexStart, vb.size / vbStride, MAX_VERTEX_COUNT);
+            vb.resize(count * vbStride);
+        }
+
+        const ib = ia.indexBuffer;
+        if (!ib) {
+            return;
+        }
+        if (renderData.indexStart * Uint16Array.BYTES_PER_ELEMENT > ib.size) {
+            const count = growCapacity(renderData.indexStart, ib.size / Uint16Array.BYTES_PER_ELEMENT, MAX_INDEX_COUNT);
+            ib.resize(count * Uint16Array.BYTES_PER_ELEMENT);
+        }
+    }
+
     protected _render (render: IBatcher): void {
-        if (this._isNeedUploadData) {
-            if (this.impl) {
-                const renderDataList = this.impl.getRenderDataList();
-                const len = this.model!.subModels.length;
-                if (renderDataList.length > len) {
-                    for (let i = len; i < renderDataList.length; i++) {
-                        this.activeSubModel(i);
-                    }
-                }
-            }
-            this._uploadData();
+        const opacity = this.node._uiProps.opacity;
+        if (this._isNeedUploadData || this._uploadedOpacity !== opacity) {
+            this._uploadData(opacity);
         }
 
         render.commitModel(this, this.model, this.getMaterialInstance(0));

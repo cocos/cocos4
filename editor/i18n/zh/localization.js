@@ -285,9 +285,9 @@ module.exports = link(mixin({
         color: '光源颜色',
         use_color_temperature: '是否启用光源色温',
         color_temperature: '光源色温',
-        illuminance: '光源强度',
-        luminous_flux: '光通量',
-        luminance: '光亮度',
+        illuminance: '光源强度，单位勒克斯',
+        luminous_flux: '光通量，单位流明',
+        luminance: '光亮度，单位尼特',
         visibility: '可见性掩码，声明在当前光源中可见的节点层级集合',
         term: '当前使用的光度学计量单位',
         size: '光源大小',
@@ -364,6 +364,13 @@ module.exports = link(mixin({
             '设计分辨率是游戏在设计时使用的分辨率参考，以像素为单位，通过下面的适配策略，<br>可以在不同分辨率的设备上按照一定的方式对 Canvas 进行整体缩放来适配。',
         fit_height: '自动缩放 Canvas 使设计分辨率的高度充满设备屏幕的高度',
         fit_width: '自动缩放 Canvas 使设计分辨率的宽度充满设备屏幕的宽度',
+    },
+    forceFieldModule: {
+        space: '力场坐标空间。',
+        center: '所选空间中的力场中心。',
+        radius: '力场半径，零表示不施加力。',
+        strength: '加速度强度：正值排斥，负值吸引。',
+        falloff: '距离衰减指数：零为恒定，一为线性衰减。',
     },
     forceOvertimeModule: {
         x: 'X 轴方向上的加速度分量',
@@ -743,6 +750,7 @@ module.exports = link(mixin({
         shapeModule: '粒子发射器模块',
         sizeOvertimeModule: '粒子大小模块',
         velocityOvertimeModule: '粒子速度模块',
+        forceFieldModule: '球形力场模块（仅支持 CPU 粒子）',
         forceOvertimeModule: '粒子加速度模块',
         limitVelocityOvertimeModule: '粒子限制速度模块（只支持 CPU 粒子）',
         rotationOvertimeModule: '粒子旋转模块',
@@ -874,6 +882,10 @@ module.exports = link(mixin({
     },
     features: {
         categories: {
+            worker: {
+                label: 'Worker',
+                description: 'Worker 功能分组。分组勾选框用于全选或清空；Worker Pool 依赖基础 Worker 功能。',
+            },
             '2d': {
                 label: '2D',
                 description: '2D',
@@ -1110,6 +1122,14 @@ module.exports = link(mixin({
         websocket_server: {
             label: "WebSocket Server",
             description: "对原生启用 WebSocket Server。注意: 必须同时启用 WebSocket。",
+        },
+        worker: {
+            label: "基础 Worker 功能",
+            description: "启用跨平台 Worker 创建、消息通信和能力查询，由开发者自行管理 Worker。需要任务调度与同步降级时，额外启用 Worker Pool。",
+        },
+        worker_pool: {
+            label: "Worker Pool",
+            description: "启用 WorkerPool 任务调度、队列、超时和安全同步降级。依赖 Worker 功能。",
         },
         flags: {
             spine: {

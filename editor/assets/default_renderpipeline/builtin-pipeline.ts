@@ -675,8 +675,8 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                 // Rendering
                 const probePass = ppl.addRenderPass(width, height, 'default');
                 probePass.name = `PlanarReflectionProbe${probeID}`;
-                this._buildReflectionProbePass(probePass, cameraConfigs, id, reflectionCamera,
-                    sceneColorName, depthStencilName, mainLight, scene, useFloatRT);
+                this._buildReflectionProbePass(probePass, cameraConfigs, id, reflectionCamera, probe,
+                    sceneColorName, depthStencilName, mainLight, useFloatRT);
 
                 if (useFloatRT) {
                     this._buildProbeConvertPass(ppl, width, height,
@@ -703,8 +703,8 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                     // Rendering
                     const probePass = ppl.addRenderPass(width, height, 'default');
                     probePass.name = `CubeProbe${probeID}${faceIdx}`;
-                    this._buildReflectionProbePass(probePass, cameraConfigs, id, probe.camera,
-                        sceneColorName, depthStencilName, mainLight, scene, useFloatRT);
+                    this._buildReflectionProbePass(probePass, cameraConfigs, id, probe.camera, probe,
+                        sceneColorName, depthStencilName, mainLight, useFloatRT);
 
                     if (useFloatRT) {
                         this._buildProbeConvertPass(ppl, width, height,
@@ -741,10 +741,10 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         cameraConfigs: Readonly<CameraConfigs & ForwardPassConfigs>,
         id: number,
         camera: renderer.scene.Camera,
+        probe: renderer.scene.ReflectionProbe,
         colorName: string,
         depthStencilName: string,
         mainLight: renderer.scene.DirectionalLight | null,
-        scene: renderer.RenderScene | null = null,
         useFloatRT = false,
     ): void {
         const QueueHint = rendering.QueueHint;
@@ -796,18 +796,17 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // TODO(zhouzhenglong): Separate OPAQUE and MASK queue
 
         // add opaque and mask queue
+        const lightInfo = new rendering.LightInfo(mainLight || null, 0, false, probe);
         pass.addQueue(QueueHint.NONE, 'reflect-map') // Currently we put OPAQUE and MASK into one queue, so QueueHint is NONE
-            .addScene(camera,
-                SceneFlags.OPAQUE | SceneFlags.MASK | SceneFlags.REFLECTION_PROBE,
-                mainLight || undefined,
-                scene ? scene : undefined);
+            .addSceneOfCamera(camera,
+                lightInfo,
+                SceneFlags.OPAQUE | SceneFlags.MASK | SceneFlags.REFLECTION_PROBE);
 
         if (useFloatRT) {
             pass.addQueue(QueueHint.BLEND, 'reflect-map')
-                .addScene(camera,
-                    SceneFlags.BLEND | SceneFlags.REFLECTION_PROBE,
-                    mainLight || undefined,
-                    scene ? scene : undefined);
+                .addSceneOfCamera(camera,
+                    lightInfo,
+                    SceneFlags.BLEND | SceneFlags.REFLECTION_PROBE);
         }
     }
     private _addForwardRadiancePasses(
