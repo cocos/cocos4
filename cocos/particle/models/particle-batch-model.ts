@@ -578,9 +578,15 @@ export default class ParticleBatchModel extends scene.Model {
         if (count <= 0) {
             return;
         }
-        const ia = this._subModels[0].inputAssembler;
-        ia.vertexBuffers[0].update(this._vdataF32!); // update dynamic buffer
-        ia.instanceCount = count;
+        const subModel = this._subModels[0];
+        const stream = this._batchStream;
+        if (!JSB) subModel.pendingVertexData = null;
+        const ia = stream?.ia ?? subModel.inputAssembler;
+        if (stream) {
+            subModel.pendingVertexData = stream.data.subarray(0, count * ia.vertexBuffers[0].stride);
+        } else {
+            ia.vertexBuffers[0].update(this._vdataF32!);
+        }
         ia.firstIndex = 0;
         ia.indexCount = this._indexCount;
         ia.instanceCount = count;
@@ -596,6 +602,7 @@ export default class ParticleBatchModel extends scene.Model {
     }
 
     private clearIns (): void {
+        if (!JSB) this._subModels[0].pendingVertexData = null;
         this._subModels[0].inputAssembler.instanceCount = 0;
     }
 

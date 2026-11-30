@@ -36,8 +36,10 @@ export class ParticleInstanceStream {
     private frame = -1;
     private cursor = 0;
     public group = '';
+    public readonly ia: InputAssembler;
 
     constructor (readonly subModel: SubModel, readonly data: Uint8Array, readonly matrix: Readonly<Mat4>) {
+        this.ia = subModel.inputAssembler;
         sources.set(subModel, this);
     }
 
@@ -56,7 +58,7 @@ export class ParticleInstanceStream {
             this.frame = frame;
             this.cursor = 0;
         }
-        const source = this.subModel.inputAssembler;
+        const source = this.ia;
         const stride = source.vertexBuffers[0].stride;
         const size = count * stride;
         let slot = this.slots[this.cursor];
@@ -78,7 +80,7 @@ export class ParticleInstanceStream {
         ++this.cursor;
         let offset = 0;
         for (const stream of streams) {
-            const length = stream.subModel.inputAssembler.instanceCount * stride;
+            const length = stream.ia.instanceCount * stride;
             slot.bytes.set(stream.data.subarray(0, length), offset);
             offset += length;
         }
@@ -94,24 +96,24 @@ export function batchParticleDraws (device: Device, entries: readonly Entry[], s
     const first = entries[start];
     const sub = first.subModel!;
     const stream = sources.get(sub);
-    if (!stream?.group || !sub.inputAssembler.instanceCount) return null;
+    if (!stream?.group || !stream.ia.instanceCount) return null;
     const index = 'passIdx' in first ? first.passIdx : first.passIndex;
     const pass = sub.passes[index];
     let streams: ParticleInstanceStream[] | undefined;
-    let count = sub.inputAssembler.instanceCount;
+    let count = stream.ia.instanceCount;
     let i = start + 1;
     for (; i < end; ++i) {
         const next = entries[i];
         const other = next.subModel!;
         const candidate = sources.get(other);
-        if (!candidate || candidate.group !== stream.group || !other.inputAssembler.instanceCount
+        if (!candidate || candidate.group !== stream.group || !candidate.ia.instanceCount
             || ('passIdx' in next ? next.passIdx : next.passIndex) !== index
             || sub.shaders[index] !== other.shaders[index]
-            || sub.inputAssembler.attributesHash !== other.inputAssembler.attributesHash
+            || stream.ia.attributesHash !== candidate.ia.attributesHash
             || (!pass.defines.CC_USE_WORLD_SPACE && !Mat4.strictEquals(stream.matrix, candidate.matrix))
             || !sameMaterialState(pass, other.passes[index])) break;
         (streams ??= [stream]).push(candidate);
-        count += other.inputAssembler.instanceCount;
+        count += candidate.ia.instanceCount;
     }
     return streams ? { ia: stream.merge(device, streams, count), last: i - 1 } : null;
 }

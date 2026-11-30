@@ -56,6 +56,8 @@ export class SubModel {
     protected _patches: IMacroPatch[] | null = null;
     protected _priority: RenderPriority = RenderPriority.DEFAULT;
     protected _inputAssembler: InputAssembler | null = null;
+    /** @engineInternal Pending stream-zero data for the next use of the standalone geometry. */
+    public pendingVertexData: Uint8Array | null = null;
     protected _descriptorSet: DescriptorSet | null = null;
     protected _worldBoundDescriptorSet: DescriptorSet | null = null;
     protected _instancedAttributeBlock: IInstancedAttributeBlock = { buffer: null!, views: [], attributes: [] };
@@ -110,6 +112,7 @@ export class SubModel {
      * @zh 用于渲染的子网格对象，每个子模型只能包含一个子网格。
      */
     set subMesh (subMesh) {
+        this.pendingVertexData = null;
         this._inputAssembler!.destroy();
         this._inputAssembler = this._device!.createInputAssembler(subMesh.iaInfo);
         this._subMesh = subMesh;
@@ -136,6 +139,10 @@ export class SubModel {
      * @zh 底层渲染用的输入汇集器，包含几何信息
      */
     get inputAssembler (): InputAssembler {
+        if (this.pendingVertexData) {
+            this._inputAssembler!.vertexBuffers[0].update(this.pendingVertexData);
+            this.pendingVertexData = null;
+        }
         return this._inputAssembler!;
     }
 
@@ -245,6 +252,7 @@ export class SubModel {
      * 销毁子模型
      */
     public destroy (): void {
+        this.pendingVertexData = null;
         this._descriptorSet!.destroy();
         this._descriptorSet = null;
 
