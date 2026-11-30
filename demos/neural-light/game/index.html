@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sponza · Cocos WebGPU 神经光照</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <main>
+        <header>
+            <div>
+                <h1>Sponza 神经光照实验</h1>
+                <p>Cocos WebGPU · 在游戏渲染期间训练场景专用间接光模型</p>
+            </div>
+            <a href="../">Cornell Box 示例</a>
+        </header>
+        <div class="layout">
+            <section class="viewport" aria-label="Sponza 游戏画面">
+                <div id="GameDiv">
+                    <div id="Cocos3dGameContainer">
+                        <canvas id="GameCanvas" aria-label="3D 场景，拖动调整视角" tabindex="0"></canvas>
+                    </div>
+                </div>
+                <p id="viewport-status" role="status">载入场景和 WebGPU 管线…</p>
+            </section>
+            <aside aria-label="场景控制">
+                <fieldset id="camera" disabled>
+                    <legend>相机</legend>
+                    <label>水平视角 <input id="yaw" type="range" min="-1.1" max="1.1" value="0" step=".01"></label>
+                    <label>垂直视角 <input id="pitch" type="range" min="-.62" max=".62" value="0" step=".01"></label>
+                    <label>相机位置 X <input id="camera-x" type="range" min="-4" max="10" value="7.25" step=".05"></label>
+                </fieldset>
+                <fieldset id="light" disabled>
+                    <legend>球灯</legend>
+                    <label>位置 X <input id="light-x" type="range" min="-6.65" max="6" value="1.25" step=".05"></label>
+                    <label>高度 Y <input id="light-y" type="range" min="1.18" max="3.65" value="2.15" step=".01"></label>
+                    <label>位置 Z <input id="light-z" type="range" min="-1.15" max="1.1" value="-.22" step=".01"></label>
+                    <label>强度 <input id="intensity" type="range" min="0" max="4" value="1.5" step=".01"></label>
+                    <label>颜色 <input id="light-color" type="color" value="#ffd59e"></label>
+                    <label>显示
+                        <select id="mode">
+                            <option value="0">直接光与间接光</option>
+                            <option value="1">仅直接光</option>
+                            <option value="2">仅间接光</option>
+                        </select>
+                    </label>
+                </fieldset>
+                <fieldset id="actor" disabled>
+                    <legend>角色</legend>
+                    <label>位置 X <input id="actor-x" type="range" min="-5.7" max="5.6" value="2.3" step=".05"></label>
+                    <label>位置 Z <input id="actor-z" type="range" min="-1.15" max="1.1" value=".38" step=".01"></label>
+                    <label>朝向 <input id="actor-yaw" type="range" min="-3.14" max="3.14" value="0" step=".01"></label>
+                    <label class="toggle"><input id="patrol" type="checkbox" checked> 自动巡逻</label>
+                </fieldset>
+            </aside>
+        </div>
+        <section class="diagnostics" aria-label="训练与帧率">
+            <div class="training-header">
+                <h2>训练与帧率</h2>
+                <button id="retrain" disabled>重新训练</button>
+            </div>
+            <p id="status" role="status">等待第一帧</p>
+            <progress id="progress" value="0" max="1" hidden></progress>
+            <p id="model-data"></p>
+            <p id="inference-status"></p>
+            <table>
+                <thead><tr><th>阶段</th><th>样本帧</th><th>平均 FPS</th><th>帧间隔 P95</th><th>最长帧间隔</th><th>超过 33.3 ms</th></tr></thead>
+                <tbody>
+                    <tr id="baseline-row"><th scope="row">训练前</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                    <tr id="training-row"><th scope="row">训练中</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                    <tr id="complete-row"><th scope="row">模型启用后</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                    <tr id="cached-row"><th scope="row">缓存命中</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                </tbody>
+            </table>
+            <p class="note">帧率由 Cocos 渲染后的帧间隔计算。测量时保持标签页可见，相机和灯光不动，角色持续巡逻。</p>
+        </section>
+        <footer><a href="https://sketchfab.com/3d-models/sponza-scene-725bc7dc88b049a5b38bfa718b218909">Sponza Scene</a> by Kevin Kayu · <a href="./assets/generated/license.txt">CC BY 4.0</a></footer>
+    </main>
+    <script type="module" src="./main.mjs"></script>
+</body>
+</html>
