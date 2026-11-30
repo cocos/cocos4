@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { USE_PARTICLE_BATCH } from 'internal:constants';
 import { RecyclePool, CachedArray } from '../core';
 import { batchParticleDraws } from './particle-instance-stream';
 import { getPassPool, IRenderObject, IRenderPass, IRenderQueueDesc, SetIndex } from './define';
@@ -119,7 +120,7 @@ export class RenderQueue {
     public recordCommandBuffer (device: Device, renderPass: RenderPass, cmdBuff: CommandBuffer): void {
         for (let i = 0; i < this.queue.length; ++i) {
             const { subModel, passIdx } = this.queue.array[i];
-            const batch = batchParticleDraws(device, this.queue.array, i, this.queue.length);
+            const batch = USE_PARTICLE_BATCH ? batchParticleDraws(device, this.queue.array, i, this.queue.length) : null;
             if (batch) i = batch.last;
             const inputAssembler = batch?.ia ?? subModel.inputAssembler;
             const pass = subModel.passes[passIdx];

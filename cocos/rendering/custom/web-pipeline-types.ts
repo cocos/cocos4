@@ -1,3 +1,4 @@
+import { USE_PARTICLE_BATCH } from 'internal:constants';
 import { Mat4, RecyclePool, IVec4Like, IMat4Like, IVec2Like,
     Color as CoreColor, assert, cclegacy, Quat, Vec4, Vec2, Vec3, toRadian } from '../../core';
 import { Color, CommandBuffer, DescriptorSet, Buffer, Device, PipelineState, RenderPass,
@@ -878,7 +879,7 @@ export class RenderDrawQueue {
             const subModel = instance.subModel!;
 
             const passIdx = instance.passIndex;
-            const batch = dynamicOffsets ? null : batchParticleDraws(device, this.instances, i, this.instances.length);
+            const batch = USE_PARTICLE_BATCH && !dynamicOffsets ? batchParticleDraws(device, this.instances, i, this.instances.length) : null;
             if (batch) i = batch.last;
             const inputAssembler = batch?.ia ?? subModel.inputAssembler;
             const pass = subModel.passes[passIdx];

@@ -23,7 +23,7 @@
  THE SOFTWARE.
 */
 
-import { JSB } from 'internal:constants';
+import { JSB, USE_PARTICLE_BATCH } from 'internal:constants';
 import { ParticleInstanceStream } from '../../rendering/particle-instance-stream';
 import { Mesh } from '../../3d/assets/mesh';
 import { AttributeName, BufferUsageBit, FormatInfos, MemoryUsageBit, PrimitiveMode,
@@ -550,7 +550,8 @@ export default class ParticleBatchModel extends scene.Model {
     private _batchStream: ParticleInstanceStream | null = null;
 
     public setDrawBatchGroup (group: string): void {
-        if (!JSB && group && this._useInstance && !this._mesh && this._vBuffer && this.transform) {
+        if (!USE_PARTICLE_BATCH || JSB) return;
+        if (group && this._useInstance && !this._mesh && this._vBuffer && this.transform) {
             this._batchStream ??= new ParticleInstanceStream(this._subModels[0], new Uint8Array(this._vBuffer), this.transform.worldMatrix);
             this._batchStream.group = group;
         } else if (this._batchStream) {
@@ -579,8 +580,8 @@ export default class ParticleBatchModel extends scene.Model {
             return;
         }
         const subModel = this._subModels[0];
-        const stream = this._batchStream;
-        if (!JSB) subModel.pendingVertexData = null;
+        const stream = USE_PARTICLE_BATCH ? this._batchStream : null;
+        if (USE_PARTICLE_BATCH && !JSB) subModel.pendingVertexData = null;
         const ia = stream?.ia ?? subModel.inputAssembler;
         if (stream) {
             subModel.pendingVertexData = stream.data.subarray(0, count * ia.vertexBuffers[0].stride);
@@ -602,7 +603,7 @@ export default class ParticleBatchModel extends scene.Model {
     }
 
     private clearIns (): void {
-        if (!JSB) this._subModels[0].pendingVertexData = null;
+        if (USE_PARTICLE_BATCH && !JSB) this._subModels[0].pendingVertexData = null;
         this._subModels[0].inputAssembler.instanceCount = 0;
     }
 

@@ -5,7 +5,7 @@ import type { SubModel } from '../render-scene/scene';
 import type { Pass } from '../render-scene/core/pass';
 
 type Entry = { subModel: SubModel | null } & ({ passIdx: number } | { passIndex: number });
-const sources = new WeakMap<SubModel, ParticleInstanceStream>();
+const sources = /* @__PURE__ */ new WeakMap<SubModel, ParticleInstanceStream>();
 
 function sameMaterialState (a: Pass, b: Pass): boolean {
     if (a.hash !== b.hash || a.dynamicStates || b.dynamicStates) return false;

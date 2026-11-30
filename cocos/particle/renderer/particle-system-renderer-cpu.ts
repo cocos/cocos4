@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
+import { EDITOR_NOT_IN_PREVIEW, USE_PARTICLE_BATCH } from 'internal:constants';
 import { SubEmitterEvent } from '../sub-emitter';
 import { builtinResMgr } from '../../asset/asset-manager';
 import { Material, Texture2D } from '../../asset/assets';
@@ -570,7 +570,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     public override updateWorldTransform (pass?: Pass): void {
         super.updateWorldTransform(pass);
         // The component refreshes eligibility after late transforms, even while playback is paused.
-        if (pass || !this._model || !this._particleSystem) return;
+        if (!USE_PARTICLE_BATCH || pass || !this._model || !this._particleSystem) return;
         const ps = this._particleSystem;
         const group = ps.drawBatchGroup;
         const material = group && (ps.getMaterialInstance(0) || this._defaultMat);
