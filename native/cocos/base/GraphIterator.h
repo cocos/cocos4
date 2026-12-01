@@ -7,7 +7,7 @@
 
 namespace cc::graph {
 
-template<class Iterator>
+template <class Iterator>
 struct IteratorRange {
     Iterator first, last;
 
@@ -15,7 +15,7 @@ struct IteratorRange {
     Iterator end() const noexcept { return last; }
 };
 
-template<class Vertex>
+template <class Vertex>
 class VertexIterator {
 public:
     using value_type = Vertex;
@@ -44,7 +44,7 @@ private:
     Vertex _current{};
 };
 
-template<class Vertex>
+template <class Vertex>
 struct VertexRange {
     VertexIterator<Vertex> last;
 
@@ -52,7 +52,7 @@ struct VertexRange {
     VertexIterator<Vertex> end() const noexcept { return last; }
 };
 
-template<class Vertex>
+template <class Vertex>
 struct TreeEdge {
     Vertex parent{(std::numeric_limits<Vertex>::max)()};
     Vertex firstChild{(std::numeric_limits<Vertex>::max)()};
@@ -63,7 +63,7 @@ struct TreeEdge {
 
 // Children are linked in sibling order. Adjacency traversal yields just the child descriptor.
 // Reallocating the link rows invalidates these iterators, including the end iterator.
-template<class Link, bool Adjacent>
+template <class Link, bool Adjacent>
 class ChildIterator {
     using Vertex = decltype(Link::target);
 
@@ -103,7 +103,7 @@ private:
     Vertex _current{(std::numeric_limits<Vertex>::max)()};
 };
 
-template<class LinkType>
+template <class LinkType>
 struct ParentLinkIterator {
     using Link = LinkType;
     using Vertex = decltype(Link::source);
@@ -132,7 +132,7 @@ struct ParentLinkIterator {
 };
 
 // Visit sources in vertex order, and each source's outgoing edges in sibling order.
-template<class Link, class Rows>
+template <class Link, class Rows>
 class EdgeIterator {
     using Vertex = decltype(Link::source);
 

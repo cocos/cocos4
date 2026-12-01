@@ -2,7 +2,7 @@
 
 namespace cc::graph {
 
-template<class Vertex>
+template <class Vertex>
 struct EdgeDescriptor {
     Vertex source;
     Vertex target;

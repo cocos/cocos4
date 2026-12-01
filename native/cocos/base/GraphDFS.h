@@ -11,32 +11,44 @@
 
 namespace cc::graph {
 
-enum class GraphColor : std::uint8_t { WHITE, GRAY, BLACK };
+enum class GraphColor : std::uint8_t { WHITE,
+                                       GRAY,
+                                       BLACK };
 
 struct DefaultDfsVisitor {
-    template<class V, class G> void initializeVertex(V /*vertex*/, const G& /*graph*/) {}
-    template<class V, class G> void startVertex(V /*vertex*/, const G& /*graph*/) {}
-    template<class V, class G> void discoverVertex(V /*vertex*/, const G& /*graph*/) {}
-    template<class E, class G> void examineEdge(const E& /*edge*/, const G& /*graph*/) {}
-    template<class E, class G> void treeEdge(const E& /*edge*/, const G& /*graph*/) {}
-    template<class E, class G> void backEdge(const E& /*edge*/, const G& /*graph*/) {}
-    template<class E, class G> void forwardOrCrossEdge(const E& /*edge*/, const G& /*graph*/) {}
-    template<class E, class G> void finishEdge(const E& /*edge*/, const G& /*graph*/) {}
-    template<class V, class G> void finishVertex(V /*vertex*/, const G& /*graph*/) {}
+    template <class V, class G>
+    void initializeVertex(V /*vertex*/, const G& /*graph*/) {}
+    template <class V, class G>
+    void startVertex(V /*vertex*/, const G& /*graph*/) {}
+    template <class V, class G>
+    void discoverVertex(V /*vertex*/, const G& /*graph*/) {}
+    template <class E, class G>
+    void examineEdge(const E& /*edge*/, const G& /*graph*/) {}
+    template <class E, class G>
+    void treeEdge(const E& /*edge*/, const G& /*graph*/) {}
+    template <class E, class G>
+    void backEdge(const E& /*edge*/, const G& /*graph*/) {}
+    template <class E, class G>
+    void forwardOrCrossEdge(const E& /*edge*/, const G& /*graph*/) {}
+    template <class E, class G>
+    void finishEdge(const E& /*edge*/, const G& /*graph*/) {}
+    template <class V, class G>
+    void finishVertex(V /*vertex*/, const G& /*graph*/) {}
 };
 
 namespace detail {
 struct NeverTerminate {
-    template<class V, class G> bool operator()(V /*vertex*/, const G& /*graph*/) const noexcept { return false; }
+    template <class V, class G>
+    bool operator()(V /*vertex*/, const G& /*graph*/) const noexcept { return false; }
 };
 
 // Out-edge iterators on the active path must remain valid during the visit.
-template<class Graph>
+template <class Graph>
 using VisitStack = ccstd::pmr::vector<std::tuple<typename Graph::vertex_descriptor,
-                                                typename Graph::out_edge_iterator, typename Graph::out_edge_iterator,
-                                                std::optional<typename Graph::edge_descriptor>>>;
+                                                 typename Graph::out_edge_iterator, typename Graph::out_edge_iterator,
+                                                 std::optional<typename Graph::edge_descriptor>>>;
 
-template<class Graph, class Visitor, class Colors, class Terminator>
+template <class Graph, class Visitor, class Colors, class Terminator>
 void depthFirstVisit(const Graph& graph, typename Graph::vertex_descriptor root, Visitor& visitor,
                      Colors& colors, VisitStack<Graph>& stack, Terminator& terminate) {
     using Vertex = typename Graph::vertex_descriptor;
@@ -89,7 +101,7 @@ void depthFirstVisit(const Graph& graph, typename Graph::vertex_descriptor root,
 } // namespace detail
 
 // Colors are indexed by vertex. The scratch resource supplies the traversal stack.
-template<class Graph, class Visitor, class Colors, class Terminator = detail::NeverTerminate>
+template <class Graph, class Visitor, class Colors, class Terminator = detail::NeverTerminate>
 void depthFirstVisit(const Graph& graph, typename Graph::vertex_descriptor root, Visitor& visitor,
                      Colors& colors, Terminator terminate = {},
                      boost::container::pmr::memory_resource* scratch = boost::container::pmr::get_default_resource()) {
@@ -99,7 +111,7 @@ void depthFirstVisit(const Graph& graph, typename Graph::vertex_descriptor root,
 
 // With a starting vertex, visit its tree first, then the remaining white roots
 // in vertex enumeration order. An empty graph produces no visitor events.
-template<class Graph, class Visitor, class Colors>
+template <class Graph, class Visitor, class Colors>
 void depthFirstSearch(const Graph& graph, Visitor& visitor, Colors& colors,
                       std::optional<typename Graph::vertex_descriptor> start = std::nullopt,
                       boost::container::pmr::memory_resource* scratch = boost::container::pmr::get_default_resource()) {

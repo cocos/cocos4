@@ -151,8 +151,8 @@ void save(OutputArchive& ar, const LayoutGraph& g) {
         save(ar, g.getName(v));
         save(ar, g.getDescriptors(v));
         switch (g.kind(v)) {
-        case LayoutGraph::Kind::RenderStage: save(ar, g.value(RenderStage_{}, v)); break;
-        case LayoutGraph::Kind::RenderPhase: save(ar, g.value(RenderPhase_{}, v)); break;
+            case LayoutGraph::Kind::RenderStage: save(ar, g.value(RenderStage_{}, v)); break;
+            case LayoutGraph::Kind::RenderPhase: save(ar, g.value(RenderPhase_{}, v)); break;
         }
     }
 }
@@ -191,12 +191,13 @@ void load(InputArchive& ar, LayoutGraph& g) {
             load(ar, g.value(tag, v));
         };
         switch (static_cast<LayoutGraph::Kind>(kind)) {
-        case LayoutGraph::Kind::RenderStage: readVertex(RenderStage_{}); break;
-        case LayoutGraph::Kind::RenderPhase: readVertex(RenderPhase_{}); break;
+            case LayoutGraph::Kind::RenderStage: readVertex(RenderStage_{}); break;
+            case LayoutGraph::Kind::RenderPhase: readVertex(RenderPhase_{}); break;
         }
     }
     if (edges) throw std::runtime_error("Invalid graph archive edge count");
-    for (auto n : counts) if (n) throw std::runtime_error("Invalid graph archive kind count");
+    for (auto n : counts)
+        if (n) throw std::runtime_error("Invalid graph archive kind count");
 }
 
 void save(OutputArchive& ar, const UniformData& v) {
@@ -394,8 +395,8 @@ void save(OutputArchive& ar, const LayoutGraphData& g) {
         save(ar, g.getUpdate(v));
         save(ar, g.getLayout(v));
         switch (g.kind(v)) {
-        case LayoutGraphData::Kind::RenderStage: save(ar, g.value(RenderStage_{}, v)); break;
-        case LayoutGraphData::Kind::RenderPhase: save(ar, g.value(RenderPhase_{}, v)); break;
+            case LayoutGraphData::Kind::RenderStage: save(ar, g.value(RenderStage_{}, v)); break;
+            case LayoutGraphData::Kind::RenderPhase: save(ar, g.value(RenderPhase_{}, v)); break;
         }
     }
     save(ar, g.valueNames);
@@ -446,12 +447,13 @@ void load(InputArchive& ar, LayoutGraphData& g) {
             load(ar, g.value(tag, v));
         };
         switch (static_cast<LayoutGraphData::Kind>(kind)) {
-        case LayoutGraphData::Kind::RenderStage: readVertex(RenderStage_{}); break;
-        case LayoutGraphData::Kind::RenderPhase: readVertex(RenderPhase_{}); break;
+            case LayoutGraphData::Kind::RenderStage: readVertex(RenderStage_{}); break;
+            case LayoutGraphData::Kind::RenderPhase: readVertex(RenderPhase_{}); break;
         }
     }
     if (edges) throw std::runtime_error("Invalid graph archive edge count");
-    for (auto n : counts) if (n) throw std::runtime_error("Invalid graph archive kind count");
+    for (auto n : counts)
+        if (n) throw std::runtime_error("Invalid graph archive kind count");
     load(ar, g.valueNames);
     load(ar, g.attributeIndex);
     load(ar, g.constantIndex);

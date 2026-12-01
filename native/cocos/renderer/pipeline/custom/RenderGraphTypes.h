@@ -207,17 +207,17 @@ struct RenderSwapchain {
     : swapchain(swapchainIn),
       isDepthStencil(isDepthStencilIn) {}
 
-    static gfx::Texture *getColorTexture(gfx::Swapchain *swapchain) noexcept;
-    static gfx::Texture *getColorTexture(scene::RenderWindow *renderWindow) noexcept;
-    static gfx::Texture *getDepthStencilTexture(gfx::Swapchain *swapchain) noexcept;
+    static gfx::Texture* getColorTexture(gfx::Swapchain* swapchain) noexcept;
+    static gfx::Texture* getColorTexture(scene::RenderWindow* renderWindow) noexcept;
+    static gfx::Texture* getDepthStencilTexture(gfx::Swapchain* swapchain) noexcept;
 
-    gfx::Swapchain *swapchain{nullptr};
-    scene::RenderWindow *renderWindow{nullptr};
+    gfx::Swapchain* swapchain{nullptr};
+    scene::RenderWindow* renderWindow{nullptr};
     uint32_t currentID{0};
     uint32_t numBackBuffers{0};
     uint32_t generation{0xFFFFFFFF};
     bool isDepthStencil{false};
-    gfx::Texture *texture{nullptr};
+    gfx::Texture* texture{nullptr};
 };
 
 struct ResourceStates {
@@ -244,7 +244,7 @@ struct ManagedTexture {
     ManagedTexture(IntrusivePtr<gfx::Texture> textureIn = IntrusivePtr<gfx::Texture>{}) // NOLINT(google-explicit-constructor)
     : texture(std::move(textureIn)) {}
 
-    bool checkResource(const ResourceDesc &desc) const;
+    bool checkResource(const ResourceDesc& desc) const;
 
     IntrusivePtr<gfx::Texture> texture;
     uint64_t fenceValue{0ULL};
@@ -254,7 +254,7 @@ struct PersistentTexture {
     PersistentTexture(IntrusivePtr<gfx::Texture> textureIn = IntrusivePtr<gfx::Texture>{}) // NOLINT(google-explicit-constructor)
     : texture(std::move(textureIn)) {}
 
-    bool checkResource(const ResourceDesc &desc) const;
+    bool checkResource(const ResourceDesc& desc) const;
 
     IntrusivePtr<gfx::Texture> texture;
     uint64_t fenceValue{0ULL};
@@ -841,13 +841,13 @@ struct ResourceGraph {
     }
 
     void validateSwapchains();
-    void mount(gfx::Device *device, ResourceGraph::vertex_descriptor vertID);
+    void mount(gfx::Device* device, ResourceGraph::vertex_descriptor vertID);
     void unmount(uint64_t completedFenceValue);
     bool isTexture(ResourceGraph::vertex_descriptor resID) const noexcept;
     bool isTextureView(ResourceGraph::vertex_descriptor resID) const noexcept;
-    gfx::Texture *getTexture(ResourceGraph::vertex_descriptor resID);
-    gfx::Buffer *getBuffer(ResourceGraph::vertex_descriptor resID);
-    void invalidatePersistentRenderPassAndFramebuffer(gfx::Texture *pTexture);
+    gfx::Texture* getTexture(ResourceGraph::vertex_descriptor resID);
+    gfx::Buffer* getBuffer(ResourceGraph::vertex_descriptor resID);
+    void invalidatePersistentRenderPassAndFramebuffer(gfx::Texture* pTexture);
 
     struct VertexHandle {
         Kind kind;
@@ -1025,11 +1025,11 @@ constexpr CullingFlags operator&(const CullingFlags lhs, const CullingFlags rhs)
     return static_cast<CullingFlags>(static_cast<uint32_t>(lhs) & static_cast<uint32_t>(rhs));
 }
 
-constexpr CullingFlags &operator|=(CullingFlags &lhs, const CullingFlags rhs) noexcept {
+constexpr CullingFlags& operator|=(CullingFlags& lhs, const CullingFlags rhs) noexcept {
     return lhs = lhs | rhs;
 }
 
-constexpr CullingFlags &operator&=(CullingFlags &lhs, const CullingFlags rhs) noexcept {
+constexpr CullingFlags& operator&=(CullingFlags& lhs, const CullingFlags rhs) noexcept {
     return lhs = lhs & rhs;
 }
 
@@ -1054,8 +1054,8 @@ struct SceneData {
       cullingFlags(cullingFlagsIn),
       shadingLight(std::move(shadingLightIn)) {}
 
-    const scene::RenderScene *scene{nullptr};
-    const scene::Camera *camera{nullptr};
+    const scene::RenderScene* scene{nullptr};
+    const scene::Camera* camera{nullptr};
     LightInfo light;
     SceneFlags flags{SceneFlags::NONE};
     CullingFlags cullingFlags{CullingFlags::CAMERA_FRUSTUM};
@@ -1104,7 +1104,7 @@ struct Blit {
     IntrusivePtr<Material> material;
     uint32_t passID{0};
     SceneFlags sceneFlags{SceneFlags::NONE};
-    const scene::Camera *camera{nullptr};
+    const scene::Camera* camera{nullptr};
     BlitType blitType{BlitType::FULLSCREEN_QUAD};
     ccstd::pmr::vector<IntrusivePtr<scene::Model>> models;
 };
@@ -1512,7 +1512,7 @@ struct RenderGraph {
     void remove_reference(vertex_descriptor u, vertex_descriptor v) noexcept { remove_reference({u, v}); }  // NOLINT(readability-identifier-naming)
 
     RenderGraph::vertex_descriptor getPassID(RenderGraph::vertex_descriptor nodeID) const;
-    ccstd::string print(boost::container::pmr::memory_resource *scratch) const;
+    ccstd::string print(boost::container::pmr::memory_resource* scratch) const;
 
     struct VertexHandle {
         Kind kind;

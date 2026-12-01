@@ -37,16 +37,16 @@
 #include <vector>
 #include "FGDispatcherTypes.h"
 #include "LayoutGraphTypes.h"
-#include "cocos/renderer/pipeline/custom/NativeRenderGraphUtils.h"
 #include "cocos/base/GraphDFS.h"
 #include "cocos/base/GraphView.h"
+#include "cocos/renderer/pipeline/custom/NativeRenderGraphUtils.h"
+#include "cocos/renderer/pipeline/custom/details/GslUtils.h"
 #include "cocos/scene/RenderWindow.h"
 #include "gfx-base/GFXBarrier.h"
 #include "gfx-base/GFXDef-common.h"
 #include "gfx-base/GFXDef.h"
 #include "gfx-base/GFXDevice.h"
 #include "math/Vec2.h"
-#include "cocos/renderer/pipeline/custom/details/GslUtils.h"
 
 #ifndef BRANCH_CULLING
     #define BRANCH_CULLING 0

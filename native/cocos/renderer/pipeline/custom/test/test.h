@@ -136,7 +136,9 @@ static void fillTestGraph(const ViewInfo &rasterData, const ResourceInfo &rescIn
 
                     auto &views = hasSubpass ? (*subpass).rasterViews : raster.rasterViews;
                     auto view = RasterView{
-                        std::allocator_arg, renderGraph.get_allocator(), viewName,
+                        std::allocator_arg,
+                        renderGraph.get_allocator(),
+                        viewName,
                         isOutput ? AccessType::WRITE : AccessType::READ,
                         AttachmentType::RENDER_TARGET,
                         firstMeet ? gfx::LoadOp::CLEAR : gfx::LoadOp::LOAD,

@@ -7,7 +7,7 @@
 
 namespace cc::graph {
 
-template<class Row, bool Incoming>
+template <class Row, bool Incoming>
 class IncidentEdgeIterator {
     using Vertex = typename Row::value_type;
     using NeighborIterator = typename Row::const_iterator;
@@ -49,7 +49,7 @@ private:
 };
 
 // Visit all outgoing rows of a graph that declares edge_list_graph.
-template<class Rows>
+template <class Rows>
 class DirectedEdgeIterator {
     using Vertex = typename Rows::value_type::value_type;
 
