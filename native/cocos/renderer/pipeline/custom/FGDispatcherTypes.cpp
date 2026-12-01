@@ -57,10 +57,10 @@ AttachmentInfo::AttachmentInfo(AttachmentInfo const& rhs, const allocator_type& 
   isResolveView(rhs.isResolveView) {}
 
 FGRenderPassInfo::FGRenderPassInfo(const allocator_type& alloc)
-: colorAccesses(), // NOLINT(readability-redundant-member-init)
-  dsAccess(), // NOLINT(readability-redundant-member-init)
+: colorAccesses(),   // NOLINT(readability-redundant-member-init)
+  dsAccess(),        // NOLINT(readability-redundant-member-init)
   dsResolveAccess(), // NOLINT(readability-redundant-member-init)
-  rpInfo(), // NOLINT(readability-redundant-member-init)
+  rpInfo(),          // NOLINT(readability-redundant-member-init)
   orderedViews(alloc),
   viewIndex(alloc) {}
 
@@ -172,7 +172,8 @@ void RelationGraph::reserve(vertex_descriptor capacity) {
 void RelationGraph::remove_vertex(vertex_descriptor v) {
     if (v >= this->descID.size()) throw std::out_of_range("invalid vertex");
     this->componentIndex_.erase(this->descID[v]);
-    for (auto& entry : this->componentIndex_) if (entry.second > v) --entry.second;
+    for (auto& entry : this->componentIndex_)
+        if (entry.second > v) --entry.second;
     static_assert(std::is_nothrow_move_assignable_v<decltype(descID)::value_type>);
     this->descID.erase(this->descID.begin() + v);
     const auto compact = [v](auto& rows) {
@@ -180,7 +181,8 @@ void RelationGraph::remove_vertex(vertex_descriptor v) {
         rows.pop_back();
         for (auto& row : rows) {
             row.erase(std::remove(row.begin(), row.end(), v), row.end());
-            for (auto& neighbor : row) if (neighbor > v) --neighbor;
+            for (auto& neighbor : row)
+                if (neighbor > v) --neighbor;
         }
     };
     compact(this->outEdges);
@@ -188,7 +190,7 @@ void RelationGraph::remove_vertex(vertex_descriptor v) {
 }
 
 RenderingInfo::RenderingInfo(const allocator_type& alloc)
-: renderpassInfo(), // NOLINT(readability-redundant-member-init)
+: renderpassInfo(),  // NOLINT(readability-redundant-member-init)
   framebufferInfo(), // NOLINT(readability-redundant-member-init)
   clearColors(alloc) {}
 

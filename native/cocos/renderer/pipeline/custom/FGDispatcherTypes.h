@@ -147,7 +147,7 @@ struct FGRenderPassInfo {
 struct Barrier {
     ResourceGraph::vertex_descriptor resourceID{0xFFFFFFFF};
     gfx::BarrierType type{gfx::BarrierType::FULL};
-    gfx::GFXObject *barrier{nullptr};
+    gfx::GFXObject* barrier{nullptr};
     RenderGraph::vertex_descriptor beginVert{0xFFFFFFFF};
     RenderGraph::vertex_descriptor endVert{0xFFFFFFFF};
     AccessStatus beginStatus;
@@ -300,7 +300,7 @@ struct ResourceAccessGraph {
     ResourceAccessGraph::vertex_descriptor getCurrentID() const noexcept {
         return num_vertices();
     }
-    boost::container::pmr::memory_resource *resource() const noexcept {
+    boost::container::pmr::memory_resource* resource() const noexcept {
         return get_allocator().resource();
     }
     LayoutAccess getAccess(ccstd::pmr::string name, RenderGraph::vertex_descriptor vertID);
@@ -425,7 +425,7 @@ struct RelationGraph {
     RelationGraph::vertex_descriptor getCurrentID() const noexcept {
         return num_vertices();
     }
-    boost::container::pmr::memory_resource *resource() const noexcept {
+    boost::container::pmr::memory_resource* resource() const noexcept {
         return get_allocator().resource();
     }
 
@@ -473,22 +473,22 @@ struct FrameGraphDispatcher {
     void setParalellWeight(float paralellExecWeight);
     void enableMemoryAliasing(bool enable);
     void run();
-    const BarrierNode &getBarrier(RenderGraph::vertex_descriptor u) const;
-    const ResourceAccessNode &getAccessNode(RenderGraph::vertex_descriptor u) const;
-    const gfx::RenderPassInfo &getRenderPassInfo(RenderGraph::vertex_descriptor u) const;
-    RenderingInfo getRenderPassAndFrameBuffer(RenderGraph::vertex_descriptor u, const ResourceGraph &resg) const;
+    const BarrierNode& getBarrier(RenderGraph::vertex_descriptor u) const;
+    const ResourceAccessNode& getAccessNode(RenderGraph::vertex_descriptor u) const;
+    const gfx::RenderPassInfo& getRenderPassInfo(RenderGraph::vertex_descriptor u) const;
+    RenderingInfo getRenderPassAndFrameBuffer(RenderGraph::vertex_descriptor u, const ResourceGraph& resg) const;
     LayoutAccess getResourceAccess(ResourceGraph::vertex_descriptor r, RenderGraph::vertex_descriptor p) const;
-    ResourceGraph::vertex_descriptor realResourceID(const ccstd::pmr::string &name) const;
-    PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor> buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>> &computeViews, const PmrTransparentMap<ccstd::pmr::string, RasterView> &rasterViews, boost::container::pmr::memory_resource *scratch) const;
-    PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor> buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>> &computeViews, boost::container::pmr::memory_resource *scratch) const;
-    void buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>> &computeViews, const PmrTransparentMap<ccstd::pmr::string, RasterView> &rasterViews, PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor> &resourceIndex) const;
-    void buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>> &computeViews, PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor> &resourceIndex) const;
+    ResourceGraph::vertex_descriptor realResourceID(const ccstd::pmr::string& name) const;
+    PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor> buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>>& computeViews, const PmrTransparentMap<ccstd::pmr::string, RasterView>& rasterViews, boost::container::pmr::memory_resource* scratch) const;
+    PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor> buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>>& computeViews, boost::container::pmr::memory_resource* scratch) const;
+    void buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>>& computeViews, const PmrTransparentMap<ccstd::pmr::string, RasterView>& rasterViews, PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor>& resourceIndex) const;
+    void buildDescriptorIndex(const PmrTransparentMap<ccstd::pmr::string, ccstd::pmr::vector<ComputeView>>& computeViews, PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor>& resourceIndex) const;
 
     ResourceAccessGraph resourceAccessGraph;
-    ResourceGraph &resourceGraph;
-    const RenderGraph &renderGraph;
-    const LayoutGraphData &layoutGraph;
-    boost::container::pmr::memory_resource *scratch{nullptr};
+    ResourceGraph& resourceGraph;
+    const RenderGraph& renderGraph;
+    const LayoutGraphData& layoutGraph;
+    boost::container::pmr::memory_resource* scratch{nullptr};
     RelationGraph relationGraph;
     bool _enablePassReorder{false};
     bool _enableAutoBarrier{true};

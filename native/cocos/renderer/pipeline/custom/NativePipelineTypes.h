@@ -112,7 +112,7 @@ struct RenderGraphFilter {
 
 class NativeRenderNode {
 public:
-    NativeRenderNode(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn) noexcept
+    NativeRenderNode(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn) noexcept
     : pipelineRuntime(pipelineRuntimeIn),
       renderGraph(renderGraphIn),
       nodeID(nodeIDIn) {}
@@ -127,7 +127,7 @@ public:
 
 class NativeSetter : public NativeRenderNode {
 public:
-    NativeSetter(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeSetter(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeRenderNode(pipelineRuntimeIn, renderGraphIn, nodeIDIn),
       layoutGraph(layoutGraphIn),
       layoutID(layoutIDIn) {}
@@ -161,7 +161,7 @@ public:
 
 class NativeRenderSubpassBuilderImpl : public NativeSetter {
 public:
-    NativeRenderSubpassBuilderImpl(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeRenderSubpassBuilderImpl(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     void addDepthStencil(const ccstd::string &name, AccessType accessType, const ccstd::string &depthSlotName, const ccstd::string &stencilSlotName, gfx::LoadOp loadOp, gfx::StoreOp storeOp, float depth, uint8_t stencil, gfx::ClearFlagBit clearFlags);
@@ -178,7 +178,7 @@ public:
 
 class NativeSceneBuilder final : public SceneBuilder, public NativeSetter {
 public:
-    NativeSceneBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeSceneBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     ccstd::string getName() const override { return NativeSetter::getName(); }
@@ -207,7 +207,7 @@ public:
 
 class NativeRenderQueueBuilder final : public RenderQueueBuilder, public NativeSetter {
 public:
-    NativeRenderQueueBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeRenderQueueBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     void addCameraQuad(scene::Camera *camera, Material *material, uint32_t passID, SceneFlags sceneFlags) override;
@@ -245,7 +245,7 @@ public:
 
 class NativeRenderSubpassBuilder final : public RenderSubpassBuilder, public NativeRenderSubpassBuilderImpl {
 public:
-    NativeRenderSubpassBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeRenderSubpassBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeRenderSubpassBuilderImpl(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     void addDepthStencil(const ccstd::string &name, AccessType accessType, const ccstd::string &depthSlotName, const ccstd::string &stencilSlotName, gfx::LoadOp loadOp, gfx::StoreOp storeOp, float depth, uint8_t stencil, gfx::ClearFlagBit clearFlags) override { NativeRenderSubpassBuilderImpl::addDepthStencil(name, accessType, depthSlotName, stencilSlotName, loadOp, storeOp, depth, stencil, clearFlags); }
@@ -283,7 +283,7 @@ public:
 
 class NativeMultisampleRenderSubpassBuilder final : public MultisampleRenderSubpassBuilder, public NativeRenderSubpassBuilderImpl {
 public:
-    NativeMultisampleRenderSubpassBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeMultisampleRenderSubpassBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeRenderSubpassBuilderImpl(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     void addDepthStencil(const ccstd::string &name, AccessType accessType, const ccstd::string &depthSlotName, const ccstd::string &stencilSlotName, gfx::LoadOp loadOp, gfx::StoreOp storeOp, float depth, uint8_t stencil, gfx::ClearFlagBit clearFlags) override { NativeRenderSubpassBuilderImpl::addDepthStencil(name, accessType, depthSlotName, stencilSlotName, loadOp, storeOp, depth, stencil, clearFlags); }
@@ -323,7 +323,7 @@ public:
 
 class NativeComputeSubpassBuilder final : public ComputeSubpassBuilder, public NativeSetter {
 public:
-    NativeComputeSubpassBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeComputeSubpassBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     ComputeQueueBuilder *addQueue(const ccstd::string &phaseName, const ccstd::string &passName) override;
@@ -357,7 +357,7 @@ public:
 
 class NativeRenderPassBuilder final : public RenderPassBuilder, public NativeSetter {
 public:
-    NativeRenderPassBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeRenderPassBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     ComputeSubpassBuilder *addComputeSubpass(const ccstd::string &subpassName) override;
@@ -400,7 +400,7 @@ public:
 
 class NativeMultisampleRenderPassBuilder final : public MultisampleRenderPassBuilder, public NativeSetter {
 public:
-    NativeMultisampleRenderPassBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn, RenderGraph::vertex_descriptor subpassIDIn, LayoutGraphData::vertex_descriptor subpassLayoutIDIn) noexcept
+    NativeMultisampleRenderPassBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn, RenderGraph::vertex_descriptor subpassIDIn, LayoutGraphData::vertex_descriptor subpassLayoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn),
       subpassID(subpassIDIn),
       subpassLayoutID(subpassLayoutIDIn) {}
@@ -444,7 +444,7 @@ public:
 
 class NativeComputeQueueBuilder final : public ComputeQueueBuilder, public NativeSetter {
 public:
-    NativeComputeQueueBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeComputeQueueBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     void addDispatch(uint32_t threadGroupCountX, uint32_t threadGroupCountY, uint32_t threadGroupCountZ, Material *material, uint32_t passID) override;
@@ -473,7 +473,7 @@ public:
 
 class NativeComputePassBuilder final : public ComputePassBuilder, public NativeSetter {
 public:
-    NativeComputePassBuilder(const PipelineRuntime* pipelineRuntimeIn, RenderGraph* renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData* layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
+    NativeComputePassBuilder(const PipelineRuntime *pipelineRuntimeIn, RenderGraph *renderGraphIn, RenderGraph::vertex_descriptor nodeIDIn, const LayoutGraphData *layoutGraphIn, LayoutGraphData::vertex_descriptor layoutIDIn) noexcept
     : NativeSetter(pipelineRuntimeIn, renderGraphIn, nodeIDIn, layoutGraphIn, layoutIDIn) {}
 
     void addMaterialTexture(const ccstd::string &resourceName, gfx::ShaderStageFlagBit flags) override;
@@ -520,14 +520,14 @@ struct ProbeHelperQueue {
         return {probeMap.get_allocator().resource()};
     }
 
-    ProbeHelperQueue(const allocator_type& alloc); // NOLINT
-    ProbeHelperQueue(ProbeHelperQueue&& rhs, const allocator_type& alloc);
-    ProbeHelperQueue(ProbeHelperQueue const& rhs, const allocator_type& alloc);
+    ProbeHelperQueue(const allocator_type &alloc); // NOLINT
+    ProbeHelperQueue(ProbeHelperQueue &&rhs, const allocator_type &alloc);
+    ProbeHelperQueue(ProbeHelperQueue const &rhs, const allocator_type &alloc);
 
-    ProbeHelperQueue(ProbeHelperQueue&& rhs) noexcept = default;
-    ProbeHelperQueue(ProbeHelperQueue const& rhs) = delete;
-    ProbeHelperQueue& operator=(ProbeHelperQueue&& rhs) noexcept = default;
-    ProbeHelperQueue& operator=(ProbeHelperQueue const& rhs) = default;
+    ProbeHelperQueue(ProbeHelperQueue &&rhs) noexcept = default;
+    ProbeHelperQueue(ProbeHelperQueue const &rhs) = delete;
+    ProbeHelperQueue &operator=(ProbeHelperQueue &&rhs) noexcept = default;
+    ProbeHelperQueue &operator=(ProbeHelperQueue const &rhs) = default;
 
     static LayoutGraphData::vertex_descriptor getDefaultId(const LayoutGraphData &lg);
     void clear() noexcept {
@@ -537,7 +537,7 @@ struct ProbeHelperQueue {
     static int32_t getPassIndexFromLayout(const IntrusivePtr<scene::SubModel> &subModel, LayoutGraphData::vertex_descriptor phaseLayoutId);
     void applyMacro(const LayoutGraphData &lg, const scene::Model &model, LayoutGraphData::vertex_descriptor probeLayoutId);
 
-    ccstd::pmr::vector<scene::SubModel*> probeMap;
+    ccstd::pmr::vector<scene::SubModel *> probeMap;
 };
 
 struct RenderInstancingQueue {
@@ -546,14 +546,14 @@ struct RenderInstancingQueue {
         return {sortedBatches.get_allocator().resource()};
     }
 
-    RenderInstancingQueue(const allocator_type& alloc); // NOLINT
-    RenderInstancingQueue(RenderInstancingQueue&& rhs, const allocator_type& alloc);
-    RenderInstancingQueue(RenderInstancingQueue const& rhs, const allocator_type& alloc);
+    RenderInstancingQueue(const allocator_type &alloc); // NOLINT
+    RenderInstancingQueue(RenderInstancingQueue &&rhs, const allocator_type &alloc);
+    RenderInstancingQueue(RenderInstancingQueue const &rhs, const allocator_type &alloc);
 
-    RenderInstancingQueue(RenderInstancingQueue&& rhs) noexcept = default;
-    RenderInstancingQueue(RenderInstancingQueue const& rhs) = delete;
-    RenderInstancingQueue& operator=(RenderInstancingQueue&& rhs) noexcept = default;
-    RenderInstancingQueue& operator=(RenderInstancingQueue const& rhs) = default;
+    RenderInstancingQueue(RenderInstancingQueue &&rhs) noexcept = default;
+    RenderInstancingQueue(RenderInstancingQueue const &rhs) = delete;
+    RenderInstancingQueue &operator=(RenderInstancingQueue &&rhs) noexcept = default;
+    RenderInstancingQueue &operator=(RenderInstancingQueue const &rhs) = default;
 
     bool empty() const noexcept;
     void clear();
@@ -562,8 +562,8 @@ struct RenderInstancingQueue {
     void uploadBuffers(gfx::CommandBuffer *cmdBuffer) const;
     void recordCommandBuffer(gfx::RenderPass *renderPass, uint32_t subpassIndex, gfx::CommandBuffer *cmdBuffer, uint32_t lightByteOffset = 0xFFFFFFFF) const;
 
-    ccstd::pmr::vector<pipeline::InstancedBuffer*> sortedBatches;
-    PmrUnorderedMap<const scene::Pass*, uint32_t> passInstances;
+    ccstd::pmr::vector<pipeline::InstancedBuffer *> sortedBatches;
+    PmrUnorderedMap<const scene::Pass *, uint32_t> passInstances;
     ccstd::pmr::vector<IntrusivePtr<pipeline::InstancedBuffer>> instanceBuffers;
 };
 
@@ -573,14 +573,14 @@ struct RenderDrawQueue {
         return {instances.get_allocator().resource()};
     }
 
-    RenderDrawQueue(const allocator_type& alloc); // NOLINT
-    RenderDrawQueue(RenderDrawQueue&& rhs, const allocator_type& alloc);
-    RenderDrawQueue(RenderDrawQueue const& rhs, const allocator_type& alloc);
+    RenderDrawQueue(const allocator_type &alloc); // NOLINT
+    RenderDrawQueue(RenderDrawQueue &&rhs, const allocator_type &alloc);
+    RenderDrawQueue(RenderDrawQueue const &rhs, const allocator_type &alloc);
 
-    RenderDrawQueue(RenderDrawQueue&& rhs) noexcept = default;
-    RenderDrawQueue(RenderDrawQueue const& rhs) = delete;
-    RenderDrawQueue& operator=(RenderDrawQueue&& rhs) noexcept = default;
-    RenderDrawQueue& operator=(RenderDrawQueue const& rhs) = default;
+    RenderDrawQueue(RenderDrawQueue &&rhs) noexcept = default;
+    RenderDrawQueue(RenderDrawQueue const &rhs) = delete;
+    RenderDrawQueue &operator=(RenderDrawQueue &&rhs) noexcept = default;
+    RenderDrawQueue &operator=(RenderDrawQueue const &rhs) = default;
 
     void add(const scene::Model &model, float depth, uint32_t subModelIdx, uint32_t passIdx);
     void sortOpaqueOrCutout();
@@ -596,13 +596,13 @@ struct NativeRenderQueue {
         return {opaqueQueue.get_allocator().resource()};
     }
 
-    NativeRenderQueue(const allocator_type& alloc); // NOLINT
-    NativeRenderQueue(NativeRenderQueue&& rhs, const allocator_type& alloc);
+    NativeRenderQueue(const allocator_type &alloc); // NOLINT
+    NativeRenderQueue(NativeRenderQueue &&rhs, const allocator_type &alloc);
 
-    NativeRenderQueue(NativeRenderQueue&& rhs) noexcept = default;
-    NativeRenderQueue(NativeRenderQueue const& rhs) = delete;
-    NativeRenderQueue& operator=(NativeRenderQueue&& rhs) noexcept = default;
-    NativeRenderQueue& operator=(NativeRenderQueue const& rhs) = delete;
+    NativeRenderQueue(NativeRenderQueue &&rhs) noexcept = default;
+    NativeRenderQueue(NativeRenderQueue const &rhs) = delete;
+    NativeRenderQueue &operator=(NativeRenderQueue &&rhs) noexcept = default;
+    NativeRenderQueue &operator=(NativeRenderQueue const &rhs) = delete;
 
     void sort();
     void clear() noexcept;
@@ -625,11 +625,11 @@ struct ResourceGroup {
         return {instancingBuffers.get_allocator().resource()};
     }
 
-    ResourceGroup(const allocator_type& alloc); // NOLINT
-    ResourceGroup(ResourceGroup&&) = delete;
-    ResourceGroup(const ResourceGroup&) = delete;
-    ResourceGroup& operator=(ResourceGroup&&) = delete;
-    ResourceGroup& operator=(const ResourceGroup&) = delete;
+    ResourceGroup(const allocator_type &alloc); // NOLINT
+    ResourceGroup(ResourceGroup &&) = delete;
+    ResourceGroup(const ResourceGroup &) = delete;
+    ResourceGroup &operator=(ResourceGroup &&) = delete;
+    ResourceGroup &operator=(const ResourceGroup &) = delete;
 
     ~ResourceGroup() noexcept;
     PmrUnorderedSet<IntrusivePtr<pipeline::InstancedBuffer>> instancingBuffers;
@@ -641,14 +641,14 @@ struct BufferPool {
         return {currentBuffers.get_allocator().resource()};
     }
 
-    BufferPool(const allocator_type& alloc); // NOLINT
-    BufferPool(gfx::Device* deviceIn, uint32_t bufferSizeIn, bool dynamicIn, const allocator_type& alloc);
-    BufferPool(BufferPool&& rhs, const allocator_type& alloc);
+    BufferPool(const allocator_type &alloc); // NOLINT
+    BufferPool(gfx::Device *deviceIn, uint32_t bufferSizeIn, bool dynamicIn, const allocator_type &alloc);
+    BufferPool(BufferPool &&rhs, const allocator_type &alloc);
 
-    BufferPool(BufferPool&& rhs) noexcept = default;
-    BufferPool(BufferPool const& rhs) = delete;
-    BufferPool& operator=(BufferPool&& rhs) noexcept = default;
-    BufferPool& operator=(BufferPool const& rhs) = delete;
+    BufferPool(BufferPool &&rhs) noexcept = default;
+    BufferPool(BufferPool const &rhs) = delete;
+    BufferPool &operator=(BufferPool &&rhs) noexcept = default;
+    BufferPool &operator=(BufferPool const &rhs) = delete;
 
     void init(gfx::Device *deviceIn, uint32_t sz, bool bDynamic);
     void syncResources();
@@ -669,14 +669,14 @@ struct DescriptorSetPool {
         return {currentDescriptorSets.get_allocator().resource()};
     }
 
-    DescriptorSetPool(const allocator_type& alloc); // NOLINT
-    DescriptorSetPool(gfx::Device* deviceIn, IntrusivePtr<gfx::DescriptorSetLayout> setLayoutIn, const allocator_type& alloc);
-    DescriptorSetPool(DescriptorSetPool&& rhs, const allocator_type& alloc);
+    DescriptorSetPool(const allocator_type &alloc); // NOLINT
+    DescriptorSetPool(gfx::Device *deviceIn, IntrusivePtr<gfx::DescriptorSetLayout> setLayoutIn, const allocator_type &alloc);
+    DescriptorSetPool(DescriptorSetPool &&rhs, const allocator_type &alloc);
 
-    DescriptorSetPool(DescriptorSetPool&& rhs) noexcept = default;
-    DescriptorSetPool(DescriptorSetPool const& rhs) = delete;
-    DescriptorSetPool& operator=(DescriptorSetPool&& rhs) noexcept = default;
-    DescriptorSetPool& operator=(DescriptorSetPool const& rhs) = delete;
+    DescriptorSetPool(DescriptorSetPool &&rhs) noexcept = default;
+    DescriptorSetPool(DescriptorSetPool const &rhs) = delete;
+    DescriptorSetPool &operator=(DescriptorSetPool &&rhs) noexcept = default;
+    DescriptorSetPool &operator=(DescriptorSetPool const &rhs) = delete;
 
     void init(gfx::Device *deviceIn, IntrusivePtr<gfx::DescriptorSetLayout> layout);
     void syncDescriptorSets();
@@ -696,13 +696,13 @@ struct UniformBlockResource {
         return {cpuBuffer.get_allocator().resource()};
     }
 
-    UniformBlockResource(const allocator_type& alloc); // NOLINT
-    UniformBlockResource(UniformBlockResource&& rhs, const allocator_type& alloc);
+    UniformBlockResource(const allocator_type &alloc); // NOLINT
+    UniformBlockResource(UniformBlockResource &&rhs, const allocator_type &alloc);
 
-    UniformBlockResource(UniformBlockResource&& rhs) noexcept = default;
-    UniformBlockResource(UniformBlockResource const& rhs) = delete;
-    UniformBlockResource& operator=(UniformBlockResource&& rhs) noexcept = default;
-    UniformBlockResource& operator=(UniformBlockResource const& rhs) = delete;
+    UniformBlockResource(UniformBlockResource &&rhs) noexcept = default;
+    UniformBlockResource(UniformBlockResource const &rhs) = delete;
+    UniformBlockResource &operator=(UniformBlockResource &&rhs) noexcept = default;
+    UniformBlockResource &operator=(UniformBlockResource const &rhs) = delete;
 
     void init(gfx::Device *deviceIn, uint32_t sz, bool bDynamic);
     gfx::Buffer *createFromCpuBuffer();
@@ -717,13 +717,13 @@ struct ProgramResource {
         return {uniformBuffers.get_allocator().resource()};
     }
 
-    ProgramResource(const allocator_type& alloc); // NOLINT
-    ProgramResource(ProgramResource&& rhs, const allocator_type& alloc);
+    ProgramResource(const allocator_type &alloc); // NOLINT
+    ProgramResource(ProgramResource &&rhs, const allocator_type &alloc);
 
-    ProgramResource(ProgramResource&& rhs) noexcept = default;
-    ProgramResource(ProgramResource const& rhs) = delete;
-    ProgramResource& operator=(ProgramResource&& rhs) noexcept = default;
-    ProgramResource& operator=(ProgramResource const& rhs) = delete;
+    ProgramResource(ProgramResource &&rhs) noexcept = default;
+    ProgramResource(ProgramResource const &rhs) = delete;
+    ProgramResource &operator=(ProgramResource &&rhs) noexcept = default;
+    ProgramResource &operator=(ProgramResource const &rhs) = delete;
 
     void syncResources() noexcept;
 
@@ -737,13 +737,13 @@ struct LayoutGraphNodeResource {
         return {uniformBuffers.get_allocator().resource()};
     }
 
-    LayoutGraphNodeResource(const allocator_type& alloc); // NOLINT
-    LayoutGraphNodeResource(LayoutGraphNodeResource&& rhs, const allocator_type& alloc);
+    LayoutGraphNodeResource(const allocator_type &alloc); // NOLINT
+    LayoutGraphNodeResource(LayoutGraphNodeResource &&rhs, const allocator_type &alloc);
 
-    LayoutGraphNodeResource(LayoutGraphNodeResource&& rhs) noexcept = default;
-    LayoutGraphNodeResource(LayoutGraphNodeResource const& rhs) = delete;
-    LayoutGraphNodeResource& operator=(LayoutGraphNodeResource&& rhs) noexcept = default;
-    LayoutGraphNodeResource& operator=(LayoutGraphNodeResource const& rhs) = delete;
+    LayoutGraphNodeResource(LayoutGraphNodeResource &&rhs) noexcept = default;
+    LayoutGraphNodeResource(LayoutGraphNodeResource const &rhs) = delete;
+    LayoutGraphNodeResource &operator=(LayoutGraphNodeResource &&rhs) noexcept = default;
+    LayoutGraphNodeResource &operator=(LayoutGraphNodeResource const &rhs) = delete;
 
     void syncResources() noexcept;
 
@@ -773,12 +773,12 @@ struct FrustumCullingKey {
     bool probePass{false};
 };
 
-inline bool operator==(const FrustumCullingKey& lhs, const FrustumCullingKey& rhs) noexcept {
+inline bool operator==(const FrustumCullingKey &lhs, const FrustumCullingKey &rhs) noexcept {
     return std::forward_as_tuple(lhs.camera, lhs.probe, lhs.light, lhs.lightLevel, lhs.castShadow, lhs.probePass) ==
            std::forward_as_tuple(rhs.camera, rhs.probe, rhs.light, rhs.lightLevel, rhs.castShadow, rhs.probePass);
 }
 
-inline bool operator!=(const FrustumCullingKey& lhs, const FrustumCullingKey& rhs) noexcept {
+inline bool operator!=(const FrustumCullingKey &lhs, const FrustumCullingKey &rhs) noexcept {
     return !(lhs == rhs);
 }
 
@@ -790,12 +790,12 @@ struct FrustumCullingID {
     uint32_t value{0xFFFFFFFF};
 };
 
-inline bool operator==(const FrustumCullingID& lhs, const FrustumCullingID& rhs) noexcept {
+inline bool operator==(const FrustumCullingID &lhs, const FrustumCullingID &rhs) noexcept {
     return std::forward_as_tuple(lhs.value) ==
            std::forward_as_tuple(rhs.value);
 }
 
-inline bool operator!=(const FrustumCullingID& lhs, const FrustumCullingID& rhs) noexcept {
+inline bool operator!=(const FrustumCullingID &lhs, const FrustumCullingID &rhs) noexcept {
     return !(lhs == rhs);
 }
 
@@ -805,14 +805,14 @@ struct FrustumCulling {
         return {resultIndex.get_allocator().resource()};
     }
 
-    FrustumCulling(const allocator_type& alloc); // NOLINT
-    FrustumCulling(FrustumCulling&& rhs, const allocator_type& alloc);
-    FrustumCulling(FrustumCulling const& rhs, const allocator_type& alloc);
+    FrustumCulling(const allocator_type &alloc); // NOLINT
+    FrustumCulling(FrustumCulling &&rhs, const allocator_type &alloc);
+    FrustumCulling(FrustumCulling const &rhs, const allocator_type &alloc);
 
-    FrustumCulling(FrustumCulling&& rhs) noexcept = default;
-    FrustumCulling(FrustumCulling const& rhs) = delete;
-    FrustumCulling& operator=(FrustumCulling&& rhs) noexcept = default;
-    FrustumCulling& operator=(FrustumCulling const& rhs) = default;
+    FrustumCulling(FrustumCulling &&rhs) noexcept = default;
+    FrustumCulling(FrustumCulling const &rhs) = delete;
+    FrustumCulling &operator=(FrustumCulling &&rhs) noexcept = default;
+    FrustumCulling &operator=(FrustumCulling const &rhs) = default;
 
     ccstd::pmr::unordered_map<FrustumCullingKey, FrustumCullingID> resultIndex;
 };
@@ -825,12 +825,12 @@ struct LightBoundsCullingID {
     uint32_t value{0xFFFFFFFF};
 };
 
-inline bool operator==(const LightBoundsCullingID& lhs, const LightBoundsCullingID& rhs) noexcept {
+inline bool operator==(const LightBoundsCullingID &lhs, const LightBoundsCullingID &rhs) noexcept {
     return std::forward_as_tuple(lhs.value) ==
            std::forward_as_tuple(rhs.value);
 }
 
-inline bool operator!=(const LightBoundsCullingID& lhs, const LightBoundsCullingID& rhs) noexcept {
+inline bool operator!=(const LightBoundsCullingID &lhs, const LightBoundsCullingID &rhs) noexcept {
     return !(lhs == rhs);
 }
 
@@ -841,12 +841,12 @@ struct LightBoundsCullingKey {
     const scene::Light *cullingLight{nullptr};
 };
 
-inline bool operator==(const LightBoundsCullingKey& lhs, const LightBoundsCullingKey& rhs) noexcept {
+inline bool operator==(const LightBoundsCullingKey &lhs, const LightBoundsCullingKey &rhs) noexcept {
     return std::forward_as_tuple(lhs.frustumCullingID, lhs.camera, lhs.probe, lhs.cullingLight) ==
            std::forward_as_tuple(rhs.frustumCullingID, rhs.camera, rhs.probe, rhs.cullingLight);
 }
 
-inline bool operator!=(const LightBoundsCullingKey& lhs, const LightBoundsCullingKey& rhs) noexcept {
+inline bool operator!=(const LightBoundsCullingKey &lhs, const LightBoundsCullingKey &rhs) noexcept {
     return !(lhs == rhs);
 }
 
@@ -856,14 +856,14 @@ struct LightBoundsCulling {
         return {resultIndex.get_allocator().resource()};
     }
 
-    LightBoundsCulling(const allocator_type& alloc); // NOLINT
-    LightBoundsCulling(LightBoundsCulling&& rhs, const allocator_type& alloc);
-    LightBoundsCulling(LightBoundsCulling const& rhs, const allocator_type& alloc);
+    LightBoundsCulling(const allocator_type &alloc); // NOLINT
+    LightBoundsCulling(LightBoundsCulling &&rhs, const allocator_type &alloc);
+    LightBoundsCulling(LightBoundsCulling const &rhs, const allocator_type &alloc);
 
-    LightBoundsCulling(LightBoundsCulling&& rhs) noexcept = default;
-    LightBoundsCulling(LightBoundsCulling const& rhs) = delete;
-    LightBoundsCulling& operator=(LightBoundsCulling&& rhs) noexcept = default;
-    LightBoundsCulling& operator=(LightBoundsCulling const& rhs) = default;
+    LightBoundsCulling(LightBoundsCulling &&rhs) noexcept = default;
+    LightBoundsCulling(LightBoundsCulling const &rhs) = delete;
+    LightBoundsCulling &operator=(LightBoundsCulling &&rhs) noexcept = default;
+    LightBoundsCulling &operator=(LightBoundsCulling const &rhs) = default;
 
     ccstd::pmr::unordered_map<LightBoundsCullingKey, LightBoundsCullingID> resultIndex;
 };
@@ -882,12 +882,12 @@ struct NativeRenderQueueKey {
     uint32_t queueLayoutID{0xFFFFFFFF};
 };
 
-inline bool operator==(const NativeRenderQueueKey& lhs, const NativeRenderQueueKey& rhs) noexcept {
+inline bool operator==(const NativeRenderQueueKey &lhs, const NativeRenderQueueKey &rhs) noexcept {
     return std::forward_as_tuple(lhs.frustumCulledResultID, lhs.lightBoundsCulledResultID, lhs.queueLayoutID) ==
            std::forward_as_tuple(rhs.frustumCulledResultID, rhs.lightBoundsCulledResultID, rhs.queueLayoutID);
 }
 
-inline bool operator!=(const NativeRenderQueueKey& lhs, const NativeRenderQueueKey& rhs) noexcept {
+inline bool operator!=(const NativeRenderQueueKey &lhs, const NativeRenderQueueKey &rhs) noexcept {
     return !(lhs == rhs);
 }
 
@@ -898,7 +898,7 @@ struct NativeRenderQueueQuery {
 };
 
 struct LightBoundsCullingResult {
-    ccstd::vector<const scene::Model*> instances;
+    ccstd::vector<const scene::Model *> instances;
     uint32_t lightByteOffset{0xFFFFFFFF};
 };
 
@@ -908,16 +908,17 @@ struct SceneCulling {
         return {frustumCullings.get_allocator().resource()};
     }
 
-    SceneCulling(const allocator_type& alloc); // NOLINT
-    SceneCulling(SceneCulling&& rhs, const allocator_type& alloc);
+    SceneCulling(const allocator_type &alloc); // NOLINT
+    SceneCulling(SceneCulling &&rhs, const allocator_type &alloc);
 
-    SceneCulling(SceneCulling&& rhs) noexcept = default;
-    SceneCulling(SceneCulling const& rhs) = delete;
-    SceneCulling& operator=(SceneCulling&& rhs) noexcept = default;
-    SceneCulling& operator=(SceneCulling const& rhs) = delete;
+    SceneCulling(SceneCulling &&rhs) noexcept = default;
+    SceneCulling(SceneCulling const &rhs) = delete;
+    SceneCulling &operator=(SceneCulling &&rhs) noexcept = default;
+    SceneCulling &operator=(SceneCulling const &rhs) = delete;
 
     void clear() noexcept;
     void buildRenderQueues(const RenderGraph &rg, const LayoutGraphData &lg, const NativePipeline &ppl);
+
 private:
     FrustumCullingID getOrCreateFrustumCulling(const SceneData &sceneData);
     LightBoundsCullingID getOrCreateLightBoundsCulling(const SceneData &sceneData, FrustumCullingID frustumCullingID);
@@ -928,9 +929,9 @@ private:
     void fillRenderQueues();
 
 public:
-    ccstd::pmr::unordered_map<const scene::RenderScene*, FrustumCulling> frustumCullings;
-    ccstd::pmr::vector<ccstd::vector<const scene::Model*>> frustumCullingResults;
-    ccstd::pmr::unordered_map<const scene::RenderScene*, LightBoundsCulling> lightBoundsCullings;
+    ccstd::pmr::unordered_map<const scene::RenderScene *, FrustumCulling> frustumCullings;
+    ccstd::pmr::vector<ccstd::vector<const scene::Model *>> frustumCullingResults;
+    ccstd::pmr::unordered_map<const scene::RenderScene *, LightBoundsCulling> lightBoundsCullings;
     ccstd::pmr::vector<LightBoundsCullingResult> lightBoundsCullingResults;
     ccstd::pmr::unordered_map<NativeRenderQueueKey, NativeRenderQueueID> renderQueueIndex;
     ccstd::pmr::vector<NativeRenderQueue> renderQueues;
@@ -948,11 +949,11 @@ struct LightResource {
         return {cpuBuffer.get_allocator().resource()};
     }
 
-    LightResource(const allocator_type& alloc); // NOLINT
-    LightResource(LightResource&&) = delete;
-    LightResource(const LightResource&) = delete;
-    LightResource& operator=(LightResource&&) = delete;
-    LightResource& operator=(const LightResource&) = delete;
+    LightResource(const allocator_type &alloc); // NOLINT
+    LightResource(LightResource &&) = delete;
+    LightResource(const LightResource &) = delete;
+    LightResource &operator=(LightResource &&) = delete;
+    LightResource &operator=(const LightResource &) = delete;
 
     void init(const NativeProgramLibrary &programLib, gfx::Device *deviceIn, uint32_t maxNumLights);
     void buildLights(SceneCulling &sceneCulling, bool bHDR, const scene::Shadows *shadowInfo);
@@ -970,8 +971,8 @@ struct LightResource {
     bool resized{false};
     IntrusivePtr<gfx::Buffer> lightBuffer;
     IntrusivePtr<gfx::Buffer> firstLightBufferView;
-    ccstd::pmr::vector<const scene::Light*> lights;
-    PmrFlatMap<const scene::Light*, uint32_t> lightIndex;
+    ccstd::pmr::vector<const scene::Light *> lights;
+    PmrFlatMap<const scene::Light *, uint32_t> lightIndex;
 };
 
 struct DescriptorSetKey {
@@ -983,16 +984,16 @@ struct DescriptorSetKey {
     UpdateFrequency frequency{UpdateFrequency::PER_INSTANCE};
 };
 
-inline bool operator==(const DescriptorSetKey& lhs, const DescriptorSetKey& rhs) noexcept {
+inline bool operator==(const DescriptorSetKey &lhs, const DescriptorSetKey &rhs) noexcept {
     return std::forward_as_tuple(lhs.nodeID, lhs.frequency) ==
            std::forward_as_tuple(rhs.nodeID, rhs.frequency);
 }
 
-inline bool operator!=(const DescriptorSetKey& lhs, const DescriptorSetKey& rhs) noexcept {
+inline bool operator!=(const DescriptorSetKey &lhs, const DescriptorSetKey &rhs) noexcept {
     return !(lhs == rhs);
 }
 
-inline bool operator<(const DescriptorSetKey& lhs, const DescriptorSetKey& rhs) noexcept {
+inline bool operator<(const DescriptorSetKey &lhs, const DescriptorSetKey &rhs) noexcept {
     return std::forward_as_tuple(lhs.nodeID, lhs.frequency) <
            std::forward_as_tuple(rhs.nodeID, rhs.frequency);
 }
@@ -1002,10 +1003,10 @@ struct DescriptorSetContext {
     DescriptorSetContext(IntrusivePtr<gfx::DescriptorSet> descriptorSetIn) // NOLINT(google-explicit-constructor)
     : descriptorSet(std::move(descriptorSetIn)) {}
 
-    DescriptorSetContext(DescriptorSetContext&& rhs) = default;
-    DescriptorSetContext(DescriptorSetContext const& rhs) = delete;
-    DescriptorSetContext& operator=(DescriptorSetContext&& rhs) = default;
-    DescriptorSetContext& operator=(DescriptorSetContext const& rhs) = delete;
+    DescriptorSetContext(DescriptorSetContext &&rhs) = default;
+    DescriptorSetContext(DescriptorSetContext const &rhs) = delete;
+    DescriptorSetContext &operator=(DescriptorSetContext &&rhs) = default;
+    DescriptorSetContext &operator=(DescriptorSetContext const &rhs) = delete;
 
     IntrusivePtr<gfx::DescriptorSet> descriptorSet;
 };
@@ -1021,13 +1022,13 @@ struct DeviceRenderData {
         return {buffers.get_allocator().resource()};
     }
 
-    DeviceRenderData(const allocator_type& alloc); // NOLINT
-    DeviceRenderData(DeviceRenderData&& rhs, const allocator_type& alloc);
+    DeviceRenderData(const allocator_type &alloc); // NOLINT
+    DeviceRenderData(DeviceRenderData &&rhs, const allocator_type &alloc);
 
-    DeviceRenderData(DeviceRenderData&& rhs) noexcept = default;
-    DeviceRenderData(DeviceRenderData const& rhs) = delete;
-    DeviceRenderData& operator=(DeviceRenderData&& rhs) noexcept = default;
-    DeviceRenderData& operator=(DeviceRenderData const& rhs) = delete;
+    DeviceRenderData(DeviceRenderData &&rhs) noexcept = default;
+    DeviceRenderData(DeviceRenderData const &rhs) = delete;
+    DeviceRenderData &operator=(DeviceRenderData &&rhs) noexcept = default;
+    DeviceRenderData &operator=(DeviceRenderData const &rhs) = delete;
 
     void clear() noexcept {
         hasConstants = false;
@@ -1044,7 +1045,7 @@ struct DeviceRenderData {
     bool required{false};
     PmrFlatMap<NameLocalID, IntrusivePtr<gfx::Buffer>> buffers;
     PmrFlatMap<NameLocalID, TextureWithAccessFlags> textures;
-    PmrFlatMap<NameLocalID, gfx::Sampler*> samplers;
+    PmrFlatMap<NameLocalID, gfx::Sampler *> samplers;
 };
 
 struct NativeRenderContext {
@@ -1053,11 +1054,11 @@ struct NativeRenderContext {
         return {resourceGroups.get_allocator().resource()};
     }
 
-    NativeRenderContext(std::unique_ptr<gfx::DefaultResource> defaultResourceIn, const allocator_type& alloc);
-    NativeRenderContext(NativeRenderContext&&) = delete;
-    NativeRenderContext(const NativeRenderContext&) = delete;
-    NativeRenderContext& operator=(NativeRenderContext&&) = delete;
-    NativeRenderContext& operator=(const NativeRenderContext&) = delete;
+    NativeRenderContext(std::unique_ptr<gfx::DefaultResource> defaultResourceIn, const allocator_type &alloc);
+    NativeRenderContext(NativeRenderContext &&) = delete;
+    NativeRenderContext(const NativeRenderContext &) = delete;
+    NativeRenderContext &operator=(NativeRenderContext &&) = delete;
+    NativeRenderContext &operator=(const NativeRenderContext &) = delete;
 
     void clearPreviousResources(uint64_t finishedFenceValue) noexcept;
 
@@ -1070,7 +1071,7 @@ struct NativeRenderContext {
     LightResource lightResources;
     ccstd::pmr::unordered_map<RenderGraph::vertex_descriptor, PmrFlatMap<NameLocalID, ResourceGraph::vertex_descriptor>> resourceGraphIndex;
     ccstd::pmr::unordered_map<DescriptorSetKey, DeviceRenderData> graphNodeRenderData;
-    ccstd::pmr::unordered_map<DescriptorSetKey, gfx::DescriptorSet*> graphNodeDescriptorSets;
+    ccstd::pmr::unordered_map<DescriptorSetKey, gfx::DescriptorSet *> graphNodeDescriptorSets;
 };
 
 class NativeProgramLibrary final : public ProgramLibrary {
@@ -1080,11 +1081,11 @@ public:
         return {layoutGraph.get_allocator().resource()};
     }
 
-    NativeProgramLibrary(const allocator_type& alloc); // NOLINT
-    NativeProgramLibrary(NativeProgramLibrary&&) = delete;
-    NativeProgramLibrary(const NativeProgramLibrary&) = delete;
-    NativeProgramLibrary& operator=(NativeProgramLibrary&&) = delete;
-    NativeProgramLibrary& operator=(const NativeProgramLibrary&) = delete;
+    NativeProgramLibrary(const allocator_type &alloc); // NOLINT
+    NativeProgramLibrary(NativeProgramLibrary &&) = delete;
+    NativeProgramLibrary(const NativeProgramLibrary &) = delete;
+    NativeProgramLibrary &operator=(NativeProgramLibrary &&) = delete;
+    NativeProgramLibrary &operator=(const NativeProgramLibrary &) = delete;
 
     void addEffect(const EffectAsset *effectAsset) override;
     const ccstd::vector<int> &getBlockSizes(uint32_t phaseID, const ccstd::string &programName) const override;
@@ -1124,14 +1125,14 @@ struct PipelineCustomization {
         return {contexts.get_allocator().resource()};
     }
 
-    PipelineCustomization(const allocator_type& alloc); // NOLINT
-    PipelineCustomization(PipelineCustomization&& rhs, const allocator_type& alloc);
-    PipelineCustomization(PipelineCustomization const& rhs, const allocator_type& alloc);
+    PipelineCustomization(const allocator_type &alloc); // NOLINT
+    PipelineCustomization(PipelineCustomization &&rhs, const allocator_type &alloc);
+    PipelineCustomization(PipelineCustomization const &rhs, const allocator_type &alloc);
 
-    PipelineCustomization(PipelineCustomization&& rhs) noexcept = default;
-    PipelineCustomization(PipelineCustomization const& rhs) = delete;
-    PipelineCustomization& operator=(PipelineCustomization&& rhs) noexcept = default;
-    PipelineCustomization& operator=(PipelineCustomization const& rhs) = default;
+    PipelineCustomization(PipelineCustomization &&rhs) noexcept = default;
+    PipelineCustomization(PipelineCustomization const &rhs) = delete;
+    PipelineCustomization &operator=(PipelineCustomization &&rhs) noexcept = default;
+    PipelineCustomization &operator=(PipelineCustomization const &rhs) = default;
 
     std::shared_ptr<CustomPipelineContext> currentContext;
     PmrTransparentMap<ccstd::pmr::string, std::shared_ptr<CustomPipelineContext>> contexts;
@@ -1162,7 +1163,7 @@ struct BuiltinCascadedShadowMapKey {
     const scene::DirectionalLight *light{nullptr};
 };
 
-inline bool operator<(const BuiltinCascadedShadowMapKey& lhs, const BuiltinCascadedShadowMapKey& rhs) noexcept {
+inline bool operator<(const BuiltinCascadedShadowMapKey &lhs, const BuiltinCascadedShadowMapKey &rhs) noexcept {
     return std::forward_as_tuple(lhs.camera, lhs.light) <
            std::forward_as_tuple(rhs.camera, rhs.light);
 }
@@ -1180,11 +1181,11 @@ public:
         return {name.get_allocator().resource()};
     }
 
-    NativePipeline(const allocator_type& alloc) noexcept; // NOLINT
-    NativePipeline(NativePipeline&&) = delete;
-    NativePipeline(const NativePipeline&) = delete;
-    NativePipeline& operator=(NativePipeline&&) = delete;
-    NativePipeline& operator=(const NativePipeline&) = delete;
+    NativePipeline(const allocator_type &alloc) noexcept; // NOLINT
+    NativePipeline(NativePipeline &&) = delete;
+    NativePipeline(const NativePipeline &) = delete;
+    NativePipeline &operator=(NativePipeline &&) = delete;
+    NativePipeline &operator=(const NativePipeline &) = delete;
 
     bool activate(gfx::Swapchain *swapchain) override;
     uint32_t addBuffer(const ccstd::string &name, uint32_t size, ResourceFlags flags, ResourceResidency residency) override;
@@ -1285,7 +1286,8 @@ public:
     void prepareDescriptorSets(gfx::CommandBuffer &cmdBuff, const FrameGraphDispatcher &rdg, RenderGraph::vertex_descriptor passID);
 
 private:
-    ccstd::vector<gfx::CommandBuffer*> _commandBuffers;
+    ccstd::vector<gfx::CommandBuffer *> _commandBuffers;
+
 public:
     boost::container::pmr::unsynchronized_pool_resource unsyncPool;
     gfx::Device *device{nullptr};
@@ -1340,7 +1342,7 @@ public:
 
 namespace ccstd {
 
-inline hash_t hash<cc::render::FrustumCullingKey>::operator()(const cc::render::FrustumCullingKey& val) const noexcept {
+inline hash_t hash<cc::render::FrustumCullingKey>::operator()(const cc::render::FrustumCullingKey &val) const noexcept {
     hash_t seed = 0;
     hash_combine(seed, val.camera);
     hash_combine(seed, val.probe);
@@ -1351,19 +1353,19 @@ inline hash_t hash<cc::render::FrustumCullingKey>::operator()(const cc::render::
     return seed;
 }
 
-inline hash_t hash<cc::render::FrustumCullingID>::operator()(const cc::render::FrustumCullingID& val) const noexcept {
+inline hash_t hash<cc::render::FrustumCullingID>::operator()(const cc::render::FrustumCullingID &val) const noexcept {
     hash_t seed = 0;
     hash_combine(seed, val.value);
     return seed;
 }
 
-inline hash_t hash<cc::render::LightBoundsCullingID>::operator()(const cc::render::LightBoundsCullingID& val) const noexcept {
+inline hash_t hash<cc::render::LightBoundsCullingID>::operator()(const cc::render::LightBoundsCullingID &val) const noexcept {
     hash_t seed = 0;
     hash_combine(seed, val.value);
     return seed;
 }
 
-inline hash_t hash<cc::render::LightBoundsCullingKey>::operator()(const cc::render::LightBoundsCullingKey& val) const noexcept {
+inline hash_t hash<cc::render::LightBoundsCullingKey>::operator()(const cc::render::LightBoundsCullingKey &val) const noexcept {
     hash_t seed = 0;
     hash_combine(seed, val.frustumCullingID);
     hash_combine(seed, val.camera);
@@ -1372,7 +1374,7 @@ inline hash_t hash<cc::render::LightBoundsCullingKey>::operator()(const cc::rend
     return seed;
 }
 
-inline hash_t hash<cc::render::NativeRenderQueueKey>::operator()(const cc::render::NativeRenderQueueKey& val) const noexcept {
+inline hash_t hash<cc::render::NativeRenderQueueKey>::operator()(const cc::render::NativeRenderQueueKey &val) const noexcept {
     hash_t seed = 0;
     hash_combine(seed, val.frustumCulledResultID);
     hash_combine(seed, val.lightBoundsCulledResultID);
@@ -1380,7 +1382,7 @@ inline hash_t hash<cc::render::NativeRenderQueueKey>::operator()(const cc::rende
     return seed;
 }
 
-inline hash_t hash<cc::render::DescriptorSetKey>::operator()(const cc::render::DescriptorSetKey& val) const noexcept {
+inline hash_t hash<cc::render::DescriptorSetKey>::operator()(const cc::render::DescriptorSetKey &val) const noexcept {
     hash_t seed = 0;
     hash_combine(seed, val.nodeID);
     hash_combine(seed, val.frequency);

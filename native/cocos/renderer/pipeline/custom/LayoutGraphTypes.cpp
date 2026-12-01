@@ -237,14 +237,14 @@ DescriptorSetLayoutData::DescriptorSetLayoutData(DescriptorSetLayoutData&& rhs, 
 DescriptorSetData::DescriptorSetData(const allocator_type& alloc)
 : descriptorSetLayoutData(alloc),
   descriptorSetLayoutInfo(), // NOLINT(readability-redundant-member-init)
-  descriptorSetLayout(), // NOLINT(readability-redundant-member-init)
-  descriptorSet() {} // NOLINT(readability-redundant-member-init)
+  descriptorSetLayout(),     // NOLINT(readability-redundant-member-init)
+  descriptorSet() {}         // NOLINT(readability-redundant-member-init)
 
 DescriptorSetData::DescriptorSetData(const std::allocator_arg_t& /*tag*/, const allocator_type& alloc)
 : descriptorSetLayoutData(alloc),
   descriptorSetLayoutInfo(), // NOLINT(readability-redundant-member-init)
-  descriptorSetLayout(), // NOLINT(readability-redundant-member-init)
-  descriptorSet() {} // NOLINT(readability-redundant-member-init)
+  descriptorSetLayout(),     // NOLINT(readability-redundant-member-init)
+  descriptorSet() {}         // NOLINT(readability-redundant-member-init)
 
 DescriptorSetData::DescriptorSetData(const std::allocator_arg_t& /*tag*/, const allocator_type& alloc, DescriptorSetLayoutData descriptorSetLayoutDataIn, IntrusivePtr<gfx::DescriptorSetLayout> descriptorSetLayoutIn, IntrusivePtr<gfx::DescriptorSet> descriptorSetIn) // NOLINT
 : descriptorSetLayoutData(std::move(descriptorSetLayoutDataIn), alloc),

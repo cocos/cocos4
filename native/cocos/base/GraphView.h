@@ -6,19 +6,19 @@
 
 namespace cc::graph {
 
-template<class Graph, class Predicate>
+template <class Graph, class Predicate>
 class FilteredGraphView;
 
 namespace detail {
 // Plain graphs accept every existing vertex. A view can exclude a root supplied by its caller.
-template<class Graph, class Vertex>
+template <class Graph, class Vertex>
 constexpr bool acceptsVertex(const Graph& /*graph*/, Vertex /*vertex*/) noexcept { return true; }
 
-template<class Graph, class Predicate, class Vertex>
+template <class Graph, class Predicate, class Vertex>
 bool acceptsVertex(const FilteredGraphView<Graph, Predicate>& view, Vertex v) { return view.contains_vertex(v); }
 
 // Iterators borrow the view and underlying graph, so DFS can retain them after the range expires.
-template<class View, class BaseIterator, bool Edges>
+template <class View, class BaseIterator, bool Edges>
 class FilteredRange {
 public:
     class Iterator {
@@ -34,8 +34,16 @@ public:
         : _view(&view), _current(current), _last(last) { skipExcluded(); }
 
         reference operator*() const { return *_current; }
-        Iterator& operator++() { ++_current; skipExcluded(); return *this; }
-        Iterator operator++(int) { auto previous = *this; ++*this; return previous; }
+        Iterator& operator++() {
+            ++_current;
+            skipExcluded();
+            return *this;
+        }
+        Iterator operator++(int) {
+            auto previous = *this;
+            ++*this;
+            return previous;
+        }
         bool operator==(const Iterator& other) const { return _current == other._current; }
         bool operator!=(const Iterator& other) const { return !(*this == other); }
 
@@ -64,15 +72,15 @@ private:
 };
 
 // Only vertex-list graphs supply a vertex iterator. Rooted visits also work without one.
-template<class Graph, class FilteredView = void, class = void>
+template <class Graph, class FilteredView = void, class = void>
 struct ViewVertexList {};
 
-template<class Graph>
+template <class Graph>
 struct ViewVertexList<Graph, void, std::void_t<typename Graph::vertex_iterator>> {
     using vertex_iterator = typename Graph::vertex_iterator;
 };
 
-template<class Graph, class View>
+template <class Graph, class View>
 struct ViewVertexList<Graph, View, std::void_t<typename Graph::vertex_iterator>> {
 protected:
     using VertexRange = FilteredRange<View, typename Graph::vertex_iterator, false>;
@@ -84,7 +92,7 @@ public:
 
 // Both views borrow the graph and its descriptors. Give the base graph (or view) a name
 // so that it outlives the view and all iterators used during traversal.
-template<class Graph>
+template <class Graph>
 class ReferenceGraphView : public detail::ViewVertexList<Graph> {
 public:
     using edge_descriptor = typename Graph::ownership_descriptor;
@@ -95,9 +103,9 @@ public:
     ReferenceGraphView(const Graph&&) = delete;
 
     decltype(auto) vertices() const { return _graph.vertices(); }
-    auto num_vertices() const { return _graph.num_vertices(); } // NOLINT(readability-identifier-naming)
+    auto num_vertices() const { return _graph.num_vertices(); }                           // NOLINT(readability-identifier-naming)
     decltype(auto) out_edges(vertex_descriptor v) const { return _graph.child_links(v); } // NOLINT(readability-identifier-naming)
-    auto out_degree(vertex_descriptor v) const { return _graph.num_children(v); } // NOLINT(readability-identifier-naming)
+    auto out_degree(vertex_descriptor v) const { return _graph.num_children(v); }         // NOLINT(readability-identifier-naming)
     vertex_descriptor source(edge_descriptor link) const { return _graph.parent(link); }
     vertex_descriptor target(edge_descriptor link) const { return _graph.child(link); }
 
@@ -105,7 +113,7 @@ private:
     const Graph& _graph;
 };
 
-template<class Graph, class Predicate>
+template <class Graph, class Predicate>
 class FilteredGraphView : public detail::ViewVertexList<Graph, FilteredGraphView<Graph, Predicate>> {
     using EdgeRange = detail::FilteredRange<FilteredGraphView, typename Graph::out_edge_iterator, true>;
 

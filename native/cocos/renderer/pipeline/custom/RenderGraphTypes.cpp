@@ -275,7 +275,7 @@ RasterPass::RasterPass(RasterPass const& rhs, const allocator_type& alloc)
   showStatistics(rhs.showStatistics) {}
 
 PersistentRenderPassAndFramebuffer::PersistentRenderPassAndFramebuffer(const allocator_type& alloc)
-: renderPass(), // NOLINT(readability-redundant-member-init)
+: renderPass(),  // NOLINT(readability-redundant-member-init)
   framebuffer(), // NOLINT(readability-redundant-member-init)
   clearColors(alloc) {}
 
@@ -457,7 +457,7 @@ Blit::Blit(const std::allocator_arg_t& /*tag*/, const allocator_type& alloc, Int
   models(alloc) {}
 
 Blit::Blit(const scene::Camera* cameraIn, BlitType blitTypeIn, ccstd::pmr::vector<IntrusivePtr<scene::Model>> modelsIn, const allocator_type& alloc) // NOLINT
-: material(), // NOLINT(readability-redundant-member-init)
+: material(),                                                                                                                                        // NOLINT(readability-redundant-member-init)
   camera(cameraIn),
   blitType(blitTypeIn),
   models(std::move(modelsIn), alloc) {}

@@ -197,7 +197,7 @@ SceneCulling::SceneCulling(SceneCulling&& rhs, const allocator_type& alloc)
 
 LightResource::LightResource(const allocator_type& alloc)
 : cpuBuffer(alloc),
-  lightBuffer(), // NOLINT(readability-redundant-member-init)
+  lightBuffer(),          // NOLINT(readability-redundant-member-init)
   firstLightBufferView(), // NOLINT(readability-redundant-member-init)
   lights(alloc),
   lightIndex(alloc) {}
@@ -232,7 +232,7 @@ NativeProgramLibrary::NativeProgramLibrary(const allocator_type& alloc)
   localLayoutData(alloc),
   localDescriptorSetLayout(), // NOLINT(readability-redundant-member-init)
   emptyDescriptorSetLayout(), // NOLINT(readability-redundant-member-init)
-  emptyPipelineLayout() {} // NOLINT(readability-redundant-member-init)
+  emptyPipelineLayout() {}    // NOLINT(readability-redundant-member-init)
 
 PipelineCustomization::PipelineCustomization(const allocator_type& alloc)
 : currentContext(), // NOLINT(readability-redundant-member-init)
