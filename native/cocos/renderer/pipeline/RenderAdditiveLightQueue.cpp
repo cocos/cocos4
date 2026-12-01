@@ -22,6 +22,7 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include "renderer/pipeline/shadow/DualParaboloid.h"
 #include "RenderAdditiveLightQueue.h"
 #include "Define.h"
 #include "GlobalDescriptorSetManager.h"
@@ -328,7 +329,8 @@ void RenderAdditiveLightQueue::updateUBOs(const scene::Camera *camera, gfx::Comm
                 _lightBufferData[offset + UBOForwardLight::LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0.0F;
                 _lightBufferData[offset + UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::SPHERE);
                 _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
-                _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
+                _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
+                    shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && getPointShadowInfo(light).allocated ? 1.F : 0.F;
                 break;
             case scene::LightType::SPOT: {
                 const auto *spotLight = static_cast<const scene::SpotLight *>(light);
@@ -358,7 +360,8 @@ void RenderAdditiveLightQueue::updateUBOs(const scene::Camera *camera, gfx::Comm
                 _lightBufferData[offset + UBOForwardLight::LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0.0F;
                 _lightBufferData[offset + UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::POINT);
                 _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
-                _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
+                _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
+                    shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && getPointShadowInfo(light).allocated ? 1.F : 0.F;
                 break;
             case scene::LightType::RANGED_DIRECTIONAL: {
                 _lightBufferData[offset + UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::RANGED_DIRECTIONAL);
@@ -489,6 +492,12 @@ void RenderAdditiveLightQueue::updateLightDescriptorSet(const scene::Camera *cam
             } break;
             default:
                 break;
+        }
+
+        if (isPointShadowLight(light) && getPointShadowInfo(light).allocated) {
+            PipelineUBO::updateShadowUBOLightView(_pipeline, &_shadowUBO, light, 0);
+            const auto &maps = sceneData->getShadowFramebufferMap();
+            if (maps.count(light)) descriptorSet->bindTexture(POINTSHADOWMAP::BINDING, maps.at(light)->getColorTextures()[0]);
         }
 
         memcpy(_shadowUBO.data() + UBOShadow::SHADOW_COLOR_OFFSET, shadowInfo->getShadowColor4f().data(), sizeof(float) * 4);

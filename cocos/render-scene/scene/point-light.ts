@@ -25,12 +25,13 @@
 import { cclegacy, geometry, v3, Vec3 } from '../../core';
 import { AABB } from '../../core/geometry';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
+import { PCFType } from './shadows';
 import { Light, LightType, nt2lm } from './light';
 
 /**
  * @en The point light representation in the render scene, it will light up a spherical area in the scene.
- * It doesn't support shadow generation currently.
- * @zh 渲染场景中的点光抽象，可以照亮场景中的一个球形区域，目前还不支持生成阴影。
+ * Supports dual-paraboloid shadows.
+ * @zh 渲染场景中的点光抽象，可以照亮场景中的一个球形区域，支持双抛物面阴影。
  */
 export class PointLight extends Light {
     protected _artisticSoftEdge = 1;
@@ -117,6 +118,16 @@ export class PointLight extends Light {
     private _luminanceLDR = 0;
     private _pos: Vec3 = v3();
     private _aabb: AABB = AABB.create();
+
+    /** 双抛物面阴影，默认关闭以兼容旧场景。 */
+    public shadowEnabled = false;
+    /** 当前相机已分配阴影资源，内部使用。 */
+    public shadowMapEnabled = false;
+    public shadowPcf = PCFType.HARD;
+    /** 归一化径向深度偏移。 */
+    public shadowBias = 0.0001;
+    /** 接收面世界空间法线偏移。 */
+    public shadowNormalBias = 0.0;
 
     constructor () {
         super();

@@ -1,4 +1,5 @@
 import { DEBUG } from 'internal:constants';
+import { isPointsLight } from '../shadow/dual-paraboloid';
 import { Vec3, RecyclePool, assert, cclegacy } from '../../core';
 import { Frustum, intersect, AABB } from '../../core/geometry';
 import { CommandBuffer, Device, Buffer, BufferInfo, BufferViewInfo, MemoryUsageBit, BufferUsageBit, deviceManager } from '../../gfx';
@@ -541,6 +542,26 @@ export class SceneCulling {
                 }
                 if (light) {
                     switch (light.type) {
+                    case LightType.SPHERE:
+                    case LightType.POINT: {
+                        if (!castShadow) {
+                            sceneCulling(scene, camera!, camera!.frustum, false, null, models);
+                            break;
+                        }
+                        if (!isPointsLight(light)) break;
+                        for (const model of scene.models) {
+                            if (!model.enabled || !model.node || !model.castShadow
+                                || !isVisible(model, light.visibility) || scene.isCulledByLod(camera!, model)) continue;
+                            const bounds = model.worldBounds;
+                            if (bounds) {
+                                if (!intersect.aabbWithAABB(bounds, light.aabb)) continue;
+                                const z = bounds.center.z - light.position.z;
+                                if (level === 0 ? z + bounds.halfExtents.z < 0 : z - bounds.halfExtents.z > 0) continue;
+                            }
+                            models.push(model);
+                        }
+                        break;
+                    }
                     case LightType.SPOT:
                         sceneCulling(scene, camera!, (light as SpotLight).frustum, castShadow, null, models);
                         break;

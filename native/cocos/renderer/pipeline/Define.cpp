@@ -424,6 +424,21 @@ const gfx::UniformSamplerTexture SPOTSHADOWMAP::LAYOUT = {
     gfx::Type::SAMPLER2D,
     1,
 };
+const ccstd::string POINTSHADOWMAP::NAME = "cc_pointShadowMap";
+const gfx::DescriptorSetLayoutBinding POINTSHADOWMAP::DESCRIPTOR = {
+    POINTSHADOWMAP::BINDING,
+    gfx::DescriptorType::SAMPLER_TEXTURE,
+    1,
+    gfx::ShaderStageFlagBit::FRAGMENT,
+    {},
+};
+const gfx::UniformSamplerTexture POINTSHADOWMAP::LAYOUT = {
+    globalSet,
+    POINTSHADOWMAP::BINDING,
+    POINTSHADOWMAP::NAME,
+    gfx::Type::SAMPLER2D,
+    1,
+};
 
 const ccstd::string DIFFUSEMAP::NAME = "cc_diffuseMap";
 const gfx::DescriptorSetLayoutBinding DIFFUSEMAP::DESCRIPTOR = {

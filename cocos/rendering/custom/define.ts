@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
+
+import { isPointsLight } from '../shadow/dual-paraboloid';
 /*
  Copyright (c) 2022-2023 Xiamen Yaji Software Co., Ltd.
 
@@ -181,6 +183,14 @@ export function getRenderArea (
             }
             break;
         }
+        case LightType.SPHERE:
+        case LightType.POINT: {
+            out.x = level * w * 0.5;
+            out.y = 0;
+            out.width = w * 0.5;
+            out.height = h;
+            break;
+        }
         case LightType.SPOT: {
             out.x = 0;
             out.y = 0;
@@ -219,7 +229,7 @@ export function buildShadowPass (
     ppl.updateRenderTarget(shadowMapName, fboW, fboH);
     ppl.updateDepthStencil(`${shadowMapName}Depth`, fboW, fboH);
     if (!level) {
-        shadowPass = ppl.addRenderPass(width, height, 'default');
+        shadowPass = ppl.addRenderPass(fboW, fboH, 'default');
         shadowPass.name = passName;
         shadowPass.setViewport(new Viewport(0, 0, fboW, fboH));
         shadowPass.addRenderTarget(shadowMapName, LoadOp.CLEAR, StoreOp.STORE, new Color(1, 1, 1, camera.clearColor.w));
@@ -236,7 +246,7 @@ export function buildShadowPass (
     queue.addScene(
         camera,
         SceneFlags.SHADOW_CASTER | SceneFlags.OPAQUE_OBJECT | SceneFlags.MASK,
-    ).useLightFrustum(light, light.type !== LightType.DIRECTIONAL ? 0 : level);
+    ).useLightFrustum(light, light.type === LightType.SPOT ? 0 : level);
     queue.setViewport(new Viewport(area.x, area.y, area.width, area.height));
 }
 
@@ -309,6 +319,10 @@ export function buildShadowPasses (cameraName: string, camera: Camera, ppl: Basi
     const shadows = ppl.pipelineSceneData.shadows;
     if (!shadow.enabled || shadow.type !== ShadowType.ShadowMap) { return shadowInfo; }
     shadowInfo.shadowEnabled = true;
+    for (const light of validPunctualLights) {
+        if (isPointsLight(light)) light.shadowMapEnabled = false;
+    }
+    const pointShadowFits = shadows.size.x * 2 <= ppl.device.capabilities.maxTextureSize;
     let n = 0;
     let m = 0;
     for (;n < shadow.maxReceived && m < validPunctualLights.length;) {
@@ -319,6 +333,11 @@ export function buildShadowPasses (cameraName: string, camera: Camera, ppl: Basi
                 shadowInfo.validLights.push(light);
                 n++;
             }
+        }
+        if (pointShadowFits && isPointsLight(light) && light.shadowEnabled && light.range > 0.0001) {
+            light.shadowMapEnabled = true;
+            shadowInfo.validLights.push(light);
+            n++;
         }
         m++;
     }
@@ -360,15 +379,9 @@ export function buildShadowPasses (cameraName: string, camera: Camera, ppl: Basi
         const light = shadowInfo.validLights[l];
         const passName = `SpotLightShadow${l.toString()}${cameraName}`;
         shadowInfo.spotLightShadowNames[l] = passName;
-        buildShadowPass(
-            passName,
-            ppl,
-            camera,
-            light,
-            0,
-            mapWidth,
-            mapHeight,
-        );
+        const width = isPointsLight(light) ? mapWidth * 2 : mapWidth;
+        buildShadowPass(passName, ppl, camera, light, 0, width, mapHeight);
+        if (isPointsLight(light)) buildShadowPass(passName, ppl, camera, light, 1, width, mapHeight);
     }
     return shadowInfo;
 }
@@ -781,7 +794,8 @@ export function SetLightUBO (
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
-        buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = (shadowInfo?.enabled && shadowInfo.type === ShadowType.ShadowMap
+            && (light as SphereLight | PointLight).shadowMapEnabled) ? 1 : 0;
         break;
     case LightType.SPOT: {
         const spotLight = light as SpotLight;
@@ -807,7 +821,8 @@ export function SetLightUBO (
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
-        buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = (shadowInfo?.enabled && shadowInfo.type === ShadowType.ShadowMap
+            && (light as SphereLight | PointLight).shadowMapEnabled) ? 1 : 0;
         break;
     case LightType.RANGED_DIRECTIONAL: {
         const rangedDirLight = light as RangedDirectionalLight;

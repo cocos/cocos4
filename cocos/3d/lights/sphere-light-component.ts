@@ -23,13 +23,15 @@
  THE SOFTWARE.
 */
 
-import { ccclass, help, executeInEditMode, menu, tooltip, type, displayOrder, serializable, formerlySerializedAs,
+import { visible, ccclass, help, executeInEditMode, menu, tooltip, type, displayOrder, serializable, formerlySerializedAs,
     editable, slide, rangeMin, range } from 'cc.decorator';
 import { scene } from '../../render-scene';
 import { Light, PhotometricTerm } from './light-component';
-import { CCFloat, CCInteger, cclegacy } from '../../core';
-import { Camera } from '../../render-scene/scene';
+import { _decorator, CCBoolean, CCFloat, CCInteger, cclegacy } from '../../core';
+import { PCFType, ShadowType, Camera } from '../../render-scene/scene';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
+
+const { property } = _decorator;
 
 /**
  * @en The sphere light component, multiple sphere lights can be added to one scene.
@@ -178,6 +180,87 @@ export class SphereLight extends Light {
         if (this._light) { (this._light as scene.SphereLight).range = val; }
     }
 
+    @serializable
+    private _shadowEnabled = false;
+    @serializable
+    private _shadowPcf = PCFType.HARD;
+    @serializable
+    private _shadowBias = 0.0001;
+    @serializable
+    private _shadowNormalBias = 0.0;
+
+    /**
+     * @zh 是否启用阴影？
+     */
+    @tooltip('i18n:lights.shadowEnabled')
+    @visible(() => getPipelineSceneData().shadows.type === ShadowType.ShadowMap)
+    @property({ group: { name: 'DynamicShadowSettings', displayOrder: 1 } })
+    @editable
+    @type(CCBoolean)
+    get shadowEnabled (): boolean {
+        return this._shadowEnabled;
+    }
+    set shadowEnabled (val) {
+        this._shadowEnabled = val;
+        if (this._light) {
+            (this._light as scene.SphereLight).shadowEnabled = val;
+        }
+    }
+
+    /**
+     * @zh 获取或者设置阴影 pcf 等级。
+     */
+    @tooltip('i18n:lights.shadowPcf')
+    @visible(() => getPipelineSceneData().shadows.type === ShadowType.ShadowMap)
+    @property({ group: { name: 'DynamicShadowSettings', displayOrder: 2  } })
+    @editable
+    @type(PCFType)
+    get shadowPcf (): number {
+        return this._shadowPcf;
+    }
+    set shadowPcf (val) {
+        this._shadowPcf = val;
+        if (this._light) {
+            (this._light as scene.SphereLight).shadowPcf = val;
+        }
+    }
+
+    /**
+     * @zh 阴影的深度偏移, 可以减弱跨像素导致的条纹状失真
+     */
+    @tooltip('i18n:lights.shadowBias')
+    @visible(() => getPipelineSceneData().shadows.type === ShadowType.ShadowMap)
+    @property({ group: { name: 'DynamicShadowSettings', displayOrder: 3 } })
+    @editable
+    @type(CCFloat)
+    get shadowBias (): number {
+        return this._shadowBias;
+    }
+    set shadowBias (val) {
+        this._shadowBias = val;
+        if (this._light) {
+            (this._light as scene.SphereLight).shadowBias = val;
+        }
+    }
+
+    /**
+     * @zh 设置或者获取法线偏移。
+     */
+    @tooltip('i18n:lights.shadowNormalBias')
+    @visible(() => getPipelineSceneData().shadows.type === ShadowType.ShadowMap)
+    @property({ group: { name: 'DynamicShadowSettings', displayOrder: 4 } })
+    @editable
+    @type(CCFloat)
+    get shadowNormalBias (): number {
+        return this._shadowNormalBias;
+    }
+    set shadowNormalBias (val) {
+        this._shadowNormalBias = val;
+        if (this._light) {
+            (this._light as scene.SphereLight).shadowNormalBias = val;
+        }
+    }
+
     constructor () {
         super();
         this._lightType = scene.SphereLight;
@@ -189,6 +272,10 @@ export class SphereLight extends Light {
         this._type = scene.LightType.SPHERE;
         this.size = this._size;
         this.range = this._range;
+        this.shadowEnabled = this._shadowEnabled;
+        this.shadowPcf = this._shadowPcf;
+        this.shadowBias = this._shadowBias;
+        this.shadowNormalBias = this._shadowNormalBias;
 
         if (this._light) {
             (this._light as scene.SphereLight).luminanceHDR = this._luminanceHDR;

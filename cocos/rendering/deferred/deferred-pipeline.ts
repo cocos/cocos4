@@ -40,7 +40,7 @@ import { Format, StoreOp,
     ColorAttachment, DepthStencilAttachment, RenderPass, LoadOp,
     RenderPassInfo, Texture, AccessFlagBit, Framebuffer,
     TextureInfo, TextureType, TextureUsageBit, FramebufferInfo, Swapchain, GeneralBarrierInfo } from '../../gfx';
-import { UBOGlobal, UBOCamera, UBOShadow, UNIFORM_SHADOWMAP_BINDING, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING } from '../define';
+import { UBOGlobal, UBOCamera, UBOShadow, UNIFORM_SHADOWMAP_BINDING, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING } from '../define';
 import { Camera } from '../../render-scene/scene';
 import { errorID, log } from '../../core/platform/debug';
 import { DeferredPipelineSceneData } from './deferred-pipeline-scene-data';
@@ -150,7 +150,9 @@ export class DeferredPipeline extends RenderPipeline {
         this._descriptorSet.bindSampler(UNIFORM_SHADOWMAP_BINDING, sampler);
         this._descriptorSet.bindTexture(UNIFORM_SHADOWMAP_BINDING, builtinResMgr.get<Texture2D>('default-texture').getGFXTexture()!);
         this._descriptorSet.bindSampler(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, sampler);
+        this._descriptorSet.bindSampler(UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, sampler);
         this._descriptorSet.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, builtinResMgr.get<Texture2D>('default-texture').getGFXTexture()!);
+        this._descriptorSet.bindTexture(UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, builtinResMgr.get<Texture2D>('default-texture').getGFXTexture()!);
         this._descriptorSet.update();
 
         let inputAssemblerDataOffscreen = new PipelineInputAssemblerData();

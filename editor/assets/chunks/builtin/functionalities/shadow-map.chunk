@@ -18,6 +18,18 @@
 #pragma define CC_SHADOW_PLANAR 1
 #pragma define CC_SHADOW_MAP 2
 
+// 两个半球按世界 Z 轴划分，反转 X 以保持两侧一致的正面绕序。
+bool CCIsPointShadow () {
+  return IS_SPHERE_LIGHT(cc_shadowLPNNInfo.x) || IS_POINT_LIGHT(cc_shadowLPNNInfo.x);
+}
+
+vec4 CCGetPointShadowPosition (vec3 worldPos) {
+  vec3 p = (cc_matLightView * vec4(worldPos, 1.0)).xyz;
+  float hemisphere = cc_shadowLPNNInfo.w < 0.5 ? 1.0 : -1.0;
+  float w = max(length(p) + hemisphere * p.z, 0.00001);
+  return vec4(-hemisphere * p.x, p.y * cc_shadowProjInfo.x, 0.0, w);
+}
+
 float CCGetLinearDepth(vec3 worldPos, float viewSpaceBias) {
 	vec4 viewPos = cc_matLightView * vec4(worldPos.xyz, 1.0);
   viewPos.z += viewSpaceBias;
@@ -35,6 +47,53 @@ float CCGetLinearDepth(vec3 worldPos) {
   #include <common/data/packing>
   #include <common/shadow/native-pcf>
 
+
+  // 在方向空间偏移后重新选半球，过滤核不会串入图集的另一侧。
+  vec2 CCPointShadowUV (vec3 direction) {
+    float hemisphere = direction.z >= 0.0 ? 1.0 : -1.0;
+    vec2 uv = vec2(-hemisphere * direction.x, direction.y * cc_shadowProjInfo.x)
+      / max(length(direction) + abs(direction.z), 0.00001) * 0.5 + 0.5;
+    CC_HANDLE_NDC_SAMPLE_FLIP(uv, cc_cameraPos.w);
+    vec2 halfTexel = vec2(1.0 / cc_shadowWHPBInfo.x, 0.5 / cc_shadowWHPBInfo.y);
+    uv = clamp(uv, halfTexel, vec2(1.0) - halfTexel);
+    uv.x = (uv.x + (hemisphere < 0.0 ? 1.0 : 0.0)) * 0.5;
+    return uv;
+  }
+
+  // 与颜色附件格式保持一致：R32F 直接读取，RGBA8 解包深度。
+  float CCSamplePointShadowDepth (vec2 uv) {
+    return SampleShadowMap(vec3(uv, 0.0), cc_pointShadowMap);
+  }
+
+  float CCPointShadowFactor (vec3 worldPos, vec3 normal, vec2 bias) {
+    vec3 p = (cc_matLightView * vec4(worldPos + normal * bias.y, 1.0)).xyz;
+    float distanceToLight = length(p);
+    if (distanceToLight <= cc_shadowNFLSInfo.x || distanceToLight >= cc_shadowNFLSInfo.y) return 1.0;
+    float depth = distanceToLight / cc_shadowNFLSInfo.y - bias.x;
+    vec3 direction = p / distanceToLight;
+    if (cc_shadowWHPBInfo.z < 0.5) {
+      return step(depth, CCSamplePointShadowDepth(CCPointShadowUV(direction)));
+    }
+    vec3 axis = abs(direction.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    vec3 tangent = normalize(cross(axis, direction));
+    vec3 bitangent = cross(direction, tangent);
+    float radius = cc_shadowWHPBInfo.z > 2.5 ? 2.0 : 1.0;
+    vec2 texel = vec2(8.0 / cc_shadowWHPBInfo.x, 4.0 / cc_shadowWHPBInfo.y);
+    float sum = 0.0;
+    float count = 0.0;
+    for (int y = -2; y <= 2; ++y) {
+      for (int x = -2; x <= 2; ++x) {
+        if (abs(float(x)) > radius || abs(float(y)) > radius) continue;
+        if (cc_shadowWHPBInfo.z < 1.5 && (x < 0 || y < 0)) continue;
+        vec2 offset = vec2(float(x), float(y));
+        if (cc_shadowWHPBInfo.z < 1.5) offset -= vec2(0.5);
+        vec3 tap = direction + tangent * offset.x * texel.x + bitangent * offset.y * texel.y;
+        sum += step(depth, CCSamplePointShadowDepth(CCPointShadowUV(tap)));
+        count += 1.0;
+      }
+    }
+    return sum / count;
+  }
 
   //////////////////////////////////////////////////////////Helper Functions
   bool GetShadowNDCPos(out vec3 shadowNDCPos, vec4 shadowPosWithDepthBias)
