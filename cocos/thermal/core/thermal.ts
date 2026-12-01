@@ -77,7 +77,7 @@ interface ThermalAutoApi {
 
 let _autoProvider: ThermalAutoProvider | null = null;
 
-export function registerThermalAutoProvider(provider: ThermalAutoProvider | null): void {
+export function registerThermalAutoProvider (provider: ThermalAutoProvider | null): void {
     _autoProvider = provider;
 }
 
@@ -93,12 +93,12 @@ export function registerThermalAutoProvider(provider: ThermalAutoProvider | null
  * 不要把它理解成“任何构建下帧率杠杆都钉在最高值”。
  */
 class CoreOnlyFrameRateAction implements IThermalAction {
-    public getCurrent(): number {
+    public getCurrent (): number {
         return defaultReadCurrentFps();
     }
-    public stepDown(): boolean { return false; }
-    public stepUp(): boolean { return false; }
-    public restore(): void { /* noop */ }
+    public stepDown (): boolean { return false; }
+    public stepUp (): boolean { return false; }
+    public restore (): void { /* noop */ }
 }
 
 /**
@@ -125,7 +125,7 @@ export class Thermal {
     private _pendingBase: { tier?: ThermalTier } | null = null;
     private _autoMode: boolean | null = null;
 
-    private _autoController(): ThermalAutoApi | null {
+    private _autoController (): ThermalAutoApi | null {
         if (!_autoProvider) {
             this._guard.warnOnce('auto:missing', '[Thermal] thermal-auto is not enabled; auto/lever APIs are unavailable');
             return null;
@@ -144,7 +144,7 @@ export class Thermal {
      * FSR 跟随 shadingScale 的变化依赖 enable() 注册的 DirectorEvent.AFTER_UPDATE；
      * 未 enable() 时即使外部直接写 pipeline.shadingScale，也不会自动开启/关闭 FSR。
      */
-    public enable(config?: ThermalConfig): void {
+    public enable (config?: ThermalConfig): void {
         this._config = { ...this._config, ...config };
         if (!this._controller) {
             this._controller = this._createController();
@@ -177,7 +177,7 @@ export class Thermal {
      * @en Disables the thermal control and restores everything.
      * @zh 关闭温控并还原一切。
      */
-    public disable(): void {
+    public disable (): void {
         this._controller?.disable();
     }
 
@@ -186,7 +186,7 @@ export class Thermal {
      * it before `enable()` takes effect.
      * @zh 设置降档触发阈值（百分比）。同时写进配置，`enable()` 之前的调用也生效。
      */
-    public setThreshold(percent: number): void {
+    public setThreshold (percent: number): void {
         // 与 enable({ triggerPercent }) / setAutoPolicy 同一契约：非法值静默回落 10，
         // 不能让"构造路径静默、setter 告警"两套行为并存。
         const sanitized = sanitizeTriggerPercent(percent) ?? 10;
@@ -200,14 +200,14 @@ export class Thermal {
      * @zh 运行时启用/禁用帧率杠杆。禁用时还原原帧率，只保留分辨率杠杆——
      * 用于单独衡量"只降分辨率"的效果。
      */
-    public setFrameRateEnabled(enabled: boolean): void {
+    public setFrameRateEnabled (enabled: boolean): void {
         // 写进配置：控制器还没建时（enable 之前）也要生效，否则面板上的开关会被静默丢弃
         this._config.enableFrameRate = enabled;
         const controller = this._autoController();
         controller?.setFrameRateEnabled?.(enabled);
     }
 
-    public isFrameRateEnabled(): boolean {
+    public isFrameRateEnabled (): boolean {
         const controller = this._autoController();
         return controller?.isFrameRateEnabled?.() ?? true;
     }
@@ -218,13 +218,13 @@ export class Thermal {
      * @zh 运行时开关"自动试探升档"。同时写进配置，enable() 之前调用也生效。
      * 用途：同一套包跑「只降不升」/「降了会回升」两组对照。
      */
-    public setAutoUpgradeEnabled(enabled: boolean): void {
+    public setAutoUpgradeEnabled (enabled: boolean): void {
         this._config.enableAutoUpgrade = enabled;
         const controller = this._autoController();
         controller?.setAutoUpgradeEnabled?.(enabled);
     }
 
-    public isAutoUpgradeEnabled(): boolean {
+    public isAutoUpgradeEnabled (): boolean {
         const controller = this._autoController();
         return controller?.isAutoUpgradeEnabled?.() ?? !!this._config.enableAutoUpgrade;
     }
@@ -234,28 +234,28 @@ export class Thermal {
      * Written into config so it also survives an enable() that happens later.
      * @zh 运行时替换分辨率档位梯度（两轴配置 / 运行时调参入口）。同时写入配置，enable() 之前调用也不丢。
      */
-    public setScaleTiers(tiers: number[]): void {
+    public setScaleTiers (tiers: number[]): void {
         this._config.scaleTiers = (tiers || []).slice();
         const controller = this._autoController();
         controller?.setScaleTiers?.(this._config.scaleTiers);
     }
 
     /** 当前分辨率档位梯度（控制器未建时返回配置值） */
-    public getScaleTiers(): number[] {
+    public getScaleTiers (): number[] {
         const controller = this._autoController();
         const fromController = controller?.getScaleTiers?.();
         return (fromController && fromController.length) ? fromController : (this._config.scaleTiers || []).slice();
     }
 
     /** 当前帧率档位梯度 */
-    public getFrameRateTiers(): number[] {
+    public getFrameRateTiers (): number[] {
         const controller = this._autoController();
         const fromController = controller?.getFrameRateTiers?.();
         return (fromController && fromController.length) ? fromController : (this._config.frameRateTiers || []).slice();
     }
 
     /** 运行时替换帧率档位梯度（两轴配置 / 运行时调参入口） */
-    public setFrameRateTiers(tiers: number[]): void {
+    public setFrameRateTiers (tiers: number[]): void {
         this._config.frameRateTiers = (tiers || []).slice();
         const controller = this._autoController();
         controller?.setFrameRateTiers?.(this._config.frameRateTiers);
@@ -271,7 +271,7 @@ export class Thermal {
      * 运行时状态取快照。一旦调用，阶梯就是唯一事实来源：之后再调 `setScaleTiers` /
      * `setFrameRateTiers` 都会被忽略。
      */
-    public setDowngradeLadder(tiers: ThermalTier[], opts?: ThermalLadderOptions): void {
+    public setDowngradeLadder (tiers: ThermalTier[], opts?: ThermalLadderOptions): void {
         if (!this._controller) {
             this._pendingLadder = { tiers: (tiers || []).map((tier) => ({ ...tier })), opts };
             return;
@@ -280,7 +280,7 @@ export class Thermal {
     }
 
     /** @en The flattened ladder (index 0 = base). @zh 展开后的阶梯（索引 0 = base）。 */
-    public getDowngradeLadder(): ThermalTier[] {
+    public getDowngradeLadder (): ThermalTier[] {
         return this._controller ? this._controller.getDowngradeLadder() : [];
     }
 
@@ -288,7 +288,7 @@ export class Thermal {
      * @en Changes the base tier; without an argument it re-snapshots the runtime state.
      * @zh 改基准档；不带参数表示按当前运行时状态重新快照。
      */
-    public setBase(tier?: ThermalTier): void {
+    public setBase (tier?: ThermalTier): void {
         if (!this._controller) {
             this._pendingBase = { tier };
             return;
@@ -297,7 +297,7 @@ export class Thermal {
     }
 
     /** @en The current base tier. @zh 当前基准档。 */
-    public getBase(): ThermalTier {
+    public getBase (): ThermalTier {
         return this._controller ? this._controller.getBase() : {};
     }
 
@@ -307,7 +307,7 @@ export class Thermal {
      * @zh 请求跳到某档（0 = base）。帧末统一应用一次（最后一次说了算）；自动模式下拒绝，
      * `enable()` 之前也拒绝（还没有帧末可以去应用它）。
      */
-    public setTier(index: number): boolean {
+    public setTier (index: number): boolean {
         if (!this._controller) {
             // 没有控制器就没有 AFTER_UPDATE，记下的目标永远不会被应用 —— 明确拒绝，别静默丢。
             this._guard.warnOnce(
@@ -320,7 +320,7 @@ export class Thermal {
     }
 
     /** @en The current tier index (0 = base). @zh 当前档位索引（0 = base）。 */
-    public getTier(): number {
+    public getTier (): number {
         return this._controller ? this._controller.getTier() : 0;
     }
 
@@ -328,7 +328,7 @@ export class Thermal {
      * @en Registers the tier-change callback (index, tier).
      * @zh 注册档位变化回调 (index, tier)。
      */
-    public onTierChange(cb: (index: number, tier: ThermalTier) => void): void {
+    public onTierChange (cb: (index: number, tier: ThermalTier) => void): void {
         this._tierChangeCb = cb;
         this._controller?.onTierChange(cb);
     }
@@ -342,7 +342,7 @@ export class Thermal {
      * （绝不隐式切手动）。core-only 构建（thermal-auto 被裁剪）下本接口不可用：只告警一次，
      * 模式保持 `'unset'`，不会记住一个无法生效的值。
      */
-    public setAutoMode(enabled: boolean): void {
+    public setAutoMode (enabled: boolean): void {
         if (!_autoProvider) {
             this._guard.warnOnce('auto:missing', '[Thermal] thermal-auto is not enabled; auto/lever APIs are unavailable');
             return;
@@ -359,7 +359,7 @@ export class Thermal {
      * `'auto'` = 显式自动，`'manual'` = 显式手动。core-only 构建下恒为 `'unset'`
      * （没有自动状态机可驱动）。
      */
-    public getMode(): 'auto' | 'manual' | 'unset' {
+    public getMode (): 'auto' | 'manual' | 'unset' {
         // core-only：没有自动状态机，三态恒为 unset，不因 setAutoMode 的调用而谎报 auto。
         if (!_autoProvider) {
             return 'unset';
@@ -381,7 +381,7 @@ export class Thermal {
      * @zh 是否显式开启了自动模式 —— === true，与 `setTier` / `stepDown` / `stepUp` 的守卫一致。
      * 需要区分三态请用 `getMode()`。core-only 构建下恒为 false。
      */
-    public isAutoMode(): boolean {
+    public isAutoMode (): boolean {
         if (!_autoProvider) {
             return false;
         }
@@ -394,7 +394,7 @@ export class Thermal {
      * takes effect (the config is validated at construction).
      * @zh 设置自动模式参数。同时写进配置，`enable()` 之前调用也生效（配置在构造时校验）。
      */
-    public setAutoPolicy(policy: ThermalAutoPolicy): void {
+    public setAutoPolicy (policy: ThermalAutoPolicy): void {
         this._config = { ...this._config, ...policy };
         const controller = this._autoController();
         controller?.setAutoPolicy(policy);
@@ -407,7 +407,7 @@ export class Thermal {
      * @zh 运行时启用/禁用 scale（shadingScale）杠杆。禁用时还原原缩放和 FSR 状态。
      * scale 杠杆只影响 3D 相机的渲染目标；2D/UI 重的游戏应保持关闭，只用帧率杠杆。
      */
-    public setScaleEnabled(enabled: boolean): void {
+    public setScaleEnabled (enabled: boolean): void {
         this._config.enableScale = enabled;
         const controller = this._autoController();
         controller?.setScaleEnabled?.(enabled);
@@ -421,7 +421,7 @@ export class Thermal {
      * FSR 跟随 shadingScale 的变化依赖 enable() 注册的 DirectorEvent.AFTER_UPDATE；
      * 未 enable() 时即使外部直接写 pipeline.shadingScale，也不会自动开启/关闭 FSR。
      */
-    public setFsrEnabled(enabled: boolean): void {
+    public setFsrEnabled (enabled: boolean): void {
         this._config.enableFsr = enabled;
         this._fsr?.setEnabled?.(enabled);
         if (enabled) {
@@ -430,7 +430,7 @@ export class Thermal {
         }
     }
 
-    public isFsrEnabled(): boolean {
+    public isFsrEnabled (): boolean {
         return this._fsr?.isEnabled?.() ?? false;
     }
 
@@ -440,12 +440,12 @@ export class Thermal {
      * @zh 设置分辨率动作用的 FSR 材质。如果 builtin-fsr.mtl 是异步加载的，加载完成后调用；
      * 传 null 表示清空。
      */
-    public setFsrMaterial(material: Material | null): void {
+    public setFsrMaterial (material: Material | null): void {
         this._config.fsrMaterial = material ?? undefined;
         this._fsr?.setMaterial(material);
     }
 
-    public reset(): void {
+    public reset (): void {
         this._controller?.reset();
     }
 
@@ -455,7 +455,7 @@ export class Thermal {
      * @zh 注册动作回调（方向、杠杆、前后值、等级）。自动和手动升降档都会触发；enable() 之前注册
      * 也不会丢。
      */
-    public onAction(cb: (event: ThermalActionEvent) => void): void {
+    public onAction (cb: (event: ThermalActionEvent) => void): void {
         this._actionCb = cb;
         this._controller?.onAction(cb);
     }
@@ -465,7 +465,7 @@ export class Thermal {
      * with zero tiers.
      * @zh 返回当前温控状态快照。enable() 之前返回 enabled=false、挡位为 0 的占位快照。
      */
-    public getState(): ThermalState {
+    public getState (): ThermalState {
         return this._controller?.getState() ?? {
             frameRate: 0,
             shadingScale: 0,
@@ -479,29 +479,29 @@ export class Thermal {
      * @en Returns the current shading scale tier (0 before enable()).
      * @zh 返回当前分辨率档位（enable() 之前为 0）。
      */
-    public getShadingScale(): number {
+    public getShadingScale (): number {
         const controller = this._autoController();
         return controller?.getShadingScale() ?? 0;
     }
 
-    public stepDown(): boolean {
+    public stepDown (): boolean {
         return this._controller?.stepDown() ?? false;
     }
 
-    public stepUp(): boolean {
+    public stepUp (): boolean {
         return this._controller?.stepUp() ?? false;
     }
 
-    public restore(): void {
+    public restore (): void {
         this._controller?.restore();
     }
 
-    public pause(): void {
+    public pause (): void {
         const controller = this._autoController();
         controller?.pause();
     }
 
-    public resume(): void {
+    public resume (): void {
         const controller = this._autoController();
         controller?.resume();
     }
@@ -531,7 +531,7 @@ export class Thermal {
         return Math.min(1, Math.max(0.3, raw));
     }
 
-    private _createController(): ThermalController {
+    private _createController (): ThermalController {
         const config = this._config;
         const guard = this._guard;
         const triggerPercent = this._sanitizeTriggerPercent(config.triggerPercent);

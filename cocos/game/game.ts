@@ -23,7 +23,10 @@
  THE SOFTWARE.
 */
 
-import { DEBUG, EDITOR, NATIVE, PREVIEW, TEST, EDITOR_NOT_IN_PREVIEW, WECHAT, WECHAT_MINI_PROGRAM, MINIGAME, USE_XR, NODEJS } from 'internal:constants';
+import {
+    DEBUG, EDITOR, NATIVE, PREVIEW, TEST, EDITOR_NOT_IN_PREVIEW,
+    WECHAT, WECHAT_MINI_PROGRAM, MINIGAME, USE_XR, NODEJS,
+} from 'internal:constants';
 import { systemInfo } from 'pal/system-info';
 import { findCanvas, loadJsFile } from 'pal/env';
 import { Pacer } from 'pal/pacer';

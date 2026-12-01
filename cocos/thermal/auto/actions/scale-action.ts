@@ -133,7 +133,7 @@ export class ScaleAction implements IThermalAction {
      */
     private _syncCurrent (): void {
         const live = this._readScale();
-        if (typeof live === 'number' && isFinite(live)) {
+        if (typeof live === 'number' && Number.isFinite(live)) {
             this._currentScale = live;
         }
     }
@@ -227,5 +227,4 @@ export class ScaleAction implements IThermalAction {
         this._currentScale = this._originalScale;
         this._writeScale(this._originalScale);
     }
-
 }

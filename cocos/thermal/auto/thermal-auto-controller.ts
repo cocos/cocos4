@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { ThermalController, defaultReadCurrentFps, defaultTimeSource } from '../core/thermal-controller';
+import { ThermalController } from '../core/thermal-controller';
 import type { ThermalExecutor } from '../core/thermal-controller';
 import type { ThermalTierField } from '../core/tier-ladder';
 import type { TierApplyChange } from '../core/actions/tier-action';
@@ -40,6 +40,9 @@ import type {
 } from '../core/types';
 
 type ThermalLever = ThermalActionLever;
+
+/** 某些杠杆可选实现 getTiers（测试替身可能没有） */
+type LeverWithTiers = IThermalAction & { getTiers?: () => number[] };
 
 export class ThermalAutoController extends ThermalController implements ThermalExecutor {
     protected static readonly EVALUATE_INTERVAL_MS = 1000;
@@ -65,8 +68,8 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         strategy: IThermalStrategy,
         frameRateAction: IThermalAction,
         scaleAction?: IThermalAction,
-        readCurrentFps: () => number = defaultReadCurrentFps,
-        timeSource: FrameTimeSource = defaultTimeSource,
+        readCurrentFps?: () => number,
+        timeSource?: FrameTimeSource,
         guard?: ConfigGuard,
         fsr?: IThermalFsr,
     ) {
@@ -176,14 +179,14 @@ export class ThermalAutoController extends ThermalController implements ThermalE
 
     /** 当前分辨率档位梯度（不含 1.0 与地板） */
     public getScaleTiers (): number[] {
-        const action: any = this._scaleAction;
-        return (action && typeof action.getTiers === 'function') ? action.getTiers() : [];
+        const action = this._scaleAction as LeverWithTiers | undefined;
+        return action?.getTiers?.() ?? [];
     }
 
     /** 当前帧率档位梯度（不含原值与地板） */
     public getFrameRateTiers (): number[] {
-        const action: any = this._frameRateAction;
-        return (action && typeof action.getTiers === 'function') ? action.getTiers() : [];
+        const action = this._frameRateAction as LeverWithTiers;
+        return action?.getTiers?.() ?? [];
     }
 
     /** 运行时替换帧率档位梯度（两轴配置 / 运行时调参入口；已设用户阶梯时忽略） */
@@ -396,11 +399,9 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             if (this._config.enableAutoUpgrade) {
                 this._nextAutoProbeAt = now + this._probeIntervalMs;
             }
-        } else {
+        } else if (this._config.enableAutoUpgrade) {
             // 负载平稳：若启用自动升档，检查是否到了自动试探升档的时间。
-            if (this._config.enableAutoUpgrade) {
-                this._maybeAutoProbe(now);
-            }
+            this._maybeAutoProbe(now);
         }
     }
 

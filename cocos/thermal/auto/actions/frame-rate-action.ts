@@ -74,7 +74,7 @@ export class FrameRateAction implements IThermalAction {
     /** 外部可能直接改 game.frameRate（项目自带的 setFps、其他系统），决策前读实时值 */
     private _syncCurrent (): void {
         const live = this._readFrameRate();
-        if (typeof live === 'number' && isFinite(live) && live > 0) {
+        if (typeof live === 'number' && Number.isFinite(live) && live > 0) {
             this._currentFrameRate = live;
         }
     }

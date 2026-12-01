@@ -48,6 +48,10 @@ import type {
 } from './types';
 
 const TIER_EPSILON = 1e-6;
+
+/** 某些杠杆可选实现 getTiers（测试替身可能没有） */
+type LeverWithTiers = IThermalAction & { getTiers?: () => number[] };
+
 const MSG_AUTO_MISSING = '[Thermal] thermal-auto is not enabled; tier changes are not applied to the engine';
 
 /**
@@ -144,8 +148,8 @@ export class ThermalController {
         strategy: IThermalStrategy,
         frameRateAction: IThermalAction,
         scaleAction?: IThermalAction,
-        readCurrentFps: () => number = defaultReadCurrentFps,
-        timeSource: FrameTimeSource = defaultTimeSource,
+        readCurrentFps?: () => number,
+        timeSource?: FrameTimeSource,
         guard?: ConfigGuard,
         fsr?: IThermalFsr,
     ) {
@@ -154,8 +158,8 @@ export class ThermalController {
         this._strategy = strategy;
         this._frameRateAction = frameRateAction;
         this._scaleAction = scaleAction;
-        this._readCurrentFps = readCurrentFps;
-        this._timeSource = timeSource;
+        this._readCurrentFps = readCurrentFps ?? defaultReadCurrentFps;
+        this._timeSource = timeSource ?? defaultTimeSource;
         this._guard = guard ?? new ConfigGuard();
         this._fsr = fsr ?? null;
         // 数值范围钳制：参数范围保护在构造时做一次，不在每帧读取时做。
@@ -252,9 +256,9 @@ export class ThermalController {
      * 简单的测试替身没有该接口时退回配置值。数值按数值范围钳制的每项范围过滤 —— 越界档位本来就不可达。
      */
     private _readTiers (action: IThermalAction, fallback: number[] | undefined, kind: ThermalTierField): number[] {
-        const getTiers = (action as any).getTiers;
-        const tiers = typeof getTiers === 'function' ? getTiers.call(action) : undefined;
-        const list = Array.isArray(tiers) ? tiers : (fallback ?? []);
+        const getTiers = (action as LeverWithTiers).getTiers;
+        const tiers: number[] | undefined = typeof getTiers === 'function' ? getTiers.call(action) : undefined;
+        const list: number[] = Array.isArray(tiers) ? tiers : (fallback ?? []);
         return list.filter((value) => Number.isFinite(value) && (kind === 'scale'
             ? value >= 0.3 && value <= 1
             : value >= 15));
