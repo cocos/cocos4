@@ -12,7 +12,7 @@
         <header>
             <div>
                 <h1>Sponza 神经光照实验</h1>
-                <p>Cocos WebGPU · 在游戏渲染期间训练场景专用间接光模型</p>
+                <p>Cocos WebGPU · 自动布置光照探针并训练间接光模型</p>
             </div>
             <a href="../">Cornell Box 示例</a>
         </header>
@@ -44,6 +44,8 @@
                             <option value="0">直接光与间接光</option>
                             <option value="1">仅直接光</option>
                             <option value="2">仅间接光</option>
+                            <option value="4">仅间接漫反射</option>
+                            <option value="3">仅间接高光</option>
                         </select>
                     </label>
                 </fieldset>
@@ -54,9 +56,28 @@
                     <label>朝向 <input id="actor-yaw" type="range" min="-3.14" max="3.14" value="0" step=".01"></label>
                     <label class="toggle"><input id="patrol" type="checkbox" checked> 自动巡逻</label>
                 </fieldset>
+                <fieldset id="surface" disabled>
+                    <legend>材质对照球</legend>
+                    <label>粗糙度 <input id="roughness" type="range" min=".05" max="1" value=".22" step=".01"></label>
+                    <label>金属度 <input id="metallic" type="range" min="0" max="1" value="1" step=".01"></label>
+                </fieldset>
             </aside>
         </div>
-        <section class="diagnostics" aria-label="训练与帧率">
+        <section class="diagnostics" aria-label="布点与训练">
+            <fieldset id="placement" disabled>
+                <legend>探针范围</legend>
+                <div class="volume-controls">
+                    <label>长度 X <input id="volume-x" type="number" min="5" max="20" value="17" step=".5"></label>
+                    <label>高度 Y <input id="volume-y" type="number" min="2" max="7" value="5.78" step=".01"></label>
+                    <label>宽度 Z <input id="volume-z" type="number" min="2" max="8" value="5.8" step=".1"></label>
+                    <label>探针数 <input id="probe-count" type="number" min="12" max="96" value="24" step="1"></label>
+                </div>
+            </fieldset>
+            <details id="probe-details">
+                <summary>查看实际布点</summary>
+                <canvas id="probe-map" width="600" height="180" aria-label="从上方观察探针的分布，颜色表示高度"></canvas>
+                <p id="placement-data"></p>
+            </details>
             <div class="training-header">
                 <h2>训练与帧率</h2>
                 <button id="retrain" disabled>重新训练</button>
@@ -65,6 +86,7 @@
             <progress id="progress" value="0" max="1" hidden></progress>
             <p id="model-data"></p>
             <p id="inference-status"></p>
+            <output id="verify-state" hidden></output>
             <table>
                 <thead><tr><th>阶段</th><th>样本帧</th><th>平均 FPS</th><th>帧间隔 P95</th><th>最长帧间隔</th><th>超过 33.3 ms</th></tr></thead>
                 <tbody>

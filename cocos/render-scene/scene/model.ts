@@ -48,8 +48,8 @@ import { TextureCube } from '../../asset/assets';
 import { ShadowType } from './shadows';
 import { ProbeType, ReflectionProbe } from './reflection-probe';
 import { ReflectionProbeType } from '../../3d/reflection-probe/reflection-probe-enum';
+import type { LightProbesData } from '../../gi/light-probe/light-probe';
 import type { SH } from '../../gi/light-probe/sh';
-import type { PipelineSceneData } from '../../rendering';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
 
 const m4_1 = new Mat4();
@@ -504,6 +504,8 @@ export class Model {
      */
     private _tetrahedronIndex = -1;
     private _lastWorldBoundCenter = v3(Infinity, Infinity, Infinity);
+    private _lastLightProbesData: LightProbesData | null = null;
+    private _lastLightProbeRevision = -1;
     private _useLightProbe = false;
 
     /**
@@ -645,6 +647,8 @@ export class Model {
         }
         this._worldBounds = null;
         this._modelBounds = null;
+        this._lastLightProbesData = null;
+        this._tetrahedronIndex = -1;
         this._subModels.length = 0;
         this._inited = false;
         this._localDataUpdated = true;
@@ -819,35 +823,44 @@ export class Model {
      * @zh 更新模型的球谐 ubo
      */
     public updateSHUBOs (): void {
-        if (!this.isLightProbeAvailable()) {
+        if (!this._useLightProbe || !this._worldBounds || !this._localSHData) {
             return;
         }
 
-        const center = this._worldBounds!.center;
+        const lightProbes = getPipelineSceneData().lightProbes;
+        const data = lightProbes?.data;
+        if (!data || data.empty()) {
+            if (this._lastLightProbesData) {
+                this._lastLightProbesData = null;
+                this._tetrahedronIndex = -1;
+                this.clearSHUBOs();
+            }
+            return;
+        }
+
+        const center = this._worldBounds.center;
         const last = this._lastWorldBoundCenter;
-        if (!EDITOR && approx(center.x, last.x) && approx(center.y, last.y) && approx(center.z, last.z)) {
+        const sameProbes = data === this._lastLightProbesData;
+        if (!EDITOR && sameProbes && data.revision === this._lastLightProbeRevision
+            && approx(center.x, last.x) && approx(center.y, last.y) && approx(center.z, last.z)) {
             return;
         }
 
         const coefficients: Vec3[] = [];
         const weights = new Vec4();
-        const lightProbes = (cclegacy.director.root.pipeline.pipelineSceneData as PipelineSceneData).lightProbes;
+        this._tetrahedronIndex = data.getInterpolationWeights(center, sameProbes ? this._tetrahedronIndex : -1, weights);
+        if (data.getInterpolationSHCoefficients(this._tetrahedronIndex, weights, coefficients)) {
+            const SHCls: typeof SH = cclegacy.internal.SH;
+            SHCls.reduceRinging(coefficients, lightProbes.reduceRinging);
+            SHCls.updateUBOData(this._localSHData, UBOSHEnum.SH_LINEAR_CONST_R_OFFSET, coefficients);
+            this.updateSHBuffer();
+        } else {
+            this.clearSHUBOs();
+        }
 
         this._lastWorldBoundCenter.set(center);
-        this._tetrahedronIndex = lightProbes.data!.getInterpolationWeights(center, this._tetrahedronIndex, weights);
-        const result = lightProbes.data!.getInterpolationSHCoefficients(this._tetrahedronIndex, weights, coefficients);
-        if (!result) {
-            return;
-        }
-
-        if (!this._localSHData) {
-            return;
-        }
-
-        const SHCls: typeof SH = cclegacy.internal.SH;
-        SHCls.reduceRinging(coefficients, lightProbes.reduceRinging);
-        SHCls.updateUBOData(this._localSHData, UBOSHEnum.SH_LINEAR_CONST_R_OFFSET, coefficients);
-        this.updateSHBuffer();
+        this._lastLightProbesData = data;
+        this._lastLightProbeRevision = data.revision;
     }
 
     /**

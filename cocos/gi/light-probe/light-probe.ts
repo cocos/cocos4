@@ -48,12 +48,54 @@ const _vp2 = new Vec3(0.0, 0.0, 0.0);
 
 @ccclass('cc.LightProbesData')
 export class LightProbesData {
+    private _runtimeCoefficients: Vec3[][] | null = null;
+    private _revision = 0;
+
     public get probes (): Vertex[] {
         return this._probes;
     }
 
     public get tetrahedrons (): Tetrahedron[] {
         return this._tetrahedrons;
+    }
+
+    /** Changes when the probe topology or runtime coefficients are updated. */
+    public get revision (): number {
+        return this._revision;
+    }
+
+    /**
+     * @experimental
+     * @en Replaces the Web runtime's irradiance SH coefficients. The array stores each probe's
+     * nine coefficients in basis order, with linear R, G and B for each basis. Passing null
+     * restores the serialized coefficients. The input is copied before returning.
+     * @zh 更新 Web 运行时的辐照度球谐系数。每个探针按球谐基函数顺序存放九组线性 RGB。
+     * 传入 null 可恢复序列化系数。函数返回前会复制输入数据。
+     */
+    public setRuntimeCoefficients (data: Float32Array | null): void {
+        if (data === null) {
+            if (this._runtimeCoefficients !== null) {
+                this._runtimeCoefficients = null;
+                ++this._revision;
+            }
+            return;
+        }
+
+        const basisCount = SH.getBasisCount();
+        if (data.length !== this._probes.length * basisCount * 3 || !data.every(Number.isFinite)) {
+            throw new RangeError('Expected nine finite RGB coefficients for each light probe.');
+        }
+
+        const runtime = this._runtimeCoefficients ?? this._probes.map(() => Array.from({ length: basisCount }, () => new Vec3()));
+        let offset = 0;
+        for (const coefficients of runtime) {
+            for (const coefficient of coefficients) {
+                coefficient.set(data[offset], data[offset + 1], data[offset + 2]);
+                offset += 3;
+            }
+        }
+        this._runtimeCoefficients = runtime;
+        ++this._revision;
     }
 
     public empty (): boolean {
@@ -63,9 +105,13 @@ export class LightProbesData {
     public reset (): void {
         this._probes.length = 0;
         this._tetrahedrons.length = 0;
+        this._runtimeCoefficients = null;
+        ++this._revision;
     }
 
     public updateProbes (points: Vec3[]): void {
+        this._runtimeCoefficients = null;
+        ++this._revision;
         this._probes.length = points.length;
 
         const pointCount = this._probes.length;
@@ -86,21 +132,23 @@ export class LightProbesData {
     public updateTetrahedrons (): void {
         const delaunay = new Delaunay(this._probes);
         this._tetrahedrons = delaunay.build();
+        ++this._revision;
     }
 
     public getInterpolationSHCoefficients (tetIndex: number, weights: Vec4, coefficients: Vec3[]): boolean {
-        if (!this.hasCoefficients()) {
+        const runtime = this._runtimeCoefficients;
+        const tetrahedron = this._tetrahedrons[tetIndex];
+        if (!tetrahedron || (!runtime && !this.hasCoefficients())) {
             return false;
         }
 
         const length = SH.getBasisCount();
-        const tetrahedron = this._tetrahedrons[tetIndex];
-        const c0 = this._probes[tetrahedron.vertex0].coefficients;
-        const c1 = this._probes[tetrahedron.vertex1].coefficients;
-        const c2 = this._probes[tetrahedron.vertex2].coefficients;
+        const c0 = runtime?.[tetrahedron.vertex0] ?? this._probes[tetrahedron.vertex0].coefficients;
+        const c1 = runtime?.[tetrahedron.vertex1] ?? this._probes[tetrahedron.vertex1].coefficients;
+        const c2 = runtime?.[tetrahedron.vertex2] ?? this._probes[tetrahedron.vertex2].coefficients;
 
         if (tetrahedron.vertex3 >= 0) {
-            const c3 = this._probes[tetrahedron.vertex3].coefficients;
+            const c3 = runtime?.[tetrahedron.vertex3] ?? this._probes[tetrahedron.vertex3].coefficients;
 
             for (let i = 0; i < length; i++) {
                 coefficients[i] = new Vec3(0.0, 0.0, 0.0);

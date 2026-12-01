@@ -1,8 +1,40 @@
-export const modelFormat = 'cocos-neural-probe-mlp-f32-v1';
+export const modelFormat = 'cocos-neural-probe-radiance-sh-mlp-f32-v2';
 export const hiddenWidth = 18;
+export const shBasisCount = 9;
+export const probeStride = shBasisCount * 3;
 
 export function layerSizes(probeCount) {
-    return [3, hiddenWidth, hiddenWidth, probeCount * 3];
+    return [3, hiddenWidth, hiddenWidth, probeCount * probeStride];
+}
+
+/** Match cocos/gi/light-probe/sh.ts. The direction is a world-space unit vector. */
+export function evaluateSHBasis([x, y, z]) {
+    return [
+        0.282095,
+        0.488603 * y,
+        0.488603 * z,
+        0.488603 * x,
+        1.09255 * y * x,
+        1.09255 * y * z,
+        0.946175 * (z * z - 1 / 3),
+        1.09255 * z * x,
+        0.546274 * (x * x - y * y),
+    ];
+}
+
+export const cosineBandGain = [
+    Math.PI,
+    2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3,
+    Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4,
+];
+
+/** Floats are probe-major, then basis function, then RGB. Cocos' UBO packer
+ * divides by pi when evaluating diffuse irradiance, so this is unnormalized. */
+export function radianceToIrradianceSH(radiance) {
+    if (radiance.length % probeStride !== 0) throw new Error('Radiance SH layout is invalid.');
+    return Float32Array.from(radiance, (coefficient, index) => (
+        coefficient * cosineBandGain[Math.floor(index / 3) % shBasisCount]
+    ));
 }
 
 /** Output-major weights followed by one bias per output, for each layer. */

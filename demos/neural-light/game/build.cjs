@@ -42,16 +42,17 @@ async function build() {
         platform: 'HTML5',
         moduleFormat: 'esm',
         targets: { chrome: '113', safari: '26', firefox: '141' },
-        features: ['base', '3d', 'primitive', 'legacy-pipeline', 'gfx-webgpu'],
+        features: ['base', '3d', 'primitive', 'legacy-pipeline', 'gfx-webgpu', 'light-probe'],
         nativeCodeBundleMode: 'wasm',
         mangleProperties: false,
         flags: { WEBGPU: true },
     });
 
     // Start the compiled engine standalone with the same built-in effect data the engine's tests use.
-    const [{ effects }, { glsl4 }] = await Promise.all([
+    const [{ effects }, { glsl4 }, { adaptSponzaLightProbeEffect }] = await Promise.all([
         importFixture('builtin-effects.ts'),
         importFixture('builtin-glsl4.ts'),
+        import('./specular.mjs'),
     ]);
     const builtins = effects.flatMap((effect, index) => {
         if (effect.name !== 'builtin-unlit' && effect.name !== 'builtin-standard') return [];
@@ -62,7 +63,8 @@ async function build() {
                 glsl4: { vert: adaptFixtureShader(sources.vert), frag: adaptFixtureShader(sources.frag) },
             };
         });
-        return [{ ...effect, shaders }];
+        const standaloneEffect = { ...effect, shaders };
+        return [effect.name === 'builtin-standard' ? adaptSponzaLightProbeEffect(standaloneEffect) : standaloneEffect];
     });
     await fs.writeFile(path.join(output, 'builtins.json'), JSON.stringify(builtins));
     console.log(`Cocos3D WebGPU build ready at ${path.relative(engine, output)}`);

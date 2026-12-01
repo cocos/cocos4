@@ -38,38 +38,13 @@ export const sponzaAttribution = 'Sponza Scene by kevin.kayu, CC BY 4.0. Base-co
 
 const generated = new URL('./assets/generated/', import.meta.url);
 const directOnly = (mode) => mode === 1 || mode === 'direct';
-const indirectOnly = (mode) => mode === 2 || mode === 'indirect';
+const indirectOnly = (mode) => mode === 2 || mode === 3 || mode === 4 || mode === 'indirect';
 const linearToSrgb = (value) => value <= 0.0031308
     ? 12.92 * value : 1.055 * value ** (1 / 2.4) - 0.055;
 const degrees = 180 / Math.PI;
 const ambientIlluminance = 2000;
-const indirectDisplayGain = 48;
-
-function sampleWeights(position, count = gameGeometry.probes.length) {
-    const distances = [];
-    for (let index = 0; index < count; index++) {
-        const probe = gameGeometry.probes[index].position;
-        const dx = position[0] - probe[0];
-        const dy = position[1] - probe[1];
-        const dz = position[2] - probe[2];
-        distances.push({ index, distance: dx * dx + dy * dy + dz * dz });
-    }
-    const nearest = distances.sort((a, b) => a.distance - b.distance).slice(0, 4);
-    const sum = nearest.reduce((total, probe) => total + 1 / (probe.distance + 0.16), 0);
-    return nearest.map(({ index, distance }) => ({
-        index, weight: 1 / ((distance + 0.16) * sum),
-    }));
-}
-
-function interpolate(values, weights, result) {
-    result[0] = 0; result[1] = 0; result[2] = 0;
-    for (const { index, weight } of weights) {
-        const first = index * 3;
-        result[0] += values[first] * weight;
-        result[1] += values[first + 1] * weight;
-        result[2] += values[first + 2] * weight;
-    }
-}
+const indirectDisplayGain = 28;
+const coefficientsPerProbe = 27;
 
 async function fetchScene() {
     const [manifest, geometry] = await Promise.all([
@@ -102,7 +77,6 @@ function makeMaterial(cc, config, texture = null) {
         effectName: 'builtin-standard',
         defines: {
             USE_ALBEDO_MAP: !!texture,
-            USE_EMISSIVE_MAP: !!texture,
             USE_ALPHA_TEST: config.masked || false,
             ALPHA_TEST_CHANNEL: 'a',
         },
@@ -113,11 +87,8 @@ function makeMaterial(cc, config, texture = null) {
     material.setProperty('roughness', config.roughness ?? 0.86);
     material.setProperty('metallic', config.metallic ?? 0);
     material.setProperty('specularIntensity', config.specular ?? 0.28);
-    material.setProperty('emissive', new cc.Vec4(1, 1, 1, 1));
-    material.setProperty('emissiveScale', new cc.Vec3(0, 0, 0));
     if (texture) {
         material.setProperty('mainTexture', texture);
-        material.setProperty('emissiveMap', texture);
     }
     if (config.masked) material.setProperty('alphaThreshold', config.cutoff);
     return material;
@@ -130,8 +101,10 @@ function nodeAt(cc, parent, name, position = [0, 0, 0]) {
     return node;
 }
 
-function renderMesh(cc, node, mesh, material) {
+function renderMesh(cc, node, mesh, material, useLightProbe = true) {
+    if (useLightProbe) node.mobility = cc.MobilityMode.Movable;
     const renderer = node.addComponent(cc.MeshRenderer);
+    if (useLightProbe) renderer.bakeSettings.useLightProbe = true;
     renderer.mesh = mesh;
     renderer.setMaterial(material, 0);
     return renderer;
@@ -140,10 +113,10 @@ function renderMesh(cc, node, mesh, material) {
 function buildKnight(cc, scene, box, ball) {
     const root = nodeAt(cc, scene, 'Walkable knight', [2.3, 0, 0.38]);
     const body = nodeAt(cc, root, 'Knight rig');
-    const effects = [];
+    const materials = [];
     function palette(baseColor, metallic = 0, roughness = 0.66) {
         const material = makeMaterial(cc, { baseColor, metallic, roughness, specular: metallic ? 0.66 : 0.3 });
-        effects.push({ material, baseColor, scale: new cc.Vec3() });
+        materials.push(material);
         return material;
     }
     const plate = palette([0.34, 0.38, 0.43], 0.28, 0.36);
@@ -158,7 +131,7 @@ function buildKnight(cc, scene, box, ball) {
         renderMesh(cc, node, mesh, material);
         return node;
     }
-    part(body, 'Armor core', [0, 0.91, 0], [0.50, 0.52, 0.31], plate, ball);
+    const torso = part(body, 'Armor core', [0, 0.91, 0], [0.50, 0.52, 0.31], plate, ball).getComponent(cc.MeshRenderer);
     part(body, 'Breastplate', [0, 0.99, 0.10], [0.45, 0.38, 0.21], plate, ball);
     part(body, 'Tabard', [0, 0.75, 0.17], [0.25, 0.45, 0.04], cloth);
     part(body, 'Belt', [0, 0.78, 0.10], [0.46, 0.08, 0.25], leather);
@@ -191,7 +164,22 @@ function buildKnight(cc, scene, box, ball) {
         part(pivot, 'Boot', [0, -0.55, 0.039], [0.19, 0.215, 0.28], leather, ball);
         return pivot;
     });
-    return { root, body, effects, arms, legs };
+    return { root, body, torso, materials, arms, legs };
+}
+
+function buildMaterialSamples(cc, scene, box, ball) {
+    const polished = makeMaterial(cc, { baseColor: [0.84, 0.86, 0.92], metallic: 1, roughness: 0.22 });
+    const rough = makeMaterial(cc, { baseColor: [0.84, 0.86, 0.92], metallic: 1, roughness: 0.72 });
+    const stoneBase = makeMaterial(cc, { baseColor: [0.27, 0.23, 0.17], roughness: 0.7 });
+    for (const [material, label, z] of [[polished, 'Adjustable polished steel', -0.88], [rough, 'Rough steel comparison', 0.65]]) {
+        const pedestal = nodeAt(cc, scene, `${label} pedestal`, [3.47, 0.18, z]);
+        pedestal.setScale(0.74, 0.36, 0.74);
+        renderMesh(cc, pedestal, box, stoneBase);
+        const sphere = nodeAt(cc, scene, label, [3.47, 0.77, z]);
+        sphere.setScale(0.82, 0.82, 0.82);
+        renderMesh(cc, sphere, ball, material);
+    }
+    return { materials: [polished, rough, stoneBase], polished };
 }
 
 /** Render the original Sponza geometry using the public Cocos scene APIs. */
@@ -204,18 +192,14 @@ export async function createGameScene(cc) {
     scene.globals.ambient.skyIllum = ambientIlluminance;
     const hall = nodeAt(cc, scene, 'Sponza Scene · kevin.kayu');
     const createMesh = cc.utils.MeshUtils.createMesh;
-    const surfaceEffects = [];
     const materials = new Map();
     const floats = ([byteOffset, length]) => new Float32Array(buffer, byteOffset, length);
     for (const part of info.primitives) {
         const config = info.materials[part.material];
-        const weights = sampleWeights(part.center);
-        const key = `${part.material}/${weights[0].index}`;
-        let material = materials.get(key);
+        let material = materials.get(part.material);
         if (!material) {
             material = makeMaterial(cc, config, textures[part.material]);
-            materials.set(key, material);
-            surfaceEffects.push({ material, weights, baseColor: config.baseColor, scale: new cc.Vec3() });
+            materials.set(part.material, material);
         }
         const mesh = createMesh({
             positions: floats(part.positions),
@@ -228,6 +212,9 @@ export async function createGameScene(cc) {
     const box = createMesh(cc.primitives.box());
     const ball = createMesh(cc.primitives.sphere(0.5, { segments: 16 }));
     const knight = buildKnight(cc, scene, box, ball);
+    const sampleBall = createMesh(cc.primitives.sphere(0.5, { segments: 32 }));
+    const samples = buildMaterialSamples(cc, scene, box, sampleBall);
+    const responders = [...materials.values(), ...knight.materials, ...samples.materials];
 
     const cameraNode = nodeAt(cc, scene, 'Nave camera');
     const camera = cameraNode.addComponent(cc.Camera);
@@ -253,7 +240,7 @@ export async function createGameScene(cc) {
     const lamp = nodeAt(cc, lightNode, 'Visible lantern');
     const lampMaterial = new cc.Material();
     lampMaterial.initialize({ effectName: 'builtin-unlit' });
-    renderMesh(cc, lamp, ball, lampMaterial);
+    renderMesh(cc, lamp, ball, lampMaterial, false);
     const lampColor = new cc.Color();
     function setLight({ position, color, intensity, radius = 0.19, mode = 0 }) {
         lightNode.setPosition(...position);
@@ -268,62 +255,102 @@ export async function createGameScene(cc) {
         lamp.active = !indirectOnly(mode);
     }
 
-    const actorPosition = [2.3, 0, 0.38];
     function setActor({ position, yaw = 0, walkTime = 0, walking = false }) {
-        const moved = actorPosition.some((value, axis) => value !== position[axis]);
-        for (let axis = 0; axis < 3; axis++) actorPosition[axis] = position[axis];
         knight.root.setPosition(...position);
         knight.root.setRotationFromEuler(0, yaw * degrees, 0);
         const swing = walking ? Math.sin(walkTime * 11) : 0;
-        const bob = walking ? Math.abs(swing) * 0.048 : Math.sin(walkTime * 2.8) * 0.012;
+        const bob = walking ? Math.abs(swing) * 0.048 : 0;
         knight.body.setPosition(0, bob, 0);
         knight.arms[0].setRotationFromEuler(swing * 19 - 5, 0, -4);
         knight.arms[1].setRotationFromEuler(-swing * 13 - 6, 0, 7);
         knight.legs[0].setRotationFromEuler(-swing * 31, 0, 0);
         knight.legs[1].setRotationFromEuler(swing * 31, 0, 0);
-        if (moved && activeProbes) updateActorIndirect();
     }
 
-    const sampled = [0, 0, 0];
-    const bounceColor = [1, 1, 1];
-    let activeProbes;
-    let multiplier = 0;
+    const probeInfo = scene.globals.lightProbeInfo;
+    let probeCount = 0;
+    let topology;
+    let weightedCoefficients;
+    let activeFields;
+    const savedScale = [0, 0, 0];
+    let revision = 0;
     let savedMode;
-    function updateEffect({ material, baseColor, scale }) {
-        scale.set(
-            multiplier * baseColor[0] * bounceColor[0] * Math.max(0, sampled[0]),
-            multiplier * baseColor[1] * bounceColor[1] * Math.max(0, sampled[1]),
-            multiplier * baseColor[2] * bounceColor[2] * Math.max(0, sampled[2]),
-        );
-        material.setProperty('emissiveScale', scale);
-    }
-    function updateActorIndirect() {
-        if (activeProbes) {
-            interpolate(activeProbes, sampleWeights(actorPosition, floorProbes.length), sampled);
-        } else {
-            sampled.fill(0);
+    function setProbePositions(positions) {
+        topology = probeInfo.data;
+        if (topology?.probes.length !== positions.length || topology.empty()) {
+            throw new Error('光照探针体积与模型采样位置不一致。');
         }
-        for (const effect of knight.effects) updateEffect(effect);
+        probeCount = positions.length;
+        weightedCoefficients = new Float32Array(probeCount * coefficientsPerProbe);
+        activeFields = undefined;
+        return probeCount;
     }
 
-    function setIndirect(probeRGB, { color, intensity, mode = 0 }) {
+    function setIndirect(fields, { color, intensity, mode = 0 }) {
         if (mode !== savedMode) {
             scene.globals.ambient.skyIllum = indirectOnly(mode) ? 0 : ambientIlluminance;
+            const response = new cc.Vec4(
+                !directOnly(mode) && mode !== 3 ? 1 : 0,
+                !directOnly(mode) && mode !== 4 ? 1 : 0,
+                0, 0,
+            );
+            for (const material of responders) material.setProperty('neuralRelightControl', response);
             savedMode = mode;
         }
-        activeProbes = probeRGB;
-        multiplier = directOnly(mode) ? 0 : intensity * indirectDisplayGain;
-        for (let channel = 0; channel < 3; channel++) bounceColor[channel] = color[channel];
-        if (!activeProbes) sampled.fill(0);
-        for (const effect of surfaceEffects) {
-            if (activeProbes) interpolate(activeProbes, effect.weights, sampled);
-            updateEffect(effect);
+        if (!topology) return;
+        if (!fields) {
+            if (activeFields) {
+                topology.setRuntimeCoefficients(null);
+                activeFields = undefined;
+                revision++;
+            }
+            return;
         }
-        updateActorIndirect();
+        const { irradiance, radiance } = fields;
+        if (irradiance.length !== weightedCoefficients.length || radiance.length !== irradiance.length) {
+            throw new Error('神经光照系数与当前探针数量不一致。');
+        }
+        const scale = color.map((component) => component * intensity * indirectDisplayGain);
+        if (activeFields === fields && scale.every((component, index) => component === savedScale[index])) return;
+        for (let index = 0; index < irradiance.length; index += 3) {
+            weightedCoefficients[index] = irradiance[index] * scale[0];
+            weightedCoefficients[index + 1] = irradiance[index + 1] * scale[1];
+            weightedCoefficients[index + 2] = irradiance[index + 2] * scale[2];
+        }
+        topology.setRuntimeCoefficients(weightedCoefficients);
+        activeFields = fields;
+        for (let index = 0; index < 3; index++) savedScale[index] = scale[index];
+        revision++;
+    }
+
+    function setSurfaceResponse({ roughness, metallic }) {
+        if (Number.isFinite(roughness)) samples.polished.setProperty('roughness', Math.max(0.04, Math.min(1, roughness)));
+        if (Number.isFinite(metallic)) samples.polished.setProperty('metallic', Math.max(0, Math.min(1, metallic)));
+    }
+
+    function getActorProbeState() {
+        const renderedModel = knight.torso?.model;
+        const center = renderedModel?.worldBounds?.center;
+        const position = center ? [center.x, center.y, center.z] : null;
+        const renderSH = Array.from(renderedModel?._localSHData ?? []);
+        const state = {
+            position, renderSH, probeCount, revision, dataRevision: topology?.revision ?? 0,
+            valid: false, tetrahedron: -1, weights: [], coefficients: [],
+        };
+        if (!center || !activeFields || !topology) return state;
+        const weights = new cc.Vec4();
+        const tetrahedron = topology.getInterpolationWeights(center, -1, weights);
+        if (tetrahedron < 0 || tetrahedron >= topology.tetrahedrons.length) return state;
+        const values = [];
+        state.valid = topology.getInterpolationSHCoefficients(tetrahedron, weights, values);
+        state.tetrahedron = tetrahedron;
+        state.weights = [weights.x, weights.y, weights.z, weights.w];
+        state.coefficients = values.flatMap(({ x, y, z }) => [x, y, z]);
+        return state;
     }
 
     return {
         scene, camera, cameraNode, actorNode: knight.root, light, lightNode,
-        setCamera, setLight, setActor, setIndirect,
+        setCamera, setLight, setActor, setProbePositions, setIndirect, setSurfaceResponse, getActorProbeState,
     };
 }

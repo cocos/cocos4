@@ -1,5 +1,5 @@
 import { createCocosBuffer, createCocosCompute } from '../cocos-webgpu.mjs';
-import { normalizeLight, weightCount } from './model-format.mjs';
+import { normalizeLight, probeStride, weightCount } from './model-format.mjs';
 
 const groupWidth = 64;
 
@@ -48,9 +48,10 @@ void main() {
 
 export function createProbeInference(cocos, artifact) {
     const { gfx, gpu } = cocos;
-    const outputs = artifact.probeCount * 3;
+    const outputs = artifact.probeCount * probeStride;
     const [, first, second] = artifact.layers;
-    if (first > groupWidth || second > groupWidth || artifact.weights.length !== weightCount(artifact.layers)) {
+    if (first > groupWidth || second > groupWidth || artifact.layers.at(-1) !== outputs
+        || artifact.weights.length !== weightCount(artifact.layers)) {
         throw new Error('场景权重与当前 WebGPU 推理布局不匹配。');
     }
     const usage = gfx.BufferUsageBit;

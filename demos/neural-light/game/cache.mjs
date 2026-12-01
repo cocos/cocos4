@@ -1,14 +1,18 @@
 import { modelFormat, layerSizes, weightCount } from './model-format.mjs';
 
-export async function sceneModelKey(geometry, trainingOptions) {
-    const data = new TextEncoder().encode(JSON.stringify([modelFormat, geometry, trainingOptions]));
+export async function sceneModelKey(geometry, trainingOptions, placement) {
+    const data = new TextEncoder().encode(JSON.stringify([modelFormat, geometry, trainingOptions, placement]));
     const hash = await crypto.subtle.digest('SHA-256', data);
     return Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join('');
 }
 
 function validateArtifact(artifact, probeCount) {
     const widths = layerSizes(probeCount);
-    return artifact?.format === modelFormat
+    const positions = artifact?.placement?.positions;
+    return Array.isArray(positions)
+        && positions.length === probeCount
+        && positions.every(point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite))
+        && artifact?.format === modelFormat
         && artifact.probeCount === probeCount
         && artifact.layers?.join(',') === widths.join(',')
         && artifact.weights instanceof Float32Array

@@ -44,3 +44,8 @@ footer { margin-top: 18px; }
     .layout { grid-template-columns: 1fr; }
     aside { grid-template-columns: repeat(auto-fit, minmax(156px, 1fr)); }
 }
+
+.volume-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+input[type=number] { width: 100%; box-sizing: border-box; }
+#probe-details { margin: 12px 0; color: var(--muted); font-size: 13px; }
+#probe-map { display: block; width: min(100%, 600px); height: auto; margin: 9px 0; border: 1px solid var(--rule); border-radius: 6px; background: #191c1e; }
