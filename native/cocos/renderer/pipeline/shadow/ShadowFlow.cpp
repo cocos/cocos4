@@ -295,7 +295,7 @@ void ShadowFlow::initShadowFrameBuffer(const RenderPipeline *pipeline, const sce
     const auto *sceneData = _pipeline->getPipelineSceneData();
     const auto *shadowInfo = sceneData->getShadows();
     const auto &shadowMapSize = shadowInfo->getSize();
-    const auto width = static_cast<uint32_t>(shadowMapSize.x);
+    const auto width = static_cast<uint32_t>(shadowMapSize.x) * (isPointShadowLight(light) ? 2U : 1U);
     const auto height = static_cast<uint32_t>(shadowMapSize.y);
     const auto format = supportsR32FloatTexture(device) ? gfx::Format::R32F : gfx::Format::RGBA8;
 
