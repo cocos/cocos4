@@ -277,13 +277,14 @@ CCProgram shadow-caster-vs %{
   precision highp float;
   #include <builtin/uniforms/cc-global>
   #include <builtin/uniforms/cc-local>
-  #include <builtin/uniforms/cc-shadow>
+  #include <builtin/functionalities/shadow-map>
 
   in vec3 a_position;
   in vec3 a_normal;
   in vec2 a_texCoord;
 
   out highp vec2 v_clip_depth;
+  out highp vec3 v_pointWorldPos;
 
   vec4 vert () {
     vec4 worldPos;
@@ -292,7 +293,8 @@ CCProgram shadow-caster-vs %{
     worldPos.z = cc_matWorld[3][2] + a_position.z;
     worldPos.w = 1.0;
 
-    vec4 clipPos = cc_matLightViewProj * worldPos;
+    v_pointWorldPos = worldPos.xyz;
+    vec4 clipPos = CCIsPointShadow() ? CCGetPointShadowPosition(worldPos.xyz) : cc_matLightViewProj * worldPos;
 
     v_clip_depth = clipPos.zw;
 
@@ -303,16 +305,31 @@ CCProgram shadow-caster-vs %{
 CCProgram shadow-caster-fs %{
   precision highp float;
   #include <common/data/packing>
+  #include <builtin/functionalities/shadow-map>
 
   #pragma define SHADOWMAP_FORMAT_RGBA8 1
   #pragma define SHADOWMAP_FORMAT_FLOAT 0
 
   in highp vec2 v_clip_depth;
+  in highp vec3 v_pointWorldPos;
 
   vec4 frag () {
     highp float clipDepth = v_clip_depth.x / v_clip_depth.y * 0.5 + 0.5;
 
     //todo: do not support linear mode spot shadow
+
+
+  #if __VERSION__ >= 300
+    gl_FragDepth = gl_FragCoord.z;
+    if (CCIsPointShadow()) {
+      vec3 p = (cc_matLightView * vec4(v_pointWorldPos, 1.0)).xyz;
+      float hemisphere = cc_shadowLPNNInfo.w < 0.5 ? 1.0 : -1.0;
+      float distanceToLight = length(p);
+      if (hemisphere * p.z < 0.0 || distanceToLight <= cc_shadowNFLSInfo.x || distanceToLight >= cc_shadowNFLSInfo.y) discard;
+      clipDepth = distanceToLight / cc_shadowNFLSInfo.y;
+      gl_FragDepth = clipDepth;
+    }
+  #endif
 
     #if CC_SHADOWMAP_FORMAT == SHADOWMAP_FORMAT_RGBA8
       return packDepthToRGBA(clipDepth);

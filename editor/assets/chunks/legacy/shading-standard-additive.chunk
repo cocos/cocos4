@@ -60,6 +60,8 @@ vec4 CCStandardShadingAdditive (StandardSurface s, vec4 shadowPos) {
     #if CC_RECEIVE_SHADOW  && CC_SHADOW_TYPE == CC_SHADOW_MAP
       if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightSizeRangeAngle[i].w > 0.0) {
         shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);
+      } else if ((IS_SPHERE_LIGHT(cc_lightPos[i].w) || IS_POINT_LIGHT(cc_lightPos[i].w)) && cc_lightSizeRangeAngle[i].w > 0.0) {
+        shadow = CCPointShadowFactor(position, N, s.shadowBias);
       }
     #endif
 

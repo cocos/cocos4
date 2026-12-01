@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { isPointsLight } from './shadow/dual-paraboloid';
 import { BatchingSchemes, Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { PipelineStateManager } from './pipeline-state-manager';
@@ -37,7 +38,7 @@ import { SubModel } from '../render-scene/scene/submodel';
 import { getPhaseID } from './pass-phase';
 import { Light, LightType } from '../render-scene/scene/light';
 import { SetIndex, UBOShadow, UNIFORM_SHADOWMAP_BINDING,
-    UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
+    UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
     UBOShadowEnum,
     UBOForwardLightEnum,
     UBOForwardLight } from './define';
@@ -447,7 +448,7 @@ export class RenderAdditiveLightQueue {
                 if (shadowFrameBufferMap.has(light)) {
                     const texture = shadowFrameBufferMap.get(light)?.colorTextures[0];
                     if (texture) {
-                        globalDSManager.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, texture);
+                        descriptorSet.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, texture);
                     }
                 }
                 break;
@@ -470,6 +471,11 @@ export class RenderAdditiveLightQueue {
                 break;
             }
             default:
+            }
+            if (isPointsLight(light) && light.shadowMapEnabled) {
+                PipelineUBO.updateShadowUBOLightView(this._pipeline, this._shadowUBO, light, 0);
+                const texture = shadowFrameBufferMap.get(light)?.colorTextures[0];
+                if (texture) descriptorSet.bindTexture(UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, texture);
             }
             Color.toArray(this._shadowUBO, shadowInfo.shadowColor, UBOShadowEnum.SHADOW_COLOR_OFFSET);
 
@@ -510,7 +516,8 @@ export class RenderAdditiveLightQueue {
                 _vec4Array[0] = (light as SphereLight).size;
                 _vec4Array[1] = (light as SphereLight).range;
                 _vec4Array[2] = 0.0;
-                _vec4Array[3] = 0.0;
+                _vec4Array[3] = shadowInfo.enabled && shadowInfo.type === ShadowType.ShadowMap
+                    && (light as SphereLight).shadowMapEnabled ? 1.0 : 0.0;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET);
 
                 // cc_lightColor
@@ -575,7 +582,8 @@ export class RenderAdditiveLightQueue {
                 _vec4Array[0] = 0.0;
                 _vec4Array[1] = (light as PointLight).range;
                 _vec4Array[2] = 0.0;
-                _vec4Array[3] = 0.0;
+                _vec4Array[3] = shadowInfo.enabled && shadowInfo.type === ShadowType.ShadowMap
+                    && (light as PointLight).shadowMapEnabled ? 1.0 : 0.0;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET);
 
                 // cc_lightColor

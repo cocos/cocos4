@@ -1,4 +1,6 @@
 import { USE_PARTICLE_BATCH } from 'internal:constants';
+import { isPointsLight, updatePointShadowUBO } from '../shadow/dual-paraboloid';
+import { UBOShadowEnum, SetIndex, supportsR32FloatTexture } from '../define';
 import { Mat4, RecyclePool, IVec4Like, IMat4Like, IVec2Like,
     Color as CoreColor, assert, cclegacy, Quat, Vec4, Vec2, Vec3, toRadian } from '../../core';
 import { Color, CommandBuffer, DescriptorSet, Buffer, Device, PipelineState, RenderPass,
@@ -7,7 +9,7 @@ import { IMacroPatch, Pass, RenderScene } from '../../render-scene';
 import { Camera, CSMLevel, DirectionalLight, Light, LightType, Model, PCFType, PointLight,
     RangedDirectionalLight, Shadows, ShadowType, SphereLight, SpotLight, SubModel } from '../../render-scene/scene';
 import { Root } from '../../root';
-import { SetIndex, supportsR32FloatTexture } from '../define';
+
 import { InstancedBuffer, instancingCompareFn } from '../instanced-buffer';
 import { PipelineStateManager } from '../pipeline-state-manager';
 import { LayoutGraphData } from './layout-graph';
@@ -62,6 +64,12 @@ export function setTextureUBOView (setter: WebSetter, cfg: Readonly<PipelineScen
     }
     if (!setter.hasTexture('cc_spotShadowMap')) {
         setter.setTexture('cc_spotShadowMap', pipeline.defaultShadowTexture as Texture);
+    }
+    if (!setter.hasSampler('cc_pointShadowMap')) {
+        setter.setSampler('cc_pointShadowMap', pipeline.defaultSampler as Sampler);
+    }
+    if (!setter.hasTexture('cc_pointShadowMap')) {
+        setter.setTexture('cc_pointShadowMap', pipeline.defaultShadowTexture as Texture);
     }
 }
 
@@ -394,18 +402,23 @@ export function setShadowUBOLightView (
         }
         break;
     }
-    case LightType.SPHERE: {
-        _uboVec.set(shadowInfo.size.x, shadowInfo.size.y, 1.0, 0.0);
-        setter.setVec4('cc_shadowWHPBInfo', _uboVec);
-        _uboVec.set(LightType.SPHERE, packing, 0.0, 0.0);
-        setter.setVec4('cc_shadowLPNNInfo', _uboVec);
-        break;
-    }
+    case LightType.SPHERE:
     case LightType.POINT: {
-        _uboVec.set(shadowInfo.size.x, shadowInfo.size.y, 1.0, 0.0);
-        setter.setVec4('cc_shadowWHPBInfo', _uboVec);
-        _uboVec.set(LightType.POINT, packing, 0.0, 0.0);
-        setter.setVec4('cc_shadowLPNNInfo', _uboVec);
+        if (!isPointsLight(light)) break;
+        const data = new Float32Array(UBOShadowEnum.COUNT);
+        updatePointShadowUBO(data, light, csmLevel, shadowInfo.size.x, shadowInfo.size.y, device);
+        Mat4.fromArray(_matView, data, UBOShadowEnum.MAT_LIGHT_VIEW_OFFSET);
+        setter.setMat4('cc_matLightView', _matView);
+        setter.setMat4('cc_matLightViewProj', _matView);
+        for (const [name, offset] of [
+            ['cc_shadowNFLSInfo', UBOShadowEnum.SHADOW_NEAR_FAR_LINEAR_SATURATION_INFO_OFFSET],
+            ['cc_shadowWHPBInfo', UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET],
+            ['cc_shadowLPNNInfo', UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET],
+            ['cc_shadowProjInfo', UBOShadowEnum.SHADOW_PROJ_INFO_OFFSET],
+        ] as const) {
+            Vec4.fromArray(_uboVec, data, offset);
+            setter.setVec4(name, _uboVec);
+        }
         break;
     }
     default:

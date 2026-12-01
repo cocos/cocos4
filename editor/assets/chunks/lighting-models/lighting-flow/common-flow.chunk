@@ -47,16 +47,27 @@
         if (cc_lightPos[i].w > 0.0 && cc_lightSizeRangeAngle[i].w > 0.0) {
           vec4 shadowPos = vec4(0.0), shadowPosWithDepthBias = vec4(0.0);
           if (CCSurfacesLightingEnableShadow(lightingData.NoL)) {
-            shadowPos = cc_matLightViewProj * vec4(worldPos, 1.0);
-            shadow = CCSpotShadowFactorBase(shadowPosWithDepthBias, shadowPos, worldPos, shadowBias);
+            if (IS_SPHERE_LIGHT(cc_lightPos[i].w) || IS_POINT_LIGHT(cc_lightPos[i].w)) {
+              shadow = CCPointShadowFactor(worldPos, lightingData.N, shadowBias);
+            } else {
+              shadowPos = cc_matLightViewProj * vec4(worldPos, 1.0);
+              shadow = CCSpotShadowFactorBase(shadowPosWithDepthBias, shadowPos, worldPos, shadowBias);
+            }
           }
           #if CC_SURFACES_LIGHTING_TRANSMIT_DIFFUSE && CC_SURFACES_LIGHTING_USE_SHADOWMAP_TRANSMIT
+            if (IS_SPHERE_LIGHT(cc_lightPos[i].w) || IS_POINT_LIGHT(cc_lightPos[i].w)) {
+              vec3 p = (cc_matLightView * vec4(worldPos, 1.0)).xyz;
+              vec2 uv = CCPointShadowUV(p);
+              lightingData.shadowPosAndDepth = vec4(uv, -length(p),
+                -CCSamplePointShadowDepth(uv) * cc_shadowNFLSInfo.y);
+            } else {
             vec3 shadowNDCPos;
             bool isExceedShadowMap = !GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias);
             lightingData.shadowPosAndDepth.xy = shadowNDCPos.xy;
             // notice: view space z value is negative
             lightingData.shadowPosAndDepth.z = isExceedShadowMap ? 0.0 : GetViewSpaceDepthFromNDCDepth_Perspective(shadowNDCPos.z, shadowPosWithDepthBias.w, cc_shadowInvProjDepthInfo.x, cc_shadowInvProjDepthInfo.y);
             lightingData.shadowPosAndDepth.w = isExceedShadowMap ? lightingData.shadowPosAndDepth.w : GetViewSpaceDepthFromNDCDepth_Perspective(SampleShadowMapSoft(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy), shadowPosWithDepthBias.w, cc_shadowInvProjDepthInfo.x, cc_shadowInvProjDepthInfo.y);
+            }
           #endif
         }
       #endif

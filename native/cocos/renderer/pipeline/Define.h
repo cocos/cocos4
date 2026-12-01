@@ -234,6 +234,7 @@ enum class CC_DLL PipelineGlobalBindings {
     SAMPLER_ENVIRONMENT,
     SAMPLER_SPOT_SHADOW_MAP,
     SAMPLER_DIFFUSEMAP,
+    SAMPLER_POINT_SHADOW_MAP,
 
     COUNT,
 };
@@ -584,6 +585,12 @@ struct CC_DLL ENVIRONMENT {
 
 struct CC_DLL SPOTSHADOWMAP {
     static constexpr uint32_t BINDING = static_cast<uint32_t>(PipelineGlobalBindings::SAMPLER_SPOT_SHADOW_MAP);
+    static const gfx::DescriptorSetLayoutBinding DESCRIPTOR;
+    static const gfx::UniformSamplerTexture LAYOUT;
+    static const ccstd::string NAME;
+};
+struct CC_DLL POINTSHADOWMAP {
+    static constexpr uint32_t BINDING = static_cast<uint32_t>(PipelineGlobalBindings::SAMPLER_POINT_SHADOW_MAP);
     static const gfx::DescriptorSetLayoutBinding DESCRIPTOR;
     static const gfx::UniformSamplerTexture LAYOUT;
     static const ccstd::string NAME;

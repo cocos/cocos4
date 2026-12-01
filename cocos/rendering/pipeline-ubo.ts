@@ -22,8 +22,9 @@
  THE SOFTWARE.
 */
 
+import { isPointsLight, updatePointShadowUBO } from './shadow/dual-paraboloid';
 import { UBOGlobal, UBOShadow, UBOCamera, UBOCameraEnum, UNIFORM_SHADOWMAP_BINDING,
-    supportsR32FloatTexture, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UBOCSM, isEnableEffect,
+    supportsR32FloatTexture, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, UBOCSM, isEnableEffect,
     getDefaultShadowTexture,
     UBOShadowEnum,
     UBOGlobalEnum,
@@ -341,6 +342,11 @@ export class PipelineUBO {
         const packing = supportsR32FloatTexture(device) ? 0.0 : 1.0;
         const cap = pipeline.device.capabilities;
         const csmSupported = sceneData.csmSupported;
+        if (isPointsLight(light)) {
+            updatePointShadowUBO(sv, light, level, shadowInfo.size.x, shadowInfo.size.y, device);
+            colorToArray(sv, shadowInfo.shadowColor, UBOShadowEnum.SHADOW_COLOR_OFFSET);
+            return;
+        }
 
         switch (light.type) {
         case LightType.DIRECTIONAL: {
@@ -558,6 +564,7 @@ export class PipelineUBO {
         PipelineUBO.updateShadowUBOLightView(this._pipeline, this._shadowUBO, light, level);
         globalDS.bindTexture(UNIFORM_SHADOWMAP_BINDING, getDefaultShadowTexture(this._pipeline.device));
         globalDS.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this._pipeline.device));
+        globalDS.bindTexture(UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this._pipeline.device));
         globalDS.update();
         this._pipeline.commandBuffers[0].updateBuffer(globalDS.getBuffer(UBOShadow.BINDING), this._shadowUBO);
     }

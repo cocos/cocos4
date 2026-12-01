@@ -327,9 +327,9 @@ export class SkinPass extends SettingPass {
                     pass.addTexture(dirShadowName, 'cc_shadowMap', getShadowMapSampler());
                 }
             }
-            for (const spotShadowName of shadowPass.spotLightShadows) {
-                if (ppl.containsResource(spotShadowName)) {
-                    pass.addTexture(spotShadowName, 'cc_spotShadowMap', getShadowMapSampler());
+            for (const [index, shadowName] of shadowPass.spotLightShadows.entries()) {
+                if (ppl.containsResource(shadowName)) {
+                    pass.addTexture(shadowName, shadowPass.getLocalShadowSampler(index), getShadowMapSampler());
                 }
             }
         }

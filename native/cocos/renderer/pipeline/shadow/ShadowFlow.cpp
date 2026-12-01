@@ -22,6 +22,7 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include "renderer/pipeline/shadow/DualParaboloid.h"
 #include "ShadowFlow.h"
 
 #include "CSMLayers.h"
@@ -110,7 +111,8 @@ void ShadowFlow::render(scene::Camera *camera) {
 
     lightCollecting();
 
-    if (csmLayers->getCastShadowObjects().empty() && sceneData->getRenderObjects().empty()) {
+    if (csmLayers->getCastShadowObjects().empty() && sceneData->getRenderObjects().empty()
+        && std::none_of(_validLights.begin(), _validLights.end(), isPointShadowLight)) {
         clearShadowMap(camera);
         return;
     }
@@ -118,6 +120,7 @@ void ShadowFlow::render(scene::Camera *camera) {
     if (shadowInfo->isShadowMapDirty()) {
         _pipeline->getGlobalDSManager()->bindTexture(SHADOWMAP::BINDING, nullptr);
         _pipeline->getGlobalDSManager()->bindTexture(SPOTSHADOWMAP::BINDING, nullptr);
+        _pipeline->getGlobalDSManager()->bindTexture(POINTSHADOWMAP::BINDING, nullptr);
     }
 
     const auto &shadowFramebufferMap = sceneData->getShadowFramebufferMap();
@@ -156,6 +159,7 @@ void ShadowFlow::render(scene::Camera *camera) {
 
         gfx::Framebuffer *shadowFrameBuffer = shadowFramebufferMap.at(light);
         renderStage(ds, camera, light, shadowFrameBuffer);
+        if (isPointShadowLight(light)) renderStage(ds, camera, light, shadowFrameBuffer, 1);
     }
 
     shadowInfo->setShadowMapDirty(false);
@@ -171,12 +175,19 @@ void ShadowFlow::renderStage(gfx::DescriptorSet *globalDS, scene::Camera *camera
 
 void ShadowFlow::lightCollecting() {
     _validLights.clear();
-
-    const ccstd::vector<const scene::Light *> validPunctualLights = _pipeline->getPipelineSceneData()->getValidPunctualLights();
-    for (const scene::Light *light : validPunctualLights) {
+    const auto *data = _pipeline->getPipelineSceneData();
+    for (const auto *light : data->getValidPunctualLights()) {
+        if (isPointShadowLight(light)) setPointShadowAllocated(light, false);
+    }
+    for (const auto *light : data->getValidPunctualLights()) {
+        if (_validLights.size() >= data->getShadows()->getMaxReceived()) break;
         if (light->getType() == scene::LightType::SPOT) {
-            const auto *spotLight = static_cast<const scene::SpotLight *>(light);
-            if (spotLight->isShadowEnabled()) {
+            if (static_cast<const scene::SpotLight *>(light)->isShadowEnabled()) _validLights.emplace_back(light);
+        } else if (isPointShadowLight(light)) {
+            const auto info = getPointShadowInfo(light);
+            if (info.enabled && info.range > 0.0001F && _pipeline->getDevice()->getGfxAPI() != gfx::API::GLES2
+                && data->getShadows()->getSize().x * 2 <= _pipeline->getDevice()->getCapabilities().maxTextureSize) {
+                setPointShadowAllocated(light, true);
                 _validLights.emplace_back(light);
             }
         }
@@ -221,7 +232,7 @@ void ShadowFlow::resizeShadowMap(const scene::Light *light, gfx::DescriptorSet *
     const auto *sceneData = _pipeline->getPipelineSceneData();
     const auto *shadowInfo = sceneData->getShadows();
     auto *device = gfx::Device::getInstance();
-    const auto width = static_cast<uint32_t>(shadowInfo->getSize().x);
+    const auto width = static_cast<uint32_t>(shadowInfo->getSize().x) * (isPointShadowLight(light) ? 2U : 1U);
     const auto height = static_cast<uint32_t>(shadowInfo->getSize().y);
     const auto format = supportsR32FloatTexture(device) ? gfx::Format::R32F : gfx::Format::RGBA8;
     gfx::Framebuffer *framebuffer = sceneData->getShadowFramebufferMap().at(light);
@@ -245,6 +256,10 @@ void ShadowFlow::resizeShadowMap(const scene::Light *light, gfx::DescriptorSet *
         case scene::LightType::DIRECTIONAL:
             ds->bindTexture(SHADOWMAP::BINDING, colorTexture);
             break;
+        case scene::LightType::SPHERE:
+        case scene::LightType::POINT:
+            ds->bindTexture(POINTSHADOWMAP::BINDING, colorTexture);
+            break;
         case scene::LightType::SPOT:
             ds->bindTexture(SPOTSHADOWMAP::BINDING, colorTexture);
             break;
@@ -266,9 +281,10 @@ void ShadowFlow::resizeShadowMap(const scene::Light *light, gfx::DescriptorSet *
     _usedTextures.erase(iter);
     _usedTextures.emplace_back(depthStencilTexture);
 
+    auto *renderPass = framebuffer->getRenderPass();
     framebuffer->destroy();
     framebuffer->initialize({
-        _renderPass,
+        renderPass,
         {colorTexture},
         depthStencilTexture,
     });
@@ -350,6 +366,7 @@ void ShadowFlow::destroy() {
     if (_pipeline != nullptr && _pipeline->getGlobalDSManager() != nullptr) {
         _pipeline->getGlobalDSManager()->bindTexture(SHADOWMAP::BINDING, nullptr);
         _pipeline->getGlobalDSManager()->bindTexture(SPOTSHADOWMAP::BINDING, nullptr);
+        _pipeline->getGlobalDSManager()->bindTexture(POINTSHADOWMAP::BINDING, nullptr);
     }
 
     _renderPass = nullptr;

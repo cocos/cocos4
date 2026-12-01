@@ -300,7 +300,7 @@ CCProgram shadow-caster-vs %{
   #include <legacy/decode-base>
   #include <legacy/local-batch>
   #include <shared-ubos>
-  #include <builtin/uniforms/cc-shadow>
+  #include <builtin/functionalities/shadow-map>
 
   out vec2 v_uv;
   out vec4 v_worldPos;
@@ -314,7 +314,7 @@ CCProgram shadow-caster-vs %{
     CCGetWorldMatrixFull(matWorld, matWorldIT);
 
     v_worldPos = matWorld * In.position;
-    vec4 clipPos = cc_matLightViewProj * v_worldPos;
+    vec4 clipPos = CCIsPointShadow() ? CCGetPointShadowPosition(v_worldPos.xyz) : cc_matLightViewProj * v_worldPos;
     v_clip_depth = clipPos.zw;
 
     v_uv = a_texCoord * tilingOffset.xy + tilingOffset.zw;
@@ -358,6 +358,19 @@ CCProgram shadow-caster-fs %{
         clipDepth = CCGetLinearDepth(v_worldPos.xyz);
       }
     #endif
+
+
+  #if __VERSION__ >= 300
+    gl_FragDepth = gl_FragCoord.z;
+    if (CCIsPointShadow()) {
+      vec3 p = (cc_matLightView * vec4(v_worldPos.xyz, 1.0)).xyz;
+      float hemisphere = cc_shadowLPNNInfo.w < 0.5 ? 1.0 : -1.0;
+      float distanceToLight = length(p);
+      if (hemisphere * p.z < 0.0 || distanceToLight <= cc_shadowNFLSInfo.x || distanceToLight >= cc_shadowNFLSInfo.y) discard;
+      clipDepth = distanceToLight / cc_shadowNFLSInfo.y;
+      gl_FragDepth = clipDepth;
+    }
+  #endif
 
     #if CC_SHADOWMAP_FORMAT == SHADOWMAP_FORMAT_RGBA8
       return packDepthToRGBA(clipDepth);
