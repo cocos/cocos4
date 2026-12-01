@@ -169,7 +169,7 @@ public:
      * luminance unit scale used by area lights
      */
     static constexpr float getStandardLightMeterScale() {
-        return 1.F;
+        return 10000.F;
     }
 
     bool initialize(const ICameraInfo &info);
