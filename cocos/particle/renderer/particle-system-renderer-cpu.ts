@@ -23,6 +23,8 @@
 */
 
 import { EDITOR_NOT_IN_PREVIEW, USE_PARTICLE_BATCH } from 'internal:constants';
+import { director } from '../../game/director';
+import type { PhysicsSystem } from '../../physics/framework/physics-system';
 import { SubEmitterEvent } from '../sub-emitter';
 import { builtinResMgr } from '../../asset/asset-manager';
 import { Material, Texture2D } from '../../asset/assets';
@@ -41,6 +43,8 @@ import { isCurveTwoValues } from '../particle-general-function';
 import type { ParticleSystem } from '../particle-system';
 import type ParticleSystemRenderer from './particle-system-renderer-data';
 
+const collisionWorld = new Mat4();
+const collisionInverse = new Mat4();
 const _tempNodeScale = new Vec4();
 const _tempAttribUV = v3();
 const _tempWorldTrans = new Mat4();
@@ -466,6 +470,17 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             trailModule.update();
         }
 
+        const collision = ps.collisionModule;
+        let collide = dt > 0 && collision.enable && (collision.usePlane || collision.useColliders);
+        let world: Mat4 | null = null;
+        if (collide && ps.simulationSpace !== ParticleSpace.World) {
+            world = ps.getParticleWorldMatrix(collisionWorld);
+            collide = Mat4.determinant(world) !== 0;
+            if (collide) Mat4.invert(collisionInverse, world);
+        }
+        if (collide) collision.prepare();
+        const physics = collide && collision.useColliders ? director.getSystem('PHYSICS') as PhysicsSystem | undefined : undefined;
+
         const useGravity = !ps.gravityModifier.isZero();
         if (useGravity) {
             if (ps.simulationSpace === ParticleSpace.Local) {
@@ -527,7 +542,11 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
                 value.animate(p, dt);
             });
 
-            Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt); // apply velocity.
+            if (collide) {
+                collision.move(p, dt, world, collisionInverse, physics);
+            } else {
+                Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
+            }
             if (trailEnable) {
                 trailModule.animate(p, dt);
             }
