@@ -1958,11 +1958,8 @@ if (rendering) {
             ppl: rendering.BasicPipeline,
             camera: renderer.scene.Camera,
         ): void {
-            // 用 cameraConfigs 的尺寸而不是 camera.window 尺寸：纯 2D 窗口整窗降分辨率时，
-            // 这里必须是缩放后的尺寸（否则 pass 会按原生大小分配、缩放失效）。
-            // 其余情况 cameraConfigs.width/height 就等于窗口尺寸，行为不变。
-            const width = Math.max(Math.floor(this._cameraConfigs.width), 1);
-            const height = Math.max(Math.floor(this._cameraConfigs.height), 1);
+            const width = Math.max(Math.floor(camera.window.width), 1);
+            const height = Math.max(Math.floor(camera.window.height), 1);
             const colorName = this._cameraConfigs.colorName;
             const depthStencilName = this._cameraConfigs.depthStencilName;
 
