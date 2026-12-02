@@ -43,6 +43,7 @@ import { isCurveTwoValues } from '../particle-general-function';
 import type { ParticleSystem } from '../particle-system';
 import type ParticleSystemRenderer from './particle-system-renderer-data';
 
+const frameStart = new Vec3();
 const collisionWorld = new Mat4();
 const collisionInverse = new Mat4();
 const _tempNodeScale = new Vec4();
@@ -538,12 +539,13 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             }
             Vec3.copy(p.ultimateVelocity, p.velocity);
 
+            if (collide) frameStart.set(p.position);
             this._runAnimateList.forEach((value): void => {
                 value.animate(p, dt);
             });
 
             if (collide) {
-                collision.move(p, dt, world, collisionInverse, physics);
+                collision.move(p, dt, world, collisionInverse, physics, frameStart);
             } else {
                 Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
             }

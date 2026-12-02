@@ -9,6 +9,7 @@ const queryRay = new geometry.Ray();
 const queryPadding = 0.01;
 const normal = new Vec3();
 const velocity = new Vec3();
+const physicalVelocity = new Vec3();
 const incoming = new Vec3();
 const planeContact = new Vec3();
 
@@ -74,17 +75,52 @@ export class ParticleCollisionModule {
             && (depth <= 0 || Math.abs(Vec3.dot(planeContact, this._depthAxis)) <= depth * 0.5 + 1e-6);
     }
 
-    /** Integrate a point particle up to the first impact, then advance with its reflected velocity. */
-    public move (p: Particle, dt: number, world: Mat4 | null, inverse: Mat4, physics?: PhysicsSystem): void {
+    /** Sweep the frame displacement, including offsets applied by animation modules. */
+    public move (p: Particle, dt: number, world: Mat4 | null, inverse: Mat4, physics?: PhysicsSystem, start = p.position): void {
+        if (dt <= 0) return;
+        incoming.set(p.ultimateVelocity);
+        Vec3.subtract(velocity, p.position, start);
+        Vec3.scaleAndAdd(velocity, incoming, velocity, 1 / dt);
+        physicalVelocity.set(incoming);
+        ray.o.set(start);
         if (world) {
-            Vec3.transformMat4(ray.o, p.position, world);
-            Vec3.transformMat4Normal(velocity, p.ultimateVelocity, world);
-        } else {
-            ray.o.set(p.position);
-            velocity.set(p.ultimateVelocity);
+            Vec3.transformMat4(ray.o, ray.o, world);
+            Vec3.transformMat4Normal(velocity, velocity, world);
+            Vec3.transformMat4Normal(physicalVelocity, physicalVelocity, world);
         }
-        const speed = velocity.length();
-        const travel = speed * dt;
+        let remaining = dt;
+        const bounce = 1 + Math.min(1, Math.max(0, this.restitution));
+        for (let impact = 0; impact < 4 && remaining > 0; ++impact) {
+            const speed = velocity.length();
+            if (!speed) break;
+            const travel = speed * remaining;
+            const distance = this.sweep(travel, speed, physics);
+            if (distance < 0) {
+                if (!impact) {
+                    Vec3.scaleAndAdd(p.position, p.position, incoming, dt);
+                    return;
+                }
+                Vec3.scaleAndAdd(ray.o, ray.o, velocity, remaining);
+                break;
+            }
+            remaining = Math.max(0, remaining - distance / speed);
+            Vec3.scaleAndAdd(velocity, velocity, normal, -bounce * Vec3.dot(velocity, normal));
+            // Noise contributes displacement only. Persist the impulse on the physical velocity.
+            const inward = Math.min(0, Vec3.dot(physicalVelocity, normal));
+            Vec3.scaleAndAdd(physicalVelocity, physicalVelocity, normal, -bounce * inward);
+        }
+        if (world) {
+            Vec3.transformMat4(p.position, ray.o, inverse);
+            Vec3.transformMat4Normal(p.ultimateVelocity, physicalVelocity, inverse);
+        } else {
+            p.position.set(ray.o);
+            p.ultimateVelocity.set(physicalVelocity);
+        }
+        Vec3.subtract(incoming, p.ultimateVelocity, incoming);
+        Vec3.add(p.velocity, p.velocity, incoming);
+    }
+
+    private sweep (travel: number, speed: number, physics?: PhysicsSystem): number {
         let distance = travel;
         let correction = 0;
         let hit = false;
@@ -115,25 +151,9 @@ export class ParticleCollisionModule {
                 }
             }
         }
-        if (!hit) {
-            Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
-            return;
-        }
-        incoming.set(p.ultimateVelocity);
+        if (!hit) return -1;
         Vec3.scaleAndAdd(ray.o, ray.o, ray.d, distance);
         Vec3.scaleAndAdd(ray.o, ray.o, normal, correction + 1e-5);
-        const bounce = Math.min(1, Math.max(0, this.restitution));
-        Vec3.scaleAndAdd(velocity, velocity, normal, -(1 + bounce) * Vec3.dot(velocity, normal));
-        Vec3.scaleAndAdd(ray.o, ray.o, velocity, Math.max(0, dt - distance / speed));
-        if (world) {
-            Vec3.transformMat4(p.position, ray.o, inverse);
-            Vec3.transformMat4Normal(p.ultimateVelocity, velocity, inverse);
-        } else {
-            p.position.set(ray.o);
-            p.ultimateVelocity.set(velocity);
-        }
-        // Persist the collision impulse while retaining velocity supplied by animation modules.
-        Vec3.subtract(incoming, p.ultimateVelocity, incoming);
-        Vec3.add(p.velocity, p.velocity, incoming);
+        return distance;
     }
 }
