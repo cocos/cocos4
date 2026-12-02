@@ -147,10 +147,23 @@ export class ParticleCollisionModule {
             if (physics && distance > 0) {
                 queryRay.d.set(ray.d);
                 Vec3.scaleAndAdd(queryRay.o, ray.o, ray.d, -queryPadding);
-                if (physics.raycastClosest(queryRay, this.collisionMask, distance + 2 * queryPadding, false)) {
-                    const result = physics.raycastClosestResult;
+                const maxDistance = distance + 2 * queryPadding;
+                if (physics.raycastClosest(queryRay, this.collisionMask, maxDistance, false)) {
+                    let result = physics.raycastClosestResult;
+                    // Builtin includes triggers even when queryTrigger is false.
+                    if (result.collider.isTrigger) {
+                        let nearest = Infinity;
+                        if (physics.raycast(queryRay, this.collisionMask, maxDistance, false)) {
+                            for (const candidate of physics.raycastResults) {
+                                if (!candidate.collider.isTrigger && candidate.distance < nearest) {
+                                    result = candidate;
+                                    nearest = candidate.distance;
+                                }
+                            }
+                        }
+                    }
                     const hitDistance = result.distance - queryPadding;
-                    if (hitDistance <= distance && Vec3.dot(result.hitNormal, ray.d) < 0) {
+                    if (!result.collider.isTrigger && hitDistance <= distance && Vec3.dot(result.hitNormal, ray.d) < 0) {
                         distance = Math.max(0, hitDistance);
                         Vec3.normalize(normal, result.hitNormal);
                         correction = Math.max(0, hitDistance * Vec3.dot(normal, ray.d));

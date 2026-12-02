@@ -250,7 +250,6 @@ export class BuiltInWorld implements IPhysicsWorld {
             if (!(body.collisionFilterGroup & mask)) continue;
             for (let i = 0; i < body.shapes.length; i++) {
                 const shape = body.shapes[i];
-                if (!options.queryTrigger && shape.collider.isTrigger) continue;
                 const distance = geometry.intersect.resolve(worldRay, shape.worldShape);
                 if (distance === 0 || distance > max_d) {
                     continue;
@@ -273,7 +272,6 @@ export class BuiltInWorld implements IPhysicsWorld {
             if (!(body.collisionFilterGroup & mask)) continue;
             for (let i = 0; i < body.shapes.length; i++) {
                 const shape = body.shapes[i];
-                if (!options.queryTrigger && shape.collider.isTrigger) continue;
                 const distance = geometry.intersect.resolve(worldRay, shape.worldShape);
                 if (distance === 0 || distance > max_d) {
                     continue;
