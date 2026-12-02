@@ -1,5 +1,6 @@
 import { ccclass, range, type, editable, serializable } from 'cc.decorator';
 import { CCInteger, geometry, Mat4, Vec2, Vec3 } from '../../core';
+import type { PhysicsRayResult } from '../../physics/framework/physics-ray-result';
 import type { PhysicsSystem } from '../../physics/framework/physics-system';
 import type { Particle } from '../particle';
 
@@ -13,6 +14,44 @@ const physicalVelocity = new Vec3();
 const incoming = new Vec3();
 const planeContact = new Vec3();
 
+const hitNormal = new Vec3();
+const axis = new Vec3();
+
+function particleHitNormal (result: PhysicsRayResult): Vec3 {
+    if (result.hitNormal.lengthSqr()) return result.hitNormal;
+    const surface: unknown = result.collider.shape?.impl;
+    if (!(surface instanceof geometry.Sphere || surface instanceof geometry.OBB || surface instanceof geometry.Capsule)) return result.hitNormal;
+    const hitPoint = result.hitPoint;
+    Vec3.subtract(hitNormal, hitPoint, surface.center);
+    if (surface instanceof geometry.OBB) {
+        // Project onto the box axes and select the face nearest the intersection.
+        const m = surface.orientation;
+        const { x, y, z } = hitNormal;
+        const px = x * m.m00 + y * m.m01 + z * m.m02;
+        const py = x * m.m03 + y * m.m04 + z * m.m05;
+        const pz = x * m.m06 + y * m.m07 + z * m.m08;
+        const extent = surface.halfExtents;
+        const dx = Math.abs(Math.abs(px) - Math.abs(extent.x));
+        const dy = Math.abs(Math.abs(py) - Math.abs(extent.y));
+        const dz = Math.abs(Math.abs(pz) - Math.abs(extent.z));
+        if (dx <= dy && dx <= dz) {
+            hitNormal.set(m.m00, m.m01, m.m02).multiplyScalar(px < 0 ? -1 : 1);
+        } else if (dy <= dz) {
+            hitNormal.set(m.m03, m.m04, m.m05).multiplyScalar(py < 0 ? -1 : 1);
+        } else {
+            hitNormal.set(m.m06, m.m07, m.m08).multiplyScalar(pz < 0 ? -1 : 1);
+        }
+    } else if (surface instanceof geometry.Capsule) {
+        Vec3.subtract(axis, surface.ellipseCenter1, surface.ellipseCenter0);
+        Vec3.subtract(hitNormal, hitPoint, surface.ellipseCenter0);
+        const lengthSqr = axis.lengthSqr();
+        if (lengthSqr > 0) {
+            const t = Math.max(0, Math.min(1, Vec3.dot(axis, hitNormal) / lengthSqr));
+            Vec3.scaleAndAdd(hitNormal, hitNormal, axis, -t);
+        }
+    }
+    return hitNormal.normalize();
+}
 @ccclass('cc.ParticleCollisionModule')
 export class ParticleCollisionModule {
     @editable
@@ -163,9 +202,10 @@ export class ParticleCollisionModule {
                         }
                     }
                     const hitDistance = result.distance - queryPadding;
-                    if (!result.collider.isTrigger && hitDistance <= distance && Vec3.dot(result.hitNormal, ray.d) < 0) {
+                    const surfaceNormal = particleHitNormal(result);
+                    if (!result.collider.isTrigger && hitDistance <= distance && Vec3.dot(surfaceNormal, ray.d) < 0) {
                         distance = Math.max(0, hitDistance);
-                        Vec3.normalize(normal, result.hitNormal);
+                        Vec3.normalize(normal, surfaceNormal);
                         correction = Math.max(0, hitDistance * Vec3.dot(normal, ray.d));
                         hit = true;
                     }
