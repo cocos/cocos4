@@ -405,7 +405,7 @@ export interface IThermalAction {
  * restores the original FSR settings when the scale is restored.
  * @zh 分辨率动作使用的 FSR 控制器。shadingScale < 1 时启用 FSR，恢复缩放时还原原 FSR 设置。
  */
-export interface IThermalFsr {
+export interface IFsrBinding {
     apply (scale: number): void;
     restore (): void;
     setMaterial? (material: Material | null): void;

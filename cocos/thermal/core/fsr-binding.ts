@@ -27,7 +27,7 @@ import { director } from '../../game/director';
 import { Camera } from '../../misc/camera-component';
 import { Layers } from '../../scene-graph/layers';
 import type { Material } from '../../asset/assets/material';
-import type { IThermalFsr } from './types';
+import type { IFsrBinding } from './types';
 
 /** 从未解析成功时的重试间隔（毫秒） */
 const RESOLVE_RETRY_MS = 1000;
@@ -39,38 +39,31 @@ interface FsrSnapshot {
 }
 
 /**
- * @en Drives the custom pipeline's FSR pass from the thermal shading scale.
+ * @en Binds the thermal resolution change to the Builtin pipeline's FSR configuration.
  *
- * The default custom pipeline builder ('Builtin') owns an independent FSR pass
- * (`BuiltinFsrPassBuilder`: cc-fsr-easu + cc-fsr-rcas, effect pipeline/post-process/fsr1).
- * It is NOT part of the deprecated custom-pipeline-post-process framework: no `cc.PostProcess`,
- * no `SettingPass`, no `passContext`. It only needs the camera's `BuiltinPipelineSettings.fsr`.
+ * This class does NOT implement FSR. The FSR implementation lives in the Builtin pipeline
+ * (`BuiltinFsrPassBuilder` in `editor/assets/default_renderpipeline/builtin-pipeline.ts`): it owns the
+ * two passes (`cc-fsr-easu` + `cc-fsr-rcas`) and already decides by itself whether to emit them
+ * (`enableShadingScale && shadingScale < 1.0`). This class only does three things:
+ *   1) resolve the 3D camera and make sure it has `BuiltinPipelineSettings`;
+ *   2) while `shadingScale < 1`, write the thermal FSR settings (material / sharpness / enabled)
+ *      into that camera's `settings.fsr`;
+ *   3) restore the user's original settings when the scale goes back, so nothing is left behind.
+ * There is no second FSR implementation and no second FSR switch: `settings.fsr` is the single owner
+ * of that state, and thermal is only its temporary override.
  *
- * This class therefore only does three things:
- *   1) make sure the camera has `BuiltinPipelineSettings` (attach it at runtime if missing);
- *   2) write { enabled, material, sharpness } into `settings.fsr` while scale < 1;
- *   3) restore the original settings when scale goes back (or when FSR is disabled).
+ * @zh 把温控的分辨率变化绑定到 Builtin 管线的 FSR 配置上。
  *
- * @zh 用温控的 shadingScale 驱动自定义管线的 FSR pass。
- *
- * 默认自定义管线 builder（'Builtin'）自带一个独立 FSR pass（`BuiltinFsrPassBuilder`：
- * cc-fsr-easu + cc-fsr-rcas，effect 为 pipeline/post-process/fsr1），它不属于已废弃的
- * custom-pipeline-post-process 框架（不用 cc.PostProcess / SettingPass / passContext），
- * 只依赖相机的 `BuiltinPipelineSettings.fsr`。
- *
- * 所以本类只做三件事：
- *   1) 确保相机上有 `BuiltinPipelineSettings`（没有就运行时挂一个）；
- *   2) scale < 1 期间把 { enabled, material, sharpness } 写进 `settings.fsr`；
- *   3) scale 回到 1（或 FSR 被关掉）时还原相机原来的设置。
- *
- * SCOPE: FSR upscales the 3D render target that shadingScale shrinks. It cannot compensate a
- * Canvas/UI camera, because the UI pass is rendered after the 3D upscale at native resolution.
- * For 2D/UI-heavy games disable FSR (enableFsr=false) and rely on the frame-rate lever.
- *
- * SCOPE：FSR 只升采样 shadingScale 缩小的那张 3D RT；UI 在升采样之后按原生分辨率绘制，补不了。
- * 2D/UI 为主的游戏应关掉 FSR（enableFsr=false），只用帧率杠杆。
+ * 本类不实现 FSR。FSR 的实现在 Builtin 管线（`editor/assets/default_renderpipeline/builtin-pipeline.ts`
+ * 的 `BuiltinFsrPassBuilder`）：它拥有两趟 pass（`cc-fsr-easu` + `cc-fsr-rcas`），并且已经自己按
+ * `enableShadingScale && shadingScale < 1.0` 决定是否出 pass。本类只做三件事：
+ *   1) 找到 3D 相机，确保它有 `BuiltinPipelineSettings`；
+ *   2) 在 `shadingScale < 1` 期间，把温控的 FSR 配置（材质 / 锐度 / 开关）写进该相机的 `settings.fsr`；
+ *   3) 缩放回 1 时还原用户原来的配置，保证温控退场后不残留。
+ * 没有第二份 FSR 实现，也没有第二个 FSR 开关：`settings.fsr` 是这份状态的唯一所有者，
+ * 温控只是它的临时覆盖者。
  */
-export class ThermalFsr implements IThermalFsr {
+export class DynamicResolutionFsrBinding implements IFsrBinding {
     private _material: Material | null;
     private _sharpness: number;
     private _settings: any = null;

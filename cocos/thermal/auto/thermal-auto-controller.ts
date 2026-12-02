@@ -32,7 +32,7 @@ import type {
     FrameTimeSource,
     IFrameTimeSampler,
     IThermalAction,
-    IThermalFsr,
+    IFsrBinding,
     IThermalStrategy,
     ThermalActionLever,
     ThermalAutoPolicy,
@@ -71,7 +71,7 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         readCurrentFps?: () => number,
         timeSource?: FrameTimeSource,
         guard?: ConfigGuard,
-        fsr?: IThermalFsr,
+        fsr?: IFsrBinding,
     ) {
         super(config, sampler, strategy, frameRateAction, scaleAction, readCurrentFps, timeSource, guard, fsr);
         this._executor = this;

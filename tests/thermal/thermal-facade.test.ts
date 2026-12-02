@@ -5,7 +5,7 @@ import { ScaleAction } from '../../cocos/thermal/auto/actions/scale-action';
 import { ThermalStrategy } from '../../cocos/thermal/core/thermal-strategy';
 import * as controllerModule from '../../cocos/thermal/auto/thermal-auto-controller';
 
-jest.mock('../../cocos/thermal/core/fsr', () => ({ ThermalFsr: jest.fn().mockImplementation(() => ({ setMaterial: jest.fn() })) }));
+jest.mock('../../cocos/thermal/core/fsr-binding', () => ({ DynamicResolutionFsrBinding: jest.fn().mockImplementation(() => ({ setMaterial: jest.fn() })) }));
 jest.mock('../../cocos/thermal/core/frame-time-sampler', () => ({ FrameTimeSampler: jest.fn() }));
 jest.mock('../../cocos/thermal/core/thermal-strategy', () => ({ ThermalStrategy: jest.fn() }));
 jest.mock('../../cocos/thermal/auto/actions/frame-rate-action', () => ({ FrameRateAction: jest.fn() }));

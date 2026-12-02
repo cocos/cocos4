@@ -35,7 +35,7 @@ import type {
     FrameTimeSource,
     IFrameTimeSampler,
     IThermalAction,
-    IThermalFsr,
+    IFsrBinding,
     IThermalStrategy,
     ThermalActionDirection,
     ThermalActionEvent,
@@ -130,7 +130,7 @@ export class ThermalController {
     /** 预热结束时间；Number.NEGATIVE_INFINITY = 没有预热（未启用或预热已结束） */
     protected _warmupUntil = Number.NEGATIVE_INFINITY;
     protected _executor: ThermalExecutor | null = null;
-    private _fsr: IThermalFsr | null = null;
+    private _fsr: IFsrBinding | null = null;
     private _lastSeenScale = Number.NaN;
 
     /**
@@ -151,7 +151,7 @@ export class ThermalController {
         readCurrentFps?: () => number,
         timeSource?: FrameTimeSource,
         guard?: ConfigGuard,
-        fsr?: IThermalFsr,
+        fsr?: IFsrBinding,
     ) {
         this._config = config;
         this._sampler = sampler;

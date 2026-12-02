@@ -1,10 +1,10 @@
-import { ThermalFsr } from '../../cocos/thermal/core/fsr';
+import { DynamicResolutionFsrBinding } from '../../cocos/thermal/core/fsr-binding';
 import { ThermalController } from '../../cocos/thermal/core/thermal-controller';
 import { director } from '../../cocos/game/director';
 import { Camera } from '../../cocos/misc/camera-component';
 import { Layers } from '../../cocos/scene-graph/layers';
 
-describe('ThermalFsr', () => {
+describe('DynamicResolutionFsrBinding', () => {
     afterEach(() => {
         jest.restoreAllMocks();
     });
@@ -19,7 +19,7 @@ describe('ThermalFsr', () => {
         jest.spyOn(director, 'getScene').mockReturnValue({ getComponentInChildren: () => camera } as any);
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.7);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.7);
 
         fsr.apply(0.85);
         expect(settings.fsr.enabled).toBe(true);
@@ -42,7 +42,7 @@ describe('ThermalFsr', () => {
         jest.spyOn(director, 'getScene').mockReturnValue({ getComponentInChildren: () => camera } as any);
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.7);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.7);
 
         fsr.apply(0.85);
         expect(fsr.isEnabled()).toBe(true);
@@ -64,7 +64,7 @@ describe('ThermalFsr', () => {
 
     test('no scene is safe', () => {
         jest.spyOn(director, 'getScene').mockReturnValue(null);
-        const fsr = new ThermalFsr(null, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(null, 0.8);
         expect(() => fsr.apply(0.85)).not.toThrow();
         expect(() => fsr.restore()).not.toThrow();
     });
@@ -79,7 +79,7 @@ describe('ThermalFsr', () => {
         jest.spyOn(director, 'getScene').mockReturnValue({ getComponentInChildren: () => camera } as any);
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.8);
 
         fsr.apply(0.95);
         expect(settings.fsr.enabled).toBe(true);
@@ -107,7 +107,7 @@ describe('ThermalFsr', () => {
         jest.spyOn(console, 'warn').mockImplementation(() => { /* silence */ });
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.8);
 
         let now = 0;
         const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now);
@@ -128,7 +128,7 @@ describe('ThermalFsr', () => {
         let now = 0;
         const nowSpy = jest.spyOn(performance, 'now').mockImplementation(() => now);
         const sceneSpy = jest.spyOn(director, 'getScene').mockReturnValue(null);
-        const fsr = new ThermalFsr({ name: 'fsr' } as any, 0.8);
+        const fsr = new DynamicResolutionFsrBinding({ name: 'fsr' } as any, 0.8);
         try {
             fsr.apply(0.7);
             fsr.apply(0.7);
@@ -160,7 +160,7 @@ describe('ThermalFsr', () => {
         const sceneSpy = jest.spyOn(director, 'getScene').mockReturnValue(sceneA);
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.8);
 
         fsr.apply(0.7);
         expect(settingsA.fsr.enabled).toBe(true);
@@ -193,7 +193,7 @@ describe('ThermalFsr', () => {
         } as any);
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.8);
         fsr.apply(0.85);
 
         expect(settings.fsr.enabled).toBe(true);
@@ -224,7 +224,7 @@ describe('ThermalFsr', () => {
         } as any);
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.8);
         fsr.apply(0.85);
 
         expect(settings.fsr.enabled).toBe(true);
@@ -295,7 +295,7 @@ describe('ThermalFsr', () => {
         const rootSpy = jest.spyOn(director, 'root', 'get').mockReturnValue({ pipeline } as any);
 
         const material: any = { name: 'fsr' };
-        const fsr = new ThermalFsr(material, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(material, 0.8);
         const sampler = {
             start: () => { /* noop */ }, stop: () => { /* noop */ }, reset: () => { /* noop */ },
             getAverageFrameTimeMs: () => 20, getSampleCount: () => 100,
@@ -333,7 +333,7 @@ describe('ThermalFsr', () => {
 
     test('E06：没有 pipeline 时帧末 poll 不崩、不刷屏', () => {
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* silence */ });
-        const fsr = new ThermalFsr(null, 0.8);
+        const fsr = new DynamicResolutionFsrBinding(null, 0.8);
         const sampler = {
             start: () => { /* noop */ }, stop: () => { /* noop */ }, reset: () => { /* noop */ },
             getAverageFrameTimeMs: () => 20, getSampleCount: () => 100,

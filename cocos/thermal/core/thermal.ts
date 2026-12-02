@@ -25,7 +25,7 @@
 import { FrameTimeSampler } from './frame-time-sampler';
 import { ThermalStrategy } from './thermal-strategy';
 import { ThermalController, defaultReadCurrentFps } from './thermal-controller';
-import { ThermalFsr } from './fsr';
+import { DynamicResolutionFsrBinding } from './fsr-binding';
 import { ConfigGuard, sanitizeConfig, sanitizeTriggerPercent } from './config-guard';
 import type { Material } from '../../asset/assets/material';
 import type {
@@ -45,7 +45,7 @@ export interface ThermalAutoCreateArgs {
     config: ThermalConfig;
     sampler: IFrameTimeSampler;
     strategy: IThermalStrategy;
-    fsr: ThermalFsr;
+    fsr: DynamicResolutionFsrBinding;
     guard: ConfigGuard;
     minFrameRate: number;
     minScale: number;
@@ -119,7 +119,7 @@ export class Thermal {
     private _config: ThermalConfig = {};
     private _actionCb: ((event: ThermalActionEvent) => void) | null = null;
     private _tierChangeCb: ((index: number, tier: ThermalTier) => void) | null = null;
-    private _fsr: ThermalFsr | null = null;
+    private _fsr: DynamicResolutionFsrBinding | null = null;
     private _guard = new ConfigGuard();
     private _pendingLadder: { tiers: ThermalTier[]; opts?: ThermalLadderOptions } | null = null;
     private _pendingBase: { tier?: ThermalTier } | null = null;
@@ -416,8 +416,10 @@ export class Thermal {
     /**
      * @en Enables/disables FSR independently of the scale lever. Disabling restores the camera's
      * original FSR settings. FSR only upscales the 3D render target; it cannot compensate UI.
+     * This is a runtime override of the pipeline's FSR configuration, not a second FSR implementation.
      * @zh 独立于 scale 杠杆启用/禁用 FSR。禁用时还原相机原来的 FSR 设置。
      * FSR 只升采样 3D 渲染目标，不能补偿 UI。
+     * 这是对管线 FSR 配置的运行时覆盖，不是第二份 FSR 实现。
      * FSR 跟随 shadingScale 的变化依赖 enable() 注册的 DirectorEvent.AFTER_UPDATE；
      * 未 enable() 时即使外部直接写 pipeline.shadingScale，也不会自动开启/关闭 FSR。
      */
@@ -437,8 +439,10 @@ export class Thermal {
     /**
      * @en Sets the FSR material used by the resolution action. Call it after loading
      * builtin-fsr.mtl if the material is loaded asynchronously. A null value clears it.
+     * This is a runtime override of the pipeline's FSR configuration, not a second FSR implementation.
      * @zh 设置分辨率动作用的 FSR 材质。如果 builtin-fsr.mtl 是异步加载的，加载完成后调用；
      * 传 null 表示清空。
+     * 这是对管线 FSR 配置的运行时覆盖，不是第二份 FSR 实现。
      */
     public setFsrMaterial (material: Material | null): void {
         this._config.fsrMaterial = material ?? undefined;
@@ -543,7 +547,7 @@ export class Thermal {
         sanitizeConfig(config);
         const sampler = new FrameTimeSampler(config.windowSeconds ?? 20);
         const strategy = new ThermalStrategy({ ...config, triggerPercent });
-        const fsr = new ThermalFsr(config.fsrMaterial ?? null, config.fsrSharpness ?? 0.8);
+        const fsr = new DynamicResolutionFsrBinding(config.fsrMaterial ?? null, config.fsrSharpness ?? 0.8);
         fsr.setEnabled?.(config.enableFsr !== false);
         this._fsr = fsr;
         let controller: ThermalController;
