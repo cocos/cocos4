@@ -72,7 +72,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(4)
     @tooltip('i18n:limitVelocityOvertimeModule.limitX')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showAxisLimit (this: LimitVelocityOvertimeModule): boolean {
         return this.separateAxes;
     })
     public limitX = new CurveRange();
@@ -85,7 +85,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(5)
     @tooltip('i18n:limitVelocityOvertimeModule.limitY')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showAxisLimit (this: LimitVelocityOvertimeModule): boolean {
         return this.separateAxes;
     })
     public limitY = new CurveRange();
@@ -98,7 +98,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(6)
     @tooltip('i18n:limitVelocityOvertimeModule.limitZ')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showAxisLimit (this: LimitVelocityOvertimeModule): boolean {
         return this.separateAxes;
     })
     public limitZ = new CurveRange();
@@ -111,7 +111,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(3)
     @tooltip('i18n:limitVelocityOvertimeModule.limit')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showSpeedLimit (this: LimitVelocityOvertimeModule): boolean {
         return !this.separateAxes;
     })
     public limit = new CurveRange();
