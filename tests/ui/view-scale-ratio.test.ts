@@ -92,6 +92,35 @@ describe('scale ratio keeps UI lengths exact', () => {
         expect(visible.height).toBe(1920);
     });
 
+    test('SHOW_ALL: a 1600x1200 viewport keeps a 960x640 design exact (not 640.0000000000001)', () => {
+        // The pixel content height of this viewport is 1066.6666666666667, converting it
+        // back through the ratio used to yield 640.0000000000001.
+        mockWindowSize(1600, 1200);
+        view.setDesignResolutionSize(960, 640, ResolutionPolicy.SHOW_ALL);
+
+        const visible = view.getVisibleSize();
+        expect(visible.width).toBe(960);
+        expect(visible.height).toBe(640);
+        // the pixel space still reports the real (fractional) viewport
+        expect(view.getVisibleSizeInPixel().height).toBe(1066.6666666666667);
+    });
+
+    test('SHOW_ALL: the visible size stays exact for a sweep of viewports', () => {
+        const spy = jest.spyOn(screen, 'windowSize', 'get');
+        const viewports: [number, number][] = [
+            [800, 600], [802, 600], [960, 640], [1024, 768], [1280, 720], [1280, 800],
+            [1366, 768], [1440, 900], [1532, 1532], [1600, 900], [1600, 1200],
+            [1920, 1080], [2048, 1536], [2560, 1440],
+        ];
+        for (const [w, h] of viewports) {
+            spy.mockReturnValue(new Size(w, h));
+            view.setDesignResolutionSize(960, 640, ResolutionPolicy.SHOW_ALL);
+            const visible = view.getVisibleSize();
+            expect([w, h, visible.width]).toEqual([w, h, 960]);
+            expect([w, h, visible.height]).toEqual([w, h, 640]);
+        }
+    });
+
     test('EXACT_FIT: the visible size equals the design resolution', () => {
         mockWindowSize(1024, 768);
         view.setDesignResolutionSize(DESIGN_W, DESIGN_H, ResolutionPolicy.EXACT_FIT);
@@ -108,6 +137,33 @@ describe('scale ratio keeps UI lengths exact', () => {
         const visible = view.getVisibleSize();
         expect(visible.width).toBe(1080);
         expect(visible.height).toBe(1920);
+    });
+
+    test('a custom strategy that does not report the visible size keeps the legacy conversion', () => {
+        // `_buildResult()` has to stay usable for strategies written before the visible size
+        // was part of `AdaptResult`: they get the viewport conversion, with its 1 ULP residue.
+        mockWindowSize(1600, 1200);
+        const ContentStrategy = ResolutionPolicy.ContentStrategy;
+        class LegacyShowAll extends ContentStrategy {
+            public apply (_view: unknown, design: Size): unknown {
+                const w = screen.windowSize.width;
+                const h = screen.windowSize.height;
+                const scale = w / design.width;
+                // mimics the pre-existing strategies: the content height is `designH * scale`
+                return this._buildResult(
+                    w, h, w, design.height * scale,
+                    { pixels: w, units: design.width },
+                    { pixels: w, units: design.width },
+                );
+            }
+        }
+        const policy = new ResolutionPolicy(
+            ResolutionPolicy.ContainerStrategy.EQUAL_TO_FRAME,
+            new LegacyShowAll() as unknown as ConstructorParameters<typeof ResolutionPolicy>[1],
+        );
+        view.setDesignResolutionSize(960, 640, policy);
+
+        expect(view.getVisibleSize().height).toBe(640.0000000000001);
     });
 
     test('the reported ratio converts lengths in both directions without error', () => {
