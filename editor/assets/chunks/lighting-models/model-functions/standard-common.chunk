@@ -236,5 +236,14 @@ vec3 CalculateEnvironmentSpecular(in LightingIntermediateData lightingData, floa
     lightIntensity = FSInput_reflectionProbeId < 0.0 ? lightIntensity : 1.0;
   #endif
 
-  return envSpec * lightIntensity;
+  envSpec *= lightIntensity;
+  #if CC_USE_LIGHT_PROBE && !USE_INSTANCING
+    vec3 reflection = normalize(reflect(-lightingData.V, lightingData.N));
+    vec3 probeSpecular = SHNeuralProbeRadiance(reflection, lightingData.specularParam);
+    #if CC_USE_HDR
+      probeSpecular *= cc_exposure.w * cc_exposure.x;
+    #endif
+    envSpec += probeSpecular;
+  #endif
+  return envSpec;
 }

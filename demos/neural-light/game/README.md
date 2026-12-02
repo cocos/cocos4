@@ -1,49 +1,54 @@
-# Sponza 神经光照探针
+# Cocos 场景神经光照探针
 
-示例使用 Cocos 测试工程的 Sponza glTF 网格和基础色贴图。它在同一个 Cocos 3D 场景里验证自动布点、首次后台训练、运行时更新 SH、间接漫反射和粗糙间接镜面反射。相机、球灯和骑士可独立移动。
+示例在 Sponza 和 Corridor 中使用同一个 `NeuralProbeVolume`。引擎组件从已加载场景采集网格和材质，在 Worker 里生成遮挡和传光代理、布点并拟合间接光模型。场景文件只负责画面和交互，组件可用于其他满足输入条件的场景。
 
 ## 运行
 
-从 Cocos4 仓库根目录运行。需要 Node.js 18+、Python 3、Cocos4 构建依赖及 WebGPU 工具链。Sponza 源文件位于 `cocos-test-projects` 的 `assets/resources/light-probe` 下，本次实验使用该仓库的 `3313a4f59df8241f912745024051330091251809`。安装 Pillow 可以将贴图转成 WebP 并缩放到 512 px 以内。
+从 Cocos4 仓库根目录执行。需要 Node.js 18+、Python 3、Cocos4 构建依赖和 WebGPU 工具链。Pillow 用于把贴图缩小到 512 px 以内。下面的测试工程路径采用位于用户目录下的 checkout，也可用打包脚本的 `--assets` 指定。
 
 ```sh
 npm ci
 npm run update:native-external
 node demos/neural-light/game/build.cjs
-python3 demos/neural-light/game/assets/pack-sponza.py --assets /path/to/cocos-test-projects/assets/resources/light-probe
-python3 -m http.server 48943 --bind 127.0.0.1 --directory demos/neural-light
+python3 demos/neural-light/game/assets/pack-sponza.py
+python3 demos/neural-light/game/assets/pack-corridor.py
+python3 -m http.server 48945 --bind 127.0.0.1 --directory demos/neural-light
 ```
 
-用桌面 WebGPU 浏览器打开 [Sponza](http://127.0.0.1:48943/game/) 或 [GPU 数值验证](http://127.0.0.1:48943/game/?verify)。`?verify` 会额外比对 GPU 与 CPU 输出，并在 `#verify-state` 提供骑士躯干的包围盒中心、插值权重、系数版本和实际渲染用的 SH 数据。
+Corridor 打包依赖 Creator 自带的 `FBX-glTF-conv`。脚本默认查找本机 Creator 3.8.6 的 macOS 路径，可通过 `--fbx-converter` 指定其他位置。生成的场景数据位于 `assets/generated/`，由运行者本地生成。
 
-- 取消「自动巡逻」，在「仅间接漫反射」中移动球灯，可观察站立的骑士受光变化。
-- 选「仅间接高光」，改变右侧金属球的粗糙度，可对照它与左侧固定粗糙度的球。
-- 修改「探针范围」的尺寸或探针数，点击「重新训练」。展开「查看实际布点」可查看探针俯视分布。重开页面会恢复该体积配置及对应的缓存。
+- [Sponza](http://127.0.0.1:48945/game/?scene=sponza) 使用测试工程 Sponza 的建筑网格和基础色贴图。资产按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用，来源是 [Kevin Kayu 的 Sponza Scene](https://sketchfab.com/3d-models/sponza-scene-725bc7dc88b049a5b38bfa718b218909)。
+- [Corridor](http://127.0.0.1:48945/game/?scene=corridor) 使用测试工程 `assets/cases/reflection-probe/reflection-probe2.scene` 引用的 `Corridor_FOR_Sf.fbx`、贴图和实际场景里的世界变换。示例用 Web 运行时代码重建渲染对象，采用原相机位置及朝向并调整俯仰，加入了可移动灯、骑士和材质球。这两个 Web 验证页面都从本地测试工程资产生成。
 
-## 从组件到渲染
+## 在项目场景中使用
 
-1. **定义范围。** 可选引擎模块 `light-probe` 提供实验性的 `NeuralProbeVolume`。它描述一个世界轴对齐体积和探针预算，并把求得的位置交给节点上的 Cocos `LightProbeGroup` 建立四面体。Sponza 示例注册了针对这套场景代理的 Worker 求解流程。其他场景接入时需要提供其训练代理。
-2. **学习布点。** Worker 在体积内取候选点，排除柱体内部，并用 12 个试采灯位计算间接光。加权聚类根据相邻候选点的光照变化和表面距离拟合探针位置。校准子集用于选择加权强度，并提供等权布点作为回退。另一个空间留出子集用于报告结果。
-3. **训练和缓存。** Worker 用简化的静态表面和遮挡代理求三次漫反射传播，将每个探针的入射辐射投影到 9 个球谐基函数，再训练 `3 → 18 → 18 → 27N` 的场景专用 MLP。每个探针输出 9 组线性 RGB 系数。IndexedDB 保存 FP32 权重和探针位置，缓存键包含场景代理、体积参数、训练参数和格式版本。
-4. **更新 Cocos 探针。** 移动球灯后，Cocos WebGPU Compute 推理新一组入射辐射 SH。读回后做余弦卷积，批量提交到 `LightProbesData.setRuntimeCoefficients()`。模型仍按 Cocos 原有四面体插值并上传 `CCSH`。系数版本变化会使位置不动的模型重新采样。传入 `null` 可以恢复序列化系数。通过代码创建接收物体时，在给 `MeshRenderer` 赋网格之前设置 `Movable` 和 `bakeSettings.useLightProbe=true`。
-5. **计算间接高光。** 此示例在独立构建的标准材质上读取同一组插值后的 SH。从 SH 恢复低频入射辐射，沿视线的反射方向取值，并按粗糙度滤波。高光可以和漫反射分别查看。球灯的直接光仍由 Cocos 处理。
+1. 使用此分支的 Cocos4 引擎，构建时启用光照探针功能，Web 渲染后端选择 WebGPU。
+2. 给场景节点添加 `NeuralProbeVolume`，设置相对节点平移的轴对齐体积 `minPosition`、`maxPosition` 和 `probeCount`。场景只有一盏启用的 `SphereLight` 时组件会自动选择它。存在多盏灯时，将要驱动间接光的灯赋给 `light`。默认灯位训练范围是探针体积，也可独立配置。
+3. 正常加载并运行场景。组件在首帧之后启动。默认扫描场景的静态 `MeshRenderer`，可用已有的 `Bake To Light Probe` 排除物体，或用 `sourceRoot` 限制扫描区域。
+4. 采集器从可读的三角网格中提取世界空间三角形，按子网格解析实际 `builtin-standard` 材质。可读纹理采用代表性颜色和金属度，训练使用近似漫反射率。主线程分段采集，Worker 建立保留几何孔洞的三角形 BVH，再用数量受控的面片估算多次漫反射。
+5. Worker 试算一组灯位以优化探针分布，对固定探针生成方向性 SH 标签。默认采用 320 个训练灯位、24 个留出灯位和 320 轮拟合。缓存键包含实际几何、材质采样、世界变换、范围、训练设置和 Worker 版本。第一次进入场景训练，重开同样的场景读取 IndexedDB。
+6. 组件把探针安装到独立的运行时光照域，复用 Cocos `LightProbesData` 的四面体和 SH 插值。移动光源时通过 WebGPU 推理并更新 SH。有效体积内的兼容网格自动接收。禁用组件时释放运行时光照域，已有的烘焙探针数据可以继续使用。
 
-运行时系数更新目前验证的是 Web 端。漫反射传输由静态代理计算，材质接收端支持漫反射和低频镜面反射。该表示适合模糊高光。清晰镜像、镜面多次反弹、焦散和动态角色对间接光的遮挡超出本例的验证范围。二阶 SH 与漫反射辐照度的关系可参见 [Ramamoorthi 和 Hanrahan 的推导](https://graphics.stanford.edu/papers/envmap/)。
+默认适用范围是一张场景一个体积、一盏参与重光照的移动球灯、静态不透明标准材质网格。运行时采集需要 CPU 可读的网格，单次采集上限 35 万三角形。动态物体可以接收光照，静态训练场景由筛选后的源网格提供。透明、Alpha Test、任意自定义材质和动态遮挡需要其他代理规则。接收端使用模型包围盒中心采样，并保留 Lightmap 或实例化模型原有的路径。间接高光使用低频 SH，适合粗糙反射。
+
+## 验证方法
+
+- 在普通页面首次进入各场景，记录「组件总耗时」「页面到 GI」及「训练中」的 FPS、P95 和最长帧间隔。Worker 行包含生成代理、布点、样本生成和网络拟合。
+- 展开「查看实际布点」。刷新同一页面，观察同场景缓存命中。改体积或探针数后可重新训练。
+- 打开场景链接并追加 `&verify`，可查看 CPU、GPU 数值一致性。停止巡逻，在「仅间接漫反射」模式移动灯光。骑士当前位置应该相同，`#verify-state` 里的数据版本和实际渲染 SH 应更新。
+- 选「仅间接高光」可以观察金属球。两张示例地图各使用一份独立的缓存。
+
+对 Worker 源码做修改后，从引擎根执行 `node scripts/build-neural-probe-worker.cjs`。引擎打包使用这个生成的 Worker 源码字符串，所以同一个组件可用于不同的 Web 模块格式或部署路径。Web 的 CSP 需要允许 Blob Worker。独立示例构建和 `node --test tests/scripts/neural-probe-worker.test.cjs` 会校验生成内容。已在独立 Cocos WebGPU 预览验证。Creator 编辑器导出和原生端需要单独验收。
 
 ## 本机实测
 
-2026-12-01 在 MacBook Air（Apple M5、32 GB）、Chrome 158 硬件 WebGPU 上运行，画布 941 × 529。体积为 17 × 5.78 × 5.8，24 个探针，320 个训练灯位和 320 轮。用隔离浏览器完成一次首次加载和两次重训。
+Apple M5，Chrome 158，WebGPU，画布 941 × 529，游戏目标 60 FPS。两个场景均使用 24 个探针和 384 个传光面片。使用全新浏览器配置进入场景，再重开同一场景验证 IndexedDB。帧间隔按游戏绘制事件统计。
 
-| 阶段 | 平均 FPS | 帧间隔 P95 | 单次帧间隔样本数 |
-|---|---:|---:|---:|
-| 训练前 | 60.0–60.1 | 18.0–18.1 ms | 119 |
-| Worker 自动布点及训练 | 60.0 | 17.6–17.9 ms | 79–88 |
-| 模型启用后 | 60.0 | 17.7–17.8 ms | 119–120 |
-| 缓存命中（一次） | 60.0 | 17.9 ms | 120 |
+| 场景 | 参与训练的源三角形 | 页面启动到首帧 | 页面启动到首次间接光 | 组件首帧后到就绪 | Worker 训练 | 训练期间 FPS | 训练期间 P95 帧间隔 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sponza | 227,326 | 3.31 秒 | 6.93 秒 | 3.58 秒 | 2.72 秒 | 59.7 | 18.0 ms |
+| Corridor | 125,571 | 1.76 秒 | 5.34 秒 | 3.58 秒 | 3.21 秒 | 59.4 | 18.2 ms |
 
-- 三次 Worker 往返 **1.335、1.484、1.450 秒**。其中布点 **0.586–0.709 秒**，生成训练样本和拟合所在的模型阶段约 **0.75–0.83 秒**。缓存读取 **0.6 ms**，重开的训练次数为 **0**。帧率来自 `Director.EVENT_AFTER_DRAW`，三轮没有超过 33.3 ms 的样本。浏览器实测使用 60 FPS 上限。
-- 骑士躯干中心固定在 `[2.3, 0.91, 0.38]`，关闭直接光。移动球灯后，探针数据版本从 **3 到 4**，躯干实际上传的 SH 最大分量变化 **0.1735**，插值权重相同。躯干内部 260 个对照像素的平均 RGB8 绝对差为 **6.20/通道**。GPU 与 CPU 对比 1,944 个输出，最大绝对误差 **8.38e−9**。
-- 自动布点的 133 个空间留出点，相对于场景代理的 RGB 相对 L2 误差从同预算等权布点的 **55.2%** 降到 **51.9%**。该诊断使用四近邻距离加权，最终渲染使用 Cocos 四面体插值。模型在另外 24 个留出灯位上的漫反射相对 L2 误差为 **19.1%**。
-- 相同视角和灯位、仅显示间接高光，将右侧金属球粗糙度从 **0.15** 提至 **0.76** 后，球面内部线性亮度 P95−P5 由 **0.1834** 降至 **0.0196**。切到仅间接漫反射时，同一区域的金属球亮度为零。
+Worker 训练含代理生成、布点、标签生成与拟合。此前的主线程几何采集及此后的首次启用单独计时。首次启用分别耗时 307.4 ms 和 175.2 ms，包含首次推理和场景接收端切换。这两个数值是阶段总耗时。Worker 训练期间最长帧间隔分别为 30.5 ms 和 29.7 ms。
 
-场景素材来自 [Kevin Kayu 的 Sponza Scene](https://sketchfab.com/3d-models/sponza-scene-725bc7dc88b049a5b38bfa718b218909)，按 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用。此示例分区了部分网格并缩放了基础色贴图。
+重开后两张地图分别在组件启动后的 459.3 ms 和 188.5 ms 恢复间接光，均跳过训练。重开仍会扫描场景，用采集数据计算缓存键。关闭骑士巡逻并移动灯，两张地图上骑士的模型中心保持固定，Cocos 渲染缓冲中的 SH 均随灯位更新。CPU 和 WebGPU 对各场景的 1,944 个推理输出进行对照，最大误差分别为 3.09e−9 和 4.96e−11。

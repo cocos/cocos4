@@ -2,7 +2,7 @@
 
 Cocos4 WebGPU 的实时神经重光照示例。可拖动 Cornell Box 内的球灯，调整深度、颜色、半径和亮度，比较直接光、神经间接光与合成画面。示例在独立页面中直接使用 Cocos4 GFX WebGPU 后端。
 
-另一个 [Sponza 3D 场景实验](./game/README.md) 支持光照探针自动布点、首开后台训练、权重缓存，以及间接漫反射和粗糙间接高光。
+[Sponza 与 Corridor 的通用探针验证](./game/README.md) 使用同一个 Cocos 组件自动采集场景网格和材质、生成代理、布点、训练与缓存。
 
 ## 运行
 

@@ -294,6 +294,13 @@ vec4 CCStandardShadingBase (StandardSurface s, vec4 shadowPos) {
 
 #if CC_USE_LIGHT_PROBE
   finalColor += SHEvaluate(N) * diffuse * s.occlusion;
+  #if !USE_INSTANCING
+    vec3 probeSpecular = SHNeuralProbeRadiance(normalize(reflect(-V, N)), s.roughness);
+    #if CC_USE_HDR
+      probeSpecular *= cc_exposure.w * cc_exposure.x;
+    #endif
+    finalColor += probeSpecular * specular * s.occlusion;
+  #endif
 #endif
   finalColor += ambDiff.rgb * cc_ambientSky.w * diffuse * s.occlusion;
 

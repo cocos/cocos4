@@ -1,461 +1,288 @@
 import { boot } from './bootstrap.mjs';
-import { sceneModelKey, openModelCache } from './cache.mjs';
-import { createProbeInference } from './inference.mjs';
-import { radianceToIrradianceSH } from './model-format.mjs';
-import { placementVersion } from './placement.mjs';
-import { createGameScene, gameGeometry } from './scene.mjs';
+import { createGameScene, sceneChoices } from './scene.mjs';
 
 const query = new URLSearchParams(location.search);
-const trainingOptions = { trainingCount: 320, heldoutCount: 24, epochs: 320, seed: 4211 };
-const phaseLabels = { placement: '学习探针位置', transport: '计算漫反射传播', samples: '生成灯位训练样本', training: '拟合光照模型', verify: '检查留出的灯位' };
-const phaseOrder = Object.keys(phaseLabels);
-const sampleMs = 2000;
-const volumeFields = ['volume-x', 'volume-y', 'volume-z', 'probe-count'];
-const volumeSettingsKey = 'cocos-sponza-neural-probe-volume';
+const verify = query.has('verify');
+const choices = Object.values(sceneChoices);
+const sceneKey = choices.find(({ id }) => id === query.get('scene'))?.id ?? 'sponza';
+const opened = performance.now();
 const get = id => document.getElementById(id);
 const value = id => Number(get(id).value);
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const formatMs = ms => `${ms.toFixed(1)} ms`;
-const clamp = (x, low, high) => Math.min(high, Math.max(low, x));
+const time = ms => `${ms.toFixed(1)} ms`;
+const clamp = (x, min, max) => Math.min(max, Math.max(min, x));
+const volumeFields = ['volume-x', 'volume-y', 'volume-z', 'probe-count'];
+const settingsKey = `cocos-neural-volume:${sceneKey}`;
+const phases = {
+    capture: '读取场景网格和材质',
+    cache: '检查缓存',
+    worker: '启动 Worker',
+    proxy: '生成几何代理',
+    placement: '布置光照探针',
+    transport: '计算光照传播',
+    samples: '生成训练样本',
+    training: '拟合光照模型',
+    verify: '校验留出灯位',
+    activate: '建立探针并上传权重',
+};
+const workerPhases = new Set(['worker', 'proxy', 'placement', 'transport', 'samples', 'training', 'verify']);
 
-const canvas = get('GameCanvas');
-const notice = get('viewport-status');
-const status = get('status');
-const progress = get('progress');
-const modelData = get('model-data');
-const inferenceStatus = get('inference-status');
-const retrain = get('retrain');
-
-let world, cocos, volume, cache, probeInference;
-let probeFields = null;
-let verifyPending = false;
-let lightRevision = 0;
-let desiredPosition;
-let calculating = null;
-let measuring = null;
-let cacheNote = '';
-let completedRuns = 0;
-let viewChanged = false;
+let cocos;
+let world;
+let volume;
+let firstFrame;
+let lastState;
+let readyAt;
+let readyRow;
 let patrolStarted;
-let lastPatrolPosition = [value('actor-x'), 0, value('actor-z')];
+let frames = { before: [], worker: [], ready: [] };
 
-function markInteraction() {
-    viewChanged = true;
-    if (measuring) measuring.changed = true;
+function setRange (field, initial, min, max) {
+    const input = get(field);
+    input.min = min;
+    input.max = max;
+    input.value = initial;
 }
 
-function linearColor(hex) {
+function readVolumeSettings () {
+    const { center } = world.controls.probeVolume;
+    const c = new cocos.cc.Vec3(...center);
+    volume.node.setPosition(c);
+    const size = volumeFields.slice(0, 3).map(value);
+    if (size.some(x => !Number.isFinite(x) || x <= 0)) throw new Error('探针范围必须为正数。');
+    volume.minPosition.set(-size[0] / 2, -size[1] / 2, -size[2] / 2);
+    volume.maxPosition.set(size[0] / 2, size[1] / 2, size[2] / 2);
+    volume.probeCount = value('probe-count');
+    try {
+        localStorage.setItem(settingsKey, JSON.stringify(volumeFields.map(value)));
+    } catch {
+        // The current scene still works when browser storage is disabled.
+    }
+}
+
+function linearColor (hex) {
     return [1, 3, 5].map(start => {
-        const channel = parseInt(hex.slice(start, start + 2), 16) / 255;
-        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        const c = parseInt(hex.slice(start, start + 2), 16) / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
     });
 }
 
-function lightState() {
-    const hex = get('light-color').value;
-    return {
-        position: [value('light-x'), value('light-y'), value('light-z')],
-        color: linearColor(hex),
+function updateLight () {
+    world.setLight({
+        position: ['light-x', 'light-y', 'light-z'].map(value),
+        color: linearColor(get('light-color').value),
         intensity: value('intensity'),
         mode: value('mode'),
-    };
-}
-
-function moveCamera() {
-    world.setCamera({ position: [value('camera-x'), 2.1, 0.46], yaw: value('yaw'), pitch: value('pitch') });
-}
-
-function moveActor(now) {
-    const time = (now - patrolStarted) / 1000;
-    const position = [value('actor-x'), 0, value('actor-z')];
-    const patrol = get('patrol').checked;
-    let yaw = value('actor-yaw');
-    if (patrol) {
-        position[0] += Math.sin(time * 1.05) * 1.12;
-        position[2] += Math.sin(time * 0.69) * 0.21;
-        const dx = position[0] - lastPatrolPosition[0];
-        const dz = position[2] - lastPatrolPosition[2];
-        if (dx || dz) yaw = Math.atan2(dx, dz);
-        lastPatrolPosition = position;
-    }
-    world.setActor({ position, yaw, walkTime: patrol ? time : 0, walking: patrol });
-    if (!patrol) verifyPending = true;
-}
-
-function onDraw() {
-    if (verifyPending && query.has('verify')) {
-        get('verify-state').textContent = JSON.stringify(world.getActorProbeState());
-        verifyPending = false;
-    }
-    if (!measuring) return;
-    if (document.hidden) measuring.hidden = true;
-    measuring.frames.push(performance.now());
-}
-
-function startMeasure() {
-    if (measuring) throw new Error('帧率采样仍在进行。');
-    measuring = { frames: [], hidden: document.hidden, changed: viewChanged };
-    patrolStarted = performance.now();
-}
-
-function finishMeasure(rowId) {
-    const { frames, hidden, changed } = measuring;
-    measuring = null;
-    const intervals = frames.slice(1).map((time, index) => time - frames[index]);
-    const sorted = [...intervals].sort((a, b) => a - b);
-    const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
-    const fps = intervals.length * 1000 / (frames.at(-1) - frames[0]);
-    const cells = [
-        intervals.length,
-        intervals.length ? fps.toFixed(1) : '—',
-        intervals.length ? formatMs(p95) : '—',
-        intervals.length ? formatMs(sorted.at(-1)) : '—',
-        intervals.filter(frame => frame > 1000 / 30).length,
-    ];
-    const row = get(rowId);
-    const invalid = hidden || changed;
-    row.dataset.valid = String(!invalid);
-    row.title = hidden ? '测量时页面不可见' : changed ? '测量时操作过场景' : '';
-    row.querySelectorAll('td').forEach((cell, index) => {
-        cell.textContent = index === 0 && invalid ? `${cells[0]}（有干扰）` : cells[index];
+        radius: world.controls.lamp.radius,
     });
 }
 
-async function sample(rowId) {
-    startMeasure();
-    await sleep(sampleMs);
-    finishMeasure(rowId);
+function updateCamera () {
+    const { position } = world.controls.camera;
+    world.setCamera({ position: [value('camera-x'), position[1], position[2]], yaw: value('yaw'), pitch: value('pitch') });
 }
 
-function showIndirect() {
-    world.setIndirect(probeFields, lightState());
-    verifyPending = true;
+function updateActor (now) {
+    const { position, min, max } = world.controls.actor;
+    const walking = get('patrol').checked;
+    const t = walking ? (now - patrolStarted) / 1000 : 0;
+    const base = value('actor-x');
+    const x = walking ? clamp(base + Math.sin(t * 0.8) * (max[0] - min[0]) * 0.14, min[0], max[0]) : base;
+    world.setActor({ position: [x, position[1], value('actor-z')], walking, walkTime: t,
+        yaw: walking ? Math.sign(Math.cos(t * 0.8)) * Math.PI / 2 : value('actor-yaw') });
 }
 
-async function updateProbes() {
-    if (!probeInference || calculating || !desiredPosition) return;
-    calculating = (async () => {
-        while (desiredPosition) {
-            const revision = lightRevision;
-            const position = desiredPosition;
-            desiredPosition = null;
-            const start = performance.now();
-            const radiance = await probeInference.run(position);
-            if (revision === lightRevision) {
-                probeFields = { radiance, irradiance: radianceToIrradianceSH(radiance) };
-                showIndirect();
-                inferenceStatus.textContent = `WebGPU 推理、读回和 SH 写入 ${formatMs(performance.now() - start)} · 灯位 ${position.map(x => x.toFixed(2)).join(', ')}`;
-            }
-        }
-    })();
+function setupControls () {
+    const { camera, lamp, actor, probeVolume } = world.controls;
+    setRange('camera-x', camera.position[0], camera.min[0], camera.max[0]);
+    const yaw = camera.yaw ?? 0;
+    const pitch = camera.pitch ?? 0;
+    setRange('yaw', yaw, yaw - 1.1, yaw + 1.1);
+    setRange('pitch', pitch, pitch - 0.62, pitch + 0.62);
+    for (const [i, id] of ['light-x', 'light-y', 'light-z'].entries()) setRange(id, lamp.position[i], lamp.min[i], lamp.max[i]);
+    setRange('actor-x', actor.position[0], actor.min[0], actor.max[0]);
+    setRange('actor-z', actor.position[2], actor.min[2], actor.max[2]);
+    volumeFields.slice(0, 3).forEach((id, i) => { get(id).value = probeVolume.size[i]; });
     try {
-        await calculating;
-    } finally {
-        calculating = null;
+        const saved = JSON.parse(localStorage.getItem(settingsKey));
+        if (Array.isArray(saved) && saved.length === volumeFields.length && saved.every(x => Number.isFinite(x) && x > 0)) {
+            volumeFields.forEach((id, i) => { get(id).value = saved[i]; });
+        }
+    } catch {
+        // The default volume is used.
     }
-}
 
-function updateLight(positionChanged) {
-    const light = lightState();
-    world.setLight(light);
-    if (positionChanged) {
-        ++lightRevision;
-        desiredPosition = light.position;
-        return updateProbes();
-    }
-    showIndirect();
-}
+    const listen = (ids, handler) => ids.forEach(id => get(id).addEventListener('input', handler));
+    listen(['yaw', 'pitch', 'camera-x'], updateCamera);
+    listen(['light-x', 'light-y', 'light-z', 'intensity', 'light-color', 'mode'], updateLight);
+    listen(['roughness', 'metallic'], () => world.setSurfaceResponse({ roughness: value('roughness'), metallic: value('metallic') }));
+    listen(['actor-x', 'actor-z', 'actor-yaw'], () => { get('patrol').checked = false; updateActor(performance.now()); });
+    listen(['patrol'], () => { patrolStarted = performance.now(); updateActor(patrolStarted); });
 
-function showError(error) {
-    const message = error instanceof Error ? error.message : String(error);
-    status.textContent = message;
-    console.error(error);
-}
-
-function setupControls() {
-    document.addEventListener('visibilitychange', () => {
-        if (measuring && document.hidden) measuring.hidden = true;
-    });
-    for (const [axis, id] of ['light-x', 'light-y', 'light-z'].entries()) {
-        get(id).min = gameGeometry.lightDomain.min[axis];
-        get(id).max = gameGeometry.lightDomain.max[axis];
-    }
-    for (const id of ['camera', 'light', 'actor', 'surface']) get(id).disabled = false;
-    const onInput = (ids, update) => {
-        for (const id of ids) get(id).addEventListener('input', () => {
-            markInteraction();
-            Promise.resolve(update()).catch(showError);
-        });
-    };
-    onInput(['yaw', 'pitch', 'camera-x'], moveCamera);
-    onInput(['light-x', 'light-y', 'light-z'], () => updateLight(true));
-    onInput(['intensity', 'light-color', 'mode'], () => updateLight(false));
-    onInput(['roughness', 'metallic'], () => world.setSurfaceResponse({
-        roughness: value('roughness'), metallic: value('metallic'),
-    }));
-    onInput(['actor-x', 'actor-z', 'actor-yaw'], () => {
-        get('patrol').checked = false;
-        moveActor(performance.now());
-    });
-    onInput(['patrol'], () => {
-        patrolStarted = performance.now();
-        moveActor(patrolStarted);
-    });
-
+    const canvas = get('GameCanvas');
     canvas.addEventListener('pointerdown', event => canvas.setPointerCapture(event.pointerId));
     canvas.addEventListener('pointermove', event => {
         if (!canvas.hasPointerCapture(event.pointerId)) return;
-        markInteraction();
-        get('yaw').value = clamp(value('yaw') + event.movementX * 0.007, -1.1, 1.1);
-        get('pitch').value = clamp(value('pitch') - event.movementY * 0.007, -.62, .62);
-        moveCamera();
+        get('yaw').value = clamp(value('yaw') + event.movementX * 0.007, Number(get('yaw').min), Number(get('yaw').max));
+        get('pitch').value = clamp(value('pitch') - event.movementY * 0.007, Number(get('pitch').min), Number(get('pitch').max));
+        updateCamera();
     });
     canvas.addEventListener('keydown', event => {
-        const offset = { ArrowUp: [0.15, 0], ArrowDown: [-0.15, 0], ArrowLeft: [0, 0.1], ArrowRight: [0, -0.1] }[event.key];
-        if (!offset) return;
+        const delta = { ArrowLeft: [0, 0.15], ArrowRight: [0, -0.15], ArrowUp: [-0.15, 0], ArrowDown: [0.15, 0] }[event.key];
+        if (!delta) return;
         event.preventDefault();
-        markInteraction();
         get('patrol').checked = false;
-        get('actor-x').value = value('actor-x') + offset[0];
-        get('actor-z').value = value('actor-z') + offset[1];
-        get('actor-yaw').value = Math.atan2(...offset);
-        moveActor(performance.now());
+        get('actor-x').value = clamp(value('actor-x') + delta[0], actor.min[0], actor.max[0]);
+        get('actor-z').value = clamp(value('actor-z') + delta[1], actor.min[2], actor.max[2]);
+        get('actor-yaw').value = Math.atan2(delta[0], delta[1]);
+        updateActor(performance.now());
     });
-    retrain.addEventListener('click', () => {
-        viewChanged = false;
-        runExperiment(null).catch(showError);
-    });
-}
-
-async function train(placement) {
-    const start = performance.now();
-    const worker = new Worker(new URL('./placement.worker.mjs', import.meta.url), { type: 'module' });
-    const requestId = ++completedRuns;
-    progress.hidden = false;
-    progress.value = 0;
-    startMeasure();
-    try {
-        const artifact = await new Promise((resolve, reject) => {
-            worker.onmessage = ({ data }) => {
-                if (data.requestId !== requestId) return;
-                if (data.type === 'progress') {
-                    const phase = phaseOrder.indexOf(data.phase);
-                    progress.value = (phase + data.fraction) / phaseOrder.length;
-                    status.textContent = `后台训练 · ${phaseLabels[data.phase]} ${Math.round(data.fraction * 100)}%`;
-                } else if (data.type === 'result') {
-                    resolve(data.artifact);
-                } else {
-                    reject(new Error(data.message));
-                }
-            };
-            worker.onerror = event => reject(new Error(event.message || '训练 Worker 无法启动。'));
-            worker.postMessage({ type: 'train-volume', requestId, scene: gameGeometry, placement, options: trainingOptions });
-        });
-        const wall = performance.now() - start;
-        return { artifact, wall };
-    } finally {
-        finishMeasure('training-row');
-        worker.terminate();
-        progress.hidden = true;
-    }
-}
-
-async function verify(inference, artifact) {
-    let maxAbsError = 0;
-    let values = 0;
-    for (const { position, expected } of artifact.validation) {
-        const result = await inference.run(position);
-        for (let index = 0; index < result.length; ++index) {
-            const error = Math.abs(result[index] - expected[index]);
-            if (!Number.isFinite(error)) throw new Error('WebGPU 输出了非有限光照。');
-            maxAbsError = Math.max(maxAbsError, error);
-            ++values;
-        }
-    }
-    if (!values || maxAbsError > 1e-4) throw new Error(`WebGPU 推理一致性验证失败 ${maxAbsError}`);
-    return ` · GPU/CPU 对比 ${values} 项，最大误差 ${maxAbsError.toExponential(2)}`;
-}
-
-function readPlacement() {
-    for (const id of volumeFields) {
-        if (!get(id).validity.valid || !get(id).value) throw new Error('请输入有效的体积尺寸和探针数。');
-    }
-    const halfX = value('volume-x') / 2;
-    const halfZ = value('volume-z') / 2;
-    const floor = 0.12;
-    volume.minPosition.set(-halfX, floor, -halfZ);
-    volume.maxPosition.set(halfX, floor + value('volume-y'), halfZ);
-    volume.probeCount = value('probe-count');
-    const { min, max } = volume.getWorldBounds();
-    return { version: placementVersion, min: [min.x, min.y, min.z], max: [max.x, max.y, max.z], count: volume.probeCount };
-}
-
-function installPlacement(placement, artifact) {
-    const { positions, stats, placementMs } = artifact.placement;
-    volume.applyPositions(positions.map(point => new cocos.cc.Vec3(...point)));
-    const count = world.setProbePositions(positions);
-    if (count !== positions.length) throw new Error('Cocos 探针顺序或数量和模型不一致。');
-    const map = get('probe-map');
-    const context = map.getContext('2d');
-    const { width, height } = map;
-    const pad = 14;
-    const project = (x, z) => [
-        pad + (x - placement.min[0]) / (placement.max[0] - placement.min[0]) * (width - 2 * pad),
-        pad + (z - placement.min[2]) / (placement.max[2] - placement.min[2]) * (height - 2 * pad),
-    ];
-    context.clearRect(0, 0, width, height);
-    context.save();
-    context.beginPath();
-    context.rect(pad - 5, pad - 5, width - 2 * pad + 10, height - 2 * pad + 10);
-    context.clip();
-    context.strokeStyle = '#6f7473';
-    context.strokeRect(pad, pad, width - 2 * pad, height - 2 * pad);
-    context.fillStyle = '#616160';
-    for (const box of gameGeometry.boxes) {
-        const [left, top] = project(box.min[0], box.min[2]);
-        const [right, bottom] = project(box.max[0], box.max[2]);
-        context.fillRect(left, top, right - left, bottom - top);
-    }
-    for (const [x, y, z] of positions) {
-        const [px, py] = project(x, z);
-        const t = (y - placement.min[1]) / (placement.max[1] - placement.min[1]);
-        context.fillStyle = `hsl(${30 + 165 * t} 78% 68%)`;
-        context.beginPath();
-        context.arc(px, py, 3.2, 0, 2 * Math.PI);
-        context.fill();
-    }
-    context.restore();
-    const error = value => `${(value * 100).toFixed(1)}%`;
-    get('placement-data').textContent = `${stats.candidates} 个候选点，${stats.pilotCount} 个试采灯位，${count} 个 Cocos 探针，布点 ${formatMs(placementMs)}。留出点 RGB 插值相对误差 ${error(stats.learnedError)}，均匀布点 ${error(stats.baselineError)}。点的颜色表示高度，灰色方块是柱子。`;
-}
-
-async function runExperiment(cached, initialPlacement) {
-    retrain.disabled = true;
-    status.dataset.ready = 'false';
-    get('placement').disabled = true;
-    try {
-        const placement = initialPlacement ?? readPlacement();
+    get('retrain').addEventListener('click', () => {
         try {
-            localStorage.setItem(volumeSettingsKey, JSON.stringify(volumeFields.map(id => get(id).value)));
-        } catch {
-            // The component settings still apply in this session if storage is unavailable.
-        }
-        const cacheKey = await sceneModelKey(gameGeometry, trainingOptions, placement);
-        if (calculating) await calculating;
-        probeInference?.destroy();
-        probeInference = null;
-        probeFields = null;
-        showIndirect();
-        let artifact, prefix;
-        if (cached) {
-            artifact = cached.artifact;
-            prefix = `缓存命中，读取 ${formatMs(cached.readMs)} · 本次训练 0 次`;
-            status.textContent = prefix;
-        } else {
-            for (const rowId of ['baseline-row', 'training-row', 'complete-row', 'cached-row']) {
-                get(rowId).querySelectorAll('td').forEach(cell => { cell.textContent = '—'; });
-            }
-            inferenceStatus.textContent = '';
-            modelData.textContent = '';
-            status.textContent = '测量训练前的帧率…';
-            await sample('baseline-row');
-            const trained = await train(placement);
-            artifact = trained.artifact;
-            prefix = `本次训练 ${completedRuns} 次 · Worker 总耗时 ${formatMs(trained.wall)}`;
-            if (cache) {
-                try {
-                    const start = performance.now();
-                    await cache.save(cacheKey, artifact, placement.count);
-                    cacheNote = ` · 权重已缓存，写入 ${formatMs(performance.now() - start)}`;
-                } catch (error) {
-                    cacheNote = ` · 缓存写入失败 ${error.message}`;
-                }
-            }
-            status.textContent = prefix + cacheNote;
-        }
-        installPlacement(placement, artifact);
-        const { timings, metrics } = artifact;
-        const detail = [
-            `${artifact.probeCount} 个 Cocos 探针，每点 27 个 SH 系数`,
-            `${artifact.training.samples} 个训练灯位，${artifact.training.heldout} 个留出灯位`,
-            `${artifact.training.epochs} 轮`,
-            `${(artifact.weights.byteLength / 1024).toFixed(1)} KiB 权重`,
-            `留出灯位相对 L2，入射辐射 ${(metrics.heldoutRelativeL2 * 100).toFixed(1)}%，漫反射 ${(metrics.heldoutDiffuseRelativeL2 * 100).toFixed(1)}%`,
-        ].join(' · ');
-        const activationStart = performance.now();
-        const inference = createProbeInference(cocos, artifact);
-        let parity = '';
-        try {
-            if (query.has('verify')) parity = await verify(inference, artifact);
+            readVolumeSettings();
+            frames = { before: [], worker: [], ready: [] };
+            readyAt = undefined;
+            get('status').dataset.ready = 'false';
+            for (const row of ['baseline-row', 'training-row', 'complete-row', 'cached-row']) paintFrames(row, []);
+            void volume.retrain();
         } catch (error) {
-            inference.destroy();
-            throw error;
+            fail(error);
         }
-        probeInference = inference;
-        await updateLight(true);
-        const activation = query.has('verify') ? '' : ` · 模型启用 ${formatMs(performance.now() - activationStart)}`;
-        modelData.textContent = `${detail} · 布点 ${formatMs(artifact.placement.placementMs)} · 传播 ${formatMs(timings.transportMs)} · 样本 ${formatMs(timings.teacherMs)} · 拟合 ${formatMs(timings.fitMs)}${activation}${parity}`;
-        await sleep(200);
-        await sample(cached ? 'cached-row' : 'complete-row');
-        status.dataset.ready = 'true';
-    } finally {
-        retrain.disabled = false;
-        get('placement').disabled = false;
+    });
+}
+
+function paintFrames (id, timestamps) {
+    const deltas = timestamps.slice(1).map((value, i) => value - timestamps[i]);
+    const sorted = [...deltas].sort((a, b) => a - b);
+    const fps = deltas.length * 1000 / (timestamps.at(-1) - timestamps[0]);
+    const values = deltas.length ? [
+        deltas.length, fps.toFixed(1), time(sorted[Math.ceil(sorted.length * .95) - 1]),
+        time(sorted.at(-1)), deltas.filter(ms => ms > 1000 / 30).length,
+    ] : ['—', '—', '—', '—', '—'];
+    get(id).querySelectorAll('td').forEach((td, i) => { td.textContent = values[i]; });
+}
+
+function mapProbes (model) {
+    const { min, max } = volume.getWorldBounds();
+    const canvas = get('probe-map');
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    for (const [x, y, z] of model.placement.positions) {
+        const u = (x - min.x) / (max.x - min.x);
+        const v = (z - min.z) / (max.z - min.z);
+        const t = (y - min.y) / (max.y - min.y);
+        ctx.fillStyle = `hsl(${30 + 165 * t} 78% 68%)`;
+        ctx.beginPath();
+        ctx.arc(14 + u * (canvas.width - 28), 14 + v * (canvas.height - 28), 3.2, 0, 2 * Math.PI);
+        ctx.fill();
+    }
+    const { stats, placementMs } = model.placement;
+    get('placement-data').textContent = `${stats.candidates} 个候选点，${stats.pilotCount} 个试采灯位，${model.probeCount} 个 Cocos 探针，布点 ${time(placementMs)}。颜色表示高度。`;
+}
+
+function showState (state) {
+    const status = get('status');
+    get('retrain').disabled = state.phase !== 'ready' && state.phase !== 'error';
+    get('placement').disabled = get('retrain').disabled;
+    get('progress').hidden = !workerPhases.has(state.phase);
+    get('progress').value = state.progress;
+    if (state.phase === 'error') status.textContent = state.error;
+    else if (state.phase !== 'ready') status.textContent = phases[state.phase] ?? '等待第一帧';
+    else {
+        const { model, verification, inference } = state;
+        if (model !== lastState?.model) {
+            mapProbes(model);
+            const parity = verification ? ` · GPU/CPU ${verification.values} 项，最大误差 ${verification.maxError.toExponential(2)}` : '';
+            get('model-data').textContent = `${model.probeCount} 个 Cocos 探针 · ${model.geometry.triangles.toLocaleString()} 个场景三角形 → ${model.geometry.patches} 个传光面片 · ${(model.weights.byteLength / 1024).toFixed(1)} KiB 权重${parity}`;
+            get('timings').textContent = `读取场景 ${time(state.captureMs)} · 几何代理 ${time(model.timings.proxyMs)} · 布点 ${time(model.placement.placementMs)} · 传光 ${time(model.timings.transportMs)} · 样本 ${time(model.timings.teacherMs)} · 拟合 ${time(model.timings.fitMs)} · 激活 ${time(state.activationMs)} · 组件总耗时 ${time(state.totalMs)} · 页面到 GI ${time(performance.now() - opened)}`;
+            const diagnostics = state.captureDiagnostics;
+            get('capture-data').textContent = diagnostics ? JSON.stringify(diagnostics) : '';
+        }
+        status.textContent = state.cacheHit ? `缓存命中 · 读取 ${time(state.cacheReadMs)} · 本次训练 ${state.trainingRuns} 次`
+            : `本次训练 ${state.trainingRuns} 次 · Worker 总耗时 ${time(state.workerMs)}`;
+        if (state.cacheNotice) status.textContent += ` · 缓存不可用 ${state.cacheNotice}`;
+        if (inference) {
+            get('inference-status').textContent = `WebGPU 推理、读回和 SH 写入 ${time(inference.milliseconds)} · 灯位 ${inference.position.map(x => x.toFixed(2)).join(', ')}`;
+        }
     }
 }
 
-async function start() {
-    cocos = await boot(canvas);
-    world = await createGameScene(cocos.cc);
-    patrolStarted = performance.now();
-    moveCamera();
-    moveActor(patrolStarted);
-    updateLight(true);
+function frame () {
+    const now = performance.now();
+    const state = volume.runtimeState;
+    if (firstFrame === undefined) {
+        firstFrame = now;
+        get('viewport-status').hidden = true;
+        for (const name of ['camera', 'light', 'actor', 'surface']) get(name).disabled = false;
+    }
+    if (!state) return;
+    if (!document.hidden) {
+        if (workerPhases.has(state.phase)) frames.worker.push(now);
+        else if (state.phase === 'idle' || state.phase === 'capture' || state.phase === 'cache') frames.before.push(now);
+    }
+    if (state !== lastState) {
+        showState(state);
+        lastState = state;
+    }
+    if (state.phase !== 'ready') return;
+    if (verify) get('verify-state').textContent = JSON.stringify(world.getActorProbeState());
+    if (readyAt === undefined) {
+        readyAt = now;
+        readyRow = state.cacheHit ? 'cached-row' : 'complete-row';
+        paintFrames('baseline-row', frames.before);
+        paintFrames('training-row', frames.worker);
+        get('timings').dataset.firstFrameMs = (firstFrame - opened).toFixed(1);
+    }
+    if (now - readyAt < 2000) {
+        if (!document.hidden) frames.ready.push(now);
+    } else if (get('status').dataset.ready !== 'true') {
+        paintFrames(readyRow, frames.ready);
+        get('status').dataset.ready = 'true';
+    }
+}
+
+function fail (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    get('status').textContent = message;
+    if (!get('viewport-status').hidden) get('viewport-status').textContent = message;
+    console.error(error);
+}
+
+async function start () {
+    const select = get('scene-select');
+    for (const { id, name } of choices) select.add(new Option(name, id));
+    select.value = sceneKey;
+    select.addEventListener('change', () => {
+        query.set('scene', select.value);
+        location.search = query.toString();
+    });
+    const descriptor = choices.find(choice => choice.id === sceneKey);
+    get('scene-title').textContent = `${descriptor?.name ?? 'Sponza'} 神经光照`;
+    get('scene-source').textContent = descriptor?.source ?? '';
+    cocos = await boot(get('GameCanvas'));
+    world = await createGameScene(cocos.cc, sceneKey);
     const { cc, game } = cocos;
     const volumeNode = new cc.Node('Neural Probe Volume');
     world.scene.addChild(volumeNode);
-    volumeNode.addComponent(cc.LightProbeGroup);
     volume = volumeNode.addComponent(cc.NeuralProbeVolume);
-    try {
-        const saved = JSON.parse(localStorage.getItem(volumeSettingsKey));
-        if (Array.isArray(saved) && saved.length === volumeFields.length) {
-            for (const [index, id] of volumeFields.entries()) {
-                const input = get(id);
-                const fallback = input.value;
-                input.value = saved[index];
-                if (!input.validity.valid || !input.value) input.value = fallback;
-            }
-        }
-    } catch {
-        // Use the scene's default volume.
-    }
-    const placement = readPlacement();
-    const firstFrame = new Promise(resolve => cc.director.once(cc.Director.EVENT_AFTER_DRAW, resolve));
-    cc.director.on(cc.Director.EVENT_AFTER_DRAW, onDraw);
+    volume.light = world.light ?? world.lightNode.getComponent(cc.SphereLight);
+    const { lamp, probeVolume } = world.controls;
+    volume.useProbeBoundsForLight = false;
+    volume.minLightPosition.set(...lamp.min.map((x, i) => x - probeVolume.center[i]));
+    volume.maxLightPosition.set(...lamp.max.map((x, i) => x - probeVolume.center[i]));
+    volume.indirectIntensity = lamp.indirectGain ?? 1;
+    volume.verifyInference = verify;
+    setupControls();
+    readVolumeSettings();
+    patrolStarted = performance.now();
+    updateLight();
+    updateCamera();
+    updateActor(patrolStarted);
+    cc.director.on(cc.Director.EVENT_AFTER_DRAW, frame);
     cc.director.on(cc.Director.EVENT_BEFORE_UPDATE, () => {
-        if (get('patrol').checked) moveActor(performance.now());
+        if (get('patrol').checked) updateActor(performance.now());
     });
     cc.director.runSceneImmediate(world.scene);
     game.run();
-    await firstFrame;
-    notice.hidden = true;
-    setupControls();
-
-    let cached = null;
-    try {
-        const cacheKey = await sceneModelKey(gameGeometry, trainingOptions, placement);
-        cache = await openModelCache();
-        const start = performance.now();
-        const artifact = await cache.load(cacheKey, placement.count);
-        if (artifact) cached = { artifact, readMs: performance.now() - start };
-    } catch (error) {
-        cacheNote = ` · 缓存不可用 ${error.message}`;
-    }
-    await sleep(600);
-    await runExperiment(cached, placement);
 }
 
-start().catch(error => {
-    if (!notice.hidden) notice.textContent = error.message;
-    showError(error);
-});
+start().catch(fail);

@@ -28,21 +28,13 @@ vec3 EvaluateNeuralProbe(vec3 direction, vec2 bandWeight) {
     return max(vec3(0.0), constantPart + firstBand * bandWeight.x + secondBand * bandWeight.y);
 }
 
-vec3 EvaluateNeuralReflection(vec3 normal, vec3 view, float roughness) {
-    vec3 reflection = normalize(reflect(-view, normal));
-    float width = roughness * roughness;
-    // Undo the Lambert convolution (2/3 and 1/4) in bands 1 and 2, then
-    // apply a normalized directional blur whose width grows with roughness.
-    vec2 bandWeight = vec2(1.5, 4.0) * exp(-vec2(2.0, 6.0) * width);
-    return EvaluateNeuralProbe(reflection, bandWeight);
-}
 #endif
 `;
 
 const probeLighting = `
 #if CC_USE_LIGHT_PROBE && !USE_INSTANCING
     vec3 probeDiffuse = EvaluateNeuralProbe(N, vec2(1.0)) * diffuse * neuralRelightControl.x;
-    vec3 probeSpecular = EvaluateNeuralReflection(N, V, s.roughness) * specular * neuralRelightControl.y;
+    vec3 probeSpecular = SHNeuralProbeRadiance(normalize(reflect(-V, N)), s.roughness) * specular * neuralRelightControl.y;
     finalColor += (probeDiffuse + probeSpecular) * s.occlusion;
 #endif
 `;
@@ -56,7 +48,7 @@ function insertAfter(source, anchor, code) {
  * Register the existing Cocos local SH block and add the two probe response
  * terms only to the base shading path, outside the forward-add light pass.
  */
-export function adaptSponzaLightProbeEffect(effect) {
+export function adaptNeuralProbeEffect(effect, specularChunk) {
     if (effect.name !== 'builtin-standard') return effect;
     const standard = effect.shaders.find((shader) => shader.name === 'standard|standard-vs|standard-fs');
     if (!standard) throw new Error('The standalone standard forward shader is missing.');
@@ -83,7 +75,7 @@ export function adaptSponzaLightProbeEffect(effect) {
     }
     // Use whole function and assignment anchors to fail fast if the legacy
     // fixture is later replaced by a differently structured shader.
-    standard.glsl4.frag = insertAfter(standard.glsl4.frag, 'vec4 emissiveScaleParam;\nvec4 neuralRelightControl;\n};', localProbe);
+    standard.glsl4.frag = insertAfter(standard.glsl4.frag, 'vec4 emissiveScaleParam;\nvec4 neuralRelightControl;\n};', `${localProbe}\n${specularChunk}`);
     standard.glsl4.frag = insertAfter(
         standard.glsl4.frag, 'finalColor += ambDiff.rgb * cc_ambientSky.w * diffuse * s.occlusion;', probeLighting,
     );

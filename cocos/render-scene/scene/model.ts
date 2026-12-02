@@ -507,6 +507,10 @@ export class Model {
     private _lastLightProbesData: LightProbesData | null = null;
     private _lastLightProbeRevision = -1;
     private _useLightProbe = false;
+    private _useNeuralProbe = false;
+
+    /** @engineInternal Whether the renderer uses materials compatible with runtime neural probes. */
+    public allowNeuralProbe = false;
 
     /**
      * @en World AABB buffer
@@ -649,6 +653,8 @@ export class Model {
         this._modelBounds = null;
         this._lastLightProbesData = null;
         this._tetrahedronIndex = -1;
+        this._useNeuralProbe = false;
+        this.allowNeuralProbe = false;
         this._subModels.length = 0;
         this._inited = false;
         this._localDataUpdated = true;
@@ -823,12 +829,35 @@ export class Model {
      * @zh 更新模型的球谐 ubo
      */
     public updateSHUBOs (): void {
-        if (!this._useLightProbe || !this._worldBounds || !this._localSHData) {
+        if ((!this._useLightProbe && !this.allowNeuralProbe && !this._useNeuralProbe) || !this._worldBounds) {
+            return;
+        }
+
+        const center = this._worldBounds.center;
+        const sceneGlobals = this.node?.scene?.globals;
+        const field = this.allowNeuralProbe && !this.isDynamicBatching && (!this._lightmap || sceneGlobals?.disableLightmap)
+            ? sceneGlobals?.lightProbeInfo.neuralProbeField : null;
+        const neuralData = field?.data.hasRuntimeCoefficients
+            && center.x >= field.min.x && center.y >= field.min.y && center.z >= field.min.z
+            && center.x <= field.max.x && center.y <= field.max.y && center.z <= field.max.z ? field.data : null;
+        const useNeural = neuralData !== null;
+        if (useNeural !== this._useNeuralProbe) {
+            this._useNeuralProbe = useNeural;
+            this._tetrahedronIndex = -1;
+            this.onMacroPatchesStateChanged();
+            for (let i = 0; i < this._subModels.length; i++) this._updateAttributesAndBinding(i);
+            if (!useNeural && !this._useLightProbe) {
+                this._lastLightProbesData = null;
+                this.clearSHUBOs();
+            }
+        }
+
+        if ((!useNeural && !this._useLightProbe) || !this._localSHData) {
             return;
         }
 
         const lightProbes = getPipelineSceneData().lightProbes;
-        const data = lightProbes?.data;
+        const data = neuralData ?? lightProbes?.data;
         if (!data || data.empty()) {
             if (this._lastLightProbesData) {
                 this._lastLightProbesData = null;
@@ -838,7 +867,6 @@ export class Model {
             return;
         }
 
-        const center = this._worldBounds.center;
         const last = this._lastWorldBoundCenter;
         const sameProbes = data === this._lastLightProbesData;
         if (!EDITOR && sameProbes && data.revision === this._lastLightProbeRevision
@@ -851,8 +879,9 @@ export class Model {
         this._tetrahedronIndex = data.getInterpolationWeights(center, sameProbes ? this._tetrahedronIndex : -1, weights);
         if (data.getInterpolationSHCoefficients(this._tetrahedronIndex, weights, coefficients)) {
             const SHCls: typeof SH = cclegacy.internal.SH;
-            SHCls.reduceRinging(coefficients, lightProbes.reduceRinging);
+            SHCls.reduceRinging(coefficients, lightProbes?.reduceRinging ?? 0);
             SHCls.updateUBOData(this._localSHData, UBOSHEnum.SH_LINEAR_CONST_R_OFFSET, coefficients);
+            this._localSHData[UBOSHEnum.COUNT - 1] = useNeural ? 1 : 0;
             this.updateSHBuffer();
         } else {
             this.clearSHUBOs();
@@ -1205,7 +1234,7 @@ export class Model {
                 }
             }
         }
-        if (this._useLightProbe) {
+        if (this._useLightProbe || this._useNeuralProbe) {
             patches = patches ? patches.concat(lightProbePatches) : lightProbePatches;
         }
         const reflectionProbePatches: IMacroPatch[] = [
@@ -1270,7 +1299,7 @@ export class Model {
     }
 
     protected _initLocalSHDescriptors (subModelIndex: number): void {
-        if (!EDITOR && !this._useLightProbe) {
+        if (!EDITOR && !this._useLightProbe && !this._useNeuralProbe) {
             return;
         }
 

@@ -1245,12 +1245,39 @@ export interface ILightProbeNode {
     probes: Vec3[] | null;
 }
 
+/** @engineInternal Scene-local runtime data from one NeuralProbeVolume. */
+export interface NeuralProbeField {
+    readonly owner: object;
+    readonly data: LightProbesData;
+    readonly min: Readonly<Vec3>;
+    readonly max: Readonly<Vec3>;
+}
+
 /**
  * @en light probe configuration
  * @zh 光照探针配置
  */
 @ccclass('cc.LightProbeInfo')
 export class LightProbeInfo {
+    private _neuralProbeField: NeuralProbeField | null = null;
+
+    /** @engineInternal */
+    public get neuralProbeField (): NeuralProbeField | null {
+        return this._neuralProbeField;
+    }
+
+    /** @engineInternal */
+    public setNeuralProbeField (field: NeuralProbeField): void {
+        if (this._neuralProbeField && this._neuralProbeField.owner !== field.owner) {
+            throw new Error('Only one active NeuralProbeVolume is supported per scene.');
+        }
+        this._neuralProbeField = field;
+    }
+
+    /** @engineInternal */
+    public clearNeuralProbeField (owner: object): void {
+        if (this._neuralProbeField?.owner === owner) this._neuralProbeField = null;
+    }
     /**
      * @en GI multiplier
      * @zh GI乘数

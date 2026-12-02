@@ -4,153 +4,46 @@ import {
 } from './model-format.mjs';
 
 const reciprocalPi = 1 / Math.PI;
-const positionBias = 0.002;
 const lightSofteningSquared = 0.18 ** 2;
-const patchSize = 1;
-const maxSurfaceSubdivisions = 6;
 const bounceCount = 3;
+const patchTransport = new WeakMap();
 
 const plus = (a, b) => a.map((value, axis) => value + b[axis]);
 const minus = (a, b) => a.map((value, axis) => value - b[axis]);
 const scaleBy = (a, value) => a.map((number) => number * value);
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-const length = (a) => Math.hypot(...a);
-const cross = (a, b) => [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-];
 
 function readVector(value, name) {
-    if (!Array.isArray(value) || value.length !== 3 || !value.every(Number.isFinite)) {
+    if (value?.length !== 3 || !Array.from(value).every(Number.isFinite)) {
         throw new Error(`${name} must have three finite components.`);
     }
-    return value;
+    return Array.from(value);
 }
 
-function unitVector(value, name) {
-    const input = readVector(value, name);
-    const size = length(input);
-    if (size < 0.000001) throw new Error(`${name} must be nonzero.`);
-    return scaleBy(input, 1 / size);
-}
-
-function reflectance(value) {
-    const input = readVector(value, 'Diffuse albedo');
-    if (input.some((channel) => channel < 0 || channel > 1)) {
-        throw new Error('Diffuse albedo must be linear RGB in [0, 1].');
-    }
-    return input;
-}
-
-function contains(box, [x, y, z]) {
-    const { min, max } = box;
-    return x > min[0] && x < max[0] && y > min[1] && y < max[1] && z > min[2] && z < max[2];
-}
-
-/** The geometry proxies are closed AABBs for visibility. Room planes supply
- *  diffuse surfaces, and are sampled from the inside of the convex room. */
-function blocked(origin, end, boxes) {
-    const dx = end[0] - origin[0];
-    const dy = end[1] - origin[1];
-    const dz = end[2] - origin[2];
-    const ix = Math.abs(dx) > 1e-7 ? 1 / dx : 0;
-    const iy = Math.abs(dy) > 1e-7 ? 1 / dy : 0;
-    const iz = Math.abs(dz) > 1e-7 ? 1 / dz : 0;
-    const [x, y, z] = origin;
-    for (const { min, max } of boxes) {
-        if ((!ix && (x < min[0] || x > max[0]))
-            || (!iy && (y < min[1] || y > max[1]))
-            || (!iz && (z < min[2] || z > max[2]))) continue;
-        const x0 = ix ? (min[0] - x) * ix : -Infinity;
-        const x1 = ix ? (max[0] - x) * ix : Infinity;
-        const y0 = iy ? (min[1] - y) * iy : -Infinity;
-        const y1 = iy ? (max[1] - y) * iy : Infinity;
-        const z0 = iz ? (min[2] - z) * iz : -Infinity;
-        const z1 = iz ? (max[2] - z) * iz : Infinity;
-        const entry = Math.max(0, Math.min(x0, x1), Math.min(y0, y1), Math.min(z0, z1));
-        const exit = Math.min(1, Math.max(x0, x1), Math.max(y0, y1), Math.max(z0, z1));
-        if (entry < exit) return true;
-    }
-    return false;
-}
-
-function boxFaces(box) {
-    const { min, max, albedo } = box;
-    const [width, height, depth] = minus(max, min);
-    const x = [width, 0, 0];
-    const y = [0, height, 0];
-    const z = [0, 0, depth];
-    return [
-        { origin: min, u: z, v: y, normal: [-1, 0, 0], albedo },
-        { origin: plus(min, x), u: z, v: y, normal: [1, 0, 0], albedo },
-        { origin: plus(min, y), u: x, v: z, normal: [0, 1, 0], albedo },
-        { origin: min, u: x, v: z, normal: [0, -1, 0], albedo },
-        { origin: min, u: x, v: y, normal: [0, 0, -1], albedo },
-        { origin: plus(min, z), u: x, v: y, normal: [0, 0, 1], albedo },
-    ];
-}
-
-function buildPatches(surfaces, boxes) {
-    const patches = [];
-    for (const [surfaceIndex, surface] of surfaces.entries()) {
-        const origin = readVector(surface.origin, 'Surface origin');
-        const u = readVector(surface.u, 'Surface edge u');
-        const v = readVector(surface.v, 'Surface edge v');
-        const normal = unitVector(surface.normal, 'Surface normal');
-        const albedo = reflectance(surface.albedo);
-        const uLength = length(u);
-        const vLength = length(v);
-        const area = Math.sqrt(Math.max(0, uLength ** 2 * vLength ** 2 - dot(u, v) ** 2));
-        if (area < 0.000001) throw new Error('Surface edges must enclose an area.');
-        const columns = Math.min(maxSurfaceSubdivisions, Math.ceil(uLength / patchSize));
-        const rows = Math.min(maxSurfaceSubdivisions, Math.ceil(vLength / patchSize));
-        const offset = scaleBy(normal, positionBias);
-        const quarterU = scaleBy(u, 0.25 / columns);
-        const quarterV = scaleBy(v, 0.25 / rows);
-        const cornerOffsets = [
-            plus(scaleBy(quarterU, -1), scaleBy(quarterV, -1)),
-            minus(quarterU, quarterV),
-            plus(quarterU, quarterV),
-            minus(quarterV, quarterU),
-        ];
-        for (let row = 0; row < rows; ++row) {
-            for (let column = 0; column < columns; ++column) {
-                const point = plus(plus(plus(origin, offset), scaleBy(u, (column + 0.5) / columns)),
-                    scaleBy(v, (row + 0.5) / rows));
-                if (!boxes.some((box) => contains(box, point))) {
-                    const projectionSamples = cornerOffsets.map((sampleOffset) => {
-                        const center = plus(point, sampleOffset);
-                        return { center, corners: cornerOffsets.map((cornerOffset) => plus(center, cornerOffset)) };
-                    }).filter(({ center }) => !boxes.some((box) => contains(box, center)));
-                    patches.push({ point, normal, albedo, surfaceIndex, area: area / (rows * columns), projectionSamples });
-                }
-            }
-        }
-    }
-    return patches;
-}
-
-function differentialExchange(receiver, emitter, boxes) {
+function differentialExchange(receiver, emitter) {
     const delta = minus(emitter.point, receiver.point);
     const receiving = dot(receiver.normal, delta);
     const emitting = -dot(emitter.normal, delta);
-    if (receiving <= 0 || emitting <= 0 || blocked(receiver.point, emitter.point, boxes)) return 0;
+    if (receiving <= 0 || emitting <= 0) return 0;
     const distanceSquared = dot(delta, delta);
-    return reciprocalPi * receiving * emitting / Math.max(distanceSquared ** 2, 0.0001);
+    // Finite patch areas regularize the near field of point quadrature.
+    const softening = Math.max(receiver.area, emitter.area) * reciprocalPi;
+    return reciprocalPi * receiving * emitting / (distanceSquared * (distanceSquared + softening));
 }
 
-function buildPatchTransport(patches, boxes) {
+function getPatchTransport(proxy) {
+    if (patchTransport.has(proxy)) return patchTransport.get(proxy);
+    const { patches, occluded } = proxy;
     const count = patches.length;
     const rows = Array.from({ length: count }, () => []);
-    const totals = Array(count).fill(0);
+    const totals = new Float64Array(count);
     for (let i = 0; i < count; ++i) {
         for (let j = i + 1; j < count; ++j) {
             if (patches[i].surfaceIndex === patches[j].surfaceIndex) continue;
-            const transfer = differentialExchange(patches[i], patches[j], boxes);
-            if (transfer < 0.0002) continue;
+            const transfer = differentialExchange(patches[i], patches[j]);
             const forward = transfer * patches[j].area;
             const backward = transfer * patches[i].area;
+            if (Math.max(forward, backward) < 0.0001 || occluded(patches[i].point, patches[j].point)) continue;
             rows[i].push([j, forward]);
             rows[j].push([i, backward]);
             totals[i] += forward;
@@ -158,26 +51,20 @@ function buildPatchTransport(patches, boxes) {
         }
     }
     // Bound coarse quadrature overestimation while maintaining reciprocity.
-    return rows.map((row, i) => ({
+    const transport = rows.map((row, i) => ({
         offsets: Uint32Array.from(row, ([index]) => index * 3),
         factors: Float32Array.from(row, ([index, value]) => value / Math.max(1, totals[i], totals[index])),
     }));
+    patchTransport.set(proxy, transport);
+    return transport;
 }
 
-function triangleSolidAngle(a, b, c) {
-    const al = length(a);
-    const bl = length(b);
-    const cl = length(c);
-    const numerator = Math.abs(dot(a, cross(b, c)));
-    const denominator = al * bl * cl + dot(a, b) * cl + dot(b, c) * al + dot(c, a) * bl;
-    return 2 * Math.atan2(numerator, denominator);
-}
-
-/** Project incident radiance, not irradiance. Each visible patch subtends a
- * solid angle. Integrate its four sub-quads at their center directions using
- * the exact quadrilateral solid angle rather than a singular area/r² estimate.
- * The pilot instead projects the same solid angles onto diffuse irradiance/π. */
-function buildProbeTransport(points, patches, boxes, directional) {
+/** Visible oriented surface samples contribute radiance in the direction
+ * from the probe to the patch. Estimate solid angle with a finite disk of
+ * the projected area. Its far-field limit is area*cos(theta)/distance².
+ * Visibility is always a mesh ray to a point on the source triangle. */
+function buildProbeTransport(points, proxy, directional) {
+    const { patches, occluded } = proxy;
     const basisCount = directional ? shBasisCount : 1;
     return points.map((point) => {
         const offsets = [];
@@ -185,31 +72,26 @@ function buildProbeTransport(points, patches, boxes, directional) {
         let totalSolidAngle = 0;
         for (let index = 0; index < patches.length; ++index) {
             const patch = patches[index];
-            if (dot(patch.normal, minus(point, patch.point)) <= 1e-5) continue;
-            const coefficients = Array(basisCount).fill(0);
-            let visible = false;
-            for (const { center, corners } of patch.projectionSamples) {
-                const ray = minus(center, point);
-                const distance = length(ray);
-                if (distance < 1e-5 || (!directional && ray[1] <= 0) || blocked(point, center, boxes)) continue;
-                const [a, b, c, d] = corners.map((corner) => minus(corner, point));
-                const solidAngle = triangleSolidAngle(a, b, c) + triangleSolidAngle(a, c, d);
-                if (!(solidAngle > 1e-5)) continue;
-                totalSolidAngle += solidAngle;
-                visible = true;
-                if (directional) {
-                    const basis = evaluateSHBasis(scaleBy(ray, 1 / distance));
-                    for (let i = 0; i < basisCount; ++i) coefficients[i] += basis[i] * solidAngle;
-                } else {
-                    coefficients[0] += solidAngle * ray[1] / distance * reciprocalPi;
+            const ray = minus(patch.point, point);
+            const distanceSquared = dot(ray, ray);
+            const extent = -dot(patch.normal, ray);
+            if (extent <= 0 || distanceSquared <= 1e-12 || (!directional && ray[1] <= 0)) continue;
+            const distance = Math.sqrt(distanceSquared);
+            const projectedAreaRatio = patch.area * extent / distance * reciprocalPi / distanceSquared;
+            const cap = Math.sqrt(1 + projectedAreaRatio);
+            const solidAngle = 2 * Math.PI * projectedAreaRatio / (cap * (cap + 1));
+            if (solidAngle < 1e-5 || occluded(point, patch.point)) continue;
+            totalSolidAngle += solidAngle;
+            offsets.push(index * 3);
+            if (directional) {
+                for (const coefficient of evaluateSHBasis(scaleBy(ray, 1 / distance))) {
+                    factors.push(coefficient * solidAngle);
                 }
-            }
-            if (visible) {
-                offsets.push(index * 3);
-                factors.push(...coefficients);
+            } else {
+                factors.push(solidAngle * ray[1] / distance * reciprocalPi);
             }
         }
-        // Proxy planes can overlap. Bound their approximate total coverage.
+        // Coarse samples can overlap in solid angle. Bound total coverage.
         const normalization = Math.max(1, totalSolidAngle / ((directional ? 4 : 2) * Math.PI));
         return {
             offsets: Uint32Array.from(offsets),
@@ -261,7 +143,9 @@ function gatherProbeTargets(targets, targetOffset, incident, transport, basisCou
     }
 }
 
-function computeDiffuseTargets(samples, patches, boxes, patchTransport, probeTransport, basisCount, progress) {
+function computeDiffuseTargets(samples, proxy, probeTransport, basisCount, progress) {
+    const { patches, occluded } = proxy;
+    const patchTransport = getPatchTransport(proxy);
     const outputWidth = probeTransport.length * basisCount * 3;
     const targets = new Float32Array(samples.length * outputWidth);
     let incident = new Float32Array(patches.length * 3);
@@ -272,7 +156,7 @@ function computeDiffuseTargets(samples, patches, boxes, patchTransport, probeTra
             const ray = minus(light, patch.point);
             const distanceSquared = dot(ray, ray);
             const angle = dot(patch.normal, ray);
-            const value = angle > 0 && distanceSquared > 1e-7 && !blocked(patch.point, light, boxes)
+            const value = angle > 0 && distanceSquared > 1e-7 && !occluded(patch.point, light)
                 ? reciprocalPi * angle / (Math.sqrt(distanceSquared) * (distanceSquared + lightSofteningSquared))
                 : 0;
             for (let channel = 0; channel < 3; ++channel) {
@@ -314,8 +198,9 @@ function halton(index, base) {
     return value;
 }
 
-function sampleLights(domain, boxes, trainingCount, heldoutCount, random) {
-    const { min, max } = domain;
+function sampleLights(proxy, trainingCount, heldoutCount, random) {
+    const { min, max } = proxy.lightDomain;
+    const clearance = proxy.surfaceBias * 16;
     function toDomain(normalized) {
         return normalized.map((value, axis) => min[axis] + (max[axis] - min[axis]) * value);
     }
@@ -325,18 +210,18 @@ function sampleLights(domain, boxes, trainingCount, heldoutCount, random) {
         for (const y of [0, 0.5, 1]) {
             for (const z of [0, 0.5, 1]) {
                 const point = toDomain([x, y, z]);
-                if (lights.length < trainingCount && !boxes.some((box) => contains(box, point))) lights.push(point);
+                if (lights.length < trainingCount && !proxy.nearSurface(point, clearance)) lights.push(point);
             }
         }
     }
     for (let index = 1; lights.length < trainingCount && index <= trainingCount * 40; ++index) {
         const point = toDomain([halton(index, 2), halton(index, 3), halton(index, 5)]);
-        if (!boxes.some((box) => contains(box, point))) lights.push(point);
+        if (!proxy.nearSurface(point, clearance)) lights.push(point);
     }
     const required = trainingCount + heldoutCount;
     for (let retry = 0; lights.length < required && retry < heldoutCount * 40; ++retry) {
         const point = toDomain([random(), random(), random()]);
-        if (!boxes.some((box) => contains(box, point))) lights.push(point);
+        if (!proxy.nearSurface(point, clearance)) lights.push(point);
     }
     if (lights.length !== required) throw new Error('Light training bounds contain too little open space.');
     return lights;
@@ -616,41 +501,24 @@ function validateTraining(artifact, samples, targets, start) {
     };
 }
 
-function readScene(scene) {
-    const boxes = (scene.boxes ?? []).map(({ min, max, albedo }) => {
-        readVector(min, 'Box min');
-        readVector(max, 'Box max');
-        if (min.some((value, axis) => value >= max[axis])) throw new Error('Box bounds are empty.');
-        return { min, max, albedo: reflectance(albedo) };
-    });
-    const domain = scene.lightDomain;
-    readVector(domain.min, 'Light minimum');
-    readVector(domain.max, 'Light maximum');
-    if (domain.min.some((value, axis) => value >= domain.max[axis])) throw new Error('Light bounds are empty.');
-    const patches = buildPatches([...(scene.surfaces ?? []), ...boxes.flatMap(boxFaces)], boxes);
-    if (!patches.length) throw new Error('The scene must supply at least one visible diffuse surface.');
-    return { boxes, domain, patches };
-}
-
 /**
  * Same physical teacher as training. Output rows are candidate-major, then
  * deterministic pilot lamp, then linear RGB. Values represent upward-facing
  * diffuse irradiance divided by pi, before multiplying a receiver's albedo.
  */
-export function samplePilotField(scene, positions, count = 12) {
+export function samplePilotField(proxy, positions, count = 12) {
     if (!Number.isSafeInteger(count) || count < 1) throw new Error('Invalid pilot lamp count.');
     if (!positions.length) return new Float32Array();
     const points = positions.map((point) => readVector(point, 'Pilot probe position'));
-    const { boxes, domain, patches } = readScene(scene);
+    const domain = proxy.lightDomain;
     const samples = [];
     for (let i = 1; samples.length < count && i <= count * 40; ++i) {
         const unit = [halton(i, 2), halton(i, 3), halton(i, 5)];
         const world = unit.map((value, axis) => domain.min[axis] + value * (domain.max[axis] - domain.min[axis]));
-        if (!boxes.some((box) => contains(box, world))) samples.push(world);
+        if (!proxy.nearSurface(world, proxy.surfaceBias * 16)) samples.push(world);
     }
     if (samples.length < count) throw new Error('Pilot bounds contain too little open space.');
-    const targets = computeDiffuseTargets(samples, patches, boxes, buildPatchTransport(patches, boxes),
-        buildProbeTransport(points, patches, boxes, false), 1, () => {});
+    const targets = computeDiffuseTargets(samples, proxy, buildProbeTransport(points, proxy, false), 1, () => {});
     const candidateMajor = new Float32Array(targets.length);
     for (let candidate = 0; candidate < points.length; ++candidate) {
         for (let light = 0; light < count; ++light) {
@@ -661,7 +529,7 @@ export function samplePilotField(scene, positions, count = 12) {
     return candidateMajor;
 }
 
-export function trainSceneModel(scene, options = {}, progress = () => {}) {
+export function trainSceneModel(proxy, options = {}, progress = () => {}) {
     const started = performance.now();
     const settings = {
         trainingCount: options.trainingCount ?? 192,
@@ -676,22 +544,22 @@ export function trainSceneModel(scene, options = {}, progress = () => {}) {
         throw new Error('Model training sample, epoch, or seed parameters are invalid.');
     }
 
-    const { boxes, domain, patches } = readScene(scene);
+    const domain = proxy.lightDomain;
     const inputCenter = scaleBy(plus(domain.min, domain.max), 0.5);
     const inputScale = scaleBy(minus(domain.max, domain.min), 0.5);
-    const probes = scene.probes.map(({ position }) => readVector(position, 'Probe position'));
+    const probes = (options.probes ?? []).map((probe) => readVector(probe.position ?? probe, 'Probe position'));
     if (!probes.length) throw new Error('The scene must supply at least one diffuse probe.');
 
     progress('transport', 0);
-    const patchTransport = buildPatchTransport(patches, boxes);
-    const probeTransport = buildProbeTransport(probes, patches, boxes, true);
+    getPatchTransport(proxy);
+    const probeTransport = buildProbeTransport(probes, proxy, true);
     progress('transport', 1);
     const transportEnd = performance.now();
 
     const random = createRandom(settings.seed);
-    const samples = sampleLights(domain, boxes, settings.trainingCount, settings.heldoutCount, random);
+    const samples = sampleLights(proxy, settings.trainingCount, settings.heldoutCount, random);
     progress('samples', 0);
-    const targets = computeDiffuseTargets(samples, patches, boxes, patchTransport, probeTransport, shBasisCount, progress);
+    const targets = computeDiffuseTargets(samples, proxy, probeTransport, shBasisCount, progress);
     const samplesEnd = performance.now();
 
     const layers = layerSizes(probes.length);
@@ -724,7 +592,8 @@ export function trainSceneModel(scene, options = {}, progress = () => {}) {
             heldout: settings.heldoutCount,
             epochs: settings.epochs,
             seed: settings.seed,
-            patchCount: patches.length,
+            triangleCount: proxy.triangleCount,
+            patchCount: proxy.patches.length,
             bounces: bounceCount,
             latentRank: rank,
         },
@@ -745,19 +614,4 @@ export function trainSceneModel(scene, options = {}, progress = () => {}) {
             totalMs: finished - started,
         },
     };
-}
-
-if (typeof WorkerGlobalScope !== 'undefined' && globalThis instanceof WorkerGlobalScope) {
-    globalThis.addEventListener('message', ({ data }) => {
-        if (data?.type !== 'train') return;
-        const { requestId, scene, options } = data;
-        try {
-            const artifact = trainSceneModel(scene, options, (phase, fraction) => {
-                globalThis.postMessage({ type: 'progress', requestId, phase, fraction });
-            });
-            globalThis.postMessage({ type: 'result', requestId, artifact }, [artifact.weights.buffer]);
-        } catch (error) {
-            globalThis.postMessage({ type: 'error', requestId, message: error instanceof Error ? error.message : String(error) });
-        }
-    });
 }

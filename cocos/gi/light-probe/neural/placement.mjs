@@ -1,27 +1,14 @@
-export const placementVersion = 'probe-placement-irradiance-v2';
+export const placementVersion = 'probe-placement-triangle-irradiance-v3';
 
 const resolution = [15, 7, 9];
 const pilotCount = 12;
 const fitIterations = 7;
 
 const distanceSquared = (a, b) => a.reduce((sum, value, axis) => sum + (value - b[axis]) ** 2, 0);
-const dot = (a, b) => a.reduce((sum, value, axis) => sum + value * b[axis], 0);
-const unitInterval = n => Math.min(1, Math.max(0, n));
-
-function inside(point, boxes) {
-    return boxes.some(({ min, max }) => point.every((x, axis) => x >= min[axis] - 0.04 && x <= max[axis] + 0.04));
-}
-
-function surfaceDistance(point, { origin, u, v }) {
-    const delta = point.map((x, axis) => x - origin[axis]);
-    const su = unitInterval(dot(delta, u) / dot(u, u));
-    const sv = unitInterval(dot(delta, v) / dot(v, v));
-    return Math.hypot(...delta.map((x, axis) => x - su * u[axis] - sv * v[axis]));
-}
-
-function collectSites(scene, { min, max }) {
+function collectSites(proxy, { min, max }) {
     const [nx, ny, nz] = resolution;
     const intervals = max.map((x, axis) => (x - min[axis]) / (resolution[axis] - 1));
+    const clearance = Math.max(proxy.surfaceBias * 16, Math.min(...intervals) * 0.12);
     const lattice = new Int32Array(nx * ny * nz).fill(-1);
     const sites = [];
     for (let z = 0; z < nz; ++z) {
@@ -36,16 +23,42 @@ function collectSites(scene, { min, max }) {
                     const jitter = 0.042 * Math.sin((index + 7) * (axis * 11.41 + 3.73));
                     return min[axis] + intervals[axis] * (value + jitter);
                 });
-                if (inside(position, scene.boxes)) continue;
+                if (proxy.nearSurface(position, clearance)) continue;
                 lattice[index] = sites.length;
-                sites.push({ grid, index, position, anchor: onBoundary.every(Boolean) });
+                sites.push({ grid, index, position });
             }
         }
     }
     return { sites, lattice };
 }
 
-function siteWeights(scene, sites, lattice, field) {
+function cornerAnchors(sites) {
+    const corners = new Set();
+    for (const x of [0, resolution[0] - 1]) {
+        for (const y of [0, resolution[1] - 1]) {
+            for (const z of [0, resolution[2] - 1]) {
+                const corner = [x, y, z];
+                let nearest = -1;
+                let closest = Infinity;
+                for (const [index, site] of sites.entries()) {
+                    // When a corner intersects a wall, keep the closest valid
+                    // site instead. Grid distance uses a normalized volume.
+                    const distance = site.grid.reduce((sum, value, axis) => (
+                        sum + ((value - corner[axis]) / (resolution[axis] - 1)) ** 2
+                    ), 0);
+                    if (distance < closest) {
+                        nearest = index;
+                        closest = distance;
+                    }
+                }
+                if (nearest >= 0) corners.add(nearest);
+            }
+        }
+    }
+    return [...corners];
+}
+
+function siteWeights(proxy, sites, lattice, field, nearDistance) {
     const stride = pilotCount * 3;
     const steps = [1, resolution[0], resolution[0] * resolution[1]];
     const gradients = sites.map((site, index) => {
@@ -70,8 +83,8 @@ function siteWeights(scene, sites, lattice, field) {
     const mean = gradients.reduce((sum, n) => sum + n, 0) / sites.length;
     return gradients.map((gradient, index) => {
         const point = sites[index].position;
-        const distance = Math.min(...scene.surfaces.map(surface => surfaceDistance(point, surface)));
-        const nearSurface = Math.exp(-distance / 0.65);
+        const distance = proxy.surfaceDistance(point, nearDistance * 4);
+        const nearSurface = Math.exp(-distance / nearDistance);
         return 1 + 1.5 * nearSurface + Math.min(8, 2.5 * gradient / Math.max(mean, 1e-8));
     });
 }
@@ -158,32 +171,35 @@ function validationError(sites, validation, field, centers) {
     return Math.sqrt(residual / Math.max(magnitude, 1e-18));
 }
 
-export function learnProbePlacement(scene, config, samplePilotField) {
+export function learnProbePlacement(proxy, config, samplePilotField, progress = () => {}) {
     const { min, max, count } = config;
-    if (min.length !== 3 || max.length !== 3 || min.some((x, axis) => !Number.isFinite(x) || !Number.isFinite(max[axis]) || x >= max[axis])
+    if (min?.length !== 3 || max?.length !== 3 || min.some((x, axis) => !Number.isFinite(x) || !Number.isFinite(max[axis]) || x >= max[axis])
         || !Number.isInteger(count) || count < 8 || count > 128) {
         throw new Error('探针范围或数量无效。');
     }
 
-    const { sites, lattice } = collectSites(scene, config);
-    const anchors = [];
+    const { sites, lattice } = collectSites(proxy, config);
+    const anchors = cornerAnchors(sites);
+    const anchored = new Set(anchors);
     const training = [];
     const calibration = [];
     const validation = [];
-    for (const [index, site] of sites.entries()) {
-        if (site.anchor) anchors.push(index);
-        if (!site.anchor && index % 7 === 2) calibration.push(index);
-        else if (!site.anchor && index % 7 === 3) validation.push(index);
+    for (const [index] of sites.entries()) {
+        if (!anchored.has(index) && index % 7 === 2) calibration.push(index);
+        else if (!anchored.has(index) && index % 7 === 3) validation.push(index);
         else training.push(index);
     }
     if (!anchors.length || training.length < count || !calibration.length || !validation.length) {
         throw new Error('探针范围内的可用空间不足。');
     }
-    const field = samplePilotField(scene, sites.map(({ position }) => position), pilotCount);
+    progress('placement', 0.15);
+    const field = samplePilotField(proxy, sites.map(({ position }) => position), pilotCount);
+    progress('placement', 0.7);
     if (field.length !== sites.length * pilotCount * 3 || !field.every(Number.isFinite)) {
         throw new Error('用于布点的光场采样无效。');
     }
-    const weights = siteWeights(scene, sites, lattice, field);
+    const size = Math.hypot(...min.map((value, axis) => max[axis] - value));
+    const weights = siteWeights(proxy, sites, lattice, field, size * 0.05);
     const uniform = fitCenters(sites, training, anchors, weights.map(() => 1), count);
     // Learn the strength of the adaptive weights on separate calibration sites.
     // Keep uniform placement available when it represents the field better.
@@ -200,6 +216,7 @@ export function learnProbePlacement(scene, config, samplePilotField) {
         }
     }
 
+    progress('placement', 1);
     return {
         positions: learned.map(index => sites[index].position),
         stats: {

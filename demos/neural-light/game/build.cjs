@@ -33,6 +33,7 @@ async function build() {
         execFileSync(process.execPath, ['scripts/spread-pal.cjs'], scriptOptions);
     }
     require('../../../scripts/ensure-pal.cjs')();
+    execFileSync(process.execPath, ['scripts/build-neural-probe-worker.cjs', '--check'], scriptOptions);
     execFileSync(process.execPath, ['scripts/build-debug-infos.js'], scriptOptions);
     execFileSync(process.execPath, ['scripts/build-const.js'], scriptOptions);
     await buildEngine({
@@ -49,10 +50,11 @@ async function build() {
     });
 
     // Start the compiled engine standalone with the same built-in effect data the engine's tests use.
-    const [{ effects }, { glsl4 }, { adaptSponzaLightProbeEffect }] = await Promise.all([
+    const [{ effects }, { glsl4 }, { adaptNeuralProbeEffect }, specularChunk] = await Promise.all([
         importFixture('builtin-effects.ts'),
         importFixture('builtin-glsl4.ts'),
         import('./specular.mjs'),
+        fs.readFile(path.join(engine, 'editor/assets/chunks/builtin/functionalities/neural-probe-specular.chunk'), 'utf8'),
     ]);
     const builtins = effects.flatMap((effect, index) => {
         if (effect.name !== 'builtin-unlit' && effect.name !== 'builtin-standard') return [];
@@ -64,7 +66,7 @@ async function build() {
             };
         });
         const standaloneEffect = { ...effect, shaders };
-        return [effect.name === 'builtin-standard' ? adaptSponzaLightProbeEffect(standaloneEffect) : standaloneEffect];
+        return [effect.name === 'builtin-standard' ? adaptNeuralProbeEffect(standaloneEffect, specularChunk) : standaloneEffect];
     });
     await fs.writeFile(path.join(output, 'builtins.json'), JSON.stringify(builtins));
     console.log(`Cocos3D WebGPU build ready at ${path.relative(engine, output)}`);

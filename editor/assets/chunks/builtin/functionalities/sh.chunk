@@ -38,3 +38,5 @@ vec3 SHEvaluate(vec3 normal)
   return result;
 }
 #endif
+
+#include <builtin/functionalities/neural-probe-specular>

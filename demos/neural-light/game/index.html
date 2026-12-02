@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Sponza · Cocos WebGPU 神经光照</title>
+    <title>Cocos WebGPU 神经光照探针</title>
     <link rel="icon" href="data:,">
     <link rel="stylesheet" href="./style.css">
 </head>
@@ -11,10 +11,10 @@
     <main>
         <header>
             <div>
-                <h1>Sponza 神经光照实验</h1>
+                <h1 id="scene-title">Sponza 神经光照实验</h1>
                 <p>Cocos WebGPU · 自动布置光照探针并训练间接光模型</p>
             </div>
-            <a href="../">Cornell Box 示例</a>
+            <label class="scene-select">场景 <select id="scene-select"></select></label>
         </header>
         <div class="layout">
             <section class="viewport" aria-label="Sponza 游戏画面">
@@ -85,20 +85,22 @@
             <p id="status" role="status">等待第一帧</p>
             <progress id="progress" value="0" max="1" hidden></progress>
             <p id="model-data"></p>
+            <p id="timings"></p>
+            <p id="capture-data"></p>
             <p id="inference-status"></p>
             <output id="verify-state" hidden></output>
             <table>
                 <thead><tr><th>阶段</th><th>样本帧</th><th>平均 FPS</th><th>帧间隔 P95</th><th>最长帧间隔</th><th>超过 33.3 ms</th></tr></thead>
                 <tbody>
-                    <tr id="baseline-row"><th scope="row">训练前</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+                    <tr id="baseline-row"><th scope="row">采集及查缓存</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
                     <tr id="training-row"><th scope="row">训练中</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
                     <tr id="complete-row"><th scope="row">模型启用后</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
                     <tr id="cached-row"><th scope="row">缓存命中</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
                 </tbody>
             </table>
-            <p class="note">帧率由 Cocos 渲染后的帧间隔计算。测量时保持标签页可见，相机和灯光不动，角色持续巡逻。</p>
+            <p class="note">帧率由 Cocos 渲染后的帧间隔计算。Worker 行包含代理、布点和训练。在标签页可见时测量。</p>
         </section>
-        <footer><a href="https://sketchfab.com/3d-models/sponza-scene-725bc7dc88b049a5b38bfa718b218909">Sponza Scene</a> by Kevin Kayu · <a href="./assets/generated/license.txt">CC BY 4.0</a></footer>
+        <footer><p id="scene-source"></p><a href="https://sketchfab.com/3d-models/sponza-scene-725bc7dc88b049a5b38bfa718b218909">Sponza Scene</a> by Kevin Kayu · <a href="./assets/generated/license.txt">CC BY 4.0</a></footer>
     </main>
     <script type="module" src="./main.mjs"></script>
 </body>

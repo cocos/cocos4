@@ -64,6 +64,11 @@ export class LightProbesData {
         return this._revision;
     }
 
+    /** @engineInternal Whether a runtime coefficient set is ready to sample. */
+    public get hasRuntimeCoefficients (): boolean {
+        return this._runtimeCoefficients !== null;
+    }
+
     /**
      * @experimental
      * @en Replaces the Web runtime's irradiance SH coefficients. The array stores each probe's
