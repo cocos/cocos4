@@ -538,6 +538,7 @@ export class ParticleSystem extends ModelRenderer {
     }
 
     /** Point-particle collisions for CPU simulation. */
+    @serializable
     @type(ParticleCollisionModule)
     @visible(function isCollisionVisible (this: ParticleSystem) { return !this.renderer.useGPU; })
     public collisionModule = new ParticleCollisionModule();

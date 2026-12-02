@@ -76,8 +76,17 @@ export class ParticleCollisionModule {
     }
 
     /** Sweep the frame displacement, including offsets applied by animation modules. */
-    public move (p: Particle, dt: number, world: Mat4 | null, inverse: Mat4, physics?: PhysicsSystem, start = p.position): void {
+    public move (
+        p: Particle,
+        dt: number,
+        world: Mat4 | null,
+        inverse: Mat4,
+        physics?: PhysicsSystem,
+        frameStart?: Vec3,
+        onImpact?: (particle: Particle, worldPosition: Vec3) => void,
+    ): void {
         if (dt <= 0) return;
+        const start = frameStart ?? p.position;
         incoming.set(p.ultimateVelocity);
         Vec3.subtract(velocity, p.position, start);
         Vec3.scaleAndAdd(velocity, incoming, velocity, 1 / dt);
@@ -103,6 +112,7 @@ export class ParticleCollisionModule {
                 Vec3.scaleAndAdd(ray.o, ray.o, velocity, remaining);
                 break;
             }
+            onImpact?.(p, ray.o);
             remaining = Math.max(0, remaining - distance / speed);
             Vec3.scaleAndAdd(velocity, velocity, normal, -bounce * Vec3.dot(velocity, normal));
             // Noise contributes displacement only. Persist the impulse on the physical velocity.
