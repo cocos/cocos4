@@ -1,4 +1,7 @@
-import { FrameRateAction } from '../../cocos/thermal/auto/actions/frame-rate-action';
+import { FrameRateAction, createDefaultLimiter } from '../../cocos/thermal/auto/actions/frame-rate-action';
+import { SoftwareFrameLimiter } from '../../cocos/thermal/auto/software-frame-limiter';
+import type { FrameTickTarget } from '../../cocos/thermal/auto/software-frame-limiter';
+import { game } from '../../cocos/game/game';
 
 describe('FrameRateAction', () => {
     test('档位序列：60 -> 45 -> 30 一档档降', () => {
@@ -97,5 +100,77 @@ describe('FrameRateAction', () => {
         expect(action.stepDown()).toBe(false);
         expect(action.stepUp()).toBe(false);
         expect(current).toBe(25); // 帧率始终不被改动
+    });
+
+    describe('软件限帧联动：只在温控自己把帧率压到 60 以下期间挂载', () => {
+        const makeLimiter = (): { pacer: FrameTickTarget; limiter: SoftwareFrameLimiter } => {
+            const pacer: FrameTickTarget = { onTick: (): void => { /* 原始回调 */ } };
+            return { pacer, limiter: new SoftwareFrameLimiter(() => pacer, true) };
+        };
+
+        test('降到 60 以下时挂载，升回原帧率时卸载并还原 onTick', () => {
+            let current = 60;
+            const { pacer, limiter } = makeLimiter();
+            const original = pacer.onTick;
+            const action = new FrameRateAction(30, [60, 30], () => current, (fps) => { current = fps; }, limiter);
+
+            expect(action.stepDown()).toBe(true);   // 60 -> 30
+            expect(limiter.attached).toBe(true);
+            expect(limiter.targetFrameRate).toBe(30);
+            expect(pacer.onTick).not.toBe(original);
+
+            expect(action.stepUp()).toBe(true);     // 30 -> 60
+            expect(limiter.attached).toBe(false);
+            expect(pacer.onTick).toBe(original);
+        });
+
+        test('项目原帧率本来就在 60 以下时不挂载（保持 v4.0.0 行为）', () => {
+            let current = 30;
+            const { pacer, limiter } = makeLimiter();
+            const original = pacer.onTick;
+            const action = new FrameRateAction(30, [60, 30], () => current, (fps) => { current = fps; }, limiter);
+
+            expect(action.stepDown()).toBe(false);
+            expect(limiter.attached).toBe(false);
+            expect(pacer.onTick).toBe(original);
+        });
+
+        test('restore 卸载限帧并还原 onTick', () => {
+            let current = 60;
+            const { pacer, limiter } = makeLimiter();
+            const original = pacer.onTick;
+            const action = new FrameRateAction(30, [60, 30], () => current, (fps) => { current = fps; }, limiter);
+
+            action.stepDown();
+            expect(limiter.attached).toBe(true);
+            action.restore();
+            expect(current).toBe(60);
+            expect(limiter.attached).toBe(false);
+            expect(pacer.onTick).toBe(original);
+        });
+
+        test('setTiers 还原原帧率时同样卸载限帧', () => {
+            let current = 60;
+            const { limiter } = makeLimiter();
+            const action = new FrameRateAction(30, [60, 30], () => current, (fps) => { current = fps; }, limiter);
+
+            action.stepDown();
+            expect(limiter.attached).toBe(true);
+            action.setTiers([60, 45, 30]);
+            expect(current).toBe(60);
+            expect(limiter.attached).toBe(false);
+        });
+    });
+
+    describe('默认限帧器的接缝', () => {
+        test('解析到真实 game 的 pacer（Game 未暴露访问器，字段名一变就失效）', () => {
+            const pacer = (game as unknown as { _pacer?: FrameTickTarget | null })._pacer;
+            expect(pacer).toBeTruthy();
+            expect(pacer?.onTick).toBeTruthy();
+
+            const limiter = createDefaultLimiter();
+            const getPacer = (limiter as unknown as { _getPacer: () => FrameTickTarget | null })._getPacer;
+            expect(getPacer()).toBe(pacer);
+        });
     });
 });

@@ -22,10 +22,17 @@
  THE SOFTWARE.
 */
 
+import { MINIGAME, WECHAT_MINI_PROGRAM } from 'internal:constants';
 import { game } from '../../../game';
 import { defaultReadCurrentFps } from '../../core/thermal-controller';
 import type { IThermalAction } from '../../core/types';
 import { buildLevels } from '../../core/actions/levels';
+import {
+    defaultSoftwareFrameLimitEnabled,
+    SOFTWARE_FRAME_LIMIT_THRESHOLD,
+    SoftwareFrameLimiter,
+} from '../software-frame-limiter';
+import type { FrameTickTarget } from '../software-frame-limiter';
 
 const LEVEL_EPSILON = 1e-6;
 
@@ -34,10 +41,42 @@ function defaultWriteFrameRate (fps: number): void {
 }
 
 /**
+ * @en The pacer that the engine's frame loop is driven by. `Game` keeps it private and exposes no
+ * accessor, so this module reads the field. Returning null (or a renamed field) only disables the
+ * software limiter; it never breaks the loop.
+ * @zh 引擎帧循环所用的 pacer。`Game` 将其保持私有且没有访问器，所以这里直接读该字段。
+ * 字段缺失（或被改名）只会让软件限帧失效，不会打断帧循环。
+ */
+function getGamePacer (): FrameTickTarget | null {
+    const pacer = (game as unknown as { _pacer?: FrameTickTarget | null })._pacer;
+    return pacer ?? null;
+}
+
+/**
+ * Default limiter: real game pacer, gated to the platforms whose `< 60` request may be ignored.
+ * @internal Exported for tests, which verify it resolves the real `Game` pacer.
+ */
+export function createDefaultLimiter (): SoftwareFrameLimiter {
+    return new SoftwareFrameLimiter(
+        getGamePacer,
+        defaultSoftwareFrameLimitEnabled(MINIGAME, WECHAT_MINI_PROGRAM),
+    );
+}
+
+/**
  * @en Frame rate action of the thermal control: steps the frame rate down/up through discrete
  * tiers, never jumping straight to the floor. The original frame rate is recorded at construction
  * time and restored by restore().
+ *
+ * While thermal drives the rate below 60 (and below the project's original rate), this action also
+ * attaches a {@link SoftwareFrameLimiter}, because some mini-game platforms ignore the preferred
+ * frame rate and would keep ticking at 60Hz. The limiter is detached on the way back up, on
+ * `restore()` and on `setTiers()`, so a game that never uses thermal stays on the v4.0.0 code path.
  * @zh 温控的帧率动作：按离散档位逐档降/升帧率，绝不一步到地板。构造时记录原帧率，restore() 还原。
+ *
+ * 当温控把帧率压到 60 以下（且低于项目原帧率）时，本动作会挂上 {@link SoftwareFrameLimiter}：
+ * 部分小游戏平台会忽略 preferred frame rate，仍按 60Hz 出 tick。回升、`restore()`、`setTiers()`
+ * 时都会卸载，所以不用温控的项目仍走 v4.0.0 的路径。
  */
 export class FrameRateAction implements IThermalAction {
     private _originalFrameRate: number;
@@ -47,6 +86,7 @@ export class FrameRateAction implements IThermalAction {
     private _tiers: number[];
     private _writeFrameRate: (fps: number) => void;
     private _readFrameRate: () => number;
+    private _limiter: SoftwareFrameLimiter;
 
     /**
      * @param minFrameRate - The floor frame rate. Default 30.
@@ -55,16 +95,20 @@ export class FrameRateAction implements IThermalAction {
      *   judder; consider passing [60, 30] there.
      * @param readFrameRate - Injectable reader (used by tests). Defaults to reading game.frameRate.
      * @param writeFrameRate - Injectable writer (used by tests). Defaults to writing game.frameRate.
+     * @param limiter - Injectable software frame limiter (used by tests). Defaults to one bound to
+     *   the real game pacer and gated to mini-game platforms.
      */
     constructor (
         minFrameRate = 30,
         tiers: number[] = [60, 30],
         readFrameRate: () => number = defaultReadCurrentFps,
         writeFrameRate: (fps: number) => void = defaultWriteFrameRate,
+        limiter: SoftwareFrameLimiter = createDefaultLimiter(),
     ) {
         this._minFrameRate = minFrameRate;
         this._writeFrameRate = writeFrameRate;
         this._readFrameRate = readFrameRate;
+        this._limiter = limiter;
         this._originalFrameRate = readFrameRate();
         this._currentFrameRate = this._originalFrameRate;
         this._tiers = (tiers || []).slice();
@@ -76,6 +120,25 @@ export class FrameRateAction implements IThermalAction {
         const live = this._readFrameRate();
         if (typeof live === 'number' && Number.isFinite(live) && live > 0) {
             this._currentFrameRate = live;
+        }
+    }
+
+    /**
+     * @en Keeps the software frame limiter attached exactly while thermal drives the rate below 60
+     * and below the project's original rate. A project that already runs at 30 on a platform that
+     * ignores it keeps the v4.0.0 behaviour; only thermal's own downgrade is compensated.
+     * @zh 只在温控把帧率压到 60 以下、且低于项目原帧率期间保持软件限帧挂载。项目自己就设在 30 的情况
+     * 仍按 v4.0.0 行为（平台忽略），只补偿温控自己造成的降帧。
+     */
+    private _syncSoftwareFrameLimit (fps: number): void {
+        const thermalDriven = fps > 0
+            && fps < SOFTWARE_FRAME_LIMIT_THRESHOLD
+            && fps < this._originalFrameRate - LEVEL_EPSILON;
+        if (thermalDriven) {
+            this._limiter.setTarget(fps);
+            this._limiter.attach();
+        } else {
+            this._limiter.detach();
         }
     }
 
@@ -109,6 +172,7 @@ export class FrameRateAction implements IThermalAction {
         }
         this._currentFrameRate = next;
         this._writeFrameRate(next);
+        this._syncSoftwareFrameLimit(next);
         return true;
     }
 
@@ -124,6 +188,7 @@ export class FrameRateAction implements IThermalAction {
         }
         this._currentFrameRate = next;
         this._writeFrameRate(next);
+        this._syncSoftwareFrameLimit(next);
         return true;
     }
 
@@ -149,6 +214,7 @@ export class FrameRateAction implements IThermalAction {
         this._levels = buildLevels(this._originalFrameRate, this._tiers, this._minFrameRate);
         this._currentFrameRate = this._originalFrameRate;
         this._writeFrameRate(this._currentFrameRate);
+        this._syncSoftwareFrameLimit(this._currentFrameRate);
     }
 
     /** 当前帧率档位梯度（不含原始值与地板） */
@@ -163,5 +229,6 @@ export class FrameRateAction implements IThermalAction {
     public restore (): void {
         this._currentFrameRate = this._originalFrameRate;
         this._writeFrameRate(this._originalFrameRate);
+        this._syncSoftwareFrameLimit(this._originalFrameRate);
     }
 }
