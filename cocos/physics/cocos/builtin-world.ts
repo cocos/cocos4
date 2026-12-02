@@ -37,6 +37,42 @@ import { GeometryRenderer } from '../../rendering/geometry-renderer';
 import { director } from '../../game';
 
 const hitPoint = new Vec3();
+const hitNormal = new Vec3();
+const axis = new Vec3();
+
+function assignRayHit (result: PhysicsRayResult, ray: geometry.Ray, distance: number, shape: BuiltinShape): void {
+    ray.computeHit(hitPoint, distance);
+    const surface = shape.worldShape;
+    Vec3.subtract(hitNormal, hitPoint, surface.center);
+    if (surface instanceof geometry.OBB) {
+        // Project onto the box axes and select the face nearest the intersection.
+        const m = surface.orientation;
+        const { x, y, z } = hitNormal;
+        const px = x * m.m00 + y * m.m01 + z * m.m02;
+        const py = x * m.m03 + y * m.m04 + z * m.m05;
+        const pz = x * m.m06 + y * m.m07 + z * m.m08;
+        const extent = surface.halfExtents;
+        const dx = Math.abs(Math.abs(px) - Math.abs(extent.x));
+        const dy = Math.abs(Math.abs(py) - Math.abs(extent.y));
+        const dz = Math.abs(Math.abs(pz) - Math.abs(extent.z));
+        if (dx <= dy && dx <= dz) {
+            hitNormal.set(m.m00, m.m01, m.m02).multiplyScalar(px < 0 ? -1 : 1);
+        } else if (dy <= dz) {
+            hitNormal.set(m.m03, m.m04, m.m05).multiplyScalar(py < 0 ? -1 : 1);
+        } else {
+            hitNormal.set(m.m06, m.m07, m.m08).multiplyScalar(pz < 0 ? -1 : 1);
+        }
+    } else if (surface instanceof geometry.Capsule) {
+        Vec3.subtract(axis, surface.ellipseCenter1, surface.ellipseCenter0);
+        Vec3.subtract(hitNormal, hitPoint, surface.ellipseCenter0);
+        const lengthSqr = axis.lengthSqr();
+        if (lengthSqr > 0) {
+            const t = Math.max(0, Math.min(1, Vec3.dot(axis, hitNormal) / lengthSqr));
+            Vec3.scaleAndAdd(hitNormal, hitNormal, axis, -t);
+        }
+    }
+    result._assign(hitPoint, distance, shape.collider, hitNormal.normalize());
+}
 const TriggerEventObject = {
     type: 'onTriggerEnter' as unknown as TriggerEventType,
     selfCollider: null as unknown as Collider,
@@ -214,15 +250,14 @@ export class BuiltInWorld implements IPhysicsWorld {
             if (!(body.collisionFilterGroup & mask)) continue;
             for (let i = 0; i < body.shapes.length; i++) {
                 const shape = body.shapes[i];
+                if (!options.queryTrigger && shape.collider.isTrigger) continue;
                 const distance = geometry.intersect.resolve(worldRay, shape.worldShape);
                 if (distance === 0 || distance > max_d) {
                     continue;
                 }
                 if (tmp_d > distance) {
                     tmp_d = distance;
-                    Vec3.normalize(hitPoint, worldRay.d);
-                    Vec3.scaleAndAdd(hitPoint, worldRay.o, hitPoint, distance);
-                    out._assign(hitPoint, distance, shape.collider, Vec3.ZERO);
+                    assignRayHit(out, worldRay, distance, shape);
                 }
             }
         }
@@ -238,13 +273,13 @@ export class BuiltInWorld implements IPhysicsWorld {
             if (!(body.collisionFilterGroup & mask)) continue;
             for (let i = 0; i < body.shapes.length; i++) {
                 const shape = body.shapes[i];
+                if (!options.queryTrigger && shape.collider.isTrigger) continue;
                 const distance = geometry.intersect.resolve(worldRay, shape.worldShape);
                 if (distance === 0 || distance > max_d) {
                     continue;
                 } else {
                     const r = pool.add();
-                    worldRay.computeHit(hitPoint, distance);
-                    r._assign(hitPoint, distance, shape.collider, Vec3.ZERO);
+                    assignRayHit(r, worldRay, distance, shape);
                     results.push(r);
                 }
             }
