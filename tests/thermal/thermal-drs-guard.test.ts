@@ -149,4 +149,114 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
 
         expect(guardWarnings()).toHaveLength(1);
     });
+
+    describe('默认两轴阶梯：恢复被拦那一刻的缩放', () => {
+        // 60/1.0 → 30/1.0 → 30/0.85 → 30/0.7（缺省字段按上一档继承）
+        const installDefaultLadder = (): void => {
+            controller.setDowngradeLadder([{ frameRate: 30 }, { scale: 0.85 }, { scale: 0.7 }]);
+        };
+        const addSecondCamera = (): void => { cameras.push(threeD(1, 'Second Camera')); };
+        const removeSecondCamera = (): void => { cameras.length = 0; cameras.push(threeD(1)); };
+
+        test('连降两档到 0.7，拦截解除后回到 0.7（不是 1.0 / 0.85），帧率不变', () => {
+            installDefaultLadder();
+            expect(controller.manualStepDown()).toBe(true);   // index 1: 30 / 1.0
+            expect(controller.manualStepDown()).toBe(true);   // index 2: 30 / 0.85
+            expect(controller.manualStepDown()).toBe(true);   // index 3: 30 / 0.7
+            expect(scale).toBeCloseTo(0.7);
+            const fpsBefore = fps;
+
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(0.7);
+            expect(fps).toBe(fpsBefore);
+        });
+
+        test('在 0.85 档被拦，解除后回到 0.85', () => {
+            installDefaultLadder();
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            expect(scale).toBeCloseTo(0.85);
+
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(0.85);
+        });
+
+        test('多轮拦/解：第二轮按第二轮被拦时的档位恢复', () => {
+            installDefaultLadder();
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(0.85);
+
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.7
+            expect(scale).toBeCloseTo(0.7);
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(0.7);
+        });
+
+        test('拦截期间帧率再降一档：解除只恢复缩放，帧率不回退', () => {
+            // 需要一个更低帧率档（默认 floor=30 走不到 20）：换一个 controller 的帧率梯度。
+            controller.disable();
+            const frameRateAction = new FrameRateAction(20, [60, 30, 20], () => fps, (v) => { fps = v; });
+            const scaleAction = new ScaleAction(0.6, [0.85, 0.7], () => scale, (v) => { scale = v; });
+            scaleAction.setDownscaleGuard((): boolean => guard.allowsDownscale());
+            controller = new ThermalAutoController(
+                { warmupSeconds: 0 }, makeSampler(), makeStrategy(), frameRateAction, scaleAction,
+                () => 60, () => now, undefined, undefined, guard,
+            );
+            controller.enable();
+            // 60/1.0 → 30/1.0 → 30/0.85 → 20/0.85
+            controller.setDowngradeLadder([{ frameRate: 30 }, { scale: 0.85 }, { frameRate: 20 }]);
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            expect(scale).toBeCloseTo(0.85);
+
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            expect(controller.manualStepDown()).toBe(true);   // 20 / 0.85 (scale blocked)
+            expect(fps).toBe(20);
+            expect(scale).toBeCloseTo(1.0);
+
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(fps).toBe(20);              // 帧率不回退
+            expect(scale).toBeCloseTo(0.85);   // 只恢复缩放
+        });
+
+        test('disable 后重新 enable，不误用上一轮记住的状态', () => {
+            installDefaultLadder();
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            controller.disable();
+            controller.enable();
+            expect(scale).toBeCloseTo(1.0);
+
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);   // 不能把上一轮的 0.85 恢复回来
+        });
+    });
 });
