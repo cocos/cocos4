@@ -33,6 +33,7 @@ import { scene } from '../render-scene';
 import ColorOverLifetimeModule from './animator/color-overtime';
 import CurveRange, { Mode } from './animator/curve-range';
 import ForceOvertimeModule from './animator/force-overtime';
+import { ParticleCollisionModule } from './animator/particle-collision';
 import { ForceFieldModule } from './animator/force-field';
 import GradientRange from './animator/gradient-range';
 import LimitVelocityOvertimeModule from './animator/limit-velocity-overtime';
@@ -535,6 +536,12 @@ export class ParticleSystem extends ModelRenderer {
         // TODO: can we assert that superMaterials.set is defined ?
         superMaterials.set!.call(this, val);
     }
+
+    /** Point-particle collisions for CPU simulation. */
+    @serializable
+    @type(ParticleCollisionModule)
+    @visible(function isCollisionVisible (this: ParticleSystem) { return !this.renderer.useGPU; })
+    public collisionModule = new ParticleCollisionModule();
 
     // color over lifetime module
     @type(ColorOverLifetimeModule)
