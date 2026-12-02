@@ -1737,10 +1737,6 @@ if (rendering) {
         // Internal States
         private _initialized = false; // TODO(zhouzhenglong): Make default effect asset loading earlier and remove this flag
         private _passBuilders: rendering.PipelinePassBuilder[] = [];
-        /** 同窗口存在多台 3D 相机的窗口：运行时降分辨率对这些窗口禁用（见 _refreshDrsGuard） */
-        private readonly _multiCameraWindows = new Set<number>();
-        /** 多相机窗口的告警去重（每个窗口只报一次） */
-        private readonly _warnedMultiCameraWindows = new Set<number>();
 
         private _setupPipelinePreview(
             camera: renderer.scene.Camera,
@@ -1799,7 +1795,7 @@ if (rendering) {
             ppl: rendering.BasicPipeline,
             camera: renderer.scene.Camera,
             pipelineConfigs: PipelineConfigs,
-            cameraConfigs: CameraConfigs,
+            cameraConfigs: CameraConfigs
         ) {
             const window = camera.window;
             const isMainGameWindow: boolean = camera.cameraUsage === CameraUsage.GAME && !!window.swapchain;
@@ -1835,13 +1831,6 @@ if (rendering) {
                     && cameraConfigs.shadingScale !== 1.0;
             }
 
-            // 防御：同窗口存在多台 3D 相机时禁用降分辨率。DRS 的合成 pass（addCopyToScreenPass）用
-            // LoadOp.CLEAR 清整窗，多相机之间会互相抹掉画面，而这个现象只在 scale < 1 时才出现。
-            // 该判定同时覆盖运行时 shadingScale 与相机面板上的 per-camera 设置。
-            if (cameraConfigs.enableShadingScale && this._multiCameraWindows.has(cameraConfigs.renderWindowId)) {
-                cameraConfigs.enableShadingScale = false;
-            }
-
             cameraConfigs.nativeWidth = Math.max(Math.floor(window.width), 1);
             cameraConfigs.nativeHeight = Math.max(Math.floor(window.height), 1);
 
@@ -1869,7 +1858,7 @@ if (rendering) {
             ppl: rendering.BasicPipeline,
             camera: renderer.scene.Camera,
             pipelineConfigs: PipelineConfigs,
-            cameraConfigs: CameraConfigs,
+            cameraConfigs: CameraConfigs
         ): void {
             this._setupPipelinePreview(camera, cameraConfigs);
 
@@ -1886,89 +1875,6 @@ if (rendering) {
             }
         }
 
-        /**
-         * @en Refreshes the multi-3D-camera guard for every rendering window. A window shared by several
-         * full-pipeline (3D) cameras must keep native resolution: the per-camera DRS composite pass
-         * (`addCopyToScreenPass`, `LoadOp.CLEAR`) clears the whole window and would erase the other
-         * cameras' output. Such windows get the runtime resolution lever disabled plus a one-shot warning.
-         * @zh 每帧刷新多 3D 相机窗口守卫：同窗口存在多台 3D 相机时禁用运行时降分辨率并告警一次——
-         * 否则 DRS 的合成 pass（LoadOp.CLEAR）会在多相机之间互相清屏。
-         */
-        private _refreshDrsGuard(cameras: renderer.scene.Camera[]): void {
-            const fullPipelineCameras = new Map<number, string[]>();
-            const windowOf = new Map<number, renderer.RenderWindow>();
-            this._collectWindowCameras(cameras, fullPipelineCameras, windowOf);
-
-            // 与 shadingScale 无关：相机面板上的 per-camera 降分辨率同样会被清屏问题影响，
-            // 所以每次都要刷新（windowResize 也要用同一份结果，见 windowResize()）。
-            this._refreshMultiCameraWindows(fullPipelineCameras);
-        }
-
-        /**
-         * @en Buckets cameras by render window: how many (and which) of them are full-pipeline 3D cameras.
-         * @zh 按 renderWindowId 归类相机，统计每个窗口的完整管线（3D）相机及其名字。
-         */
-        private _collectWindowCameras(
-            cameras: renderer.scene.Camera[],
-            fullPipelineCameras: Map<number, string[]>,
-            windowOf: Map<number, renderer.RenderWindow>,
-        ): void {
-            for (const camera of cameras) {
-                if (!camera.scene || !camera.window) {
-                    continue;
-                }
-                const id = camera.window.renderWindowId;
-                if (!windowOf.has(id)) {
-                    windowOf.set(id, camera.window);
-                }
-                if ((camera.visibility & Layers.Enum.DEFAULT) === 0) {
-                    continue;
-                }
-                const names = fullPipelineCameras.get(id);
-                const name = camera.node ? camera.node.name : '(unnamed camera)';
-                if (names) {
-                    names.push(name);
-                } else {
-                    fullPipelineCameras.set(id, [name]);
-                }
-            }
-        }
-
-        /**
-         * @en Marks windows whose 3D cameras must keep native resolution (see the guard in
-         * `_setupBuiltinCameraConfigs`). Warns once per such window.
-         * @zh 标记"必须保持原生分辨率"的窗口（多台 3D 共用），每个窗口告警一次。
-         */
-        private _refreshMultiCameraWindows(fullPipelineCameras: Map<number, string[]>): void {
-            this._multiCameraWindows.clear();
-            fullPipelineCameras.forEach((names, id): void => {
-                if (names.length > 1) {
-                    this._multiCameraWindows.add(id);
-                    this._warnMultiCameraWindow(id, names);
-                }
-            });
-        }
-
-        /**
-         * @en Warns once per window that the runtime resolution lever is disabled there because several 3D
-         * cameras share the window. The camera names are included on purpose: without them the degraded
-         * behaviour is impossible to attribute on a device.
-         * @zh 同窗口多台 3D 相机的告警（每窗口一次），带上窗口 id 与相机名，方便真机定位。
-         */
-        private _warnMultiCameraWindow(id: number, names: string[]): void {
-            if (this._warnedMultiCameraWindows.has(id)) {
-                return;
-            }
-            this._warnedMultiCameraWindows.add(id);
-            warn(
-                `[BuiltinPipeline] Window ${id} has ${names.length} full-pipeline (3D) cameras [${names.join(', ')}]: `
-                + 'the runtime shading scale (thermal resolution lever) is DISABLED for this window, because its '
-                + 'per-camera DRS composite pass clears the whole window and would erase the other cameras\' output. '
-                + `窗 ${id} 上有 ${names.length} 台 3D 相机：运行时降分辨率（温控分辨率杠杆）已对该窗口禁用 —— DRS 的合成 `
-                + 'pass 会清整窗、抹掉其他相机的画面。要让分辨率杠杆生效，请保证一个窗口只有一台 3D 相机。',
-            );
-        }
-
         // ----------------------------------------------------------------
         // Interface
         // ----------------------------------------------------------------
@@ -1980,10 +1886,6 @@ if (rendering) {
             nativeHeight: number,
         ): void {
             setupPipelineConfigs(ppl, this._configs);
-
-            // 与 setup() 共用同一份守卫判定：被禁用的窗口必须按原生尺寸分配
-            // Radiance*/SceneDepth*，否则 setup 关掉 enableShadingScale 后会找不到目标资源。
-            this._refreshDrsGuard(camera.scene ? camera.scene.cameras : [camera]);
 
             this._setupCameraConfigs(ppl, camera, this._configs, this._cameraConfigs);
 
@@ -2025,9 +1927,6 @@ if (rendering) {
                 return;
             }
 
-            // 多 3D 相机窗口：刷新守卫（禁用运行时降分辨率），保证 RT 分配与判定一致
-            this._refreshDrsGuard(cameras);
-
             // Render cameras
             // log(`==================== One Frame ====================`);
             for (const camera of cameras) {
@@ -2051,7 +1950,6 @@ if (rendering) {
 
                 this._pipelineEvent.emit(PipelineEventType.RENDER_CAMERA_END, camera);
             }
-
         }
         // ----------------------------------------------------------------
         // Pipelines

@@ -80,6 +80,8 @@ export class ScaleAction implements IThermalAction {
     private _writeScale: (scale: number) => void;
     private _readScale: () => number;
     private _enabled = true;
+    /** 多相机 DRS 守卫：false 时拒绝把分辨率降到 1.0 以下（见 multi-camera-drs-guard） */
+    private _canScaleDown: (() => boolean) | null = null;
 
     /**
      * @param minScale - The floor scale. Default 0.6.
@@ -157,11 +159,27 @@ export class ScaleAction implements IThermalAction {
     }
 
     /**
-     * @en Steps the shading scale down by one tier. Returns false once the floor is reached.
-     * @zh 渲染缩放降一档。到达地板后返回 false。
+     * @en Installs (or clears) the read-only multi-camera DRS guard used by `stepDown()`. A setter
+     * rather than a constructor parameter, so the public construction signature stays stable.
+     * @zh 安装/清除 `stepDown()` 使用的只读多相机 DRS 守卫。用 setter 而不是构造参数，保持公开的
+     * 构造签名不变。
+     */
+    public setDownscaleGuard (canScaleDown: (() => boolean) | null): void {
+        this._canScaleDown = canScaleDown;
+    }
+
+    /**
+     * @en Steps the shading scale down by one tier. Returns false once the floor is reached, and also
+     * when the read-only multi-camera DRS guard currently forbids going below 1.0 (the check happens
+     * *before* the write, so the global scale is never lowered in a multi-camera window).
+     * @zh 渲染缩放降一档。到达地板后返回 false；只读的多相机 DRS 守卫当前禁止降到 1.0 以下时也返回
+     * false（判定发生在**写入之前**，所以多相机窗口里全局 scale 永远不会被压低）。
      */
     public stepDown (): boolean {
         if (!this._enabled) {
+            return false;
+        }
+        if (this._canScaleDown && !this._canScaleDown()) {
             return false;
         }
         this._syncCurrent();
@@ -217,6 +235,24 @@ export class ScaleAction implements IThermalAction {
 
     public isEnabled (): boolean {
         return this._enabled;
+    }
+
+    /**
+     * @en Forces the scale to `scale` without going through the tier ladder. Reserved for the DRS
+     * guard, which has to put the global scale back to 1.0 on the same frame a second full-pipeline
+     * camera appears (otherwise the pipeline would render a scaled frame that clears the window).
+     * The original-scale snapshot is left untouched, so `restore()` still returns to the project's
+     * configured value.
+     * @zh 绕过档位阶梯直接把缩放写成 `scale`。只供 DRS 守卫使用：第二台完整管线相机出现的**同一帧**
+     * 必须把全局缩放抬回 1.0（否则管线会用缩放后的尺寸渲染，触发清屏）。原值快照不动，`restore()`
+     * 仍回到项目配置的值。
+     */
+    public forceScale (scale: number): void {
+        if (!Number.isFinite(scale) || scale <= 0) {
+            return;
+        }
+        this._currentScale = scale;
+        this._writeScale(scale);
     }
 
     /**

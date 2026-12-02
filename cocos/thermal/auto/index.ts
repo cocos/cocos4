@@ -25,12 +25,16 @@
 import { registerThermalAutoProvider } from '../core/thermal';
 import { FrameRateAction } from './actions/frame-rate-action';
 import { ScaleAction } from './actions/scale-action';
+import { MultiCameraDrsGuard } from './multi-camera-drs-guard';
 import { ThermalAutoController } from './thermal-auto-controller';
 
 registerThermalAutoProvider({
     createController: (args) => {
         const frameRateAction = new FrameRateAction(args.minFrameRate, [60, 30]);
+        // 只读的多相机守卫：同窗口多台完整管线 3D 相机时禁止把分辨率降到 1.0 以下。
+        const drsGuard = new MultiCameraDrsGuard();
         const scaleAction = new ScaleAction(args.minScale, undefined, undefined, undefined);
+        scaleAction.setDownscaleGuard?.((): boolean => drsGuard.allowsDownscale());
         scaleAction.setEnabled?.(args.config.enableScale !== false);
         return new ThermalAutoController(
             args.config,
@@ -42,6 +46,7 @@ registerThermalAutoProvider({
             undefined,
             args.guard,
             args.fsr,
+            drsGuard,
         );
     },
 });

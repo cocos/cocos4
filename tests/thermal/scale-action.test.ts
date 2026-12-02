@@ -130,4 +130,44 @@ describe('ScaleAction', () => {
         expect(forceResize).toHaveBeenCalled();
         (cclegacy as any).rendering = originalRendering; // 恢复
     });
+
+    describe('多相机 DRS 守卫', () => {
+        test('守卫拒绝时 stepDown 不写入（拦在写之前）', () => {
+            let current = 1.0;
+            let allowed = false;
+            const written: number[] = [];
+            const action = new ScaleAction(
+                0.6, [0.85, 0.7], () => current, (s) => { current = s; written.push(s); },
+            );
+            action.setDownscaleGuard(() => allowed);
+
+            expect(action.stepDown()).toBe(false);
+            expect(written).toEqual([]);
+            expect(current).toBe(1.0);
+
+            allowed = true;
+            expect(action.stepDown()).toBe(true);
+            expect(written).toEqual([0.85]);
+        });
+
+        test('forceScale 直接抬回 1.0，且不改构造时记录的原值', () => {
+            let current = 0.85;
+            const written: number[] = [];
+            const action = new ScaleAction(
+                0.6, [0.85, 0.7], () => current, (s) => { current = s; written.push(s); },
+            );
+
+            current = 0.7;              // 已经降了一档
+            action.forceScale(1.0);     // 守卫抬回原生分辨率
+            expect(current).toBe(1.0);
+            expect(written).toEqual([1.0]);
+
+            action.forceScale(0);       // 非法值被忽略
+            action.forceScale(Number.NaN);
+            expect(written).toEqual([1.0]);
+
+            action.restore();           // 原值快照未被 forceScale 改写
+            expect(current).toBeCloseTo(0.85, 10);
+        });
+    });
 });

@@ -24,6 +24,8 @@
 
 import { ThermalController } from '../core/thermal-controller';
 import type { ThermalExecutor } from '../core/thermal-controller';
+import { director, DirectorEvent } from '../../game/director';
+import type { MultiCameraDrsGuard } from './multi-camera-drs-guard';
 import type { ThermalTierField } from '../core/tier-ladder';
 import type { TierApplyChange } from '../core/actions/tier-action';
 import { sanitizeAutoPolicy } from '../core/config-guard';
@@ -40,6 +42,10 @@ import type {
 } from '../core/types';
 
 type ThermalLever = ThermalActionLever;
+/** scale 动作带 `forceScale`（守卫抬回原生分辨率时用），测试替身可以不带。 */
+type DrsScaleAction = IThermalAction & { forceScale?: (scale: number) => void };
+/** scale 比较精度（1.0 是"原生分辨率"的哨兵值）。 */
+const DRS_EPSILON = 1e-6;
 
 /** 某些杠杆可选实现 getTiers（测试替身可能没有） */
 type LeverWithTiers = IThermalAction & { getTiers?: () => number[] };
@@ -61,6 +67,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
     /** 当前观察窗口是否由"自动试探"打开（手动 stepUp 打开时不自动连升） */
     protected _probeIsAuto = false;
     protected _nextAutoProbeAt = 0;
+    /** 只读多相机 DRS 守卫；null = 不做守卫（core-only 或测试替身） */
+    private _drsGuard: MultiCameraDrsGuard | null = null;
+    /** 当前是否被守卫拦下（分辨率不可降） */
+    private _drsBlocked = false;
+    private _drsAttached = false;
 
     constructor (
         config: ThermalConfig,
@@ -72,9 +83,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         timeSource?: FrameTimeSource,
         guard?: ConfigGuard,
         fsr?: IFsrBinding,
+        drsGuard?: MultiCameraDrsGuard,
     ) {
         super(config, sampler, strategy, frameRateAction, scaleAction, readCurrentFps, timeSource, guard, fsr);
         this._executor = this;
+        this._drsGuard = drsGuard ?? null;
     }
 
     public manualStepDown (): boolean {
@@ -94,6 +107,76 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         this._onAfterUpdateAuto();
     }
 
+    /**
+     * @en Enables the loop and attaches the read-only multi-camera DRS guard (only when one was
+     * injected). The guard listens to `DirectorEvent.BEFORE_RENDER`: that event is emitted right after
+     * the engine rebuilds `director.root.cameraList` and right before the pipeline builds its
+     * per-camera configs, so a camera created during this frame's update is seen on the very same frame.
+     * @zh 启用循环并挂上只读的多相机 DRS 守卫（只在注入了守卫时）。守卫监听
+     * `DirectorEvent.BEFORE_RENDER`：该事件在引擎重建 `director.root.cameraList` 之后、管线构建
+     * per-camera 配置之前触发，所以本帧 update 里新建的相机能在**同一帧**被看到。
+     */
+    public enable (): void {
+        super.enable();
+        if (this._drsGuard && this._scaleAction && !this._drsAttached) {
+            director.on(DirectorEvent.BEFORE_RENDER, this._onDrsBeforeRender, this);
+            this._drsAttached = true;
+        }
+    }
+
+    public disable (): void {
+        if (this._drsAttached) {
+            director.off(DirectorEvent.BEFORE_RENDER, this._onDrsBeforeRender, this);
+            this._drsAttached = false;
+        }
+        this._drsBlocked = false;
+        super.disable();
+    }
+
+    /**
+     * @en Per-frame guard: when several full-pipeline (3D) cameras share a render window, the global
+     * shading scale is forced back to 1.0 before the pipeline reads it, and the warning is emitted
+     * once. When the situation clears, the scale is driven back to the current ladder tier, so the
+     * downgrade capability returns without re-enabling thermal.
+     * @zh 每帧守卫：同窗口有多台完整管线（3D）相机时，在管线读取之前把全局缩放抬回 1.0，并只告警一次。
+     * 情况消失后把缩放重新驱动到当前阶梯档位，无需重新 enable 就能恢复降档能力。
+     */
+    private _onDrsBeforeRender (): void {
+        const guard = this._drsGuard;
+        const scaleAction = this._scaleAction as DrsScaleAction | undefined;
+        if (!guard || !scaleAction || !this.isScaleEnabled()) {
+            return;
+        }
+        const status = guard.check();
+        if (status.blocked) {
+            if (!this._drsBlocked) {
+                this._drsBlocked = true;
+                guard.warnBlockedOnce(status);
+            }
+            // 本帧的 update 里可能刚加了第二台相机：在管线读取 scale 之前抬回原生分辨率。
+            if (scaleAction.getCurrent() < 1 - DRS_EPSILON) {
+                scaleAction.forceScale?.(1);
+            }
+            return;
+        }
+        if (!this._drsBlocked) {
+            return;
+        }
+        // 多相机情况消失：把分辨率杠杆恢复到阶梯当前档位（不重新 enable，也不碰帧率）。
+        this._drsBlocked = false;
+        this._reapplyScaleTier();
+    }
+
+    /** 只驱动 scale 字段，避免守卫恢复时顺手改帧率。 */
+    private _reapplyScaleTier (): void {
+        const tierAction = this._tierAction;
+        if (!tierAction) {
+            return;
+        }
+        const index = this._correctedTierIndex(false);
+        tierAction.applyTier(index, { fields: ['scale'] });
+    }
+
     protected _resetTransientState (): void {
         super._resetTransientState();
         this._upProbeLever = null;
@@ -104,6 +187,7 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         this._scaleFailCount = 0;
         this._frameRateUpBlockedUntil = 0;
         this._scaleUpBlockedUntil = 0;
+        this._drsBlocked = false;
     }
 
     /**
