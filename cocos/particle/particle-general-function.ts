@@ -31,12 +31,9 @@ export const particleEmitZAxis = new Vec3(0, 0, -1);
 
 export function calculateTransform (systemSpace: number, moduleSpace: number, worldTransform: Mat4, outQuat: Quat): boolean {
     if (moduleSpace !== systemSpace) {
-        if (systemSpace === ParticleSpace.World) {
-            Mat4.getRotation(outQuat, worldTransform);
-        } else {
-            Mat4.invert(worldTransform, worldTransform);
-            Mat4.getRotation(outQuat, worldTransform);
-        }
+        Mat4.toSRT(worldTransform, outQuat, null, null);
+        Quat.normalize(outQuat, outQuat);
+        if (systemSpace !== ParticleSpace.World) Quat.conjugate(outQuat, outQuat);
         return true;
     } else {
         Quat.set(outQuat, 0, 0, 0, 1);

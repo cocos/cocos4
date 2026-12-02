@@ -444,7 +444,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         if (!ps) {
             return this._particles!.length;
         }
-        ps.node.getWorldMatrix(_tempWorldTrans);
+
         const mat: Material | null = ps.getMaterialInstance(0) || this._defaultMat;
         const pass = mat?.passes[0];
         if (pass) {
@@ -452,20 +452,11 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             this.doUpdateRotation(pass);
         }
 
-        this._updateList.forEach((value: IParticleModule, key: string): void => {
-            // TODO(cjh): Bug here? _updateList is a Map, the old code uses `this._updateList['some_key'] = some_value;`
-            // to do the assignment which forEach will not take care of it.
-            // In order not to change the behavior in this PR ( https://github.com/cocos/cocos-engine/pull/17289 )
-            // We commented the update the particle module temporarily.
-            // value.update(ps.simulationSpace, _tempWorldTrans);
-        });
-
-        const trailModule = ps._trailModule;
-        const forceField = ps._forceFieldModule;
-        if (forceField?.enable) {
+        if (this._updateList.size) {
             ps.getParticleWorldMatrix(_tempWorldTrans);
-            forceField.update(ps.simulationSpace, _tempWorldTrans);
+            this._updateList.forEach((module) => module.update(ps.simulationSpace, _tempWorldTrans));
         }
+        const trailModule = ps._trailModule;
         const trailEnable = trailModule && trailModule.enable;
         if (trailEnable) {
             trailModule.update();
@@ -537,6 +528,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
                     p.velocity.y -= ps.gravityModifier.evaluate(1 - p.remainingLifetime / p.startLifetime, rand)! * 9.8 * dt;
                 }
             }
+            p.velocityMultiplier = 1;
             Vec3.copy(p.ultimateVelocity, p.velocity);
 
             if (collide) frameStart.set(p.position);

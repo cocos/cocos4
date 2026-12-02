@@ -111,13 +111,11 @@ export class ParticleCollisionModule {
         }
         if (world) {
             Vec3.transformMat4(p.position, ray.o, inverse);
-            Vec3.transformMat4Normal(p.ultimateVelocity, physicalVelocity, inverse);
+            Vec3.transformMat4Normal(physicalVelocity, physicalVelocity, inverse);
         } else {
             p.position.set(ray.o);
-            p.ultimateVelocity.set(physicalVelocity);
         }
-        Vec3.subtract(incoming, p.ultimateVelocity, incoming);
-        Vec3.add(p.velocity, p.velocity, incoming);
+        p.setEffectiveVelocity(physicalVelocity);
     }
 
     private sweep (travel: number, speed: number, physics?: PhysicsSystem): number {

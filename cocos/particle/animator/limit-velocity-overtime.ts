@@ -150,6 +150,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     public multiplyDragByParticleVelocity = false;
     public name = PARTICLE_MODULE_NAME.LIMIT;
     private rotation: Quat;
+    private toModule = new Quat();
     private needTransform: boolean;
 
     constructor () {
@@ -168,6 +169,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
      */
     public update (space: number, worldTransform: Mat4): void {
         this.needTransform = calculateTransform(space, this.space, worldTransform, this.rotation);
+        if (this.needTransform) Quat.conjugate(this.toModule, this.rotation);
     }
 
     /**
@@ -190,15 +192,15 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
                 this.limitY.evaluate(normalizedTime, randY)!,
                 this.limitZ.evaluate(normalizedTime, randZ)!,
             );
-            if (this.needTransform) {
-                Vec3.transformQuat(_temp_v3_1, _temp_v3_1, this.rotation);
-            }
+            dampedVel.set(p.ultimateVelocity);
+            if (this.needTransform) Vec3.transformQuat(dampedVel, dampedVel, this.toModule);
             Vec3.set(
                 dampedVel,
-                dampenBeyondLimit(p.ultimateVelocity.x, _temp_v3_1.x, this.dampen),
-                dampenBeyondLimit(p.ultimateVelocity.y, _temp_v3_1.y, this.dampen),
-                dampenBeyondLimit(p.ultimateVelocity.z, _temp_v3_1.z, this.dampen),
+                dampenBeyondLimit(dampedVel.x, _temp_v3_1.x, this.dampen),
+                dampenBeyondLimit(dampedVel.y, _temp_v3_1.y, this.dampen),
+                dampenBeyondLimit(dampedVel.z, _temp_v3_1.z, this.dampen),
             );
+            if (this.needTransform) Vec3.transformQuat(dampedVel, dampedVel, this.rotation);
         } else {
             Vec3.normalize(dampedVel, p.ultimateVelocity);
             const rand = isCurveTwoValues(this.limit) ? pseudoRandom(p.randomSeed + LIMIT_VELOCITY_RAND_OFFSET) : 0;
@@ -208,8 +210,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
                 dampenBeyondLimit(p.ultimateVelocity.length(), this.limit.evaluate(normalizedTime, rand)!, this.dampen),
             );
         }
-        Vec3.copy(p.ultimateVelocity, dampedVel);
-        Vec3.copy(p.velocity, p.ultimateVelocity);
+        p.setEffectiveVelocity(dampedVel);
     }
 }
 
