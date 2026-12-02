@@ -490,8 +490,9 @@ export class View extends Eventify(System) {
 
             vb.x = 0;
             vb.y = 0;
-            vb.width = toUISpace(rv.width, this._ratioX);
-            vb.height = toUISpace(rv.height, this._ratioY);
+            const vs = result.visibleSize;
+            vb.width = vs ? vs.width : toUISpace(rv.width, this._ratioX);
+            vb.height = vs ? vs.height : toUISpace(rv.height, this._ratioY);
         }
 
         policy.postApply(this);
@@ -667,6 +668,11 @@ interface AdaptResult {
     viewport?: null | Rect;
     ratioX: ScaleRatio;
     ratioY: ScaleRatio;
+    /**
+     * The exact UI size of the content. A strategy that leaves it out gets the viewport converted
+     * back with the ratios, as it did before this field existed.
+     */
+    visibleSize?: null | Size;
 }
 
 /**
@@ -799,6 +805,7 @@ class ContentStrategy {
         contentH: number,
         ratioX: ScaleRatio,
         ratioY: ScaleRatio,
+        visibleSize?: null | Size,
     ): AdaptResult {
         // Makes content fit better the canvas
         if (Math.abs(containerW - contentW) < 2) {
@@ -819,6 +826,7 @@ class ContentStrategy {
         result.viewport = viewport;
         result.ratioX = ratioX;
         result.ratioY = ratioY;
+        result.visibleSize = visibleSize ?? null;
         return result;
     }
 }
@@ -884,6 +892,7 @@ class ExactFit extends ContentStrategy {
             containerH,
             { pixels: containerW, units: designedResolution.width },
             { pixels: containerH, units: designedResolution.height },
+            size(designedResolution.width, designedResolution.height),
         );
     }
 }
@@ -918,7 +927,7 @@ class ShowAll extends ContentStrategy {
             contentH = containerH;
         }
 
-        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio);
+        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio, size(designW, designH));
     }
 }
 
@@ -952,7 +961,7 @@ class NoBorder extends ContentStrategy {
             contentH = toPixelSpace(designH, ratio);
         }
 
-        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio);
+        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio, size(designW, designH));
     }
 }
 
@@ -973,7 +982,7 @@ class FixedHeight extends ContentStrategy {
         const contentH = containerH;
         const ratio: ScaleRatio = { pixels: containerH, units: designH };
 
-        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio);
+        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio, size(toUISpace(containerW, ratio), designH));
     }
 }
 
@@ -994,7 +1003,7 @@ class FixedWidth extends ContentStrategy {
         const contentH = containerH;
         const ratio: ScaleRatio = { pixels: containerW, units: designW };
 
-        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio);
+        return this._buildResult(containerW, containerH, contentW, contentH, ratio, ratio, size(designW, toUISpace(containerH, ratio)));
     }
 }
 
