@@ -1,14 +1,15 @@
-import '../../cocos/audio/audio-downloader';
+import { loadAudioPlayer } from '../../cocos/audio/audio-downloader';
 import { AudioClip } from '../../cocos/audio/audio-clip';
 import { assetManager } from '../../cocos/asset/asset-manager';
 
-test('loadRemote uses native WAV handlers for AAC and honors explicit AAC handlers', async () => {
+test('loadRemote supports registered AAC download and parse handlers on OpenHarmony', async () => {
     assetManager.init();
     const { downloader, parser } = assetManager;
+    expect(downloader.handlers['.aac']).toBe(loadAudioPlayer);
     const localFile = '/cache/tone.aac';
     downloader.limited = false;
-    downloader.register('.wav', (_url, _opts, done) => done(null, localFile));
-    parser.register('.wav', (file, _opts, done) => done(null, { url: file, duration: 1 }));
+    downloader.register('.aac', (_url, _opts, done) => done(null, localFile));
+    parser.register('.aac', (file, _opts, done) => done(null, { url: file, duration: 1 }));
 
     function load (url: string): Promise<AudioClip> {
         return new Promise((resolve, reject) => {

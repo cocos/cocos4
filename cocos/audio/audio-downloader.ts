@@ -24,7 +24,6 @@
 */
 
 import { AudioPlayer } from 'pal/audio';
-import { OPEN_HARMONY } from 'internal:constants';
 import { AudioClip, AudioMeta } from './audio-clip';
 import downloader from '../asset/asset-manager/downloader';
 import factory from '../asset/asset-manager/factory';
@@ -61,6 +60,7 @@ downloader.register({
     '.ogg': loadAudioPlayer,
     '.wav': loadAudioPlayer,
     '.m4a': loadAudioPlayer,
+    '.aac': loadAudioPlayer,
 });
 
 factory.register({
@@ -69,8 +69,5 @@ factory.register({
     '.ogg': createAudioClip,
     '.wav': createAudioClip,
     '.m4a': createAudioClip,
+    '.aac': createAudioClip,
 });
-
-if (OPEN_HARMONY) {
-    factory.register('.aac', createAudioClip);
-}

@@ -22,7 +22,6 @@
  THE SOFTWARE.
 */
 
-import { OPEN_HARMONY } from 'internal:constants';
 import { ImageAsset, IMemoryImageSource } from '../assets/image-asset';
 import { getError, js, warn } from '../../core';
 import Cache from './cache';
@@ -287,7 +286,7 @@ export class Parser {
             return;
         }
 
-        const parseHandler = this._parsers[type] || (OPEN_HARMONY && type === '.aac' && this._parsers['.wav']);
+        const parseHandler = this._parsers[type];
         if (!parseHandler) {
             onComplete(null, file);
             return;

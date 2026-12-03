@@ -39,7 +39,7 @@ import factory from './factory';
 import RequestItem from './request-item';
 
 const ImageFmts = ['.png', '.jpg', '.bmp', '.jpeg', '.gif', '.ico', '.tiff', '.webp', '.image', '.pvr', '.pkm', '.astc'];
-const AudioFmts = ['.mp3', '.ogg', '.wav', '.m4a'];
+const AudioFmts = ['.mp3', '.ogg', '.wav', '.m4a', '.aac'];
 
 function GetTrue (): boolean { return true; }
 
