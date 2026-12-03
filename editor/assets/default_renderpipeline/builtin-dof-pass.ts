@@ -208,19 +208,6 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
             ++cameraConfigs.remainingPasses;
         }
     }
-    windowResize(
-        ppl: rendering.BasicPipeline,
-        pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: Readonly<CameraConfigs & DofPassConfigs>,
-        window: renderer.RenderWindow): void {
-        const id = window.renderWindowId;
-        if (cameraConfigs.enableDof) {
-            ppl.addRenderTarget(`DofRadiance${id}`,
-                cameraConfigs.radianceFormat,
-                cameraConfigs.width,
-                cameraConfigs.height);
-        }
-    }
     setup(
         ppl: rendering.BasicPipeline,
         pplConfigs: Readonly<PipelineConfigs>,
@@ -273,16 +260,33 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         this._cocParams.y = this._maxRange;
         this._cocParams.z = this._blurRadius;
         this._cocParams.w = this._intensity;
-        this._focusPosVec4.x = this._focusPos.x;
-        this._focusPosVec4.y = this._focusPos.y;
-        this._focusPosVec4.z = this._focusPos.z;
+        this._focusPosVec4.set(this._focusPos.x, this._focusPos.y, this._focusPos.z, 1);
         this._cocTexSize.x = 1.0 / width;
         this._cocTexSize.y = 1.0 / height;
+
+        if (dofMaterial.passes.length === 1) {
+            // Project the authored world-space focus point onto the camera's forward axis.
+            this._focusPosVec4.transformMat4(camera.matView);
+            this._cocTexSize.z = -this._focusPosVec4.z;
+            this._cocTexSize.w = ppl.device.capabilities.clipSpaceMinZ;
+            const pass = ppl.addRenderPass(width, height, 'cc-dof-gather');
+            pass.addRenderTarget(outputRadianceName, LoadOp.CLEAR, StoreOp.STORE, this._clearColorTransparentBlack);
+            pass.addTexture(inputRadiance, 'screenTex');
+            pass.addTexture(inputDepthStencil, 'DepthTex');
+            pass.setMat4('dofInvProj', camera.matProjInv);
+            pass.setVec4('dofSampling', this._cocTexSize);
+            pass.setVec4('dofParams', this._cocParams);
+            pass.addQueue(rendering.QueueHint.OPAQUE).addCameraQuad(camera, dofMaterial, 0);
+            return pass;
+        }
+
+        // Preserve the inputs and pass order used by existing custom two-pass materials.
         this._cocTexSize.z = width;
         this._cocTexSize.w = height;
 
         const id = cameraConfigs.renderWindowId;
         const tempRadiance = `DofRadiance${id}`;
+        ppl.addRenderTarget(tempRadiance, cameraConfigs.radianceFormat, width, height);
 
         // Blur Pass
         const blurPass = ppl.addRenderPass(width, height, 'cc-dof-blur');
