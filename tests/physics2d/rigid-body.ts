@@ -170,6 +170,32 @@ export default function (parent: Node, _steps = 0) {
         parent.removeAllChildren();
     }
 
+    // The world setting controls automatic sleep even when the body allows it.
+    {
+        const node = new Node('WorldSleepSetting');
+        parent.addChild(node);
+        const body = node.addComponent(physics2d.RigidBody2D);
+        body.allowSleep = true;
+        body.gravityScale = 0;
+        node.addComponent(physics2d.BoxCollider2D);
+
+        const system = physics2d.PhysicsSystem2D.instance;
+        const previousAllowSleep = system.allowSleep;
+        try {
+            for (const allowSleep of [false, true]) {
+                system.allowSleep = allowSleep;
+                for (let i = 0; i < 120; i++) {
+                    system.step(1 / 60);
+                }
+                expect(body.isAwake()).toBe(!allowSleep);
+            }
+        } finally {
+            system.allowSleep = previousAllowSleep;
+            node.destroy();
+            node.removeFromParent();
+        }
+    }
+
     //test destroy, if failed, wasm will crash
     {
         //rigidbody

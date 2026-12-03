@@ -197,7 +197,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(true);
+        this._world.SetAllowSleeping(v);
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
