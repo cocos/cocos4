@@ -42,8 +42,11 @@ const layouts: Record<ProbeLightKind, { format: string; input: number; hidden: n
     directional: { format: neuralProbeDirectionalModelFormat, input: 3, hidden: 32 },
 };
 
-export async function sceneModelKeys (scene: ProbeSceneSnapshot, placement: ProbePlacement, kinds: ProbeLightKind[])
-    : Promise<Map<ProbeLightKind, string>> {
+export async function sceneModelKeys (
+    scene: ProbeSceneSnapshot,
+    placement: ProbePlacement,
+    kinds: ProbeLightKind[],
+): Promise<Map<ProbeLightKind, string>> {
     const hashes = await Promise.all([scene.positions, scene.albedos, scene.twoSided].map(
         async (array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', array)))
             .map((x) => x.toString(16).padStart(2, '0')).join(''),
@@ -77,17 +80,17 @@ export function isProbeModel (artifact: ProbeModel | undefined, placement: Probe
 async function access<T> (mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
         const request = indexedDB.open(cacheName, 1);
-        request.onupgradeneeded = () => request.result.createObjectStore(models);
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-        request.onblocked = () => reject(new Error('Neural light probe cache is blocked.'));
+        request.onupgradeneeded = (): void => { request.result.createObjectStore(models); };
+        request.onsuccess = (): void => resolve(request.result);
+        request.onerror = (): void => reject(request.error);
+        request.onblocked = (): void => reject(new Error('Neural light probe cache is blocked.'));
     });
     try {
         return await new Promise<T>((resolve, reject) => {
             const transaction = db.transaction(models, mode);
             const request = operation(transaction.objectStore(models));
-            transaction.oncomplete = () => resolve(request.result);
-            transaction.onabort = transaction.onerror = () => reject(transaction.error ?? request.error);
+            transaction.oncomplete = (): void => resolve(request.result);
+            transaction.onabort = transaction.onerror = (): void => reject(transaction.error ?? request.error);
         });
     } finally {
         db.close();
@@ -95,7 +98,7 @@ async function access<T> (mode: IDBTransactionMode, operation: (store: IDBObject
 }
 
 export async function readModel (key: string, placement: ProbePlacement, kind: ProbeLightKind): Promise<ProbeModel | null> {
-    const artifact = await access<ProbeModel | undefined>('readonly', (store) => store.get(key));
+    const artifact = await access('readonly', (store) => store.get(key) as IDBRequest<ProbeModel | undefined>);
     return isProbeModel(artifact, placement, kind) ? artifact : null;
 }
 

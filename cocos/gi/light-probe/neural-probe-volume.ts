@@ -26,7 +26,7 @@ import { JSB } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, menu, range, serializable, type } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
-import { CCFloat, CCInteger, Vec3 } from '../../core';
+import { CCFloat, CCInteger, Vec3, warn } from '../../core';
 import { Director, director } from '../../game/director';
 import { Component } from '../../scene-graph/component';
 import { Node } from '../../scene-graph/node';
@@ -35,6 +35,7 @@ import { LightProbesData } from './light-probe';
 import { captureNeuralScene } from './neural-scene';
 import type { NeuralSceneCapture } from './neural-scene';
 import { createNeuralProbeController } from './neural/controller';
+import type { NeuralProbeRuntimeState } from './neural/controller';
 
 /**
  * Defines a world-aligned volume for training and applying indirect light from configured lights.
@@ -118,7 +119,7 @@ export class NeuralProbeVolume extends Component {
     private _probeInfo: LightProbeInfo | null = null;
     private _runtimeProbeData: LightProbesData | null = null;
 
-    public get runtimeState () {
+    public get runtimeState (): Readonly<NeuralProbeRuntimeState> | null {
         return this._controller?.state ?? null;
     }
 
@@ -219,9 +220,9 @@ export class NeuralProbeVolume extends Component {
 
     private startTraining (): void {
         try {
-            void this.getController().start().catch((error: unknown) => console.warn(error));
+            this.getController().start().catch(warn);
         } catch (error) {
-            console.warn(error);
+            warn(error);
         }
     }
 

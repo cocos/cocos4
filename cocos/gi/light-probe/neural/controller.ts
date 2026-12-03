@@ -23,7 +23,7 @@
 */
 
 import { Light } from '../../../3d/lights/light-component';
-import { Vec3 } from '../../../core';
+import { Vec3, warn } from '../../../core';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
 import type { LightProbesData } from '../light-probe';
 import { isProbeModel, readModel, sceneModelKeys, trainingOptions, writeModel } from './cache';
@@ -82,6 +82,11 @@ interface ActiveField {
     dirty: boolean;
 }
 
+type TrainingMessage =
+    | { type: 'progress'; phase: string; progress: number }
+    | { type: 'result'; artifact: ProbeModel }
+    | { type: 'error'; message: string };
+
 const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4,
     Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];
 
@@ -111,8 +116,16 @@ function destroyModels (models: Map<ProbeLightKind, ActiveModel> | undefined): v
 
 export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralProbeController {
     let state: NeuralProbeRuntimeState = {
-        phase: 'idle', progress: 0, trainingRuns: 0, cacheHit: false,
-        cacheReadMs: 0, captureMs: 0, keyMs: 0, workerMs: 0, activationMs: 0, totalMs: 0,
+        phase: 'idle',
+        progress: 0,
+        trainingRuns: 0,
+        cacheHit: false,
+        cacheReadMs: 0,
+        captureMs: 0,
+        keyMs: 0,
+        workerMs: 0,
+        activationMs: 0,
+        totalMs: 0,
     };
     let active: ActiveField | null = null;
     let discovered: Light[] = [];
@@ -177,6 +190,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         try {
             for (let i = 0; i < batch.length; i += probeInferenceBatchSize) {
                 const group = batch.slice(i, i + probeInferenceBatchSize);
+                // eslint-disable-next-line no-await-in-loop -- Reuse the model's readback buffers across batches.
                 const values = await item.inference.run(group.map(({ input }) => input));
                 if (!current()) return;
                 // The lamp can be disabled or leave the domain while GPU results are in flight.
@@ -208,7 +222,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         }
     }
 
-    function tick (field: ActiveField, lights: ProbeLight[], current = () => !disposed && active === field): Promise<void>[] {
+    function tick (field: ActiveField, lights: ProbeLight[], current = (): boolean => !disposed && active === field): Promise<void>[] {
         syncSamples(field, lights);
         publish(field);
         return Array.from(field.models, ([kind, item]) => infer(field, kind, item, current));
@@ -229,7 +243,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 cancelTraining = null;
             };
             cancelTraining = (): void => { close(); reject(new Error('Neural probe training cancelled.')); };
-            worker.onmessage = ({ data }): void => {
+            worker.onmessage = ({ data }: MessageEvent<TrainingMessage>): void => {
                 if (data.type === 'progress') {
                     change({ phase: data.phase, progress: data.progress });
                     return;
@@ -241,8 +255,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             worker.onerror = (error): void => { close(); reject(new Error(error.message || 'Neural probe Worker failed to start.')); };
             try {
                 const options = { ...trainingOptions[kind], lightKind: kind };
-                worker.postMessage({ type: 'train-volume', snapshot, placement, options },
-                    [snapshot.positions.buffer, snapshot.albedos.buffer, snapshot.twoSided.buffer]);
+                worker.postMessage(
+                    { type: 'train-volume', snapshot, placement, options },
+                    [snapshot.positions.buffer, snapshot.albedos.buffer, snapshot.twoSided.buffer],
+                );
             } catch (error) {
                 close();
                 reject(error);
@@ -258,8 +274,15 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             min: [min.x, min.y, min.z], max: [max.x, max.y, max.z], count: volume.probeCount,
         };
         change({
-            phase: 'capture', progress: 0, cacheHit: false, cacheReadMs: 0, workerMs: 0,
-            error: undefined, inference: undefined, verification: undefined, cacheNotice: undefined,
+            phase: 'capture',
+            progress: 0,
+            cacheHit: false,
+            cacheReadMs: 0,
+            workerMs: 0,
+            error: undefined,
+            inference: undefined,
+            verification: undefined,
+            cacheNotice: undefined,
         });
         const { snapshot, diagnostics } = await volume.captureScene();
         if (!current()) return;
@@ -293,6 +316,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 ...snapshot, positions: snapshot.positions.slice(), albedos: snapshot.albedos.slice(), twoSided: snapshot.twoSided.slice(),
             };
             const workerStarted = performance.now();
+            // eslint-disable-next-line no-await-in-loop -- Fit one model at a time to bound worker memory.
             const model = await train(input, placement, kind);
             if (!current()) return;
             if (!isProbeModel(model, placement, kind)) throw new Error('Neural probe model has invalid dimensions or data.');
@@ -320,6 +344,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 let maxError = 0;
                 let values = 0;
                 for (const item of models.values()) {
+                    // eslint-disable-next-line no-await-in-loop -- Keep verification readbacks sequential.
                     const actual = await item.inference.run(item.model.validation.map(({ position }) => position));
                     if (!current()) return;
                     for (const [i, { expected }] of item.model.validation.entries()) {
@@ -348,6 +373,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 const key = keys.get(kind);
                 if (!key) continue;
                 try {
+                    // eslint-disable-next-line no-await-in-loop -- Persist one trained model at a time.
                     await writeModel(key, artifacts.get(kind)!);
                 } catch (error) {
                     if (current()) change({ cacheNotice: String(error) });
@@ -355,7 +381,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 if (!current()) return;
             }
             change({
-                model, models: ordered, phase: 'ready', activationMs: performance.now() - activationStarted,
+                model,
+                models: ordered,
+                phase: 'ready',
+                activationMs: performance.now() - activationStarted,
                 totalMs: performance.now() - started,
             });
         } finally {
@@ -391,17 +420,17 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
     }
 
     return {
-        get state () { return state; },
+        get state (): Readonly<NeuralProbeRuntimeState> { return state; },
         start,
-        update () {
+        update (): void {
             if (disposed) return;
             const lights = sources();
-            if (active) void Promise.all(tick(active, lights));
+            if (active) tick(active, lights);
             if (!preparing && lights.some((light) => !requestedKinds.has(lightKind(light)) && !active?.models.has(lightKind(light)))) {
-                void start();
+                start().catch(warn);
             }
         },
-        dispose () {
+        dispose (): void {
             disposed = true;
             ++generation;
             cancelTraining?.();

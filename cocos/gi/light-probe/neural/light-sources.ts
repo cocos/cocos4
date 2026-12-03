@@ -47,8 +47,7 @@ export function lightKind (light: ProbeLight): ProbeLightKind {
 const temperature = new Vec3();
 const direction = new Vec3();
 
-export function sampleLight (source: ProbeLight, bounds: ProbeBounds, indirectIntensity: number)
-    : { input: number[]; tint: ProbePoint } | null {
+export function sampleLight (source: ProbeLight, bounds: ProbeBounds, indirectIntensity: number): { input: number[]; tint: ProbePoint } | null {
     if (!source.enabledInHierarchy || source.baked || !(indirectIntensity > 0) || !Number.isFinite(indirectIntensity)) return null;
 
     let input: number[];

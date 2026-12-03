@@ -75,6 +75,16 @@ export interface ProbeInference {
     destroy(): void;
 }
 
+interface InferenceBuffers {
+    capacity: number;
+    input: GPUBuffer;
+    output: GPUBuffer;
+    result: GPUBuffer;
+    bindGroup: GPUBindGroup;
+    normalized: Float32Array;
+    destroy(): void;
+}
+
 export function createProbeInference (model: ProbeModel): ProbeInference {
     const gfx = deviceManager.gfxDevice;
     const gpu = (gfx as unknown as { nativeDevice?: GPUDevice }).nativeDevice;
@@ -86,9 +96,9 @@ export function createProbeInference (model: ProbeModel): ProbeInference {
     const pipeline = gpu.createComputePipeline({ label: 'Neural probe SH', layout: 'auto', compute: { module: shader, entryPoint: 'main' } });
     const weights = gpu.createBuffer({ size: model.weights.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     gpu.queue.writeBuffer(weights, 0, model.weights);
-    let buffers: ReturnType<typeof allocate> | null = null;
+    let buffers: InferenceBuffers | null = null;
 
-    const allocate = (capacity: number) => {
+    const allocate = (capacity: number): InferenceBuffers => {
         const input = gpu.createBuffer({ size: inputWidth * capacity * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
         const output = gpu.createBuffer({ size: width * capacity * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC });
         const result = gpu.createBuffer({ size: width * capacity * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -97,13 +107,18 @@ export function createProbeInference (model: ProbeModel): ProbeInference {
             entries: [input, weights, output].map((buffer, binding) => ({ binding, resource: { buffer } })),
         });
         return {
-            capacity, input, output, result, bindGroup, normalized: new Float32Array(inputWidth * capacity),
-            destroy () { input.destroy(); output.destroy(); result.destroy(); },
+            capacity,
+            input,
+            output,
+            result,
+            bindGroup,
+            normalized: new Float32Array(inputWidth * capacity),
+            destroy (): void { input.destroy(); output.destroy(); result.destroy(); },
         };
     };
 
     return {
-        async run (inputs) {
+        async run (inputs): Promise<Float32Array[]> {
             const count = inputs.length;
             if (!count) return [];
             if (count > probeInferenceBatchSize) throw new RangeError('Neural probe inference batch is too large.');
@@ -136,7 +151,7 @@ export function createProbeInference (model: ProbeModel): ProbeInference {
                 result.unmap();
             }
         },
-        destroy () {
+        destroy (): void {
             weights.destroy();
             buffers?.destroy();
             buffers = null;
