@@ -79,6 +79,8 @@ public:
 
     void setAudioFocusForAllPlayers(bool isFocus);
 
+    void getPCMBufferAsync(const ccstd::string &path, uint32_t channel, const std::function<void(const ccstd::vector<uint8_t> &)> &callback);
+    static int getPCMOutputSampleRate();
     PCMHeader getPCMHeader(const char *url);
     std::vector<uint8_t> getOriginalPCMBuffer(const char *url, uint32_t channelID);
 

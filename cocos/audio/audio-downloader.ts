@@ -23,10 +23,12 @@
  THE SOFTWARE.
 */
 
+import { JSB } from 'internal:constants';
 import { AudioPlayer } from 'pal/audio';
 import { AudioClip, AudioMeta } from './audio-clip';
 import downloader from '../asset/asset-manager/downloader';
 import factory from '../asset/asset-manager/factory';
+import parser from '../asset/asset-manager/parser';
 
 export function loadAudioPlayer (
     url: string,
@@ -48,6 +50,21 @@ export function loadAudioPlayer (
     });
 }
 
+// Reuse the native file cache on versions of the adapter that only register M4A.
+// An adapter with its own AAC downloader replaces this registration during startup.
+function downloadNativeAac (
+    url: string,
+    options: Record<string, any>,
+    onComplete: (err: Error | null, file?: string) => void,
+): void {
+    const downloadFile = downloader.handlers['.m4a'];
+    if (downloadFile === loadAudioPlayer) {
+        onComplete(null, url);
+    } else {
+        downloadFile(url, options, onComplete);
+    }
+}
+
 function createAudioClip (
     id: string,
     data: AudioMeta,
@@ -66,8 +83,12 @@ downloader.register({
     '.ogg': loadAudioPlayer,
     '.wav': loadAudioPlayer,
     '.m4a': loadAudioPlayer,
-    '.aac': loadAudioPlayer,
+    '.aac': JSB ? downloadNativeAac : loadAudioPlayer,
 });
+
+if (JSB) {
+    parser.register('.aac', loadAudioPlayer);
+}
 
 factory.register({
     // Audio

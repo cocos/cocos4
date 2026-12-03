@@ -197,6 +197,10 @@ declare namespace jsb {
         export function setErrorCallback(id: number, cb: (err: any) => void);
         export function setFinishCallback(id: number, cb: () => void);
 
+        /** Android and OpenHarmony return signed 16-bit PCM for one channel. */
+        export function getPCMBufferAsync(url: string, channel: number, done: (buffer?: ArrayBuffer) => void): void;
+        /** Sample rate of the decoded PCM after resampling. */
+        export function getPCMOutputSampleRate(): number;
         /**
          * Get PCM header without pcm data. if you want to get pcm data, use getOriginalPCMBuffer instead
          */

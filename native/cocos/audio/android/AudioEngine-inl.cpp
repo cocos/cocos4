@@ -464,7 +464,7 @@ PCMHeader AudioEngineImpl::getPCMHeader(const char *url) {
         CC_LOG_DEBUG("file %s does not exist or failed to load", url);
         return header;
     }
-    if (_audioPlayerProvider->getPcmHeader(url, header)) {
+    if (_audioPlayerProvider->getPcmHeader(fileFullPath, header)) {
         CC_LOG_DEBUG("file %s pcm data already cached", url);
         return header;
     }
@@ -480,6 +480,43 @@ PCMHeader AudioEngineImpl::getPCMHeader(const char *url) {
     return header;
 }
 
+namespace {
+ccstd::vector<uint8_t> copyPcmChannel(const PcmData &data, uint32_t channelID) {
+    if (!data.isValid() || channelID >= static_cast<uint32_t>(data.numChannels)) {
+        return {};
+    }
+    const size_t sampleBytes = data.bitsPerSample / 8;
+    const size_t frameBytes = sampleBytes * data.numChannels;
+    const auto frames = static_cast<size_t>(data.numFrames);
+    if (frameBytes == 0 || frames > data.pcmBuffer->size() / frameBytes) {
+        return {};
+    }
+    ccstd::vector<uint8_t> pcmData(frames * sampleBytes);
+    const char *input = data.pcmBuffer->data() + channelID * sampleBytes;
+    for (size_t i = 0; i < frames; ++i) {
+        memcpy(pcmData.data() + i * sampleBytes, input + i * frameBytes, sampleBytes);
+    }
+    return pcmData;
+}
+} // namespace
+
+void AudioEngineImpl::getPCMBufferAsync(const ccstd::string &path, uint32_t channel, const AudioEngine::PCMBufferCallback &callback) {
+    const auto fullPath = FileUtils::getInstance()->fullPathForFilename(path);
+    if (fullPath.empty()) {
+        callback({});
+        return;
+    }
+    _audioPlayerProvider->getPcmDataOnWorker(fullPath, [channel, callback](bool ok, const PcmData &data) {
+        auto bytes = std::make_shared<ccstd::vector<uint8_t>>(ok ? copyPcmChannel(data, channel) : ccstd::vector<uint8_t>{});
+        gCallerThreadUtils.performFunctionInCallerThread([callback, bytes]() { callback(*bytes); });
+    });
+}
+
+int AudioEngineImpl::getPCMOutputSampleRate() {
+    // AudioDecoder resamples every successful PCM result to this rate.
+    return outputSampleRate;
+}
+
 ccstd::vector<uint8_t> AudioEngineImpl::getOriginalPCMBuffer(const char *url, uint32_t channelID) {
     ccstd::string fileFullPath = FileUtils::getInstance()->fullPathForFilename(url);
     ccstd::vector<uint8_t> pcmData;
@@ -488,33 +525,13 @@ ccstd::vector<uint8_t> AudioEngineImpl::getOriginalPCMBuffer(const char *url, ui
         return pcmData;
     }
     PcmData data;
-    if (_audioPlayerProvider->getPcmData(url, data)) {
+    if (_audioPlayerProvider->getPcmData(fileFullPath, data)) {
         CC_LOG_DEBUG("file %s pcm data already cached", url);
     } else {
         if (!decodePcm(fileFullPath, data)) {
             return pcmData;
         }
-        _audioPlayerProvider->registerPcmData(url, data);
+        _audioPlayerProvider->registerPcmData(fileFullPath, data);
     }
-    do {
-        const uint32_t channelCount = data.numChannels;
-        if (channelID >= channelCount) {
-            CC_LOG_ERROR("channelID invalid, total channel count is %d but %d is required", channelCount, channelID);
-            break;
-        }
-        // bytesPerSample  = bitsPerSample / 8, according to 1 byte = 8 bits
-        const uint32_t bytesPerFrame = data.numChannels * data.bitsPerSample / 8;
-        const uint32_t numFrames = data.numFrames;
-        const uint32_t bytesPerChannelInFrame = bytesPerFrame / channelCount;
-
-        pcmData.resize(bytesPerChannelInFrame * numFrames);
-        uint8_t *p = pcmData.data();
-        char *tmpBuf = data.pcmBuffer->data(); // shared ptr
-        for (int itr = 0; itr < numFrames; itr++) {
-            memcpy(p, tmpBuf + itr * bytesPerFrame + channelID * bytesPerChannelInFrame, bytesPerChannelInFrame);
-            p += bytesPerChannelInFrame;
-        }
-    } while (false);
-
-    return pcmData;
+    return copyPcmChannel(data, channelID);
 }
