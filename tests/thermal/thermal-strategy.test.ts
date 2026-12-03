@@ -1,4 +1,4 @@
-import { ThermalStrategy } from '../../cocos/thermal/core/thermal-strategy';
+import { ThermalStrategy } from '../../cocos/thermal/auto/thermal-strategy';
 
 describe('ThermalStrategy', () => {
     const makeClock = (start = 0) => {

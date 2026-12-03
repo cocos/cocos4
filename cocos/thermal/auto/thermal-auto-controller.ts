@@ -89,6 +89,17 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         this._onAfterUpdateAuto();
     }
 
+    /**
+     * @en This controller is only built by the thermal-auto unit, so the sampler and the strategy
+     * always exist; this helper narrows away the base controller nullability in one place.
+     * @zh 本控制器一定由 thermal-auto 构造，采样器与策略必然存在；这里集中收窄基类的可空类型。
+     */
+    private _autoParts (): { sampler: IFrameTimeSampler; strategy: IThermalStrategy } | null {
+        const sampler = this._sampler;
+        const strategy = this._strategy;
+        return sampler && strategy ? { sampler, strategy } : null;
+    }
+
     protected _resetTransientState (): void {
         super._resetTransientState();
         this._upProbeLever = null;
@@ -172,11 +183,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         const clamped = sanitizeAutoPolicy(policy || {});
         if (clamped.triggerPercent !== undefined) {
             this._config.triggerPercent = clamped.triggerPercent;
-            this._strategy.setThreshold(clamped.triggerPercent);
+            this._strategy?.setThreshold(clamped.triggerPercent);
         }
         if (clamped.cooldownSeconds !== undefined) {
             this._config.cooldownSeconds = clamped.cooldownSeconds;
-            this._strategy.setCooldownSeconds(clamped.cooldownSeconds);
+            this._strategy?.setCooldownSeconds(clamped.cooldownSeconds);
         }
         if (clamped.probeIntervalSeconds !== undefined) {
             this._config.probeIntervalSeconds = clamped.probeIntervalSeconds;
@@ -216,7 +227,7 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             return;
         }
         this._paused = true;
-        this._sampler.stop();
+        this._sampler?.stop();
     }
 
     /**
@@ -229,12 +240,16 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         if (!this._paused) {
             return;
         }
+        const sampler = this._sampler;
+        if (!sampler) {
+            return;
+        }
         this._paused = false;
-        this._sampler.start();
-        this._sampler.reset();
+        sampler.start();
+        sampler.reset();
         const now = this._timeSource();
         // 窗口长度优先取采样器自己报的；注入的 mock 没实现该字段时退回配置值（默认 20s）。
-        const windowSeconds = this._sampler.windowSeconds ?? this._config.windowSeconds ?? 20;
+        const windowSeconds = sampler.windowSeconds ?? this._config.windowSeconds ?? 20;
         this._warmupUntil = now + Math.max(ThermalAutoController.RESUME_WARMUP_MS, windowSeconds * 1000);
         this._lastEvaluateAt = now;
         // 校正时机之一：恢复后场景可能被外部改过画质，索引按杠杆真实状态对齐。
@@ -258,6 +273,12 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         if (this._autoMode === false) {
             return;
         }
+        const parts = this._autoParts();
+        if (!parts) {
+            return;
+        }
+        const sampler = parts.sampler;
+        const strategy = parts.strategy;
         const now = this._timeSource();
         if (now < this._warmupUntil) {
             return;
@@ -269,14 +290,14 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             // 保持"下一帧就能判定"的语义。
             this._warmupUntil = Number.NEGATIVE_INFINITY;
             if (this._warmupMs > 0) {
-                this._sampler.reset();
+                sampler.reset();
                 return;
             }
         }
 
         this._updateRecoveryProbe(now);
 
-        const avgMs = this._sampler.getAverageFrameTimeMs();
+        const avgMs = sampler.getAverageFrameTimeMs();
         if (avgMs <= 0) {
             return; // 滑动窗口为空。
         }
@@ -286,8 +307,8 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         // 微信开发者工具/后台节流时每个 tick 间隔接近 1s，但 993ms < MAX_FRAME_DELTA_MS(1000) 不会被丢弃，
         // 于是"一个 993ms 的假帧"直接变成 avg=993ms（diff +5858%）→ 误降一档。
         // 实际运行时同样会发生（GC 长停顿、切前后台的边缘情况），所以按样本数兜底，而不是只靠时间阈值。
-        if (this._sampler.getSampleCount) {
-            if (this._sampler.getSampleCount() < ThermalAutoController.MIN_DECISION_SAMPLES) {
+        if (sampler.getSampleCount) {
+            if (sampler.getSampleCount() < ThermalAutoController.MIN_DECISION_SAMPLES) {
                 return;
             }
         }
@@ -296,7 +317,7 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         const targetMs = 1000 / this._readCurrentFps();
         // 跟着预算走：降到 30fps 后预算变 33ms，钳制上限也应变成 100ms，否则会把正常的 33ms 帧也压掉。
         this._syncFrameTimeCap(targetMs);
-        const action = this._strategy.update(avgMs, targetMs);
+        const action = strategy.update(avgMs, targetMs);
         if (action === 'DOWN') {
             this._doStepDown(avgMs, targetMs, now, false);
             // 降档后：若启用自动升档，启动（或重置）试探计时，到 probeIntervalSeconds 后尝试升档。

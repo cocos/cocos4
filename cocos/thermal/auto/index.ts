@@ -23,20 +23,23 @@
 */
 
 import { registerThermalAutoProvider } from '../core/thermal';
+import { FrameTimeSampler } from './frame-time-sampler';
+import { ThermalStrategy } from './thermal-strategy';
 import { ThermalAutoController } from './thermal-auto-controller';
 
 /**
  * @en Registers the automatic state machine. The engine levers (frame rate / shading scale),
  * the software frame limiter and the multi-camera DRS guard all live in the `thermal` unit now;
- * this unit only adds "the engine decides when to downgrade" on top of them.
+ * this unit only adds "the engine decides when to downgrade" on top of them — including the
+ * sampler and the strategy, which only the automatic mode needs.
  * @zh 注册自动状态机。引擎杠杆（帧率 / 分辨率）、软件限帧器与多相机 DRS 守卫都已在 `thermal`
- * 单元里；本单元只在其上增加"引擎自己决定何时降档"。
+ * 单元里；本单元只在其上增加"引擎自己决定何时降档"——包括只有自动模式才需要的采样器与策略。
  */
 registerThermalAutoProvider({
     createController: (args) => new ThermalAutoController(
         args.config,
-        args.sampler,
-        args.strategy,
+        new FrameTimeSampler(args.config.windowSeconds ?? 20),
+        new ThermalStrategy(args.config),
         args.frameRateAction,
         args.scaleAction,
         undefined,
@@ -48,3 +51,5 @@ registerThermalAutoProvider({
 });
 
 export * from './thermal-auto-controller';
+export * from './frame-time-sampler';
+export * from './thermal-strategy';

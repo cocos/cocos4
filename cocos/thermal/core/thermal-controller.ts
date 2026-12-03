@@ -89,8 +89,10 @@ export class ThermalController {
      */
     private static readonly DEFAULT_SPIKE_CAP_FACTOR = 3;
     protected _config: ThermalConfig;
-    protected _sampler: IFrameTimeSampler;
-    protected _strategy: IThermalStrategy;
+    /** 采样器：只有自动模式需要它（auto 单元构造）；core-only 为 null。 */
+    protected _sampler: IFrameTimeSampler | null;
+    /** 判定策略：同样只有自动模式需要它；core-only 为 null。 */
+    protected _strategy: IThermalStrategy | null;
     protected _frameRateAction: IThermalAction;
     protected _frameRateEnabled = true;
     protected _scaleAction?: IThermalAction;
@@ -131,8 +133,9 @@ export class ThermalController {
     private _actionCb: ((event: ThermalActionEvent) => void) | null = null;
     private _enabled = false;
     protected _paused = false;
+    /** 最近一次自动判定的时间；仅在采样器存在（自动模式）时有意义。 */
     protected _lastEvaluateAt = -Infinity;
-    /** 预热结束时间；Number.NEGATIVE_INFINITY = 没有预热（未启用或预热已结束） */
+    /** 预热结束时间；Number.NEGATIVE_INFINITY = 没有预热（未启用或预热已结束）；仅在采样器存在时有意义。 */
     protected _warmupUntil = Number.NEGATIVE_INFINITY;
     protected _executor: ThermalExecutor | null = null;
     private _fsr: IFsrBinding | null = null;
@@ -159,8 +162,8 @@ export class ThermalController {
      */
     constructor (
         config: ThermalConfig,
-        sampler: IFrameTimeSampler,
-        strategy: IThermalStrategy,
+        sampler: IFrameTimeSampler | null,
+        strategy: IThermalStrategy | null,
         frameRateAction: IThermalAction,
         scaleAction?: IThermalAction,
         readCurrentFps?: () => number,
@@ -583,7 +586,7 @@ export class ThermalController {
         if (changes.length === 0) {
             return;
         }
-        this._sampler.reset();
+        this._sampler?.reset();
         this._setTierIndex(target);
         // 校正时机：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
@@ -612,8 +615,10 @@ export class ThermalController {
         this._enabled = true;
         this._paused = false;
         this._resetTransientState();
-        this._sampler.start();
-        this._syncFrameTimeCap(1000 / defaultReadCurrentFps());
+        if (this._sampler) {
+            this._sampler.start();
+            this._syncFrameTimeCap(1000 / defaultReadCurrentFps());
+        }
         this._warmupUntil = this._timeSource() + this._warmupMs;
         this._lastEvaluateAt = -Infinity;
         // 校正时机：场景切换/外部改过画质后，索引按杠杆真实状态对齐。
@@ -630,7 +635,7 @@ export class ThermalController {
     /**
      * 把单帧钳制上限同步给采样器：上限 = 当前帧时间预算 × 有效倍数。
      * 有效倍数取 config.spikeCapFactor，缺省 3；0 / 负数已在配置校验里钳到 1。
-     * 采样器可以不实现该方法（自定义采样器），缺省时不做钳制。
+     * 采样器可以不实现该方法（自定义采样器），缺省时不做钳制；没有采样器（core-only）时什么都不做。
      */
     protected _syncFrameTimeCap (targetMs: number): void {
         if (targetMs <= 0) {
@@ -638,7 +643,7 @@ export class ThermalController {
         }
         const factor = this._config.spikeCapFactor ?? ThermalController.DEFAULT_SPIKE_CAP_FACTOR;
         const capMs = Math.max(targetMs * factor, targetMs + 4);
-        this._sampler.setFrameTimeCapMs?.(capMs);
+        this._sampler?.setFrameTimeCapMs?.(capMs);
     }
 
     /**
@@ -659,7 +664,7 @@ export class ThermalController {
         this._enabled = false;
         this._paused = false;
         director.off(DirectorEvent.AFTER_UPDATE, this._onAfterUpdate, this);
-        this._sampler.stop();
+        this._sampler?.stop();
         this._actionCb = null;
         this._tierChangeCb = null;
         this._pendingTierIndex = null;
@@ -674,7 +679,10 @@ export class ThermalController {
      * 与 `enable({ triggerPercent })`、`setAutoPolicy` 同一契约，避免两个入口行为不一致。
      */
     public setThreshold (percent: number): void {
-        this._strategy.setThreshold(sanitizeTriggerPercent(percent) ?? 10);
+        const sanitized = sanitizeTriggerPercent(percent) ?? 10;
+        // core-only 没有策略：值仍要写回配置，之后 auto 构造策略时才能拿到净化后的触发线。
+        this._config.triggerPercent = sanitized;
+        this._strategy?.setThreshold(sanitized);
     }
 
     // ==================== 档位 API（阶梯定义） ====================
@@ -698,7 +706,7 @@ export class ThermalController {
         this._setTierIndex(0);
         if (this._enabled) {
             this._applyTierSilently(0);
-            this._sampler.reset();
+            this._sampler?.reset();
         }
         this._notifyTierChange('restore');
     }
@@ -812,8 +820,8 @@ export class ThermalController {
      * @zh 重置采样器、策略和所有瞬态恢复状态（换场景用）。若循环正在运行，同时重新开始预热窗口。
      */
     public reset (): void {
-        this._sampler.reset();
-        this._strategy.reset();
+        this._sampler?.reset();
+        this._strategy?.reset();
         this._resetTransientState();
         if (this._enabled && !this._paused) {
             this._warmupUntil = this._timeSource() + this._warmupMs;
@@ -865,7 +873,7 @@ export class ThermalController {
         this._setTierIndex(0);
         this._notifyTierChange('restore');
         this._resetTransientState();
-        this._sampler.reset();
+        this._sampler?.reset();
         if (this._enabled && !this._paused) {
             this._warmupUntil = this._timeSource() + this._warmupMs;
             this._lastEvaluateAt = this._timeSource();
@@ -1042,7 +1050,7 @@ export class ThermalController {
         // 档位是事实来源：即使这一档没有改动任何杠杆（业务档位 / 空档），也要把索引推进过去并触发回调，
         // 否则阶梯会在这种档位上"卡住不动"（stepDown 永远 false），自动循环再也降不下去。
         // 真正的"到底"只由 target >= ladder.length 判定。
-        this._sampler.reset();
+        this._sampler?.reset();
         this._setTierIndex(target);
         // 校正时机之三：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
@@ -1087,7 +1095,7 @@ export class ThermalController {
         if (changes.length === 0 && this._tierNeedsLeverChange(ladder[target])) {
             return false;
         }
-        this._sampler.reset();
+        this._sampler?.reset();
         this._setTierIndex(target);
         // applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);

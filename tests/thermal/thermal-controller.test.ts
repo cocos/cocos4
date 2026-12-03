@@ -1,7 +1,7 @@
 import { director, DirectorEvent } from '../../cocos/game/director';
 import { game } from '../../cocos/game';
 import { ThermalAutoController as ThermalController } from '../../cocos/thermal/auto/thermal-auto-controller';
-import { ThermalStrategy } from '../../cocos/thermal/core/thermal-strategy';
+import { ThermalStrategy } from '../../cocos/thermal/auto/thermal-strategy';
 import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
 import { FrameRateAction } from '../../cocos/thermal/core/actions/frame-rate-action';
 import type { ThermalStrategyAction } from '../../cocos/thermal/core/types';

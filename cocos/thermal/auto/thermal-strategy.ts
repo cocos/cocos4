@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import type { FrameTimeSource, IThermalStrategy, ThermalConfig, ThermalStrategyAction } from './types';
+import type { FrameTimeSource, IThermalStrategy, ThermalConfig, ThermalStrategyAction } from '../core/types';
 
 function defaultTimeSource (): number {
     return performance.now();

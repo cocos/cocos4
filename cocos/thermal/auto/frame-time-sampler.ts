@@ -23,7 +23,7 @@
 */
 
 import { director, DirectorEvent } from '../../game/director';
-import type { IFrameTimeSampler, FrameTimeSource } from './types';
+import type { IFrameTimeSampler, FrameTimeSource } from '../core/types';
 
 /** 超过这个间隔就不当作一帧（切后台、断点、系统挂起都会造出几十秒的间隔） */
 const MAX_FRAME_DELTA_MS = 1000;

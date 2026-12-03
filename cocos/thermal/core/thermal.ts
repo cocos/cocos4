@@ -22,8 +22,6 @@
  THE SOFTWARE.
 */
 
-import { FrameTimeSampler } from './frame-time-sampler';
-import { ThermalStrategy } from './thermal-strategy';
 import { ThermalController } from './thermal-controller';
 import { DynamicResolutionFsrBinding } from './fsr-binding';
 import { ConfigGuard, sanitizeConfig, sanitizeTriggerPercent } from './config-guard';
@@ -32,9 +30,7 @@ import { ScaleAction } from './actions/scale-action';
 import { MultiCameraDrsGuard } from './multi-camera-drs-guard';
 import type { Material } from '../../asset/assets/material';
 import type {
-    IFrameTimeSampler,
     IThermalAction,
-    IThermalStrategy,
     ThermalActionEvent,
     ThermalAutoPolicy,
     ThermalConfig,
@@ -46,8 +42,6 @@ import type {
 /** thermal-auto 注册的构造器：core 负责构建引擎杠杆，auto 只在其上加自动挡。 */
 export interface ThermalAutoCreateArgs {
     config: ThermalConfig;
-    sampler: IFrameTimeSampler;
-    strategy: IThermalStrategy;
     fsr: DynamicResolutionFsrBinding;
     guard: ConfigGuard;
     /** 已构建好的两个引擎杠杆：core 拥有它们，auto 不再自己造。 */
@@ -510,15 +504,14 @@ export class Thermal {
     private _createController (): ThermalController {
         const config = this._config;
         const guard = this._guard;
-        const triggerPercent = this._sanitizeTriggerPercent(config.triggerPercent);
+        // 采样器/策略属于 auto 单元：core 只把净化后的参数写回 config，由 auto 自己构造。
+        config.triggerPercent = this._sanitizeTriggerPercent(config.triggerPercent);
         const rawMinFps = config.minFrameRate;
         const minFps = Math.max(1, Math.floor(Number.isFinite(rawMinFps as number) ? rawMinFps as number : 30));
         const minScale = Thermal._sanitizeMinScale(config.minScale);
         config.minScale = minScale;
         config.minFrameRate = minFps;
         sanitizeConfig(config);
-        const sampler = new FrameTimeSampler(config.windowSeconds ?? 20);
-        const strategy = new ThermalStrategy({ ...config, triggerPercent });
         const fsr = new DynamicResolutionFsrBinding(config.fsrMaterial ?? null, config.fsrSharpness ?? 0.8);
         fsr.setEnabled?.(config.enableFsr !== false);
         this._fsr = fsr;
@@ -535,8 +528,6 @@ export class Thermal {
         if (_autoProvider) {
             controller = _autoProvider.createController({
                 config,
-                sampler,
-                strategy,
                 fsr,
                 guard,
                 frameRateAction,
@@ -548,8 +539,8 @@ export class Thermal {
         } else {
             controller = new ThermalController(
                 config,
-                sampler,
-                strategy,
+                null,
+                null,
                 frameRateAction,
                 scaleAction,
                 undefined,

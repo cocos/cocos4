@@ -1,6 +1,6 @@
 import { director, DirectorEvent } from '../../cocos/game/director';
-import { FrameTimeSampler } from '../../cocos/thermal/core/frame-time-sampler';
-import { ThermalStrategy } from '../../cocos/thermal/core/thermal-strategy';
+import { FrameTimeSampler } from '../../cocos/thermal/auto/frame-time-sampler';
+import { ThermalStrategy } from '../../cocos/thermal/auto/thermal-strategy';
 
 interface Listener {
     cb: () => void;
