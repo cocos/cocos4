@@ -65,7 +65,7 @@ AudioDecoder *AudioDecoderProvider::createAudioDecoder(SLEngineItf engineItf, co
         decoder->init(url, sampleRate);
 #endif
     } else {
-        auto slesDecoder = ccnew AudioDecoderSLES();
+        auto *slesDecoder = ccnew AudioDecoderSLES();
         if (slesDecoder->init(engineItf, url, bufferSizeInFrames, sampleRate, fdGetterCallback)) {
             decoder = slesDecoder;
         } else {
