@@ -1,7 +1,7 @@
 import { director } from '../../cocos/game/director';
 import { ThermalAutoController as ThermalController } from '../../cocos/thermal/auto/thermal-auto-controller';
-import { FrameRateAction } from '../../cocos/thermal/auto/actions/frame-rate-action';
-import { ScaleAction } from '../../cocos/thermal/auto/actions/scale-action';
+import { FrameRateAction } from '../../cocos/thermal/core/actions/frame-rate-action';
+import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
 import type { ThermalTier } from '../../cocos/thermal/core/types';
 
 /**

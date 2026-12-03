@@ -24,9 +24,9 @@
 
 import { MINIGAME, WECHAT_MINI_PROGRAM } from 'internal:constants';
 import { game } from '../../../game';
-import { defaultReadCurrentFps } from '../../core/thermal-controller';
-import type { IThermalAction } from '../../core/types';
-import { buildLevels } from '../../core/actions/levels';
+import { defaultReadCurrentFps } from '../thermal-controller';
+import type { IThermalAction } from '../types';
+import { buildLevels } from './levels';
 import {
     defaultSoftwareFrameLimitEnabled,
     SOFTWARE_FRAME_LIMIT_THRESHOLD,

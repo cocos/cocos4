@@ -1,7 +1,7 @@
 import { ThermalAutoController as ThermalController } from '../../cocos/thermal/auto/thermal-auto-controller';
 import { ThermalController as CoreThermalController } from '../../cocos/thermal/core/thermal-controller';
-import { FrameRateAction } from '../../cocos/thermal/auto/actions/frame-rate-action';
-import { ScaleAction } from '../../cocos/thermal/auto/actions/scale-action';
+import { FrameRateAction } from '../../cocos/thermal/core/actions/frame-rate-action';
+import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
 import { TierAction } from '../../cocos/thermal/core/actions/tier-action';
 import type { ThermalConfig, ThermalTier } from '../../cocos/thermal/core/types';
 
@@ -78,24 +78,23 @@ describe('thermal-controller · 内部表示换成 base + 阶梯', () => {
         expect(controller.getTier()).toBe(0);
         expect(read()).toEqual({ fps: 60, scale: 1 });
 
-        // thermal-auto 被裁剪（未注册 executor）：core 仍能 setTier + 触发 onApply，只是不写引擎。
+        // 没有 executor（core-only）：现在也会真的应用档位字段，不再有 "thermal-auto is not enabled" 告警。
         const applied = jest.fn();
+        let coreFps = 60;
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* silence */ });
         const coreOnly = new CoreThermalController(
             { warmupSeconds: 0 },
             makeSampler(), makeStrategy(),
-            {
-                stepDown: () => false, stepUp: () => false, restore: () => { /* noop */ },
-                getCurrent: () => 60,
-            },
+            new FrameRateAction(30, [60, 30], () => coreFps, (v: number) => { coreFps = v; }),
             undefined, () => 60, () => 0,
         );
         coreOnly.setDowngradeLadder([{ frameRate: 30, onApply: applied }], { base: { frameRate: 60 } });
         coreOnly.enable();
         expect(coreOnly.setTier(1)).toBe(true);
         (coreOnly as any)._flushPendingTier();
+        expect(coreFps).toBe(30);
         expect(applied).toHaveBeenCalled();
-        expect(warn).toHaveBeenCalledWith(expect.stringContaining('thermal-auto is not enabled'));
+        expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('thermal-auto is not enabled'));
         warn.mockRestore();
     });
 

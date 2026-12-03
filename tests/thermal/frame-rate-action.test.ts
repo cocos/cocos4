@@ -1,6 +1,6 @@
-import { FrameRateAction, createDefaultLimiter } from '../../cocos/thermal/auto/actions/frame-rate-action';
-import { SoftwareFrameLimiter } from '../../cocos/thermal/auto/software-frame-limiter';
-import type { FrameTickTarget } from '../../cocos/thermal/auto/software-frame-limiter';
+import { FrameRateAction, createDefaultLimiter } from '../../cocos/thermal/core/actions/frame-rate-action';
+import { SoftwareFrameLimiter } from '../../cocos/thermal/core/software-frame-limiter';
+import type { FrameTickTarget } from '../../cocos/thermal/core/software-frame-limiter';
 import { game } from '../../cocos/game/game';
 
 describe('FrameRateAction', () => {

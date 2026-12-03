@@ -1,5 +1,5 @@
 import { cclegacy } from '../../cocos/core';
-import { ScaleAction } from '../../cocos/thermal/auto/actions/scale-action';
+import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
 
 describe('ScaleAction', () => {
     test('默认三档：1.00 -> 0.85 -> 0.70（更温和，不再有 0.80 / 0.60 / 0.30）', () => {

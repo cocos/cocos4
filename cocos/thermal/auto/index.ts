@@ -5,8 +5,8 @@
 
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
- in the Software without restriction, including without limitation the rights to
- use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
  of the Software, and to permit persons to whom the Software is furnished to do so,
  subject to the following conditions:
 
@@ -23,33 +23,28 @@
 */
 
 import { registerThermalAutoProvider } from '../core/thermal';
-import { FrameRateAction } from './actions/frame-rate-action';
-import { ScaleAction } from './actions/scale-action';
-import { MultiCameraDrsGuard } from './multi-camera-drs-guard';
 import { ThermalAutoController } from './thermal-auto-controller';
 
+/**
+ * @en Registers the automatic state machine. The engine levers (frame rate / shading scale),
+ * the software frame limiter and the multi-camera DRS guard all live in the `thermal` unit now;
+ * this unit only adds "the engine decides when to downgrade" on top of them.
+ * @zh 注册自动状态机。引擎杠杆（帧率 / 分辨率）、软件限帧器与多相机 DRS 守卫都已在 `thermal`
+ * 单元里；本单元只在其上增加"引擎自己决定何时降档"。
+ */
 registerThermalAutoProvider({
-    createController: (args) => {
-        const frameRateAction = new FrameRateAction(args.minFrameRate, [60, 30]);
-        // 只读的多相机守卫：同窗口多台完整管线 3D 相机时禁止把分辨率降到 1.0 以下。
-        const drsGuard = new MultiCameraDrsGuard();
-        const scaleAction = new ScaleAction(args.minScale, undefined, undefined, undefined);
-        scaleAction.setDownscaleGuard?.((): boolean => drsGuard.allowsDownscale());
-        scaleAction.setEnabled?.(args.config.enableScale !== false);
-        return new ThermalAutoController(
-            args.config,
-            args.sampler,
-            args.strategy,
-            frameRateAction,
-            scaleAction,
-            undefined,
-            undefined,
-            args.guard,
-            args.fsr,
-            drsGuard,
-        );
-    },
+    createController: (args) => new ThermalAutoController(
+        args.config,
+        args.sampler,
+        args.strategy,
+        args.frameRateAction,
+        args.scaleAction,
+        undefined,
+        undefined,
+        args.guard,
+        args.fsr,
+        args.drsGuard,
+    ),
 });
 
 export * from './thermal-auto-controller';
-export * from './actions';

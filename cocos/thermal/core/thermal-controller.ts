@@ -31,6 +31,7 @@ import { TierAction } from './actions/tier-action';
 import type { TierApplyChange } from './actions/tier-action';
 import { buildLevels } from './actions/levels';
 import { ConfigGuard, sanitizeConfig, sanitizeTriggerPercent } from './config-guard';
+import type { MultiCameraDrsGuard } from './multi-camera-drs-guard';
 import type {
     FrameTimeSource,
     IFrameTimeSampler,
@@ -48,11 +49,13 @@ import type {
 } from './types';
 
 const TIER_EPSILON = 1e-6;
+/** scale 比较精度（1.0 是"原生分辨率"的哨兵值）。 */
+const DRS_EPSILON = 1e-6;
 
 /** 某些杠杆可选实现 getTiers（测试替身可能没有） */
 type LeverWithTiers = IThermalAction & { getTiers?: () => number[] };
-
-const MSG_AUTO_MISSING = '[Thermal] thermal-auto is not enabled; tier changes are not applied to the engine';
+/** scale 动作带 `forceScale`（守卫抬回原生分辨率时用），测试替身可以不带。 */
+type DrsScaleAction = IThermalAction & { forceScale?: (scale: number) => void };
 
 /**
  * game.frameRate 读取口径。
@@ -67,10 +70,12 @@ export function defaultTimeSource (): number {
     return performance.now();
 }
 
-/** 由 thermal-auto 在构造后注册：没有 auto 时 core 只维护档位/回调，不写引擎字段。 */
+/**
+ * @en Hooks the automatic unit registers on the base controller: only the per-frame evaluation is
+ * auto-specific now — the levers themselves live in core.
+ * @zh 自动单元在基类控制器上注册的钩子：现在只有"每帧评估"是 auto 专属的 —— 杠杆本体已归 core。
+ */
 export interface ThermalExecutor {
-    manualStepDown(): boolean;
-    manualStepUp(): boolean;
     onAfterUpdate(): void;
 }
 
@@ -132,6 +137,13 @@ export class ThermalController {
     protected _executor: ThermalExecutor | null = null;
     private _fsr: IFsrBinding | null = null;
     private _lastSeenScale = Number.NaN;
+    /** 只读多相机 DRS 守卫；null = 不做守卫（测试替身） */
+    private _drsGuard: MultiCameraDrsGuard | null = null;
+    /** 当前是否被守卫拦下（分辨率不可降） */
+    private _drsBlocked = false;
+    /** 被守卫拦下那一刻的缩放值；解除时按它恢复（1.0 = 本来就没降，无需恢复） */
+    private _drsBlockedScale = 1;
+    private _drsAttached = false;
 
     /**
      * @param config - Thermal config (also carries the orchestration tunables).
@@ -141,6 +153,9 @@ export class ThermalController {
      * @param scaleAction - Optional resolution action (executed first on downgrade when available).
      * @param readCurrentFps - Injectable current-frame-rate reader. Defaults to reading game.frameRate.
      * @param timeSource - Injectable timestamp source (used by tests). Defaults to performance.now.
+     * @param guard - Injectable config guard.
+     * @param fsr - FSR binding.
+     * @param drsGuard - Read-only multi-camera DRS guard (core-only also needs it before lowering the scale).
      */
     constructor (
         config: ThermalConfig,
@@ -152,12 +167,14 @@ export class ThermalController {
         timeSource?: FrameTimeSource,
         guard?: ConfigGuard,
         fsr?: IFsrBinding,
+        drsGuard?: MultiCameraDrsGuard,
     ) {
         this._config = config;
         this._sampler = sampler;
         this._strategy = strategy;
         this._frameRateAction = frameRateAction;
         this._scaleAction = scaleAction;
+        this._drsGuard = drsGuard ?? null;
         this._readCurrentFps = readCurrentFps ?? defaultReadCurrentFps;
         this._timeSource = timeSource ?? defaultTimeSource;
         this._guard = guard ?? new ConfigGuard();
@@ -175,6 +192,93 @@ export class ThermalController {
     /** @en Whether the scale lever is enabled. @zh scale 杠杆是否启用。 */
     public isScaleEnabled (): boolean {
         return this._scaleAction ? (this._scaleAction.isEnabled?.() ?? true) : false;
+    }
+
+    /**
+     * @en Enables/disables the scale lever at runtime. Disabling restores the original scale and
+     * FSR state; the controller then uses the frame-rate lever only. The generated ladder drops the
+     * resolution steps, because they are no longer reachable.
+     * @zh 运行时启用/禁用 scale 杠杆。禁用时还原原缩放和 FSR，控制器只使用帧率杠杆；
+     * 生成的阶梯会去掉分辨率台阶，因为它们已经走不到。
+     */
+    public setScaleEnabled (enabled: boolean): void {
+        this._scaleAction?.setEnabled?.(enabled);
+        // 禁用会还原 scale：索引必须按杠杆实际状态重新对齐，否则会指向和实际不符的档。
+        this._correctedTierIndex(true, 0);
+        // 杠杆可用性变了 → 阶梯可描述的档位也变了（axes 阶梯才需要；user 阶梯原样保留）。
+        this._rebuildLadder();
+    }
+
+    /**
+     * @en Enables/disables the frame-rate lever at runtime. When disabled the controller only uses
+     * the scale lever — useful for isolating "what does lowering resolution alone buy".
+     * @zh 运行时启用/禁用帧率杠杆。禁用后控制器只使用分辨率杠杆——
+     * 用来单独衡量"只降分辨率"能带来多少收益（用于隔离单个杠杆）。
+     */
+    public setFrameRateEnabled (enabled: boolean): void {
+        if (this._frameRateEnabled === enabled) {
+            return;
+        }
+        this._frameRateEnabled = enabled;
+        if (!enabled) {
+            // 禁用时把帧率还原成原值，否则会留一个"已降但不会再升"的档位
+            this._frameRateAction.restore();
+        }
+        this._correctedTierIndex(true, 0);
+        // 杠杆可用性变了 → 阶梯可描述的档位也变了（axes 阶梯才需要；user 阶梯原样保留）。
+        this._rebuildLadder();
+    }
+
+    public isFrameRateEnabled (): boolean {
+        return this._frameRateEnabled;
+    }
+
+    /**
+     * @en Replaces the scale tier ladder at runtime (developer dashboard).
+     * Resets the lever to the top tier; the level is recomputed from the real lever state.
+     * @zh 运行时替换分辨率档位梯度（两轴配置 / 运行时调参入口；已设用户阶梯时忽略）。杠杆回到最高档，档位按真实状态重算。
+     */
+    public setScaleTiers (tiers: number[]): void {
+        this._setLeverTiers('scale', tiers);
+    }
+
+    /** 当前分辨率档位梯度（不含 1.0 与地板） */
+    public getScaleTiers (): number[] {
+        const action = this._scaleAction as LeverWithTiers | undefined;
+        return action?.getTiers?.() ?? [];
+    }
+
+    /** 当前帧率档位梯度（不含原值与地板） */
+    public getFrameRateTiers (): number[] {
+        const action = this._frameRateAction as LeverWithTiers;
+        return action?.getTiers?.() ?? [];
+    }
+
+    /** 运行时替换帧率档位梯度（两轴配置 / 运行时调参入口；已设用户阶梯时忽略） */
+    public setFrameRateTiers (tiers: number[]): void {
+        this._setLeverTiers('frameRate', tiers);
+    }
+
+    /**
+     * @en Shared implementation of the two axis setters: the user ladder wins, otherwise replace the
+     * lever's own tier table, rebuild the ladder and re-align the index with the real lever state.
+     * @zh 两个两轴 setter 的共用实现：用户阶梯优先；否则替换杠杆自己的档位表、重建阶梯，
+     * 再按杠杆真实状态对齐索引。
+     */
+    private _setLeverTiers (kind: 'scale' | 'frameRate', tiers: number[]): void {
+        const method = kind === 'scale' ? 'setScaleTiers' : 'setFrameRateTiers';
+        if (this._userLadder !== null) {
+            this._guard.warnOnce(`axes:${method}`, `[Thermal] setDowngradeLadder() already set the ladder; ${method}() ignored (would replace it)`);
+            return;
+        }
+        const action: any = kind === 'scale' ? this._scaleAction : this._frameRateAction;
+        if (!action || typeof action.setTiers !== 'function') {
+            return;
+        }
+        action.setTiers(tiers);
+        // 档位表变了，阶梯里"每一档长什么样"也就变了：重建后再按真实杠杆状态对齐索引。
+        this._rebuildLadder();
+        this._correctedTierIndex(true, 0);
     }
 
     /**
@@ -467,16 +571,6 @@ export class ThermalController {
         if (target === null) {
             return;
         }
-        if (!this._executor) {
-            // thermal-auto 被裁剪：档位索引/回调照常走，但不写引擎字段。
-            this._setTierIndex(target);
-            this._notifyTierChange('manual');
-            this._guard.warnOnce(
-                'thermal-auto:missing',
-                MSG_AUTO_MISSING,
-            );
-            return;
-        }
         if (!this._tierAction) {
             return;
         }
@@ -526,6 +620,11 @@ export class ThermalController {
         this._correctedTierIndex(true);
         this._applyTierSilently(this._tierIndex);
         director.on(DirectorEvent.AFTER_UPDATE, this._onAfterUpdate, this);
+        // 只读多相机守卫：core 也会降分辨率，所以守卫必须跟着进 core（否则 core-only 会踩清屏）。
+        if (this._drsGuard && this._scaleAction && !this._drsAttached) {
+            director.on(DirectorEvent.BEFORE_RENDER, this._onDrsBeforeRender, this);
+            this._drsAttached = true;
+        }
     }
 
     /**
@@ -548,6 +647,12 @@ export class ThermalController {
      * @zh 停止循环：注销监听、停止采样、还原所有动作并清空回调（关闭后零开销）。
      */
     public disable (): void {
+        if (this._drsAttached) {
+            director.off(DirectorEvent.BEFORE_RENDER, this._onDrsBeforeRender, this);
+            this._drsAttached = false;
+        }
+        this._drsBlocked = false;
+        this._drsBlockedScale = 1;
         if (!this._enabled) {
             return;
         }
@@ -795,8 +900,50 @@ export class ThermalController {
         }
     }
 
+    /**
+     * @en Per-frame guard: when several full-pipeline (3D) cameras share a render window, the global
+     * shading scale is forced back to 1.0 before the pipeline reads it, and the warning is emitted
+     * once. When the situation clears, the scale is restored to the value captured at the moment the
+     * guard engaged, so the downgrade capability returns without re-enabling thermal.
+     * @zh 每帧守卫：同窗口有多台完整管线（3D）相机时，在管线读取之前把全局缩放抬回 1.0，并只告警一次。
+     * 情况消失后把缩放恢复到**被拦那一刻**记下的值，无需重新 enable 就能恢复降档能力。
+     */
+    private _onDrsBeforeRender (): void {
+        const guard = this._drsGuard;
+        const scaleAction = this._scaleAction as DrsScaleAction | undefined;
+        if (!guard || !scaleAction || !this.isScaleEnabled()) {
+            return;
+        }
+        const status = guard.check();
+        if (status.blocked) {
+            if (!this._drsBlocked) {
+                this._drsBlocked = true;
+                // 记"被拦那一刻的档位"而不是索引：索引会因 tolerance=1 的校正指回 scale=1.0 的档。
+                this._drsBlockedScale = scaleAction.getCurrent();
+                guard.warnBlockedOnce(status);
+            }
+            // 本帧的 update 里可能刚加了第二台相机：在管线读取 scale 之前抬回原生分辨率。
+            if (scaleAction.getCurrent() < 1 - DRS_EPSILON) {
+                scaleAction.forceScale?.(1);
+            }
+            return;
+        }
+        if (!this._drsBlocked) {
+            return;
+        }
+        // 多相机情况消失：只恢复缩放（不碰帧率），值取被拦那一刻的快照。
+        this._drsBlocked = false;
+        const blockedScale = this._drsBlockedScale;
+        this._drsBlockedScale = 1;
+        if (blockedScale < 1 - DRS_EPSILON) {
+            scaleAction.forceScale?.(blockedScale);
+        }
+    }
+
     protected _resetTransientState (): void {
         this._pendingTierIndex = null;
+        this._drsBlocked = false;
+        this._drsBlockedScale = 1;
     }
 
     public stepDown (): boolean {
@@ -808,11 +955,7 @@ export class ThermalController {
             this._guard.warnOnce('stepDown:auto', '[Thermal] stepDown() is disabled in auto mode; call setAutoMode(false) first');
             return false;
         }
-        if (!this._executor) {
-            this._guard.warnOnce('thermal-auto:missing', MSG_AUTO_MISSING);
-            return false;
-        }
-        return this._executor.manualStepDown();
+        return this._doStepDown(0, 0, this._timeSource(), true);
     }
 
     public stepUp (): boolean {
@@ -824,11 +967,144 @@ export class ThermalController {
             this._guard.warnOnce('stepUp:auto', '[Thermal] stepUp() disabled in auto mode (engine-owned probe/backoff); call setAutoMode(false)');
             return false;
         }
-        if (!this._executor) {
-            this._guard.warnOnce('thermal-auto:missing', MSG_AUTO_MISSING);
+        return this._doStepUp(0, 0, this._timeSource(), true);
+    }
+
+    /**
+     * @en Hook: performs one downgrade step. The base implementation is a plain ladder advance;
+     * the auto unit overrides it to settle its probe window first (and then calls the base step).
+     * @zh 钩子：执行一次降档。基类是普通阶梯推进；auto 单元覆写它先结算试探窗口，再走基类推进。
+     */
+    protected _doStepDown (preAvgMs: number, targetMs: number, now: number, force: boolean): boolean {
+        return this._stepDownByLadder(force, preAvgMs, targetMs);
+    }
+
+    /** @en Hook: performs one upgrade step. @zh 钩子：执行一次升档。 */
+    protected _doStepUp (preAvgMs: number, targetMs: number, now: number, force: boolean): boolean {
+        return this._stepUpByLadder(force, preAvgMs, targetMs, now);
+    }
+
+    /**
+     * @en The fields an up-step may apply. Base: every enabled lever. The auto unit overrides this
+     * to honour its per-lever backoff windows.
+     * @zh 升档允许应用的字段。基类：所有启用的杠杆。auto 单元覆写它来遵守逐杠杆的退避窗口。
+     */
+    protected _upTierFields (force: boolean, now: number): ThermalTierField[] {
+        const fields: ThermalTierField[] = [];
+        if (this._frameRateEnabled) {
+            fields.push('frameRate');
+        }
+        if (this._scaleAction && this.isScaleEnabled()) {
+            fields.push('scale');
+        }
+        fields.reverse();
+        return fields;
+    }
+
+    /**
+     * @en Hook called right after a tier advanced, before the tier-change notification and the
+     * per-lever events. The auto unit records its probe window here, which keeps the event order
+     * identical to the previous auto-only implementation.
+     * @zh 档位推进之后、档位变更通知与逐杠杆事件之前的钩子。auto 单元在这里记录试探窗口，
+     * 从而保持与之前 auto-only 实现完全一致的事件顺序。
+     */
+    protected _onTierAdvanced (direction: ThermalActionDirection, changes: TierApplyChange[], now: number): void {
+        // base controller records nothing
+    }
+
+    /**
+     * @en Downgrade driven by the ladder: applyTier(index + 1) applied as a whole tier, so a tier
+     * that changes several fields changes all of them (in `TIER_FIELDS` order: frame rate, then
+     * resolution). A failed advance is a plain `false`; there is no per-lever fallback.
+     * @zh 由阶梯驱动的降档：applyTier(index + 1) 整档应用，所以"一档改多项"会全部应用
+     * （按 `TIER_FIELDS` 顺序：先帧率、再分辨率）。推进失败就是普通的 `false`，没有逐杠杆兜底。
+     */
+    protected _stepDownByLadder (force: boolean, preAvgMs: number, targetMs: number): boolean {
+        const tierAction = this._tierAction;
+        const ladder = tierAction ? tierAction.getLadder() : [];
+        if (!tierAction || ladder.length < 2) {
             return false;
         }
-        return this._executor.manualStepUp();
+        const current = this._correctedTierIndex(true);
+        const target = current + 1;
+        if (target >= ladder.length) {
+            return false;   // 已在阶梯底部
+        }
+        const changes: TierApplyChange[] = [];
+        tierAction.applyTier(target, { fields: this._allowedTierFields(), changes });
+        // 区分两种"没有变化"：
+        //  - 这一档本来就想动杠杆，但被过滤挡住（杠杆无效 / 已到地板 / 字段被禁）→ 索引不动，返回 false；
+        //  - 这一档本来就不动杠杆（业务档位 / 空档）→ 照常推进索引并触发回调，
+        //    否则阶梯会卡在这种档位上，自动循环再也降不下去。
+        if (changes.length === 0 && this._tierNeedsLeverChange(ladder[target])) {
+            return false;
+        }
+        // 档位是事实来源：即使这一档没有改动任何杠杆（业务档位 / 空档），也要把索引推进过去并触发回调，
+        // 否则阶梯会在这种档位上"卡住不动"（stepDown 永远 false），自动循环再也降不下去。
+        // 真正的"到底"只由 target >= ladder.length 判定。
+        this._sampler.reset();
+        this._setTierIndex(target);
+        // 校正时机之三：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
+        this._correctedTierIndex(true);
+        this._onTierAdvanced('DOWN', changes, this._timeSource());
+        this._notifyTierChange(force ? 'manual' : 'auto');
+        // 一字段一事件：下游按"一次动作 = 一根杠杆"聚合，合并成一条会让统计错乱。
+        for (const change of changes) {
+            this._emitAction(
+                'DOWN',
+                change.lever,
+                change.from,
+                change.to,
+                force ? 'manual' : 'trigger',
+                preAvgMs,
+                targetMs,
+            );
+        }
+        return true;
+    }
+
+    /**
+     * @en Upgrade driven by the ladder: applyTier(index - 1). The fields are applied in reverse
+     * order (resolution first, then frame rate), so a step back up is the inverse of the fixed
+     * downgrade order.
+     * @zh 由阶梯驱动的升档：applyTier(index - 1)。字段按反向顺序应用（先分辨率、再帧率），
+     * 与固定的降档顺序互为逆序。
+     */
+    protected _stepUpByLadder (force: boolean, preAvgMs: number, targetMs: number, now: number): boolean {
+        const tierAction = this._tierAction;
+        const ladder = tierAction ? tierAction.getLadder() : [];
+        if (!tierAction || ladder.length < 2) {
+            return false;
+        }
+        const current = this._correctedTierIndex(true);
+        const target = current - 1;
+        if (target < 0) {
+            return false;   // 已在 base
+        }
+        const changes: TierApplyChange[] = [];
+        tierAction.applyTier(target, { fields: this._upTierFields(force, now), changes });
+        // 同降档：被过滤挡住才返回 false；业务档位/空档照常推进索引。
+        if (changes.length === 0 && this._tierNeedsLeverChange(ladder[target])) {
+            return false;
+        }
+        this._sampler.reset();
+        this._setTierIndex(target);
+        // applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
+        this._correctedTierIndex(true);
+        this._onTierAdvanced('UP', changes, now);
+        this._notifyTierChange(force ? 'manual' : 'auto');
+        for (const change of changes) {
+            this._emitAction(
+                'UP',
+                change.lever,
+                change.from,
+                change.to,
+                force ? 'manual' : 'recover',
+                preAvgMs,
+                targetMs,
+            );
+        }
+        return true;
     }
 
     private _pollFsr (): void {

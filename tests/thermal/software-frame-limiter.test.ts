@@ -3,8 +3,8 @@ import {
     SoftwareFrameLimiter,
     defaultSoftwareFrameLimitEnabled,
     shouldRenderFrame,
-} from '../../cocos/thermal/auto/software-frame-limiter';
-import type { FrameLimiterState, FrameTickTarget } from '../../cocos/thermal/auto/software-frame-limiter';
+} from '../../cocos/thermal/core/software-frame-limiter';
+import type { FrameLimiterState, FrameTickTarget } from '../../cocos/thermal/core/software-frame-limiter';
 
 describe('thermal software frame limiter', () => {
     const newState = (): FrameLimiterState => ({ accumulator: 0, lastTime: 0 });

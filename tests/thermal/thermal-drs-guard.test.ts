@@ -1,10 +1,10 @@
 import { director, DirectorEvent } from '../../cocos/game/director';
 import { Layers } from '../../cocos/scene-graph/layers';
 import { ThermalAutoController } from '../../cocos/thermal/auto/thermal-auto-controller';
-import { ScaleAction } from '../../cocos/thermal/auto/actions/scale-action';
-import { FrameRateAction } from '../../cocos/thermal/auto/actions/frame-rate-action';
-import { MultiCameraDrsGuard } from '../../cocos/thermal/auto/multi-camera-drs-guard';
-import type { DrsCameraLike } from '../../cocos/thermal/auto/multi-camera-drs-guard';
+import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
+import { FrameRateAction } from '../../cocos/thermal/core/actions/frame-rate-action';
+import { MultiCameraDrsGuard } from '../../cocos/thermal/core/multi-camera-drs-guard';
+import type { DrsCameraLike } from '../../cocos/thermal/core/multi-camera-drs-guard';
 import { warn } from '../../cocos/core/platform/debug';
 
 const threeD = (renderWindowId: number, name = 'Main Camera'): DrsCameraLike => ({
@@ -93,7 +93,7 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
     test('多相机时降档：分辨率被拦、帧率仍降', () => {
         cameras.push(threeD(1, 'Second Camera'));
 
-        expect(controller.manualStepDown()).toBe(true);
+        expect(controller.stepDown()).toBe(true);
         expect(fps).toBe(30);          // 帧率杠杆不受影响
         expect(scale).toBeCloseTo(1.0); // 分辨率没有被写下去
 
@@ -103,7 +103,7 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
     });
 
     test('降档过程中新增第二台相机：BEFORE_RENDER 当帧抬回 1.0', () => {
-        expect(controller.manualStepDown()).toBe(true);
+        expect(controller.stepDown()).toBe(true);
         expect(scale).toBeCloseTo(0.85);
 
         cameras.push(threeD(1, 'Second Camera'));
@@ -114,7 +114,7 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
     });
 
     test('多相机相机消失后自动恢复降档（无需重新 enable）', () => {
-        expect(controller.manualStepDown()).toBe(true);
+        expect(controller.stepDown()).toBe(true);
         expect(scale).toBeCloseTo(0.85);
 
         cameras.push(threeD(1, 'Second Camera'));
@@ -133,7 +133,7 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
     test('cameraList 缺失时不崩、按单相机放行', () => {
         cameras = undefined as unknown as DrsCameraLike[];
 
-        expect(controller.manualStepDown()).toBe(true);
+        expect(controller.stepDown()).toBe(true);
         expect(scale).toBeCloseTo(0.85);
 
         fire(DirectorEvent.BEFORE_RENDER);
@@ -160,9 +160,9 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
 
         test('连降两档到 0.7，拦截解除后回到 0.7（不是 1.0 / 0.85），帧率不变', () => {
             installDefaultLadder();
-            expect(controller.manualStepDown()).toBe(true);   // index 1: 30 / 1.0
-            expect(controller.manualStepDown()).toBe(true);   // index 2: 30 / 0.85
-            expect(controller.manualStepDown()).toBe(true);   // index 3: 30 / 0.7
+            expect(controller.stepDown()).toBe(true);   // index 1: 30 / 1.0
+            expect(controller.stepDown()).toBe(true);   // index 2: 30 / 0.85
+            expect(controller.stepDown()).toBe(true);   // index 3: 30 / 0.7
             expect(scale).toBeCloseTo(0.7);
             const fpsBefore = fps;
 
@@ -178,8 +178,8 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
 
         test('在 0.85 档被拦，解除后回到 0.85', () => {
             installDefaultLadder();
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            expect(controller.stepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.85
             expect(scale).toBeCloseTo(0.85);
 
             addSecondCamera();
@@ -193,8 +193,8 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
 
         test('多轮拦/解：第二轮按第二轮被拦时的档位恢复', () => {
             installDefaultLadder();
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            expect(controller.stepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.85
             addSecondCamera();
             fire(DirectorEvent.BEFORE_RENDER);
             expect(scale).toBeCloseTo(1.0);
@@ -202,7 +202,7 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
             fire(DirectorEvent.BEFORE_RENDER);
             expect(scale).toBeCloseTo(0.85);
 
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.7
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.7
             expect(scale).toBeCloseTo(0.7);
             addSecondCamera();
             fire(DirectorEvent.BEFORE_RENDER);
@@ -225,15 +225,15 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
             controller.enable();
             // 60/1.0 → 30/1.0 → 30/0.85 → 20/0.85
             controller.setDowngradeLadder([{ frameRate: 30 }, { scale: 0.85 }, { frameRate: 20 }]);
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            expect(controller.stepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.85
             expect(scale).toBeCloseTo(0.85);
 
             addSecondCamera();
             fire(DirectorEvent.BEFORE_RENDER);
             expect(scale).toBeCloseTo(1.0);
 
-            expect(controller.manualStepDown()).toBe(true);   // 20 / 0.85 (scale blocked)
+            expect(controller.stepDown()).toBe(true);   // 20 / 0.85 (scale blocked)
             expect(fps).toBe(20);
             expect(scale).toBeCloseTo(1.0);
 
@@ -245,8 +245,8 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
 
         test('disable 后重新 enable，不误用上一轮记住的状态', () => {
             installDefaultLadder();
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 1.0
-            expect(controller.manualStepDown()).toBe(true);   // 30 / 0.85
+            expect(controller.stepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.85
             addSecondCamera();
             fire(DirectorEvent.BEFORE_RENDER);
             expect(scale).toBeCloseTo(1.0);

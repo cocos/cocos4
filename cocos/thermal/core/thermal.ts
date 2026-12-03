@@ -24,9 +24,12 @@
 
 import { FrameTimeSampler } from './frame-time-sampler';
 import { ThermalStrategy } from './thermal-strategy';
-import { ThermalController, defaultReadCurrentFps } from './thermal-controller';
+import { ThermalController } from './thermal-controller';
 import { DynamicResolutionFsrBinding } from './fsr-binding';
 import { ConfigGuard, sanitizeConfig, sanitizeTriggerPercent } from './config-guard';
+import { FrameRateAction } from './actions/frame-rate-action';
+import { ScaleAction } from './actions/scale-action';
+import { MultiCameraDrsGuard } from './multi-camera-drs-guard';
 import type { Material } from '../../asset/assets/material';
 import type {
     IFrameTimeSampler,
@@ -40,13 +43,18 @@ import type {
     ThermalTier,
 } from './types';
 
-/** thermal-auto 注册的构造器：core 不 import auto，auto 被裁剪时保持 core-only。 */
+/** thermal-auto 注册的构造器：core 负责构建引擎杠杆，auto 只在其上加自动挡。 */
 export interface ThermalAutoCreateArgs {
     config: ThermalConfig;
     sampler: IFrameTimeSampler;
     strategy: IThermalStrategy;
     fsr: DynamicResolutionFsrBinding;
     guard: ConfigGuard;
+    /** 已构建好的两个引擎杠杆：core 拥有它们，auto 不再自己造。 */
+    frameRateAction: IThermalAction;
+    scaleAction: IThermalAction;
+    /** 只读多相机 DRS 守卫（core 也用它，auto 只是转交）。 */
+    drsGuard: MultiCameraDrsGuard;
     minFrameRate: number;
     minScale: number;
 }
@@ -63,42 +71,14 @@ interface ThermalAutoApi {
     setAutoPolicy(policy: ThermalAutoPolicy): void;
     setAutoUpgradeEnabled(enabled: boolean): void;
     isAutoUpgradeEnabled(): boolean;
-    setScaleEnabled(enabled: boolean): void;
-    setFrameRateEnabled(enabled: boolean): void;
-    isFrameRateEnabled(): boolean;
-    setScaleTiers(tiers: number[]): void;
-    getScaleTiers(): number[];
-    setFrameRateTiers(tiers: number[]): void;
-    getFrameRateTiers(): number[];
     pause(): void;
     resume(): void;
-    getShadingScale(): number;
 }
 
 let _autoProvider: ThermalAutoProvider | null = null;
 
 export function registerThermalAutoProvider (provider: ThermalAutoProvider | null): void {
     _autoProvider = provider;
-}
-
-/**
- * @en Stand-in for the frame-rate lever when thermal-auto is not registered (core-only build):
- * it reads game.frameRate and never writes engine fields. In that build the scale action is absent
- * as well, so both levers are inert — core-only means "no automatic decisions, no engine fields
- * written"; user tiers still take effect through `onApply`. Do not read this class as "the
- * frame-rate lever is pinned to its ceiling in every build".
- * @zh thermal-auto 未注册（core-only 构建）时帧率杠杆的替身：只读 game.frameRate，不写引擎字段。
- * 这种构建里 scale action 也是缺省的，两个杠杆都不动引擎字段 —— core-only 的语义是
- * “不做自动判定、不写引擎字段”，业务档位仍靠 `onApply` 生效。
- * 不要把它理解成“任何构建下帧率杠杆都钉在最高值”。
- */
-class CoreOnlyFrameRateAction implements IThermalAction {
-    public getCurrent (): number {
-        return defaultReadCurrentFps();
-    }
-    public stepDown (): boolean { return false; }
-    public stepUp (): boolean { return false; }
-    public restore (): void { /* noop */ }
 }
 
 /**
@@ -127,7 +107,7 @@ export class Thermal {
 
     private _autoController (): ThermalAutoApi | null {
         if (!_autoProvider) {
-            this._guard.warnOnce('auto:missing', '[Thermal] thermal-auto is not enabled; auto/lever APIs are unavailable');
+            this._guard.warnOnce('auto:missing', '[Thermal] thermal-auto is not enabled; automatic mode is unavailable (manual levers still work)');
             return null;
         }
         return this._controller as unknown as ThermalAutoApi;
@@ -203,13 +183,11 @@ export class Thermal {
     public setFrameRateEnabled (enabled: boolean): void {
         // 写进配置：控制器还没建时（enable 之前）也要生效，否则面板上的开关会被静默丢弃
         this._config.enableFrameRate = enabled;
-        const controller = this._autoController();
-        controller?.setFrameRateEnabled?.(enabled);
+        this._controller?.setFrameRateEnabled(enabled);
     }
 
     public isFrameRateEnabled (): boolean {
-        const controller = this._autoController();
-        return controller?.isFrameRateEnabled?.() ?? true;
+        return this._controller?.isFrameRateEnabled() ?? true;
     }
 
     /**
@@ -236,29 +214,25 @@ export class Thermal {
      */
     public setScaleTiers (tiers: number[]): void {
         this._config.scaleTiers = (tiers || []).slice();
-        const controller = this._autoController();
-        controller?.setScaleTiers?.(this._config.scaleTiers);
+        this._controller?.setScaleTiers(this._config.scaleTiers);
     }
 
     /** 当前分辨率档位梯度（控制器未建时返回配置值） */
     public getScaleTiers (): number[] {
-        const controller = this._autoController();
-        const fromController = controller?.getScaleTiers?.();
+        const fromController = this._controller?.getScaleTiers();
         return (fromController && fromController.length) ? fromController : (this._config.scaleTiers || []).slice();
     }
 
     /** 当前帧率档位梯度 */
     public getFrameRateTiers (): number[] {
-        const controller = this._autoController();
-        const fromController = controller?.getFrameRateTiers?.();
+        const fromController = this._controller?.getFrameRateTiers();
         return (fromController && fromController.length) ? fromController : (this._config.frameRateTiers || []).slice();
     }
 
     /** 运行时替换帧率档位梯度（两轴配置 / 运行时调参入口） */
     public setFrameRateTiers (tiers: number[]): void {
         this._config.frameRateTiers = (tiers || []).slice();
-        const controller = this._autoController();
-        controller?.setFrameRateTiers?.(this._config.frameRateTiers);
+        this._controller?.setFrameRateTiers(this._config.frameRateTiers);
     }
 
     // ==================== 档位 API（阶梯定义） ====================
@@ -344,7 +318,7 @@ export class Thermal {
      */
     public setAutoMode (enabled: boolean): void {
         if (!_autoProvider) {
-            this._guard.warnOnce('auto:missing', '[Thermal] thermal-auto is not enabled; auto/lever APIs are unavailable');
+            this._guard.warnOnce('auto:missing', '[Thermal] thermal-auto is not enabled; automatic mode is unavailable (manual levers still work)');
             return;
         }
         this._autoMode = enabled;
@@ -409,8 +383,7 @@ export class Thermal {
      */
     public setScaleEnabled (enabled: boolean): void {
         this._config.enableScale = enabled;
-        const controller = this._autoController();
-        controller?.setScaleEnabled?.(enabled);
+        this._controller?.setScaleEnabled(enabled);
     }
 
     /**
@@ -484,8 +457,7 @@ export class Thermal {
      * @zh 返回当前分辨率档位（enable() 之前为 0）。
      */
     public getShadingScale (): number {
-        const controller = this._autoController();
-        return controller?.getShadingScale() ?? 0;
+        return this._controller?.getShadingScale() ?? 0;
     }
 
     public stepDown (): boolean {
@@ -550,16 +522,45 @@ export class Thermal {
         const fsr = new DynamicResolutionFsrBinding(config.fsrMaterial ?? null, config.fsrSharpness ?? 0.8);
         fsr.setEnabled?.(config.enableFsr !== false);
         this._fsr = fsr;
+        // core 拥有两个引擎杠杆；auto 只在其上加自动挡，不再自己造 action（core-only 也能真正降档）。
+        const drsGuard = new MultiCameraDrsGuard();
+        const frameRateAction = new FrameRateAction(minFps, [60, 30]);
+        const scaleAction = new ScaleAction(minScale, undefined, undefined, undefined);
+        if (config.enableScale === false) {
+            (scaleAction as { setEnabled?: (enabled: boolean) => void }).setEnabled?.(false);
+        }
+        (scaleAction as { setDownscaleGuard?: (guard: () => boolean) => void })
+            .setDownscaleGuard?.((): boolean => drsGuard.allowsDownscale());
         let controller: ThermalController;
         if (_autoProvider) {
             controller = _autoProvider.createController({
-                config, sampler, strategy, fsr, guard, minFrameRate: minFps, minScale,
+                config,
+                sampler,
+                strategy,
+                fsr,
+                guard,
+                frameRateAction,
+                scaleAction,
+                drsGuard,
+                minFrameRate: minFps,
+                minScale,
             });
         } else {
-            controller = new ThermalController(config, sampler, strategy, new CoreOnlyFrameRateAction(), undefined, undefined, undefined, guard, fsr);
+            controller = new ThermalController(
+                config,
+                sampler,
+                strategy,
+                frameRateAction,
+                scaleAction,
+                undefined,
+                undefined,
+                guard,
+                fsr,
+                drsGuard,
+            );
         }
         if (config.enableFrameRate === false) {
-            (controller as any).setFrameRateEnabled?.(false);
+            controller.setFrameRateEnabled(false);
         }
         if (Array.isArray(config.scaleTiers) && config.scaleTiers.length > 0) {
             (controller as any).setScaleTiers?.(config.scaleTiers);

@@ -1,6 +1,6 @@
 import { Layers } from '../../cocos/scene-graph/layers';
-import { MultiCameraDrsGuard } from '../../cocos/thermal/auto/multi-camera-drs-guard';
-import type { DrsCameraLike } from '../../cocos/thermal/auto/multi-camera-drs-guard';
+import { MultiCameraDrsGuard } from '../../cocos/thermal/core/multi-camera-drs-guard';
+import type { DrsCameraLike } from '../../cocos/thermal/core/multi-camera-drs-guard';
 import { warn } from '../../cocos/core/platform/debug';
 
 const threeD = (renderWindowId: number, name = 'Main Camera', extra: Partial<DrsCameraLike> = {}): DrsCameraLike => ({

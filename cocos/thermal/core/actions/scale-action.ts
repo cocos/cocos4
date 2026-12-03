@@ -24,8 +24,8 @@
 
 import { director } from '../../../game/director';
 import { cclegacy } from '../../../core';
-import type { IThermalAction } from '../../core/types';
-import { buildLevels } from '../../core/actions/levels';
+import type { IThermalAction } from '../types';
+import { buildLevels } from './levels';
 
 const LEVEL_EPSILON = 1e-6;
 
