@@ -564,9 +564,11 @@ export class ThermalController {
     /**
      * @en Applies the tier requested by `setTier()` — at most once per frame, at the end of the
      * frame, so a burst of calls in the same frame costs one render-target rebuild instead of N
-     * (end-of-frame application). Only a real lever change counts as "applied"; a no-op target leaves the index alone.
+     * (end-of-frame application). A tier that needs a lever change but is blocked by a filter/guard
+     * leaves the index alone; a business tier (only `onApply`) still advances and notifies.
      * @zh 应用 `setTier()` 请求的档位 —— 每帧最多一次、在帧末，同帧多次调用只付一次渲染目标重建的
-     * 代价（帧末统一应用）。只有杠杆真的动了才算"应用"；空操作的目标不改索引。
+     * 代价（帧末统一应用）。该动杠杆却被过滤/守卫挡住的档原地不动；业务档位（只写 `onApply`）
+     * 照常推进索引并触发回调。
      */
     protected _flushPendingTier (): void {
         const target = this._pendingTierIndex;
@@ -577,13 +579,21 @@ export class ThermalController {
         if (!this._tierAction) {
             return;
         }
-        const fields = this._allowedTierFields();
-        if (fields.length === 0) {
+        const targetTier = this._tierAction.getTier(target);
+        if (!targetTier) {
             return;
         }
+        // 与 _stepDownByLadder / _stepUpByLadder 同一判断：先分清"这一档本来就不动杠杆
+        // （业务档位 / 空档）"和"这一档该动杠杆、但被过滤或守卫挡住"。
+        const needsLever = this._tierNeedsLeverChange(targetTier);
+        const fields = this._allowedTierFields();
         const changes: TierApplyChange[] = [];
-        this._tierAction.applyTier(target, { fields, changes });
-        if (changes.length === 0) {
+        if (fields.length > 0) {
+            this._tierAction.applyTier(target, { fields, changes });
+        }
+        // 被过滤/守卫挡住才原地不动；业务档位照常往下推进索引并触发 onApply，
+        // 否则 setTier() 会停在这种档位上（stepDown/stepUp 早已支持，两者必须一致）。
+        if (changes.length === 0 && needsLever) {
             return;
         }
         this._sampler?.reset();
