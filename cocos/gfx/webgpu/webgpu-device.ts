@@ -36,7 +36,6 @@ import { Shader } from '../base/shader';
 import { PipelineLayout } from '../base/pipeline-layout';
 import { DescriptorSetLayout } from '../base/descriptor-set-layout';
 import { Texture } from '../base/texture';
-import { WebGPUDeviceUnavailableError } from '../device-manager';
 import { WebGPUDescriptorSet } from './webgpu-descriptor-set';
 import { WebGPUBuffer } from './webgpu-buffer';
 import { WebGPUCommandBuffer } from './webgpu-command-buffer';
@@ -178,6 +177,7 @@ export class WebGPUDevice extends Device {
     protected _textureExclusive = new Array<boolean>(Format.COUNT);
 
     public async initialize (info: Readonly<DeviceInfo>): Promise<boolean> {
+        WebGPUDeviceManager.setInstance(this);
         return this.initDevice(info);
     }
 
@@ -483,37 +483,23 @@ export class WebGPUDevice extends Device {
 
     private async initDevice (info: Readonly<DeviceInfo>): Promise<boolean> {
         const gpu = navigator.gpu;
-        let adapter: GPUAdapter | null | undefined;
-        try {
-            adapter = await gpu?.requestAdapter();
-        } catch (error) {
-            throw new WebGPUDeviceUnavailableError(error);
-        }
-        if (!adapter) {
-            throw new WebGPUDeviceUnavailableError(new Error('WebGPU requestAdapter() returned no adapter.'));
-        }
-        this._adapter = adapter;
-        const maxVertAttrs = adapter.limits.maxVertexAttributes;
-        const maxSampledTexPerShaderStage = adapter.limits.maxSampledTexturesPerShaderStage;
+        this._adapter = await gpu?.requestAdapter();
+        const maxVertAttrs = this._adapter!.limits.maxVertexAttributes;
+        const maxSampledTexPerShaderStage = this._adapter!.limits.maxSampledTexturesPerShaderStage;
         const submitFeatures: GPUFeatureName[] = [];
-        if (adapter.features.has('float32-filterable')) {
+        if (this._adapter!.features.has('float32-filterable')) {
             submitFeatures.push('float32-filterable');
         } else {
             warn('Filterable 32-bit float textures support is not available');
         }
-        try {
-            this._device = await adapter.requestDevice({
-                requiredLimits: {
-                    // Must be changed, default support for 16 is not enough
-                    maxVertexAttributes: maxVertAttrs,
-                    maxSampledTexturesPerShaderStage: maxSampledTexPerShaderStage,
-                },
-                requiredFeatures: submitFeatures,
-            });
-        } catch (error) {
-            throw new WebGPUDeviceUnavailableError(error);
-        }
-        WebGPUDeviceManager.setInstance(this);
+        this._device = await this._adapter?.requestDevice({
+            requiredLimits: {
+                // Must be changed, default support for 16 is not enough
+                maxVertexAttributes: maxVertAttrs,
+                maxSampledTexturesPerShaderStage: maxSampledTexPerShaderStage,
+            },
+            requiredFeatures: submitFeatures,
+        });
         await loadWebGPUWasmModule();
         this._glslang = webGPU.glslang;
         this._twgsl = webGPU.twgsl;
@@ -547,14 +533,14 @@ export class WebGPUDevice extends Device {
 
         const canvas = Device.canvas;
         this._context = canvas.getContext('webgpu')!;
-        const device = this._device;
+        const device: GPUDevice = this._device as GPUDevice;
 
-        const adapterInfo = adapter.info;
+        const adapterInfo = this._adapter!.info;
         this._vendor = adapterInfo.vendor;
         this._renderer = adapterInfo.device;
         const description = adapterInfo.description;
 
-        const limits = adapter.limits;
+        const limits =  this._adapter!.limits;
         this._caps.clipSpaceMinZ = 0.0;
         this._caps.screenSpaceSignY = -1.0;
         this._caps.uboOffsetAlignment = 256;
@@ -582,7 +568,7 @@ export class WebGPUDevice extends Device {
             deviceLimits.maxComputeWorkgroupsPerDimension,
         );
 
-        const features = adapter.features;
+        const features = this._adapter!.features;
         // FIXME: require by query
         this._multiDrawIndirect = false;
 

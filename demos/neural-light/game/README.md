@@ -22,7 +22,7 @@ Corridor 打包依赖 Creator 自带的 `FBX-glTF-conv`。脚本默认查找本�
 
 ## 在项目场景中使用
 
-1. 使用此分支的 Cocos4 引擎，启用光照探针功能。需要自动回退时，同时保留 WebGPU 和 WebGL2 渲染模块，将渲染模式设为自动。WebGPU 路径通过计算着色器推理，WebGL2 路径由 CPU 使用同一个模型输出 SH，训练流程和 IndexedDB 缓存格式相同。上面的独立示例构建仍使用 WebGPU。
+1. 使用此分支的 Cocos4 引擎，启用光照探针功能，并保留目标渲染后端的模块。两种模块都保留且渲染模式为自动时，浏览器未提供 WebGPU API 就会沿用 Cocos 的 WebGL 选择逻辑。探针读取引擎选定的后端，WebGPU 使用计算着色器推理，WebGL2 由 CPU 使用同一个模型输出 SH。训练流程和 IndexedDB 缓存格式相同。上面的独立示例构建使用 WebGPU。
 2. 给场景节点添加 `NeuralProbeVolume`，设置相对节点平移的轴对齐体积 `minPosition`、`maxPosition` 和 `probeCount`。把参与间接光的 `PointLight`、`SphereLight`、`SpotLight` 或 `DirectionalLight` 拖进 **Lights** 列表。空列表依次使用旧 `light` 字段或训练启动时找到的受支持光源。默认局部灯训练范围是探针体积，也可独立配置。
 3. 正常加载并运行场景。组件在首帧之后启动。默认扫描场景的静态 `MeshRenderer`，可用已有的 `Bake To Light Probe` 排除物体，或用 `sourceRoot` 限制扫描区域。
 4. 采集器从可读的三角网格中提取世界空间三角形，按子网格解析实际 `builtin-standard` 材质。可读纹理采用代表性颜色和金属度，训练使用近似漫反射率。主线程分段采集，Worker 建立保留几何孔洞的三角形 BVH，再用数量受控的面片估算多次漫反射。
