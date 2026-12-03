@@ -25,8 +25,8 @@
 import { ccclass } from 'cc.decorator';
 import { DEV } from 'internal:constants';
 import { TextureFlagBit, TextureUsageBit, API, Texture, TextureInfo, TextureViewInfo, Device, BufferTextureCopy } from '../../gfx';
-import { assertID, error, js, macro, cclegacy } from '../../core';
-import { TextureFilter } from './asset-enum';
+import { assertID, error, js, macro, cclegacy, warn } from '../../core';
+import { TextureFilter, WrapMode } from './asset-enum';
 import { ImageAsset } from './image-asset';
 import { TextureBase } from './texture-base';
 import dependUtil from '../asset-manager/depend-util';
@@ -321,6 +321,11 @@ export class SimpleTexture extends TextureBase {
      */
     protected _createTexture (device: Device): void {
         if (this._width === 0 || this._height === 0) { return; }
+        if (device.gfxAPI === API.WEBGL && !(isPOT(this._width) && isPOT(this._height))
+            && (this._wrapS !== WrapMode.CLAMP_TO_EDGE || this._wrapT !== WrapMode.CLAMP_TO_EDGE || this._mipFilter !== TextureFilter.NONE)) {
+            warn(`[WebGL 1.0] Non-power-of-two texture (${this.name || this._uuid}, ${this._width}x${this._height}) `
+                + `does not support repeat wrap mode or mipmaps; falling back to clamp-to-edge.`);
+        }
         let flags = TextureFlagBit.NONE;
         if (this._mipFilter !== TextureFilter.NONE && canGenerateMipmap(device, this._width, this._height)) {
             this._mipmapLevel = getMipLevel(this._width, this._height);
