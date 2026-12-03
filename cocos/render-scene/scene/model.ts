@@ -506,6 +506,8 @@ export class Model {
     private _lastWorldBoundCenter = v3(Infinity, Infinity, Infinity);
     private _lastLightProbesData: LightProbesData | null = null;
     private _lastLightProbeRevision = -1;
+    private _neuralProbeWeights: Vec4 | null = null;
+    private _neuralProbeTopology: LightProbesData['tetrahedrons'] | null = null;
     private _useLightProbe = false;
     private _useNeuralProbe = false;
 
@@ -652,6 +654,8 @@ export class Model {
         this._worldBounds = null;
         this._modelBounds = null;
         this._lastLightProbesData = null;
+        this._neuralProbeWeights = null;
+        this._neuralProbeTopology = null;
         this._tetrahedronIndex = -1;
         this._useNeuralProbe = false;
         this.allowNeuralProbe = false;
@@ -844,6 +848,7 @@ export class Model {
         if (useNeural !== this._useNeuralProbe) {
             this._useNeuralProbe = useNeural;
             this._tetrahedronIndex = -1;
+            this._neuralProbeTopology = null;
             this.onMacroPatchesStateChanged();
             for (let i = 0; i < this._subModels.length; i++) this._updateAttributesAndBinding(i);
             if (!useNeural && !this._useLightProbe) {
@@ -869,14 +874,21 @@ export class Model {
 
         const last = this._lastWorldBoundCenter;
         const sameProbes = data === this._lastLightProbesData;
-        if (!EDITOR && sameProbes && data.revision === this._lastLightProbeRevision
-            && approx(center.x, last.x) && approx(center.y, last.y) && approx(center.z, last.z)) {
+        const sameCenter = useNeural ? Vec3.strictEquals(center, last)
+            : approx(center.x, last.x) && approx(center.y, last.y) && approx(center.z, last.z);
+        if (!EDITOR && sameProbes && data.revision === this._lastLightProbeRevision && sameCenter) {
             return;
         }
 
         const coefficients: Vec3[] = [];
-        const weights = new Vec4();
-        this._tetrahedronIndex = data.getInterpolationWeights(center, sameProbes ? this._tetrahedronIndex : -1, weights);
+        const weights = useNeural ? (this._neuralProbeWeights ??= new Vec4()) : new Vec4();
+        const topology = useNeural ? data.tetrahedrons : null;
+        const sameTopology = sameProbes && topology === this._neuralProbeTopology;
+        // A new light prediction changes coefficients without moving the probes.
+        if (!useNeural || !sameTopology || !sameCenter || this._tetrahedronIndex < 0) {
+            this._tetrahedronIndex = data.getInterpolationWeights(center, sameTopology ? this._tetrahedronIndex : -1, weights);
+            this._neuralProbeTopology = topology;
+        }
         if (data.getInterpolationSHCoefficients(this._tetrahedronIndex, weights, coefficients)) {
             const SHCls: typeof SH = cclegacy.internal.SH;
             SHCls.reduceRinging(coefficients, lightProbes?.reduceRinging ?? 0);

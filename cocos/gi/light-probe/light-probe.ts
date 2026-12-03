@@ -26,7 +26,7 @@ import { ccclass, serializable, type } from 'cc.decorator';
 import { Vertex, Tetrahedron, Delaunay } from './delaunay';
 import { PolynomialSolver } from './polynomial-solver';
 import { LightProbeInfo } from '../../scene-graph/scene-globals';
-import { Vec3, Vec4, cclegacy, EPSILON } from '../../core';
+import { Vec3, Vec4, cclegacy, clamp01, EPSILON } from '../../core';
 import { SH } from './sh';
 
 const _v1 = new Vec3(0.0, 0.0, 0.0);
@@ -45,6 +45,11 @@ const _v = new Vec3(0.0, 0.0, 0.0);
 const _vp0 = new Vec3(0.0, 0.0, 0.0);
 const _vp1 = new Vec3(0.0, 0.0, 0.0);
 const _vp2 = new Vec3(0.0, 0.0, 0.0);
+const _hullWeights = new Vec3();
+const _hullPoint = new Vec3();
+const _edge = new Vec3();
+const _edgeToPoint = new Vec3();
+const _pointOnEdge = new Vec3();
 
 @ccclass('cc.LightProbesData')
 export class LightProbesData {
@@ -176,6 +181,7 @@ export class LightProbesData {
 
     public getInterpolationWeights (position: Vec3, tetIndex: number, weights: Vec4): number {
         const tetrahedronCount = this._tetrahedrons.length;
+        const runtime = this._runtimeCoefficients !== null;
         if (tetIndex < 0 || tetIndex >= tetrahedronCount) {
             tetIndex = 0;
         }
@@ -185,10 +191,14 @@ export class LightProbesData {
 
         for (let i = 0; i < tetrahedronCount; i++) {
             const tetrahedron = this._tetrahedrons[tetIndex];
+            // Runtime lighting must stay inside the range of its source probes. Outer
+            // cells in the baked lookup extend the hull using extrapolated normals.
+            if (runtime && (!tetrahedron || tetrahedron.vertex3 < 0)) break;
             this.getBarycentricCoord(position, tetrahedron, weights);
-            if (weights.x >= 0.0 && weights.y >= 0.0 && weights.z >= 0.0 && weights.w >= 0.0) {
-                break;
-            }
+            const inside = runtime
+                ? LightProbesData.normalizeInteriorWeights(weights)
+                : weights.x >= 0.0 && weights.y >= 0.0 && weights.z >= 0.0 && weights.w >= 0.0;
+            if (inside) return tetIndex;
 
             if (weights.x < weights.y && weights.x < weights.z && weights.x < weights.w) {
                 nextIndex = tetrahedron.neighbours[0];
@@ -209,7 +219,79 @@ export class LightProbesData {
             tetIndex = nextIndex;
         }
 
-        return tetIndex;
+        if (!runtime) return tetIndex;
+
+        // A numerically ambiguous neighbor walk can stop before it reaches a valid
+        // interior cell. Check the rest before treating the sample as outside.
+        for (let i = 0; i < tetrahedronCount; ++i) {
+            const tetrahedron = this._tetrahedrons[i];
+            if (tetrahedron.vertex3 < 0) continue;
+            this.getTetrahedronBarycentricCoord(position, tetrahedron, weights);
+            if (LightProbesData.normalizeInteriorWeights(weights)) return i;
+        }
+
+        return this.getClosestHullWeights(position, weights);
+    }
+
+    private static normalizeInteriorWeights (weights: Vec4): boolean {
+        const { x, y, z, w } = weights;
+        if (!(Math.min(x, y, z, w) >= -EPSILON && Math.max(x, y, z, w) <= 1 + EPSILON)) return false;
+        weights.set(clamp01(x), clamp01(y), clamp01(z), clamp01(w));
+        weights.multiplyScalar(1 / (weights.x + weights.y + weights.z + weights.w));
+        return true;
+    }
+
+    private getClosestHullWeights (position: Vec3, weights: Vec4): number {
+        let closest = -1;
+        let distance = Infinity;
+        for (const [index, cell] of this._tetrahedrons.entries()) {
+            if (cell.vertex3 >= 0) continue;
+            const p0 = this._probes[cell.vertex0].position;
+            const p1 = this._probes[cell.vertex1].position;
+            const p2 = this._probes[cell.vertex2].position;
+            LightProbesData.projectToHullTriangle(p0, p1, p2, position);
+            const candidateDistance = Vec3.squaredDistance(position, _hullPoint);
+            if (candidateDistance < distance) {
+                closest = index;
+                distance = candidateDistance;
+                weights.set(_hullWeights.x, _hullWeights.y, _hullWeights.z, 0);
+            }
+        }
+        return closest;
+    }
+
+    private static projectToHullTriangle (p0: Vec3, p1: Vec3, p2: Vec3, position: Vec3): void {
+        const planar = this.getTriangleBarycentricCoord(p0, p1, p2, position);
+        if (Math.min(planar.x, planar.y, planar.z) >= 0 && planar.lengthSqr() > 0) {
+            _hullWeights.set(planar);
+            Vec3.multiplyScalar(_hullPoint, p0, planar.x);
+            Vec3.scaleAndAdd(_hullPoint, _hullPoint, p1, planar.y);
+            Vec3.scaleAndAdd(_hullPoint, _hullPoint, p2, planar.z);
+            return;
+        }
+
+        // Outside the triangular face, the closest point lies on an edge (or vertex).
+        const vertices = [p0, p1, p2];
+        let distance = Infinity;
+        for (let i = 0; i < 3; ++i) {
+            const j = (i + 1) % 3;
+            const from = vertices[i];
+            const to = vertices[j];
+            Vec3.subtract(_edge, to, from);
+            Vec3.subtract(_edgeToPoint, position, from);
+            const lengthSquared = _edge.lengthSqr();
+            const t = lengthSquared > 0 ? clamp01(Vec3.dot(_edgeToPoint, _edge) / lengthSquared) : 0;
+            Vec3.lerp(_pointOnEdge, from, to, t);
+            const candidateDistance = Vec3.squaredDistance(position, _pointOnEdge);
+            if (candidateDistance < distance) {
+                distance = candidateDistance;
+                _hullPoint.set(_pointOnEdge);
+                const edgeWeights = [0, 0, 0];
+                edgeWeights[i] = 1 - t;
+                edgeWeights[j] = t;
+                _hullWeights.set(edgeWeights[0], edgeWeights[1], edgeWeights[2]);
+            }
+        }
     }
 
     public hasCoefficients (): boolean {
