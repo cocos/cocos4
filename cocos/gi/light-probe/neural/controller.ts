@@ -49,7 +49,7 @@ export interface NeuralProbeRuntimeState {
     model?: ProbeModel;
     models?: readonly ProbeModel[];
     verification?: { values: number; maxError: number };
-    inference?: { position: ProbePoint; kind: ProbeLightKind; lights: number; milliseconds: number };
+    inference?: { position: ProbePoint; kind: ProbeLightKind; lights: number; milliseconds: number; backend: ProbeInference['backend'] };
     error?: string;
     cacheNotice?: string;
 }
@@ -190,10 +190,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         try {
             for (let i = 0; i < batch.length; i += probeInferenceBatchSize) {
                 const group = batch.slice(i, i + probeInferenceBatchSize);
-                // eslint-disable-next-line no-await-in-loop -- Reuse the model's readback buffers across batches.
+                // eslint-disable-next-line no-await-in-loop -- Reuse inference resources across batches.
                 const values = await item.inference.run(group.map(({ input }) => input));
                 if (!current()) return;
-                // The lamp can be disabled or leave the domain while GPU results are in flight.
+                // The lamp can be disabled or leave the domain while results are in flight.
                 syncSamples(field, sources());
                 for (const [index, { light, sample, input, epoch }] of group.entries()) {
                     if (field.samples.get(light) !== sample || !sample.current || sample.epoch !== epoch) continue;
@@ -204,7 +204,15 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 publish(field);
             }
             const [x, y, z] = batch[0].input;
-            change({ inference: { position: [x, y, z], kind, lights: batch.length, milliseconds: performance.now() - started } });
+            change({
+                inference: {
+                    position: [x, y, z],
+                    kind,
+                    lights: batch.length,
+                    milliseconds: performance.now() - started,
+                    backend: item.inference.backend,
+                },
+            });
         } catch (error) {
             if (current()) {
                 if (!field.data) throw error;
@@ -354,7 +362,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                         }
                     }
                 }
-                if (!values || !(maxError < 1e-4)) throw new Error('Neural probe WebGPU parity check failed.');
+                if (!values || !(maxError < 1e-4)) throw new Error('Neural probe inference parity check failed.');
                 change({ verification: { values, maxError } });
             }
             const next: ActiveField = {

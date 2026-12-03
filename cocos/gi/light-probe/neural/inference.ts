@@ -24,6 +24,7 @@
 
 import { deviceManager } from '../../../gfx/device-manager';
 import { API } from '../../../gfx/base/define';
+import { createCPUProbeInference } from './cpu-inference';
 import type { ProbeModel } from './types';
 
 const groupSize = 64;
@@ -71,6 +72,7 @@ fn main(@builtin(local_invocation_index) lane: u32, @builtin(global_invocation_i
 }
 
 export interface ProbeInference {
+    readonly backend: 'cpu' | 'webgpu';
     run(inputs: readonly (readonly number[])[]): Promise<Float32Array[]>;
     destroy(): void;
 }
@@ -87,9 +89,10 @@ interface InferenceBuffers {
 
 export function createProbeInference (model: ProbeModel): ProbeInference {
     const gfx = deviceManager.gfxDevice;
+    if (gfx.gfxAPI === API.WEBGL2) return createCPUProbeInference(model);
     const gpu = (gfx as unknown as { nativeDevice?: GPUDevice }).nativeDevice;
     if (gfx.gfxAPI !== API.WEBGPU || !gpu) {
-        throw new Error('Neural light probe inference requires Cocos WebGPU.');
+        throw new Error('Neural light probe inference requires Cocos WebGPU or WebGL2.');
     }
     const [inputWidth, , , width] = model.layers;
     const shader = gpu.createShaderModule({ label: 'Neural probe SH', code: computeSource(model) });
@@ -118,6 +121,7 @@ export function createProbeInference (model: ProbeModel): ProbeInference {
     };
 
     return {
+        backend: 'webgpu',
         async run (inputs): Promise<Float32Array[]> {
             const count = inputs.length;
             if (!count) return [];

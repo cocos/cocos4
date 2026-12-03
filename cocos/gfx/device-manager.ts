@@ -92,6 +92,15 @@ export enum RenderType {
 /**
  * @internal
  */
+export class WebGPUDeviceUnavailableError extends Error {
+    constructor (public readonly reason: unknown) {
+        super('WebGPU adapter or device is unavailable.');
+    }
+}
+
+/**
+ * @internal
+ */
 
 export class DeviceManager {
     private initialized = false;
@@ -111,22 +120,32 @@ export class DeviceManager {
         return this._swapchain;
     }
 
-    private _tryInitializeWebGPUDevice (DeviceConstructor, info: DeviceInfo): Promise<boolean> {
-        if (this._deviceInitialized) {
-            return Promise.resolve(true);
+    private async _initializeWebGPUDevice (info: DeviceInfo, renderMode: LegacyRenderMode): Promise<boolean> {
+        const device: Device = new cclegacy.WebGPUDevice();
+        try {
+            this._deviceInitialized = await device.initialize(info);
+            this._gfxDevice = device;
+        } catch (error) {
+            if (!(error instanceof WebGPUDeviceUnavailableError)) {
+                throw error;
+            }
+            if (renderMode === LegacyRenderMode.WEBGPU || !this._tryInitializeWebGLDevice(info)) {
+                throw error.reason;
+            }
+            this._renderType = RenderType.WEBGL;
         }
-        if (DeviceConstructor) {
-            this._gfxDevice = new DeviceConstructor();
-            return new Promise<boolean>((resolve, reject) => {
-                (this._gfxDevice.initialize(info) as Promise<boolean>).then((val) => {
-                    this._deviceInitialized = val;
-                    resolve(val);
-                }).catch((err) => {
-                    reject(err);
-                });
-            });
+        this._initSwapchain();
+        return this._deviceInitialized;
+    }
+
+    private _tryInitializeWebGLDevice (info: DeviceInfo): boolean {
+        // UC browser implementation doesn't conform to WebGL2 standard.
+        if (globalThis.WebGL2RenderingContext && sys.browserType !== BrowserType.UC) {
+            this._tryInitializeDeviceSync(cclegacy.WebGL2Device, info);
         }
-        return Promise.resolve(false);
+        this._tryInitializeDeviceSync(cclegacy.WebGLDevice, info);
+        this._tryInitializeDeviceSync(cclegacy.EmptyDevice, info);
+        return this._deviceInitialized;
     }
 
     private _tryInitializeDeviceSync (DeviceConstructor, info: DeviceInfo): boolean {
@@ -154,32 +173,11 @@ export class DeviceManager {
             if (JSB && (globalThis as any).gfx) {
                 this._gfxDevice = gfx.DeviceManager.create(deviceInfo);
             } else {
-                let useWebGL2 = (!!globalThis.WebGL2RenderingContext);
-                const userAgent = globalThis.navigator.userAgent.toLowerCase();
-                // UC browser implementation doesn't conform to WebGL2 standard
-                if (sys.browserType === BrowserType.UC) {
-                    useWebGL2 = false;
-                }
                 Device.canvas = canvas!;
                 if (this._renderType === RenderType.WEBGPU && cclegacy.WebGPUDevice) {
-                    return new Promise<boolean>((resolve, reject) => {
-                        this._tryInitializeWebGPUDevice(cclegacy.WebGPUDevice, deviceInfo).then((val) => {
-                            this._initSwapchain();
-                            resolve(val);
-                        }).catch((err) => {
-                            reject(err);
-                        });
-                    });
+                    return this._initializeWebGPUDevice(deviceInfo, renderMode);
                 }
-                if (useWebGL2 && cclegacy.WebGL2Device) {
-                    this._tryInitializeDeviceSync(cclegacy.WebGL2Device, deviceInfo);
-                }
-                if (cclegacy.WebGLDevice) {
-                    this._tryInitializeDeviceSync(cclegacy.WebGLDevice, deviceInfo);
-                }
-                if (cclegacy.EmptyDevice) {
-                    this._tryInitializeDeviceSync(cclegacy.EmptyDevice, deviceInfo);
-                }
+                this._tryInitializeWebGLDevice(deviceInfo);
                 this._initSwapchain();
             }
         } else if (this._renderType === RenderType.HEADLESS && cclegacy.EmptyDevice) {
