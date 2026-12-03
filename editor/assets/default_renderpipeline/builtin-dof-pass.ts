@@ -23,7 +23,7 @@
 */
 
 import {
-    _decorator, assert, CCBoolean, CCFloat, CCInteger,
+    _decorator, assert, CCBoolean, ccenum, CCFloat, CCInteger,
     gfx, Material, renderer, rendering, Vec3, Vec4,
 } from 'cc';
 
@@ -49,6 +49,20 @@ const { ccclass, disallowMultiple, executeInEditMode, menu, property, requireCom
 const { Color, LoadOp, StoreOp } = gfx;
 const gaussianHorizontalPass = 'cc-dof-gaussian-x';
 const gaussianVerticalPass = 'cc-dof-gaussian-y';
+const diskPass = 'cc-dof-gather';
+
+export enum DofFilter {
+    Gaussian,
+    Disk,
+}
+ccenum(DofFilter);
+
+function supportsFilterSelection(material: Material): boolean {
+    const passes = material.effectAsset?.techniques[material.technique]?.passes;
+    return passes?.[0]?.pass === gaussianHorizontalPass
+        && passes[1]?.pass === gaussianVerticalPass
+        && passes[2]?.pass === diskPass;
+}
 
 export interface DofPassConfigs {
     enableDof: boolean;
@@ -76,6 +90,8 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
     private _enableDof = false;
     @property
     private _material: Material | null = null;
+    @property
+    private _dofFilter = DofFilter.Gaussian;
     @property
     private _minRange = 0;
     @property
@@ -119,6 +135,23 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
     }
     get dofMaterial(): Material {
         return this._material!;
+    }
+
+    @property({
+        group: { id: 'DepthOfField', name: 'DepthOfField (PostProcessing)', style: 'section' },
+        type: DofFilter,
+        visible(this: BuiltinDepthOfFieldPass): boolean {
+            return !this._material || supportsFilterSelection(this._material);
+        },
+    })
+    set dofFilter(value: DofFilter) {
+        this._dofFilter = value;
+        if (EDITOR) {
+            this._parent?._tryEnableEditorPreview();
+        }
+    }
+    get dofFilter(): DofFilter {
+        return this._dofFilter;
     }
 
     @property({
@@ -258,37 +291,46 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         inputDepthStencil: string,
         outputRadianceName: string,
     ): rendering.BasicRenderPassBuilder {
-        this._cocParams.x = this._minRange;
-        this._cocParams.y = this._maxRange;
-        this._cocParams.z = this._blurRadius;
+        this._cocParams.set(this._minRange, this._maxRange, this._blurRadius, this._intensity);
         this._focusPosVec4.set(this._focusPos.x, this._focusPos.y, this._focusPos.z, 1);
+        this._cocTexSize.set(1.0 / width, 1.0 / height, width, height);
+
+        const technique = dofMaterial.effectAsset?.techniques[dofMaterial.technique];
+        const hasGaussianPasses = technique?.passes[0]?.pass === gaussianHorizontalPass;
+        const singlePass = dofMaterial.passes.length === 1;
+        const useDisk = singlePass || (this._dofFilter === DofFilter.Disk && supportsFilterSelection(dofMaterial));
+        if (hasGaussianPasses || useDisk) {
+            // Both filters use distance along the camera's forward axis.
+            this._focusPosVec4.transformMat4(camera.matView);
+            this._cocTexSize.z = -this._focusPosVec4.z;
+            this._cocTexSize.w = ppl.device.capabilities.clipSpaceMinZ;
+        }
+        if (useDisk) {
+            const pass = ppl.addRenderPass(width, height, diskPass);
+            this._drawFilterPass(pass, camera, dofMaterial, singlePass ? 0 : 2, inputRadiance, inputDepthStencil, outputRadianceName);
+            return pass;
+        }
 
         const id = cameraConfigs.renderWindowId;
         const tempRadiance = `DofRadiance${id}`;
         ppl.addRenderTarget(tempRadiance, cameraConfigs.radianceFormat, width, height);
 
-        const technique = dofMaterial.effectAsset?.techniques[dofMaterial.technique];
-        if (technique?.passes[0]?.pass === gaussianHorizontalPass) {
-            this._focusPosVec4.transformMat4(camera.matView);
-            this._cocTexSize.set(1.0 / width, 0, -this._focusPosVec4.z, ppl.device.capabilities.clipSpaceMinZ);
+        if (hasGaussianPasses) {
+            this._cocTexSize.y = 0;
             // Apply the authored intensity only after both filter directions have been evaluated.
             this._cocParams.w = 1;
             const horizontal = ppl.addRenderPass(width, height, gaussianHorizontalPass);
-            this._drawGaussianPass(horizontal, camera, dofMaterial, 0, inputRadiance, inputDepthStencil, tempRadiance);
+            this._drawFilterPass(horizontal, camera, dofMaterial, 0, inputRadiance, inputDepthStencil, tempRadiance);
 
             this._cocTexSize.x = 0;
             this._cocTexSize.y = 1.0 / height;
             this._cocParams.w = this._intensity;
             const vertical = ppl.addRenderPass(width, height, gaussianVerticalPass);
-            this._drawGaussianPass(vertical, camera, dofMaterial, 1, tempRadiance, inputDepthStencil, outputRadianceName);
+            this._drawFilterPass(vertical, camera, dofMaterial, 1, tempRadiance, inputDepthStencil, outputRadianceName);
             return vertical;
         }
 
         // Existing custom materials keep their original blur and composite pass bindings.
-        this._cocParams.w = this._intensity;
-        this._cocTexSize.set(1.0 / width, 1.0 / height, width, height);
-
-        // Blur Pass
         const blurPass = ppl.addRenderPass(width, height, 'cc-dof-blur');
         blurPass.addRenderTarget(tempRadiance, LoadOp.CLEAR, StoreOp.STORE, this._clearColorTransparentBlack);
         blurPass.addTexture(inputRadiance, 'screenTex');
@@ -315,7 +357,7 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         return cocPass;
     }
 
-    private _drawGaussianPass(
+    private _drawFilterPass(
         pass: rendering.BasicRenderPassBuilder,
         camera: renderer.scene.Camera,
         material: Material,

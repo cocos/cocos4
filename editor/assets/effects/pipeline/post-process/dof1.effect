@@ -12,20 +12,24 @@ techniques:
         frag: gaussian-y-fs
         pass: cc-dof-gaussian-y
         depthStencilState: *depthStencilState
+      - vert: dof-vs
+        frag: dof-gather-fs
+        pass: cc-dof-gather
+        depthStencilState: *depthStencilState
 }%
 
 CCProgram dof-vs %{
 #include <./chunks/vs1>
 }%
 
-CCProgram dof-gaussian %{
+CCProgram dof-common %{
 precision highp float;
 #include <./chunks/depth>
 
-#pragma rate DofGaussianUBO pass
-uniform DofGaussianUBO {
+#pragma rate DofFilterUBO pass
+uniform DofFilterUBO {
   mat4 dofInvProj;
-  vec4 dofSampling; // UV step along the pass axis, focus depth, clip-space minimum Z
+  vec4 dofSampling; // UV sample step, focus depth, clip-space minimum Z
   vec4 dofParams;   // min range, max range, blur radius, intensity
 };
 #pragma rate screenTex pass
@@ -36,6 +40,8 @@ layout(location = 0) out vec4 fragColor;
 vec4 samplePair(vec2 offset) {
   return texture(screenTex, v_uv + offset) + texture(screenTex, v_uv - offset);
 }
+
+vec4 filterDof(vec4 center, float radius);
 
 void main() {
   float ndcZ = mix(dofSampling.w, 1.0, GetDepthFromTex(v_uv));
@@ -51,14 +57,22 @@ void main() {
     return;
   }
 
-  // Approximate the disk filter's spread at the same authored radius.
   float radius = 2.0 * max(dofParams.z, 0.0) * defocus;
+  fragColor = filterDof(center, radius) * mix(1.0, dofParams.w, defocus);
+}
+}%
+
+CCProgram dof-gaussian %{
+#include <dof-common>
+
+vec4 filterDof(vec4 center, float radius) {
+  // Approximate the disk filter's spread at the same authored radius.
   vec2 stepUV = dofSampling.xy * (radius * 0.3624);
   // Bilinear samples combine adjacent taps of the nine-tap Gaussian kernel.
   vec4 sum = center * 0.2270270270;
   sum += samplePair(stepUV * 1.3846153846) * 0.3162162162;
   sum += samplePair(stepUV * 3.2307692308) * 0.0702702703;
-  fragColor = sum * mix(1.0, dofParams.w, defocus);
+  return sum;
 }
 }%
 
@@ -68,4 +82,23 @@ CCProgram gaussian-x-fs %{
 
 CCProgram gaussian-y-fs %{
 #include <dof-gaussian>
+}%
+
+CCProgram dof-gather-fs %{
+#include <dof-common>
+
+vec4 filterDof(vec4 center, float pixelRadius) {
+  vec2 radius = dofSampling.xy * pixelRadius;
+  // Two concentric rings with six inner taps and ten outer taps.
+  vec4 sum = center;
+  sum += samplePair(radius * vec2(0.5, 0.0));
+  sum += samplePair(radius * vec2(0.25, 0.433013));
+  sum += samplePair(radius * vec2(-0.25, 0.433013));
+  sum += samplePair(radius * vec2(0.951057, 0.309017));
+  sum += samplePair(radius * vec2(0.587785, 0.809017));
+  sum += samplePair(radius * vec2(0.0, 1.0));
+  sum += samplePair(radius * vec2(-0.587785, 0.809017));
+  sum += samplePair(radius * vec2(-0.951057, 0.309017));
+  return sum / 17.0;
+}
 }%
