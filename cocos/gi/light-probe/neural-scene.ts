@@ -30,6 +30,7 @@ import { Vec3, Vec4, clamp01 } from '../../core';
 import { AttributeName, CullMode, Format, PrimitiveMode } from '../../gfx';
 import { MobilityMode } from '../../scene-graph/node-enum';
 import type { Node } from '../../scene-graph/node';
+import { isNeuralProbeMaterial } from './neural/material';
 import type { ProbeBounds, ProbePoint, ProbeSceneSnapshot } from './neural/types';
 
 export interface NeuralSceneDiagnostics {
@@ -127,7 +128,7 @@ function readTexture (value: unknown, textures: Map<Texture2D, TextureAverage | 
 
 function readMaterial (material: Material | null, textures: Map<Texture2D, TextureAverage | null>): SurfaceMaterial | null {
     const pass = material?.passes[0];
-    if (!material || material.effectAsset?.name !== 'builtin-standard' || !pass
+    if (!material || !isNeuralProbeMaterial(material) || !pass
         || pass.blendState.targets.some((target) => target.blend) || pass.defines.USE_ALPHA_TEST) {
         return null;
     }

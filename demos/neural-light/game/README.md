@@ -38,7 +38,9 @@ Corridor 打包依赖 Creator 自带的 `FBX-glTF-conv`。脚本默认查找本�
 - 打开场景链接并追加 `&verify`，可查看 CPU、GPU 数值一致性。停止巡逻，在「仅间接漫反射」模式移动灯光。骑士当前位置应该相同，`#verify-state` 里的数据版本和实际渲染 SH 应更新。
 - 选「仅间接高光」可以观察金属球。两张示例地图各使用一份独立的缓存。
 
-对 Worker 源码做修改后，从引擎根执行 `node scripts/build-neural-probe-worker.cjs`。引擎打包使用这个生成的 Worker 源码字符串，所以同一个组件可用于不同的 Web 模块格式或部署路径。Web 的 CSP 需要允许 Blob Worker。独立示例构建和 `node --test tests/scripts/neural-probe-worker.test.cjs` 会校验生成内容。已在独立 Cocos WebGPU 预览验证。Creator 编辑器导出和原生端需要单独验收。
+对 Worker 源码做修改后，从引擎根执行 `node scripts/build-neural-probe-worker.cjs`。引擎打包使用这个生成的 Worker 源码字符串，所以同一个组件可用于不同的 Web 模块格式或部署路径。Web 的 CSP 需要允许 Blob Worker。独立示例构建和 `node --test tests/scripts/neural-probe-worker.test.cjs` 会校验生成内容。
+
+另外在独立的 Creator 3.8.8 Corridor 工程中通过「浏览器预览」验证了这个组件。该工程选择本分支为自定义 TS 引擎，启用 `gfx-webgpu` 和 `light-probe`，使用 Creator 导入的 `legacy/standard` 材质。浏览器中确认了自动训练、缓存命中和实际画面中的灯位响应。Creator 正式发布构建及原生端需要分别验收。
 
 ## 本机实测
 

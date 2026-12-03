@@ -168,6 +168,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         const { snapshot, diagnostics } = await volume.captureScene();
         if (!current()) return;
         change({ phase: 'cache', captureMs: performance.now() - started, captureDiagnostics: diagnostics });
+        if (!diagnostics.sourceTriangles) {
+            throw new Error('NeuralProbeVolume found no readable static triangles with supported opaque standard materials.');
+        }
         const keyStarted = performance.now();
         let key: string | undefined;
         let model: ProbeModel | null = null;
