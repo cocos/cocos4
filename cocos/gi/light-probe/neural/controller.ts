@@ -61,7 +61,7 @@ interface ActiveModel {
     model: ProbeModel;
     data: LightProbesData;
     inference: ProbeInference;
-    lastPosition: ProbePoint;
+    lastPosition: ProbePoint | null;
     lastTint: ProbePoint;
     radiance: Float32Array;
     coefficients: Float32Array;
@@ -69,6 +69,7 @@ interface ActiveModel {
 
 const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4,
     Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];
+const noLight: ProbePoint = [0, 0, 0];
 function linear (value: number): number {
     return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
 }
@@ -78,20 +79,22 @@ function readLight (volume: NeuralProbeVolume, model: ProbeModel): { position: P
     if (!source) throw new Error('A NeuralProbeVolume needs a SphereLight.');
     const { x, y, z } = source.node.worldPosition;
     const { min, max } = model.lightDomain;
-    const position: ProbePoint = [
-        Math.min(max[0], Math.max(min[0], x)),
-        Math.min(max[1], Math.max(min[1], y)),
-        Math.min(max[2], Math.max(min[2], z)),
-    ];
+    const position: ProbePoint = [x, y, z];
+    // The model only represents lights in its training volume. Clamping
+    // would leave an interior light active after the real light has left.
+    if (!source.enabledInHierarchy
+        || !position.every((value, axis) => value >= min[axis] && value <= max[axis])) {
+        return { position, tint: noLight };
+    }
     const { r, g, b } = source.color;
     // The trained unit source is scaled to the renderer's probe exposure units.
-    const gain = source.enabledInHierarchy ? source.luminousFlux * (0.08 / (4 * Math.PI)) * volume.indirectIntensity : 0;
+    const gain = source.luminousFlux * (0.08 / (4 * Math.PI)) * volume.indirectIntensity;
     return { position, tint: [linear(r / 255) * gain, linear(g / 255) * gain, linear(b / 255) * gain] };
 }
 
 function publish (active: ActiveModel, tint: ProbePoint): void {
     const { coefficients, radiance, data } = active;
-    if (tint[0] === 0 && tint[1] === 0 && tint[2] === 0) {
+    if (same(tint, noLight)) {
         data.setRuntimeCoefficients(null);
     } else {
         for (let i = 0; i < radiance.length; ++i) {
@@ -214,14 +217,16 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             }
             const { position, tint } = readLight(volume, model);
             const before = performance.now();
-            const radiance = await inference.run(position);
+            const hasLight = !same(tint, noLight);
+            const radiance = hasLight ? await inference.run(position) : new Float32Array(model.layers[3]);
             if (!current()) { inference.destroy(); return; }
             const data = volume.applyPositions(model.placement.positions.map((p) => new Vec3(p[0], p[1], p[2])));
             const next: ActiveModel = {
-                model, data, inference, lastPosition: position, lastTint: tint, radiance,
+                model, data, inference, lastPosition: hasLight ? position : null, lastTint: noLight, radiance,
                 coefficients: new Float32Array(radiance.length),
             };
-            publish(next, tint);
+            const latest = readLight(volume, model);
+            if (hasLight && same(latest.position, position)) publish(next, latest.tint);
             active?.inference.destroy();
             active = next;
             if (fresh && key) {
@@ -234,7 +239,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             if (!current()) return;
             change({
                 model, phase: 'ready', activationMs: performance.now() - activationStarted,
-                totalMs: performance.now() - started, inference: { position, milliseconds: performance.now() - before },
+                totalMs: performance.now() - started,
+                inference: hasLight ? { position, milliseconds: performance.now() - before } : undefined,
             });
         } catch (error) {
             inference.destroy();
@@ -259,10 +265,15 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             }
         },
         update () {
-            if (disposed || !active || state.phase !== 'ready' || pending) return;
+            if (disposed || !active || state.phase !== 'ready') return;
             const current = active;
             const { position, tint } = readLight(volume, current.model);
-            if (same(position, current.lastPosition)) {
+            if (same(tint, noLight)) {
+                if (!same(current.lastTint, noLight)) publish(current, noLight);
+                return;
+            }
+            if (pending) return;
+            if (current.lastPosition && same(position, current.lastPosition)) {
                 if (!same(tint, current.lastTint)) publish(current, tint);
                 return;
             }
@@ -271,7 +282,12 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 if (disposed || current !== active) return;
                 current.radiance = radiance;
                 current.lastPosition = position;
-                publish(current, readLight(volume, current.model).tint);
+                const latest = readLight(volume, current.model);
+                // While moving inside, use completed predictions. Once the source
+                // has been turned off, an older position cannot relight the field.
+                if (same(latest.position, position) || !same(current.lastTint, noLight)) {
+                    publish(current, latest.tint);
+                }
                 change({ inference: { position, milliseconds: performance.now() - start } });
             }).catch((error) => {
                 if (!disposed && current === active) change({ phase: 'error', error: String(error) });
