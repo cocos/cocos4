@@ -47,6 +47,8 @@ import {
 const { ccclass, disallowMultiple, executeInEditMode, menu, property, requireComponent, type } = _decorator;
 
 const { Color, LoadOp, StoreOp } = gfx;
+const gaussianHorizontalPass = 'cc-dof-gaussian-x';
+const gaussianVerticalPass = 'cc-dof-gaussian-y';
 
 export interface DofPassConfigs {
     enableDof: boolean;
@@ -208,19 +210,6 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
             ++cameraConfigs.remainingPasses;
         }
     }
-    windowResize(
-        ppl: rendering.BasicPipeline,
-        pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: Readonly<CameraConfigs & DofPassConfigs>,
-        window: renderer.RenderWindow): void {
-        const id = window.renderWindowId;
-        if (cameraConfigs.enableDof) {
-            ppl.addRenderTarget(`DofRadiance${id}`,
-                cameraConfigs.radianceFormat,
-                cameraConfigs.width,
-                cameraConfigs.height);
-        }
-    }
     setup(
         ppl: rendering.BasicPipeline,
         pplConfigs: Readonly<PipelineConfigs>,
@@ -272,17 +261,32 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         this._cocParams.x = this._minRange;
         this._cocParams.y = this._maxRange;
         this._cocParams.z = this._blurRadius;
-        this._cocParams.w = this._intensity;
-        this._focusPosVec4.x = this._focusPos.x;
-        this._focusPosVec4.y = this._focusPos.y;
-        this._focusPosVec4.z = this._focusPos.z;
-        this._cocTexSize.x = 1.0 / width;
-        this._cocTexSize.y = 1.0 / height;
-        this._cocTexSize.z = width;
-        this._cocTexSize.w = height;
+        this._focusPosVec4.set(this._focusPos.x, this._focusPos.y, this._focusPos.z, 1);
 
         const id = cameraConfigs.renderWindowId;
         const tempRadiance = `DofRadiance${id}`;
+        ppl.addRenderTarget(tempRadiance, cameraConfigs.radianceFormat, width, height);
+
+        const technique = dofMaterial.effectAsset?.techniques[dofMaterial.technique];
+        if (technique?.passes[0]?.pass === gaussianHorizontalPass) {
+            this._focusPosVec4.transformMat4(camera.matView);
+            this._cocTexSize.set(1.0 / width, 0, -this._focusPosVec4.z, ppl.device.capabilities.clipSpaceMinZ);
+            // Apply the authored intensity only after both filter directions have been evaluated.
+            this._cocParams.w = 1;
+            const horizontal = ppl.addRenderPass(width, height, gaussianHorizontalPass);
+            this._drawGaussianPass(horizontal, camera, dofMaterial, 0, inputRadiance, inputDepthStencil, tempRadiance);
+
+            this._cocTexSize.x = 0;
+            this._cocTexSize.y = 1.0 / height;
+            this._cocParams.w = this._intensity;
+            const vertical = ppl.addRenderPass(width, height, gaussianVerticalPass);
+            this._drawGaussianPass(vertical, camera, dofMaterial, 1, tempRadiance, inputDepthStencil, outputRadianceName);
+            return vertical;
+        }
+
+        // Existing custom materials keep their original blur and composite pass bindings.
+        this._cocParams.w = this._intensity;
+        this._cocTexSize.set(1.0 / width, 1.0 / height, width, height);
 
         // Blur Pass
         const blurPass = ppl.addRenderPass(width, height, 'cc-dof-blur');
@@ -309,6 +313,24 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
             .addCameraQuad(camera, dofMaterial, 1);
 
         return cocPass;
+    }
+
+    private _drawGaussianPass(
+        pass: rendering.BasicRenderPassBuilder,
+        camera: renderer.scene.Camera,
+        material: Material,
+        passIndex: number,
+        inputColor: string,
+        inputDepth: string,
+        outputColor: string,
+    ): void {
+        pass.addRenderTarget(outputColor, LoadOp.CLEAR, StoreOp.STORE, this._clearColorTransparentBlack);
+        pass.addTexture(inputColor, 'screenTex');
+        pass.addTexture(inputDepth, 'DepthTex');
+        pass.setMat4('dofInvProj', camera.matProjInv);
+        pass.setVec4('dofSampling', this._cocTexSize);
+        pass.setVec4('dofParams', this._cocParams);
+        pass.addQueue(rendering.QueueHint.OPAQUE).addCameraQuad(camera, material, passIndex);
     }
 
     // Runtime members
