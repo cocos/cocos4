@@ -292,6 +292,7 @@ module.exports = link(mixin({
         postprocess: 'If camera post process is not specified, will use the global post process.',
     },
     lights: {
+        artistic_edge_attenuation: 'Artistic edge softness, 0 means the calculation is entirely done using physical methods',
         color: 'Color of the light',
         use_color_temperature: 'Whether to enable light color temperature',
         color_temperature: 'Color Temperature of the light',

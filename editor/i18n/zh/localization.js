@@ -282,6 +282,7 @@ module.exports = link(mixin({
         postprocess: '如果后效没有被指定，将使用全局后效。',
     },
     lights: {
+        artistic_edge_attenuation: '艺术化边缘柔和度，0表示完全使用物理方式计算',
         color: '光源颜色',
         use_color_temperature: '是否启用光源色温',
         color_temperature: '光源色温',
