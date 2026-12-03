@@ -24,6 +24,7 @@
 
 import { JSB } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, menu, range, serializable, type } from 'cc.decorator';
+import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
 import { CCFloat, CCInteger, Vec3 } from '../../core';
 import { Director, director } from '../../game/director';
@@ -36,7 +37,7 @@ import type { NeuralSceneCapture } from './neural-scene';
 import { createNeuralProbeController } from './neural/controller';
 
 /**
- * Defines a world-aligned volume for training and applying indirect light from a movable sphere light.
+ * Defines a world-aligned volume for training and applying indirect light from configured lights.
  * Uses the same tetrahedral probe interpolation as LightProbeGroup.
  */
 @ccclass('cc.NeuralProbeVolume')
@@ -65,7 +66,18 @@ export class NeuralProbeVolume extends Component {
     @serializable
     @editable
     @type(SphereLight)
+    @displayName('Legacy Sphere Light')
     public light: SphereLight | null = null;
+
+    /**
+     * Light components contributing to this volume. Supports sphere, point, spot and directional lights.
+     * An empty list uses the legacy sphere light or discovers supported lights when training starts.
+     */
+    @serializable
+    @editable
+    @type([Light])
+    @displayName('Lights')
+    public lights: (Light | null)[] = [];
 
     @serializable
     @editable
@@ -216,13 +228,6 @@ export class NeuralProbeVolume extends Component {
     private getController (): ReturnType<typeof createNeuralProbeController> {
         if (JSB || !this.enabledInHierarchy || !this.node.scene) {
             throw new Error('NeuralProbeVolume requires an active Web scene.');
-        }
-        if (!this.light) {
-            const candidates = this.node.scene.getComponentsInChildren(SphereLight).filter((light) => light.enabledInHierarchy);
-            if (candidates.length === 1) this.light = candidates[0];
-        }
-        if (!this.light || this.light.node.scene !== this.node.scene) {
-            throw new Error('Assign a SphereLight in this scene to NeuralProbeVolume.');
         }
         this._controller ??= createNeuralProbeController(this);
         return this._controller;

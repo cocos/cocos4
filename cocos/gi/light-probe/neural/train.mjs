@@ -1,5 +1,5 @@
 import {
-    cosineBandGain, evaluateSHBasis, layerSizes, modelFormat, normalizeLight,
+    cosineBandGain, directionalModelFormat, evaluateSHBasis, layerSizes, modelFormat, normalizeLight, spotModelFormat,
     predictLight, probeStride, shBasisCount, weightCount,
 } from './model-format.mjs';
 
@@ -63,7 +63,7 @@ function getPatchTransport(proxy) {
  * from the probe to the patch. Estimate solid angle with a finite disk of
  * the projected area. Its far-field limit is area*cos(theta)/distance².
  * Visibility is always a mesh ray to a point on the source triangle. */
-function buildProbeTransport(points, proxy, directional) {
+export function buildProbeTransport(points, proxy, directional) {
     const { patches, occluded } = proxy;
     const basisCount = directional ? shBasisCount : 1;
     return points.map((point) => {
@@ -143,7 +143,17 @@ function gatherProbeTargets(targets, targetOffset, incident, transport, basisCou
     }
 }
 
-function computeDiffuseTargets(samples, proxy, probeTransport, basisCount, progress) {
+function spotAttenuation(light, ray, distance) {
+    const cosine = -(light[3] * ray[0] + light[4] * ray[1] + light[5] * ray[2]) / distance;
+    const outer = light[6];
+    const softness = light[7];
+    // Same squared angular attenuation as the Cocos local light shader.
+    const inner = (1 - softness) * Math.max(0.01, cosine) + softness;
+    const falloff = Math.max(0, Math.min(1, (cosine - outer) / Math.max(0.001, inner - outer)));
+    return falloff * falloff;
+}
+
+export function computeDiffuseTargets(samples, proxy, probeTransport, basisCount, progress, lightKind = 'omni') {
     const { patches, occluded } = proxy;
     const patchTransport = getPatchTransport(proxy);
     const outputWidth = probeTransport.length * basisCount * 3;
@@ -152,13 +162,25 @@ function computeDiffuseTargets(samples, proxy, probeTransport, basisCount, progr
     let outgoing = new Float32Array(incident.length);
     const reflected = new Float32Array(incident.length);
     for (const [sampleIndex, light] of samples.entries()) {
+        const incoming = lightKind === 'directional' ? scaleBy(light, -1) : null;
+        const origin = lightKind === 'spot' ? light.slice(0, 3) : light;
         for (const [patchIndex, patch] of patches.entries()) {
-            const ray = minus(light, patch.point);
-            const distanceSquared = dot(ray, ray);
-            const angle = dot(patch.normal, ray);
-            const value = angle > 0 && distanceSquared > 1e-7 && !occluded(patch.point, light)
-                ? reciprocalPi * angle / (Math.sqrt(distanceSquared) * (distanceSquared + lightSofteningSquared))
-                : 0;
+            let value = 0;
+            if (incoming) {
+                const cosine = dot(patch.normal, incoming);
+                if (cosine > 0 && !proxy.occludedDirection(patch.point, incoming)) value = reciprocalPi * cosine;
+            } else {
+                const ray = minus(origin, patch.point);
+                const distanceSquared = dot(ray, ray);
+                const angle = dot(patch.normal, ray);
+                if (angle > 0 && distanceSquared > 1e-7) {
+                    const distance = Math.sqrt(distanceSquared);
+                    const angular = lightKind === 'spot' ? spotAttenuation(light, ray, distance) : 1;
+                    if (angular > 0 && !occluded(patch.point, origin)) {
+                        value = reciprocalPi * angle / (distance * (distanceSquared + lightSofteningSquared)) * angular;
+                    }
+                }
+            }
             for (let channel = 0; channel < 3; ++channel) {
                 const address = patchIndex * 3 + channel;
                 reflected[address] = incident[address] = value * patch.albedo[channel];
@@ -225,6 +247,37 @@ function sampleLights(proxy, trainingCount, heldoutCount, random) {
     }
     if (lights.length !== required) throw new Error('Light training bounds contain too little open space.');
     return lights;
+}
+
+const axisDirections = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
+
+function sphereDirection(latitude, azimuth) {
+    const y = 2 * latitude - 1;
+    const angle = 2 * Math.PI * azimuth;
+    const radius = Math.sqrt(Math.max(0, 1 - y * y));
+    return [radius * Math.cos(angle), y, radius * Math.sin(angle)];
+}
+
+function sampleEmitterPoses(proxy, { lightKind, trainingCount, heldoutCount }, random) {
+    if (lightKind === 'directional') {
+        return Array.from({ length: trainingCount + heldoutCount }, (_, index) => {
+            if (index >= trainingCount) return sphereDirection(random(), random());
+            return axisDirections[index] ?? sphereDirection(halton(index + 1, 2), halton(index + 1, 3));
+        });
+    }
+
+    const positions = sampleLights(proxy, trainingCount, heldoutCount, random);
+    if (lightKind !== 'spot') return positions;
+
+    const narrowest = Math.cos(Math.PI / 180);
+    return positions.map((point, index) => {
+        if (index >= trainingCount) {
+            return [...point, ...sphereDirection(random(), random()), narrowest * random(), random()];
+        }
+        const sequenceIndex = index + 1;
+        const forward = axisDirections[index] ?? sphereDirection(halton(sequenceIndex, 7), halton(sequenceIndex, 11));
+        return [...point, ...forward, narrowest * halton(sequenceIndex, 13), halton(sequenceIndex, 17)];
+    });
 }
 
 function standardizeTargets(targets, trainingCount, outputWidth) {
@@ -387,8 +440,8 @@ function makeLatentTargets(targets, sampleCount, outputWidth, rank) {
 }
 
 function fitRadianceReadout(inputs, targets, layers, latentWeights) {
-    const [, firstWidth, secondWidth, outputWidth] = layers;
-    const firstBias = firstWidth * 3;
+    const [inputWidth, firstWidth, secondWidth, outputWidth] = layers;
+    const firstBias = firstWidth * inputWidth;
     const secondWeights = firstBias + firstWidth;
     const secondBias = secondWeights + secondWidth * firstWidth;
     const outputWeights = secondBias + secondWidth;
@@ -400,9 +453,10 @@ function fitRadianceReadout(inputs, targets, layers, latentWeights) {
     const augmented = new Float64Array(featureCount * matrixWidth);
     for (const [sample, input] of inputs.entries()) {
         for (let i = 0; i < firstWidth; ++i) {
-            const start = i * 3;
-            first[i] = Math.tanh(latentWeights[firstBias + i] + latentWeights[start] * input[0]
-                + latentWeights[start + 1] * input[1] + latentWeights[start + 2] * input[2]);
+            const start = i * inputWidth;
+            let value = latentWeights[firstBias + i];
+            for (let j = 0; j < inputWidth; ++j) value += latentWeights[start + j] * input[j];
+            first[i] = Math.tanh(value);
         }
         for (let i = 0; i < secondWidth; ++i) {
             let value = latentWeights[secondBias + i];
@@ -536,17 +590,24 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}) {
         heldoutCount: options.heldoutCount ?? 24,
         epochs: options.epochs ?? 220,
         seed: options.seed ?? 4211,
+        lightKind: options.lightKind ?? 'omni',
     };
     if (!Number.isSafeInteger(settings.trainingCount) || settings.trainingCount < 1
         || !Number.isSafeInteger(settings.heldoutCount) || settings.heldoutCount < 1
         || !Number.isSafeInteger(settings.epochs) || settings.epochs < 1
-        || !Number.isSafeInteger(settings.seed)) {
-        throw new Error('Model training sample, epoch, or seed parameters are invalid.');
+        || !Number.isSafeInteger(settings.seed)
+        || !['omni', 'spot', 'directional'].includes(settings.lightKind)) {
+        throw new Error('Model training sample, epoch, seed, or light kind is invalid.');
     }
 
+    const { lightKind } = settings;
     const domain = proxy.lightDomain;
-    const inputCenter = scaleBy(plus(domain.min, domain.max), 0.5);
-    const inputScale = scaleBy(minus(domain.max, domain.min), 0.5);
+    const inputCenter = lightKind === 'directional' ? [0, 0, 0] : scaleBy(plus(domain.min, domain.max), 0.5);
+    const inputScale = lightKind === 'directional' ? [1, 1, 1] : scaleBy(minus(domain.max, domain.min), 0.5);
+    if (lightKind === 'spot') {
+        inputCenter.push(0, 0, 0, 0.5, 0.5);
+        inputScale.push(1, 1, 1, 0.5, 0.5);
+    }
     const probes = (options.probes ?? []).map((probe) => readVector(probe.position ?? probe, 'Probe position'));
     if (!probes.length) throw new Error('The scene must supply at least one diffuse probe.');
 
@@ -557,12 +618,12 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}) {
     const transportEnd = performance.now();
 
     const random = createRandom(settings.seed);
-    const samples = sampleLights(proxy, settings.trainingCount, settings.heldoutCount, random);
+    const samples = sampleEmitterPoses(proxy, settings, random);
     progress('samples', 0);
-    const targets = computeDiffuseTargets(samples, proxy, probeTransport, shBasisCount, progress);
+    const targets = computeDiffuseTargets(samples, proxy, probeTransport, shBasisCount, progress, lightKind);
     const samplesEnd = performance.now();
 
-    const layers = layerSizes(probes.length);
+    const layers = layerSizes(probes.length, lightKind);
     const inputs = samples.slice(0, settings.trainingCount)
         .map((position) => normalizeLight(position, inputCenter, inputScale));
     progress('training', 0);
@@ -576,8 +637,10 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}) {
     const weights = fitRadianceReadout(inputs, targets, layers, latentWeights);
     progress('training', 1);
     const trainingEnd = performance.now();
+    const format = lightKind === 'omni' ? modelFormat : lightKind === 'spot' ? spotModelFormat : directionalModelFormat;
     const artifact = {
-        format: modelFormat,
+        format,
+        ...(lightKind === 'omni' ? {} : { lightKind }),
         activation: 'tanh',
         output: 'incident-radiance-sh-rgb',
         weights,

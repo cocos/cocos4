@@ -24,6 +24,8 @@
 
 export type ProbePoint = [number, number, number];
 
+export type ProbeLightKind = 'omni' | 'spot' | 'directional';
+
 export interface ProbeBounds {
     min: ProbePoint;
     max: ProbePoint;
@@ -42,14 +44,15 @@ export interface ProbePlacement extends ProbeBounds {
 
 export interface ProbeModel {
     format: string;
+    lightKind?: ProbeLightKind;
     activation: string;
     output: string;
     weights: Float32Array;
     layers: [number, number, number, number];
     probeCount: number;
     probeStride: number;
-    inputCenter: ProbePoint;
-    inputScale: ProbePoint;
+    inputCenter: number[];
+    inputScale: number[];
     lightDomain: ProbeBounds;
     placement: {
         positions: ProbePoint[];
@@ -58,7 +61,7 @@ export interface ProbeModel {
     };
     training: { samples: number; heldout: number; epochs: number; patchCount: number };
     geometry: { triangles: number; patches: number };
-    validation: { position: ProbePoint; expected: Float32Array }[];
-    metrics: { heldoutRelativeL2: number; heldoutDiffuseRelativeL2: number };
+    validation: { position: number[]; expected: Float32Array }[];
+    metrics: { heldoutRelativeL2: number | null; heldoutDiffuseRelativeL2: number | null };
     timings: { proxyMs: number; transportMs: number; teacherMs: number; fitMs: number; totalMs: number };
 }

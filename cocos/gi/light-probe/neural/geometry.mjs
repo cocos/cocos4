@@ -247,12 +247,22 @@ export function buildTriangleProxy(snapshot, options = {}) {
         return Math.sqrt(bestSquared);
     }
 
+    const worldBounds = nodes[0].bounds;
+    const rayLength = Math.hypot(
+        worldBounds[3] - worldBounds[0],
+        worldBounds[4] - worldBounds[1],
+        worldBounds[5] - worldBounds[2],
+    ) + 2 * surfaceBias;
+
     return {
         patches,
         lightDomain,
         triangleCount: validCount,
         surfaceBias,
         occluded,
+        // Unit direction from a surface sample toward a distant light. A
+        // segment longer than the mesh diagonal reaches past every blocker.
+        occludedDirection: (point, direction) => occluded(point, point.map((x, axis) => x + direction[axis] * rayLength)),
         surfaceDistance,
         nearSurface: (point, clearance) => surfaceDistance(point, clearance) < clearance,
     };

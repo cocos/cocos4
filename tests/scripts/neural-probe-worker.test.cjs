@@ -28,6 +28,8 @@ test('triangle proxy preserves an opening and blocks both sides of the wall', as
     assert.equal(scene.occluded([0, 1, -2], [0, 1, 2]), false);
     assert.equal(scene.occluded([2, 1, -2], [2, 1, 2]), true);
     assert.equal(scene.occluded([2, 1, 2], [2, 1, -2]), true);
+    assert.equal(scene.occludedDirection([0, 1, -2], [0, 0, 1]), false);
+    assert.equal(scene.occludedDirection([2, 1, -2], [0, 0, 1]), true);
     assert.equal(scene.nearSurface([0, 0.01, 1], 0.1), true);
     assert.equal(scene.nearSurface([0, 1, 1], 0.1), false);
 });
@@ -45,6 +47,55 @@ test('same snapshot and probe settings produce finite deterministic trained SH',
     assert.deepEqual(trained.weights, repeated.weights);
     assert.deepEqual(trained.placement.positions, repeated.placement.positions);
     assert.deepEqual(progress, new Set(['proxy', 'placement', 'transport', 'samples', 'training', 'verify']));
+});
+
+test('spot cone and directional light change the physical teacher at a fixed probe', async () => {
+    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildProbeTransport, computeDiffuseTargets } = await import(source + 'train.mjs');
+    const room = roomWithDoor();
+    const floor = buildTriangleProxy({
+        ...room,
+        positions: room.positions.slice(0, 18),
+        albedos: room.albedos.slice(0, 6),
+        twoSided: new Uint8Array(2),
+    });
+    const transport = buildProbeTransport([[0, 1.3, 0]], floor, true);
+    const spot = computeDiffuseTargets([
+        [0, 2, 0, 0, -1, 0, Math.cos(Math.PI / 6), 0],
+        [0, 2, 0, 0, 1, 0, Math.cos(Math.PI / 6), 0],
+        [0, 2, 0, Math.sin(Math.PI / 4), -Math.cos(Math.PI / 4), 0, Math.cos(Math.PI / 6), 0],
+        [0, 2, 0, Math.sin(Math.PI / 4), -Math.cos(Math.PI / 4), 0, 0, 0],
+    ], floor, transport, 9, () => {}, 'spot');
+    assert.ok(spot[0] > 0);
+    assert.ok(spot.subarray(27, 54).every(value => value === 0));
+    assert.ok(spot[81] > spot[54], 'a wider cone should illuminate more of the floor');
+
+    const directional = computeDiffuseTargets([[0, -1, 0], [0, 1, 0]], floor, transport, 9, () => {}, 'directional');
+    assert.ok(directional[0] > 0);
+    assert.ok(directional.subarray(27).every(value => value === 0));
+});
+
+test('angular light models keep the same probe positions and export finite direction-dependent SH', async () => {
+    const { trainProbeVolume } = await import(source + 'worker.mjs');
+    const { modelFormat, spotModelFormat, directionalModelFormat, predictLight } = await import(source + 'model-format.mjs');
+    const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
+    const options = { trainingCount: 24, heldoutCount: 4, epochs: 8, seed: 4211 };
+    const omni = trainProbeVolume(roomWithDoor(), placement, options);
+    assert.equal(omni.format, modelFormat);
+    for (const [lightKind, format, layers, front, back] of [
+        ['spot', spotModelFormat, [8, 48, 48, 216], [0, 2, 0, 0, -1, 0, 0.5, 0.5], [0, 2, 0, 0, 1, 0, 0.5, 0.5]],
+        ['directional', directionalModelFormat, [3, 32, 32, 216], [0, -1, 0], [0, 1, 0]],
+    ]) {
+        const model = trainProbeVolume(roomWithDoor(), placement, { ...options, lightKind });
+        assert.equal(model.format, format);
+        assert.equal(model.lightKind, lightKind);
+        assert.deepEqual(model.layers, layers);
+        assert.deepEqual(model.placement.positions, omni.placement.positions);
+        assert.ok(model.weights.every(Number.isFinite));
+        assert.ok(model.validation.every(({ position }) => position.length === layers[0]));
+        assert.ok(predictLight(model, front).every(Number.isFinite));
+        assert.notDeepEqual(predictLight(model, front), predictLight(model, back));
+    }
 });
 
 test('embedded browser Worker matches its source', () => {

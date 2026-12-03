@@ -22,13 +22,16 @@
  THE SOFTWARE.
 */
 
+import { Light } from '../../../3d/lights/light-component';
 import { Vec3 } from '../../../core';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
 import type { LightProbesData } from '../light-probe';
-import { readModel, sceneModelKey, trainingOptions, writeModel } from './cache';
-import { createProbeInference } from './inference';
+import { isProbeModel, readModel, sceneModelKeys, trainingOptions, writeModel } from './cache';
+import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
-import type { ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './types';
+import { isProbeLight, lightKind, sampleLight } from './light-sources';
+import type { ProbeLight } from './light-sources';
+import type { ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './types';
 import { neuralProbeWorkerSource } from './worker-source';
 
 export interface NeuralProbeRuntimeState {
@@ -44,8 +47,9 @@ export interface NeuralProbeRuntimeState {
     totalMs: number;
     captureDiagnostics?: unknown;
     model?: ProbeModel;
+    models?: readonly ProbeModel[];
     verification?: { values: number; maxError: number };
-    inference?: { position: ProbePoint; milliseconds: number };
+    inference?: { position: ProbePoint; kind: ProbeLightKind; lights: number; milliseconds: number };
     error?: string;
     cacheNotice?: string;
 }
@@ -57,56 +61,52 @@ export interface NeuralProbeController {
     dispose(): void;
 }
 
+interface LightSample {
+    current: ReturnType<typeof sampleLight>;
+    predicted?: { input: number[]; radiance: Float32Array };
+    epoch: number;
+}
+
 interface ActiveModel {
     model: ProbeModel;
-    data: LightProbesData;
     inference: ProbeInference;
-    lastPosition: ProbePoint | null;
-    lastTint: ProbePoint;
-    radiance: Float32Array;
+    pending: boolean;
+    failed: boolean;
+}
+
+interface ActiveField {
+    data: LightProbesData | null;
+    models: Map<ProbeLightKind, ActiveModel>;
+    samples: Map<ProbeLight, LightSample>;
     coefficients: Float32Array;
+    dirty: boolean;
 }
 
 const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4,
     Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];
-const noLight: ProbePoint = [0, 0, 0];
-function linear (value: number): number {
-    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+
+function same (a: readonly number[], b: readonly number[]): boolean {
+    return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
-function readLight (volume: NeuralProbeVolume, model: ProbeModel): { position: ProbePoint; tint: ProbePoint } {
-    const source = volume.light;
-    if (!source) throw new Error('A NeuralProbeVolume needs a SphereLight.');
-    const { x, y, z } = source.node.worldPosition;
-    const { min, max } = model.lightDomain;
-    const position: ProbePoint = [x, y, z];
-    // The model only represents lights in its training volume. Clamping
-    // would leave an interior light active after the real light has left.
-    if (!source.enabledInHierarchy
-        || !position.every((value, axis) => value >= min[axis] && value <= max[axis])) {
-        return { position, tint: noLight };
-    }
-    const { r, g, b } = source.color;
-    // The trained unit source is scaled to the renderer's probe exposure units.
-    const gain = source.luminousFlux * (0.08 / (4 * Math.PI)) * volume.indirectIntensity;
-    return { position, tint: [linear(r / 255) * gain, linear(g / 255) * gain, linear(b / 255) * gain] };
-}
-
-function publish (active: ActiveModel, tint: ProbePoint): void {
-    const { coefficients, radiance, data } = active;
-    if (same(tint, noLight)) {
-        data.setRuntimeCoefficients(null);
-    } else {
-        for (let i = 0; i < radiance.length; ++i) {
-            coefficients[i] = radiance[i] * bandGains[Math.floor(i / 3) % 9] * tint[i % 3];
+function publish (field: ActiveField): void {
+    if (!field.data || !field.dirty) return;
+    field.dirty = false;
+    const { coefficients } = field;
+    coefficients.fill(0);
+    let hasLight = false;
+    for (const { current, predicted } of field.samples.values()) {
+        if (!current || !predicted) continue;
+        hasLight = true;
+        for (let i = 0; i < coefficients.length; ++i) {
+            coefficients[i] += predicted.radiance[i] * bandGains[Math.floor(i / 3) % 9] * current.tint[i % 3];
         }
-        data.setRuntimeCoefficients(coefficients);
     }
-    active.lastTint = tint;
+    field.data.setRuntimeCoefficients(hasLight ? coefficients : null);
 }
 
-function same (a: ProbePoint, b: ProbePoint): boolean {
-    return a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+function destroyModels (models: Map<ProbeLightKind, ActiveModel> | undefined): void {
+    if (models) for (const item of models.values()) item.inference.destroy();
 }
 
 export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralProbeController {
@@ -114,15 +114,107 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         phase: 'idle', progress: 0, trainingRuns: 0, cacheHit: false,
         cacheReadMs: 0, captureMs: 0, keyMs: 0, workerMs: 0, activationMs: 0, totalMs: 0,
     };
-    let active: ActiveModel | null = null;
-    let pending: Promise<void> | null = null;
+    let active: ActiveField | null = null;
+    let discovered: Light[] = [];
+    let requestedKinds = new Set<ProbeLightKind>();
+    let preparing = false;
     let cancelTraining: (() => void) | null = null;
     let generation = 0;
     let disposed = false;
 
     const change = (patch: Partial<NeuralProbeRuntimeState>): void => { state = { ...state, ...patch }; };
 
-    function train (snapshot: ProbeSceneSnapshot, placement: ProbePlacement): Promise<ProbeModel> {
+    function sources (): ProbeLight[] {
+        const configured = volume.lights.length ? volume.lights : volume.light ? [volume.light] : discovered;
+        const scene = volume.node.scene;
+        return Array.from(new Set(configured.filter(isProbeLight).filter((light) => light.isValid && light.node.scene === scene)));
+    }
+
+    function syncSamples (field: ActiveField, lights: ProbeLight[]): void {
+        const remaining = new Set(field.samples.keys());
+        for (const light of lights) {
+            const item = field.models.get(lightKind(light));
+            if (!item) continue;
+            remaining.delete(light);
+            const next = sampleLight(light, item.model.lightDomain, volume.indirectIntensity);
+            const existing = field.samples.get(light);
+            if (!existing) {
+                if (next) field.samples.set(light, { current: next, epoch: 0 });
+                continue;
+            }
+            if (!next) {
+                if (existing.current) {
+                    existing.current = null;
+                    ++existing.epoch;
+                    field.dirty = true;
+                }
+                continue;
+            }
+            if (!existing.current && existing.predicted && !same(existing.predicted.input, next.input)) {
+                existing.predicted = undefined;
+            }
+            if (!existing.current || !same(existing.current.tint, next.tint)) field.dirty = true;
+            existing.current = next;
+        }
+        for (const light of remaining) {
+            field.samples.delete(light);
+            field.dirty = true;
+        }
+    }
+
+    async function infer (field: ActiveField, kind: ProbeLightKind, item: ActiveModel, current: () => boolean): Promise<void> {
+        if (item.pending || item.failed) return;
+        const batch: { light: ProbeLight; sample: LightSample; input: number[]; epoch: number }[] = [];
+        for (const [light, sample] of field.samples) {
+            const { current, predicted } = sample;
+            if (current && lightKind(light) === kind && (!predicted || !same(predicted.input, current.input))) {
+                batch.push({ light, sample, input: current.input, epoch: sample.epoch });
+            }
+        }
+        if (!batch.length) return;
+        item.pending = true;
+        const started = performance.now();
+        try {
+            for (let i = 0; i < batch.length; i += probeInferenceBatchSize) {
+                const group = batch.slice(i, i + probeInferenceBatchSize);
+                const values = await item.inference.run(group.map(({ input }) => input));
+                if (!current()) return;
+                // The lamp can be disabled or leave the domain while GPU results are in flight.
+                syncSamples(field, sources());
+                for (const [index, { light, sample, input, epoch }] of group.entries()) {
+                    if (field.samples.get(light) !== sample || !sample.current || sample.epoch !== epoch) continue;
+                    if (!values[index].every(Number.isFinite)) throw new Error('Neural probe inference produced non-finite coefficients.');
+                    sample.predicted = { input, radiance: values[index] };
+                    field.dirty = true;
+                }
+                publish(field);
+            }
+            const [x, y, z] = batch[0].input;
+            change({ inference: { position: [x, y, z], kind, lights: batch.length, milliseconds: performance.now() - started } });
+        } catch (error) {
+            if (current()) {
+                if (!field.data) throw error;
+                item.failed = true;
+                for (const [light, sample] of field.samples) {
+                    if (lightKind(light) === kind) sample.predicted = undefined;
+                }
+                field.dirty = true;
+                publish(field);
+                const allFailed = Array.from(field.models.values()).every((model) => model.failed);
+                change({ error: String(error), phase: allFailed && !preparing ? 'error' : state.phase });
+            }
+        } finally {
+            item.pending = false;
+        }
+    }
+
+    function tick (field: ActiveField, lights: ProbeLight[], current = () => !disposed && active === field): Promise<void>[] {
+        syncSamples(field, lights);
+        publish(field);
+        return Array.from(field.models, ([kind, item]) => infer(field, kind, item, current));
+    }
+
+    function train (snapshot: ProbeSceneSnapshot, placement: ProbePlacement, kind: ProbeLightKind): Promise<ProbeModel> {
         change({ phase: 'worker', progress: 0, trainingRuns: state.trainingRuns + 1 });
         const url = URL.createObjectURL(new Blob([neuralProbeWorkerSource], { type: 'text/javascript' }));
         let worker: Worker;
@@ -148,7 +240,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             };
             worker.onerror = (error): void => { close(); reject(new Error(error.message || 'Neural probe Worker failed to start.')); };
             try {
-                worker.postMessage({ type: 'train-volume', snapshot, placement, options: trainingOptions },
+                const options = { ...trainingOptions[kind], lightKind: kind };
+                worker.postMessage({ type: 'train-volume', snapshot, placement, options },
                     [snapshot.positions.buffer, snapshot.albedos.buffer, snapshot.twoSided.buffer]);
             } catch (error) {
                 close();
@@ -157,7 +250,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         });
     }
 
-    async function prepare (id: number, force: boolean): Promise<void> {
+    async function prepare (id: number, kinds: ProbeLightKind[], force: boolean): Promise<void> {
         const started = performance.now();
         const current = (): boolean => !disposed && generation === id;
         const { min, max } = volume.getWorldBounds();
@@ -174,130 +267,145 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         if (!diagnostics.sourceTriangles) {
             throw new Error('NeuralProbeVolume found no readable static triangles with supported opaque standard materials.');
         }
-        const keyStarted = performance.now();
-        let key: string | undefined;
-        let model: ProbeModel | null = null;
+        let keys = new Map<ProbeLightKind, string>();
+        const artifacts = new Map<ProbeLightKind, ProbeModel>();
         try {
-            key = await sceneModelKey(snapshot, placement);
+            const keyStarted = performance.now();
+            keys = await sceneModelKeys(snapshot, placement, kinds);
+            if (!current()) return;
             change({ keyMs: performance.now() - keyStarted });
             if (!force) {
                 const readStarted = performance.now();
-                model = await readModel(key, placement);
-                change({ cacheHit: !!model, cacheReadMs: performance.now() - readStarted });
+                const cached = await Promise.all(kinds.map((kind) => readModel(keys.get(kind)!, placement, kind)));
+                if (!current()) return;
+                for (const [i, artifact] of cached.entries()) if (artifact) artifacts.set(kinds[i], artifact);
+                change({ cacheHit: artifacts.size === kinds.length, cacheReadMs: performance.now() - readStarted });
             }
         } catch (error) {
             if (current()) change({ cacheNotice: String(error) });
         }
         if (!current()) return;
-        const fresh = !model;
-        if (!model) {
+
+        const missing = kinds.filter((kind) => !artifacts.has(kind));
+        for (const [index, kind] of missing.entries()) {
+            // Transfer the original scene buffers to the last worker that needs them.
+            const input = index === missing.length - 1 ? snapshot : {
+                ...snapshot, positions: snapshot.positions.slice(), albedos: snapshot.albedos.slice(), twoSided: snapshot.twoSided.slice(),
+            };
             const workerStarted = performance.now();
-            model = await train(snapshot, placement);
+            const model = await train(input, placement, kind);
             if (!current()) return;
-            change({ workerMs: performance.now() - workerStarted });
+            if (!isProbeModel(model, placement, kind)) throw new Error('Neural probe model has invalid dimensions or data.');
+            artifacts.set(kind, model);
+            change({ workerMs: state.workerMs + performance.now() - workerStarted });
         }
 
+        const models = new Map<ProbeLightKind, ActiveModel>();
+        let installed = false;
+        let initializing = true;
         const activationStarted = performance.now();
         change({ phase: 'activate', progress: 1 });
-        const inference = createProbeInference(model);
         try {
+            const ordered = kinds.map((kind) => artifacts.get(kind)!);
+            const model = ordered[0];
+            const positions = model.placement.positions;
+            for (const [i, artifact] of ordered.entries()) {
+                if (!artifact.placement.positions.every((point, index) => same(point, positions[index]))) {
+                    throw new Error('Neural probe models must share the same probe positions.');
+                }
+                const inference = createProbeInference(artifact);
+                models.set(kinds[i], { model: artifact, inference, pending: false, failed: false });
+            }
             if (volume.verifyInference) {
                 let maxError = 0;
                 let values = 0;
-                for (const { position, expected } of model.validation) {
-                    const actual = await inference.run(position);
-                    if (!current()) { inference.destroy(); return; }
-                    for (let i = 0; i < expected.length; ++i) {
-                        maxError = Math.max(maxError, Math.abs(actual[i] - expected[i]));
-                        ++values;
+                for (const item of models.values()) {
+                    const actual = await item.inference.run(item.model.validation.map(({ position }) => position));
+                    if (!current()) return;
+                    for (const [i, { expected }] of item.model.validation.entries()) {
+                        for (let j = 0; j < expected.length; ++j) {
+                            maxError = Math.max(maxError, Math.abs(actual[i][j] - expected[j]));
+                            ++values;
+                        }
                     }
                 }
                 if (!values || !(maxError < 1e-4)) throw new Error('Neural probe WebGPU parity check failed.');
                 change({ verification: { values, maxError } });
             }
-            const { position, tint } = readLight(volume, model);
-            const before = performance.now();
-            const hasLight = !same(tint, noLight);
-            const radiance = hasLight ? await inference.run(position) : new Float32Array(model.layers[3]);
-            if (!current()) { inference.destroy(); return; }
-            const data = volume.applyPositions(model.placement.positions.map((p) => new Vec3(p[0], p[1], p[2])));
-            const next: ActiveModel = {
-                model, data, inference, lastPosition: hasLight ? position : null, lastTint: noLight, radiance,
-                coefficients: new Float32Array(radiance.length),
+            const next: ActiveField = {
+                data: null, models, samples: new Map(), coefficients: new Float32Array(model.layers[3]), dirty: true,
             };
-            const latest = readLight(volume, model);
-            if (hasLight && same(latest.position, position)) publish(next, latest.tint);
-            active?.inference.destroy();
+            // Keep the old field live while the replacement's first GPU results are pending.
+            await Promise.all(tick(next, sources(), () => initializing && current()));
+            if (!current()) return;
+            syncSamples(next, sources());
+            next.data = volume.applyPositions(positions.map((p) => new Vec3(p[0], p[1], p[2])));
+            publish(next);
+            destroyModels(active?.models);
             active = next;
-            if (fresh && key) {
+            installed = true;
+            for (const kind of missing) {
+                const key = keys.get(kind);
+                if (!key) continue;
                 try {
-                    await writeModel(key, model, placement);
+                    await writeModel(key, artifacts.get(kind)!);
                 } catch (error) {
                     if (current()) change({ cacheNotice: String(error) });
                 }
+                if (!current()) return;
             }
-            if (!current()) return;
             change({
-                model, phase: 'ready', activationMs: performance.now() - activationStarted,
+                model, models: ordered, phase: 'ready', activationMs: performance.now() - activationStarted,
                 totalMs: performance.now() - started,
-                inference: hasLight ? { position, milliseconds: performance.now() - before } : undefined,
             });
-        } catch (error) {
-            inference.destroy();
-            throw error;
+        } finally {
+            initializing = false;
+            if (!installed) destroyModels(models);
         }
+    }
 
+    async function start (force = false): Promise<void> {
+        if (disposed) return;
+        const id = ++generation;
+        cancelTraining?.();
+        const scene = volume.node.scene;
+        discovered = scene?.getComponentsInChildren(Light) ?? [];
+        requestedKinds = new Set(sources().map(lightKind));
+        if (!requestedKinds.size) {
+            preparing = false;
+            change({ phase: 'idle', error: undefined });
+            return;
+        }
+        preparing = true;
+        // Stable ordering keeps the primary model and panel diagnostics consistent.
+        const kinds = (['omni', 'spot', 'directional'] as const).filter((kind) => requestedKinds.has(kind));
+        try {
+            await prepare(id, kinds, force);
+        } catch (error) {
+            if (!disposed && id === generation) {
+                change({ phase: 'error', error: error instanceof Error ? error.message : String(error) });
+            }
+        } finally {
+            if (id === generation) preparing = false;
+        }
     }
 
     return {
         get state () { return state; },
-        async start (force = false) {
-            if (disposed) return;
-            const id = ++generation;
-            cancelTraining?.();
-            try {
-                await pending;
-                if (id === generation && !disposed) await prepare(id, force);
-            } catch (error) {
-                if (!disposed && id === generation) {
-                    change({ phase: 'error', error: error instanceof Error ? error.message : String(error) });
-                }
-            }
-        },
+        start,
         update () {
-            if (disposed || !active || state.phase !== 'ready') return;
-            const current = active;
-            const { position, tint } = readLight(volume, current.model);
-            if (same(tint, noLight)) {
-                if (!same(current.lastTint, noLight)) publish(current, noLight);
-                return;
+            if (disposed) return;
+            const lights = sources();
+            if (active) void Promise.all(tick(active, lights));
+            if (!preparing && lights.some((light) => !requestedKinds.has(lightKind(light)) && !active?.models.has(lightKind(light)))) {
+                void start();
             }
-            if (pending) return;
-            if (current.lastPosition && same(position, current.lastPosition)) {
-                if (!same(tint, current.lastTint)) publish(current, tint);
-                return;
-            }
-            const start = performance.now();
-            pending = current.inference.run(position).then((radiance) => {
-                if (disposed || current !== active) return;
-                current.radiance = radiance;
-                current.lastPosition = position;
-                const latest = readLight(volume, current.model);
-                // While moving inside, use completed predictions. Once the source
-                // has been turned off, an older position cannot relight the field.
-                if (same(latest.position, position) || !same(current.lastTint, noLight)) {
-                    publish(current, latest.tint);
-                }
-                change({ inference: { position, milliseconds: performance.now() - start } });
-            }).catch((error) => {
-                if (!disposed && current === active) change({ phase: 'error', error: String(error) });
-            }).then(() => { pending = null; });
         },
         dispose () {
             disposed = true;
             ++generation;
             cancelTraining?.();
-            active?.inference.destroy();
+            destroyModels(active?.models);
             active = null;
         },
     };

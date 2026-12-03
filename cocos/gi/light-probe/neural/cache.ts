@@ -22,34 +22,55 @@
  THE SOFTWARE.
 */
 
-import type { ProbeModel, ProbePlacement, ProbeSceneSnapshot } from './types';
-import { neuralProbeModelFormat, neuralProbeWorkerRevision } from './worker-source';
+import type { ProbeLightKind, ProbeModel, ProbePlacement, ProbeSceneSnapshot } from './types';
+import {
+    neuralProbeDirectionalModelFormat, neuralProbeModelFormat, neuralProbeSpotModelFormat, neuralProbeWorkerRevision,
+} from './worker-source';
 
 const cacheName = 'cocos-neural-light-scene';
 const models = 'models';
 
-export const trainingOptions = { trainingCount: 320, heldoutCount: 24, epochs: 320, seed: 4211 };
+export const trainingOptions = {
+    omni: { trainingCount: 320, heldoutCount: 24, epochs: 320, seed: 4211 },
+    spot: { trainingCount: 512, heldoutCount: 24, epochs: 280, seed: 4211 },
+    directional: { trainingCount: 192, heldoutCount: 24, epochs: 220, seed: 4211 },
+};
 
-export async function sceneModelKey (scene: ProbeSceneSnapshot, placement: ProbePlacement): Promise<string> {
+const layouts: Record<ProbeLightKind, { format: string; input: number; hidden: number }> = {
+    omni: { format: neuralProbeModelFormat, input: 3, hidden: 18 },
+    spot: { format: neuralProbeSpotModelFormat, input: 8, hidden: 48 },
+    directional: { format: neuralProbeDirectionalModelFormat, input: 3, hidden: 32 },
+};
+
+export async function sceneModelKeys (scene: ProbeSceneSnapshot, placement: ProbePlacement, kinds: ProbeLightKind[])
+    : Promise<Map<ProbeLightKind, string>> {
     const hashes = await Promise.all([scene.positions, scene.albedos, scene.twoSided].map(
         async (array) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', array)))
             .map((x) => x.toString(16).padStart(2, '0')).join(''),
     ));
-    const recipe = JSON.stringify([neuralProbeWorkerRevision, neuralProbeModelFormat, scene.lightDomain, placement, trainingOptions, hashes]);
-    const address = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(recipe)));
-    return Array.from(address).map((x) => x.toString(16).padStart(2, '0')).join('');
+    const keys = await Promise.all(kinds.map(async (kind): Promise<[ProbeLightKind, string]> => {
+        const recipe = JSON.stringify([neuralProbeWorkerRevision, layouts[kind].format, scene.lightDomain,
+            placement, trainingOptions[kind], hashes]);
+        const address = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(recipe)));
+        return [kind, Array.from(address).map((x) => x.toString(16).padStart(2, '0')).join('')];
+    }));
+    return new Map(keys);
 }
 
-function isValid (artifact: ProbeModel | undefined, placement: ProbePlacement): artifact is ProbeModel {
+export function isProbeModel (artifact: ProbeModel | undefined, placement: ProbePlacement, kind: ProbeLightKind): artifact is ProbeModel {
     const { count, min, max } = placement;
+    const { format, input, hidden } = layouts[kind];
     const { positions } = artifact?.placement ?? {};
-    return artifact?.format === neuralProbeModelFormat
+    return artifact?.format === format
+        && (artifact.lightKind ?? 'omni') === kind
         && artifact.probeCount === count
-        && artifact.layers?.join(',') === `3,18,18,${count * 27}`
+        && artifact.layers?.join(',') === `${input},${hidden},${hidden},${count * 27}`
+        && artifact.inputCenter?.length === input && artifact.inputCenter.every(Number.isFinite)
+        && artifact.inputScale?.length === input && artifact.inputScale.every((value) => Number.isFinite(value) && value > 0)
         && Array.isArray(positions) && positions.length === count
         && positions.every((point) => point.length === 3 && point.every((x, i) => Number.isFinite(x) && x >= min[i] && x <= max[i]))
         && artifact.weights instanceof Float32Array
-        && artifact.weights.length === 18 * 4 + 18 * 19 + count * 27 * 19
+        && artifact.weights.length === hidden * (input + 1) + (hidden + count * 27) * (hidden + 1)
         && artifact.weights.every(Number.isFinite);
 }
 
@@ -73,12 +94,11 @@ async function access<T> (mode: IDBTransactionMode, operation: (store: IDBObject
     }
 }
 
-export async function readModel (key: string, placement: ProbePlacement): Promise<ProbeModel | null> {
+export async function readModel (key: string, placement: ProbePlacement, kind: ProbeLightKind): Promise<ProbeModel | null> {
     const artifact = await access<ProbeModel | undefined>('readonly', (store) => store.get(key));
-    return isValid(artifact, placement) ? artifact : null;
+    return isProbeModel(artifact, placement, kind) ? artifact : null;
 }
 
-export async function writeModel (key: string, artifact: ProbeModel, placement: ProbePlacement): Promise<void> {
-    if (!isValid(artifact, placement)) throw new Error('Neural probe model has invalid dimensions or data.');
+export async function writeModel (key: string, artifact: ProbeModel): Promise<void> {
     await access('readwrite', (store) => store.put(artifact, key));
 }

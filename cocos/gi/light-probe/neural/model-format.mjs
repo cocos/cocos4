@@ -1,9 +1,13 @@
 export const modelFormat = 'cocos-neural-probe-radiance-sh-mlp-f32-v2';
+export const spotModelFormat = 'cocos-neural-probe-spot-radiance-sh-mlp-f32-v1';
+export const directionalModelFormat = 'cocos-neural-probe-directional-radiance-sh-mlp-f32-v1';
 export const hiddenWidth = 18;
 export const shBasisCount = 9;
 export const probeStride = shBasisCount * 3;
 
-export function layerSizes(probeCount) {
+export function layerSizes(probeCount, lightKind = 'omni') {
+    if (lightKind === 'spot') return [8, 48, 48, probeCount * probeStride];
+    if (lightKind === 'directional') return [3, 32, 32, probeCount * probeStride];
     return [3, hiddenWidth, hiddenWidth, probeCount * probeStride];
 }
 
