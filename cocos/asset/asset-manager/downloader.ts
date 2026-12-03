@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { BUILD, EDITOR, EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
+import { BUILD, EDITOR, EDITOR_NOT_IN_PREVIEW, OPEN_HARMONY } from 'internal:constants';
 import { sys, js, misc, path, cclegacy } from '../../core';
 import Cache from './cache';
 import downloadDomImage from './download-dom-image';
@@ -423,7 +423,10 @@ export class Downloader {
         const maxRetryCount = typeof options.maxRetryCount !== 'undefined' ? options.maxRetryCount as number : this.maxRetryCount;
         const maxConcurrency = typeof options.maxConcurrency !== 'undefined' ? options.maxConcurrency as number : this.maxConcurrency;
         const maxRequestsPerFrame = typeof options.maxRequestsPerFrame !== 'undefined' ? options.maxRequestsPerFrame as number : this.maxRequestsPerFrame;
-        const handler = this._downloaders[type] || this._downloaders.default;
+        // Resolve WAV at request time so AAC uses the native adapter's download and cache handling.
+        const handler = this._downloaders[type]
+            || (OPEN_HARMONY && type === '.aac' && this._downloaders['.wav'])
+            || this._downloaders.default;
 
         const process: RetryFunction = (index, callback): void => {
             if (index === 0) {

@@ -46,10 +46,9 @@
     #include "audio/android/PcmAudioService.h"
     #include "audio/android/UrlAudioPlayer.h"
 #elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    #include <unistd.h>
     #include "audio/openharmony/PcmAudioService.h"
     #include "audio/openharmony/UrlAudioPlayer.h"
-    #include "cocos/platform/FileUtils.h"
-    #include "cocos/platform/openharmony/FileUtils-OpenHarmony.h"
 #endif
 #include <algorithm> // for std::find_if
 #include <cstdlib>
@@ -360,20 +359,12 @@ AudioPlayerProvider::AudioFileInfo AudioPlayerProvider::getFileInfo(
 
         fileSize = length;
 #elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
-        RawFileDescriptor64 descriptor;
-        FileUtilsOpenHarmony *fileUtils = static_cast<FileUtilsOpenHarmony *>(FileUtils::getInstance());
-        if (!fileUtils) {
-            return info;
-        }
-        FileUtils::Status status = fileUtils->getRawFileDescriptor(audioFilePath, descriptor);
-
-        if (status != FileUtils::Status::OK || descriptor.fd <= 0) {
+        assetFd = _fdGetterCallback(audioFilePath, &start, &length);
+        if (assetFd < 0) {
             ALOGE("Failed to open file descriptor for %s", audioFilePath.c_str());
             return info;
         }
-        assetFd = descriptor.fd;
-        start = descriptor.start;
-        fileSize = descriptor.length;
+        fileSize = length;
 #endif
     } else {
         FILE *fp = fopen(audioFilePath.c_str(), "rb");

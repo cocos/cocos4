@@ -24,6 +24,7 @@
 */
 
 import { AudioPlayer } from 'pal/audio';
+import { OPEN_HARMONY } from 'internal:constants';
 import { AudioClip, AudioMeta } from './audio-clip';
 import downloader from '../asset/asset-manager/downloader';
 import factory from '../asset/asset-manager/factory';
@@ -69,3 +70,7 @@ factory.register({
     '.wav': createAudioClip,
     '.m4a': createAudioClip,
 });
+
+if (OPEN_HARMONY) {
+    factory.register('.aac', createAudioClip);
+}
