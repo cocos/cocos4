@@ -359,4 +359,117 @@ describe('DynamicResolutionFsrBinding', () => {
         warn.mockRestore();
         controller.disable();
     });
+
+    describe('camera enabled state', () => {
+        interface FsrSettings {
+            fsr: { enabled: boolean; material: unknown; sharpness: number };
+        }
+
+        const makeCamera = (enabled: boolean, projection: number) => {
+            const settings: FsrSettings = { fsr: { enabled: false, material: null, sharpness: 0.8 } };
+            const comp = { getPipelineSettings: () => settings };
+            const camera = {
+                enabledInHierarchy: enabled,
+                visibility: Layers.Enum.DEFAULT,
+                projection,
+                node: { getComponent: () => comp, addComponent: () => comp },
+                camera: { pipelineSettings: settings },
+            };
+            return { camera, settings };
+        };
+
+        const useScene = (cameras: unknown[]) => {
+            const scene = { getComponentsInChildren: () => cameras };
+            jest.spyOn(director, 'getScene').mockReturnValue(scene as unknown as ReturnType<typeof director.getScene>);
+        };
+
+        const material = { name: 'fsr' } as unknown as Parameters<typeof DynamicResolutionFsrBinding>[0];
+
+        test('skips a disabled perspective camera in favour of an enabled orthographic one', () => {
+            const disabled = makeCamera(false, Camera.ProjectionType.PERSPECTIVE);
+            const enabled = makeCamera(true, Camera.ProjectionType.ORTHO);
+            useScene([disabled.camera, enabled.camera]);
+
+            const fsr = new DynamicResolutionFsrBinding(material, 0.8);
+            fsr.apply(0.85);
+
+            expect(disabled.settings.fsr.enabled).toBe(false);
+            expect(enabled.settings.fsr.enabled).toBe(true);
+        });
+
+        test('restores the stale camera FSR settings before rebinding (so restore() still clears them)', () => {
+            const first = makeCamera(true, Camera.ProjectionType.PERSPECTIVE);
+            const second = makeCamera(false, Camera.ProjectionType.PERSPECTIVE);
+            useScene([first.camera, second.camera]);
+
+            const fsr = new DynamicResolutionFsrBinding(material, 0.8);
+            fsr.apply(0.85);
+            expect(first.settings.fsr.enabled).toBe(true);
+
+            first.camera.enabledInHierarchy = false;
+            second.camera.enabledInHierarchy = true;
+            fsr.apply(0.85);
+            fsr.restore();
+
+            // The old camera was only disabled (still valid, same scene): the binding must write
+            // back its original FSR settings before dropping the snapshot, otherwise the thermal
+            // value stays forever and later restore() cannot clear it.
+            expect(first.settings.fsr.enabled).toBe(false);
+        });
+
+        test('restores FSR when a disabled camera is dropped by apply(1)', () => {
+            const camera = makeCamera(true, Camera.ProjectionType.PERSPECTIVE);
+            useScene([camera.camera]);
+
+            const fsr = new DynamicResolutionFsrBinding(material, 0.8);
+            fsr.apply(0.85);
+            expect(camera.settings.fsr.enabled).toBe(true);
+
+            camera.camera.enabledInHierarchy = false;
+            fsr.apply(1);
+
+            expect(camera.settings.fsr.enabled).toBe(false);
+        });
+
+        test('restores FSR when a disabled camera is dropped by restore()', () => {
+            const camera = makeCamera(true, Camera.ProjectionType.PERSPECTIVE);
+            useScene([camera.camera]);
+
+            const fsr = new DynamicResolutionFsrBinding(material, 0.8);
+            fsr.apply(0.85);
+            camera.camera.enabledInHierarchy = false;
+
+            fsr.restore();
+
+            expect(camera.settings.fsr.enabled).toBe(false);
+        });
+
+        test('does not write back to a destroyed camera node', () => {
+            const camera = makeCamera(true, Camera.ProjectionType.PERSPECTIVE);
+            useScene([camera.camera]);
+            const fsr = new DynamicResolutionFsrBinding(material, 0.8);
+            fsr.apply(0.85);
+
+            (camera.camera.node as { isValid?: boolean }).isValid = false;
+            expect(() => fsr.apply(1)).not.toThrow();
+            // Destroyed: keep the thermal value (there is nowhere safe to restore it to).
+            expect(camera.settings.fsr.enabled).toBe(true);
+        });
+
+        test('re-resolves when the cached camera is disabled at runtime', () => {
+            const first = makeCamera(true, Camera.ProjectionType.PERSPECTIVE);
+            const second = makeCamera(false, Camera.ProjectionType.PERSPECTIVE);
+            useScene([first.camera, second.camera]);
+
+            const fsr = new DynamicResolutionFsrBinding(material, 0.8);
+            fsr.apply(0.85);
+            expect(first.settings.fsr.enabled).toBe(true);
+
+            first.camera.enabledInHierarchy = false;
+            second.camera.enabledInHierarchy = true;
+            fsr.apply(0.85);
+
+            expect(second.settings.fsr.enabled).toBe(true);
+        });
+    });
 });

@@ -115,9 +115,9 @@ export class DynamicResolutionFsrBinding implements IFsrBinding {
                 if (this._isCacheValid()) {
                     this._restore(this._settings);
                 } else {
-                    // 相机已销毁/换场景：不要拿旧快照去写旧相机，直接丢弃缓存，
-                    // 避免每帧重复写已失效的 settings。
-                    this._dropCache();
+                    // 相机被禁用但还活着：先把快照写回去，再丢弃缓存；
+                    // 已销毁/换场景则只丢弃，不拿旧快照去写旧相机。
+                    this._dropCacheRestoringIfAlive();
                 }
             }
             return;
@@ -162,7 +162,7 @@ export class DynamicResolutionFsrBinding implements IFsrBinding {
     }
 
     public restore (): void {
-        if (this._settings && this._snapshot && this._isCacheValid()) {
+        if (this._settings && this._snapshot && this._isCameraAliveInScene()) {
             this._restore(this._settings);
         }
         this._settings = null;
@@ -179,22 +179,31 @@ export class DynamicResolutionFsrBinding implements IFsrBinding {
      * 下一次 apply() 会重新解析，避免把 FSR 写到旧场景的相机上。
      */
     private _isCacheValid (): boolean {
-        if (!this._settings || !this._camera) {
+        if (!this._isCameraAliveInScene()) {
             return false;
         }
-        const node = this._camera.node;
-        if (!node) {
-            return false;
-        }
-        // 测试替身没有 isValid（undefined）：当作有效，只在明确失效时重建。
-        if (node.isValid === false) {
+        // 运行时 camera.enabled = false 不改变 node.isValid，必须单独看：
+        // 被禁用的相机不能再作为 FSR 的目标，否则会把后处理写到一个不渲染的相机上。
+        return this._camera.enabledInHierarchy !== false;
+    }
+
+    /** 相机是否还活着且仍在当前场景（不看 enabled：禁用的相机不渲染，但写回是安全的）。 */
+    private _isCameraAliveInScene (): boolean {
+        const cam = this._camera;
+        const node = cam?.node;
+        if (!cam || !node || node.isValid === false) {
             return false;
         }
         const scene = director.getScene();
-        if (scene && node.scene && node.scene !== scene) {
-            return false;
+        return !scene || !node.scene || node.scene === scene;
+    }
+
+    /** 丢弃缓存前，若相机还活着就先把快照写回去，避免"温控值被当成用户原值"。 */
+    private _dropCacheRestoringIfAlive (): void {
+        if (this._settings && this._snapshot && this._isCameraAliveInScene()) {
+            this._restore(this._settings);
         }
-        return true;
+        this._dropCache();
     }
 
     /** 丢弃缓存（旧相机已不在当前场景）：不还原旧快照，避免把旧场景的 FSR 设置写到新相机上 */
@@ -226,11 +235,13 @@ export class DynamicResolutionFsrBinding implements IFsrBinding {
         if (typeof scene.getComponentsInChildren === 'function') {
             cams = scene.getComponentsInChildren(Camera) || [];
         }
+        // 测试替身没有 enabledInHierarchy（undefined）：当作启用。
+        const usable = (cam: any): boolean => !!cam && cam.enabledInHierarchy !== false;
         let best: any = null;
         let bestScore = 0;
         for (let i = 0; i < cams.length; i++) {
             const cam = cams[i];
-            if (!cam) {
+            if (!usable(cam)) {
                 continue;
             }
             let score = 0;
@@ -248,10 +259,19 @@ export class DynamicResolutionFsrBinding implements IFsrBinding {
         if (best) {
             return best;
         }
+        // 兜底也只从启用的相机里挑；全都禁用时返回 null，绝不退回禁用相机。
         if (cams.length > 0) {
-            return cams[0];
+            for (let i = 0; i < cams.length; i++) {
+                if (usable(cams[i])) {
+                    return cams[i];
+                }
+            }
+            return null;
         }
-        return typeof scene.getComponentInChildren === 'function' ? scene.getComponentInChildren(Camera) : null;
+        const fallback = typeof scene.getComponentInChildren === 'function'
+            ? scene.getComponentInChildren(Camera)
+            : null;
+        return usable(fallback) ? fallback : null;
     }
 
     /**
@@ -265,9 +285,10 @@ export class DynamicResolutionFsrBinding implements IFsrBinding {
             if (this._isCacheValid()) {
                 return this._settings;
             }
-            // 换场景后旧相机已销毁（或已不是当前场景）——旧快照不能拿去还原新相机，直接丢弃重解析。
-            // 这种情况不节流：用户已经看到降档画面，必须尽快把 FSR 补到新相机上。
-            this._dropCache();
+            // 相机只是被禁用（node 仍有效、同场景）时，写回是安全的：不还原就丢失用户原值，
+            // 等它重新启用并被选中时会把温控写入的值当成"用户原值"快照，restore() 永远清不掉。
+            // 只有相机已销毁 / 已换场景时才不能碰旧快照，直接丢弃即可。
+            this._dropCacheRestoringIfAlive();
         } else {
             // 从未解析成功：按 RESOLVE_RETRY_MS 节流。UI→3D 过渡期可能暂时没有相机，
             // 控制器在 scale < 1 时每帧都会问一次 needsResolve()，不能每帧都遍历场景。
