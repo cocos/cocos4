@@ -652,7 +652,12 @@ export class ThermalController {
             return;
         }
         const factor = this._config.spikeCapFactor ?? ThermalController.DEFAULT_SPIKE_CAP_FACTOR;
-        const capMs = Math.max(targetMs * factor, targetMs + 4);
+        const trigger = (this._config.triggerPercent ?? 10) / 100;
+        const triggerLine = targetMs * (1 + trigger);
+        // 钳制是为了"别被一次 GC 长帧拉爆"，不是"不许超过触发线"——必须留出判定余量。
+        // 否则 factor=1、target=33.3ms、trigger=20% 时 cap=37.3ms < 触发线 40ms，
+        // 样本永远被压在触发线下，自动模式永远不降档。
+        const capMs = Math.max(targetMs * factor, targetMs + 4, triggerLine + 1);
         this._sampler?.setFrameTimeCapMs?.(capMs);
     }
 

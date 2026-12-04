@@ -54,8 +54,10 @@ type ThermalLever = ThermalActionLever;
 export class ThermalAutoController extends ThermalController implements ThermalExecutor {
     protected static readonly EVALUATE_INTERVAL_MS = 1000;
     protected static readonly RESUME_WARMUP_MS = 5000;
-    /** 判定窗口里至少要有的样本数（窗口刚清空时均值没有统计意义） */
-    protected static readonly MIN_DECISION_SAMPLES = 30;
+    /** 判定窗口里至少要有的样本数硬下限：只防"窗口几乎为空"，具体够不够看时间覆盖度。 */
+    protected static readonly MIN_DECISION_SAMPLES_HARD = 4;
+    /** 未实现 getWindowSpanMs 的采样器保持旧的条数门槛（不能因为拿不到覆盖度就放松保护）。 */
+    protected static readonly MIN_DECISION_SAMPLES_LEGACY = 30;
 
     // ---- 试探升档的状态（只在自动模式有意义，core 不感知）----
     /** 最近一次观察窗口里升上去的杠杆；一次升档可能同时动两个，所以是数组 */
@@ -302,15 +304,34 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             return; // 滑动窗口为空。
         }
 
-        // 窗口里样本太少时不许判定。
+        // 判定门槛：条数只做"窗口几乎为空"的硬下限，主要看时间覆盖度。
         // 触发场景：预热结束 reset 之后、resume 之后、手动 stepUp 之后，窗口是"半空"的；
         // 微信开发者工具/后台节流时每个 tick 间隔接近 1s，但 993ms < MAX_FRAME_DELTA_MS(1000) 不会被丢弃，
         // 于是"一个 993ms 的假帧"直接变成 avg=993ms（diff +5858%）→ 误降一档。
-        // 实际运行时同样会发生（GC 长停顿、切前后台的边缘情况），所以按样本数兜底，而不是只靠时间阈值。
-        if (sampler.getSampleCount) {
-            if (sampler.getSampleCount() < ThermalAutoController.MIN_DECISION_SAMPLES) {
-                return;
-            }
+        // 实际运行时同样会发生（GC 长停顿、切前后台的边缘情况），所以要有覆盖度兜底，
+        // 而不是只靠时间阈值。
+        // 为什么改成覆盖度：固定条数（原 30 条）在低帧率下永远达不到——窗口 5s、持续 5fps
+        // 只有约 25 个样本，自动模式会永远不降档。改为"至少覆盖半个窗口"后，5fps 攒 2.5s
+        // 即可判定；硬下限只保留 4 条，防止只有一两个样本时被单个异常帧带偏。
+        // 以采样器的实际窗口为准，config 只作兜底：采样器窗口在构造时固定，
+        // setAutoPolicy({ windowSeconds }) 只改 _config；按 config 算覆盖度会要求一个
+        // 采样器永远达不到的跨度（例如采样器 5s、config 30s → 要求 15s），自动模式永不判定。
+        const windowSeconds = sampler.windowSeconds ?? this._config.windowSeconds ?? 20;
+        const windowMs = Math.max(1, windowSeconds) * 1000;
+        // 未实现 getWindowSpanMs 的采样器保持旧的 30 条门槛（不能因为拿不到覆盖度就放松保护）。
+        // 实现了覆盖度的采样器才用 4 条硬下限 + 半窗覆盖度。
+        const hasSpan = typeof sampler.getWindowSpanMs === 'function';
+        const minCount = hasSpan
+            ? ThermalAutoController.MIN_DECISION_SAMPLES_HARD
+            : ThermalAutoController.MIN_DECISION_SAMPLES_LEGACY;
+        const span = hasSpan ? sampler.getWindowSpanMs!() : windowMs;
+        // 没有 getSampleCount 的自定义采样器保持旧行为（旧代码同样只在方法存在时检查条数）。
+        const count = sampler.getSampleCount ? sampler.getSampleCount() : Number.POSITIVE_INFINITY;
+        if (count < minCount) {
+            return;
+        }
+        if (span < windowMs * 0.5) {
+            return;
         }
 
         // 预算不能缓存：降档后当前帧率就变了。

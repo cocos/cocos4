@@ -298,6 +298,14 @@ export interface IFrameTimeSampler {
      * （否则一个异常慢帧就会把均值拉爆，导致误降档）。
      */
     getSampleCount?(): number;
+    /**
+     * @en Time span covered by the samples in the window, in milliseconds. Optional; when provided,
+     * the controller requires half a window of coverage before deciding (a fixed sample count is
+     * unreachable at low frame rates). Samplers that do not provide it keep the count-only behavior.
+     * @zh 窗口内样本覆盖的时间跨度（ms）。可选；提供后控制器要求至少半个窗口的覆盖度才判定
+     * （低帧率下固定条数永远达不到）。未提供的采样器保持只看条数的旧行为。
+     */
+    getWindowSpanMs?(): number;
     reset (): void;
     /**
      * @en Length of the sliding window in seconds. Optional: when provided, the controller aligns its

@@ -153,6 +153,22 @@ export class FrameTimeSampler implements IFrameTimeSampler {
         return this._samples.length;
     }
 
+    /**
+     * @en Time span covered by the samples currently in the window, in milliseconds
+     * (last sample time - first sample time). Returns 0 for an empty/single-sample window.
+     * The controller uses it to require enough *time coverage* before deciding, instead of a
+     * fixed sample count that a low frame rate can never reach.
+     * @zh 当前窗口内样本覆盖的时间跨度（ms）：最后一个样本时间 - 第一个样本时间。
+     * 空窗口/单样本返回 0。控制器用它要求足够的"时间覆盖度"再判定，
+     * 而不是用低帧率下永远达不到的固定条数。
+     */
+    public getWindowSpanMs (): number {
+        if (this._samples.length < 2) {
+            return 0;
+        }
+        return this._samples[this._samples.length - 1].time - this._samples[0].time;
+    }
+
     public getAverageFrameTimeMs (): number {
         const { length } = this._samples;
         if (length === 0) {
