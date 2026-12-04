@@ -24,6 +24,7 @@
 
 import { MINIGAME, WECHAT_MINI_PROGRAM } from 'internal:constants';
 import { game } from '../../../game';
+import { cclegacy } from '../../../core/global-exports';
 import { defaultReadCurrentFps } from '../thermal-controller';
 import type { IThermalAction } from '../types';
 import { buildLevels } from './levels';
@@ -87,6 +88,13 @@ export class FrameRateAction implements IThermalAction {
     private _writeFrameRate: (fps: number) => void;
     private _readFrameRate: () => number;
     private _limiter: SoftwareFrameLimiter;
+    /**
+     * 物理子步的原始值。只在第一次需要时记录；restore() 里只还原"确实改过"的情况。
+     * null = 从未改过物理配置。
+     */
+    private _physicsMaxSubSteps: number | null = null;
+    /** 温控最后一次实际写进 PhysicsSystem.maxSubSteps 的值；restore 只还原"这个值还在"的情况。 */
+    private _physicsAppliedSubSteps: number | null = null;
 
     /**
      * @param minFrameRate - The floor frame rate. Default 30.
@@ -142,6 +150,55 @@ export class FrameRateAction implements IThermalAction {
         }
     }
 
+    /**
+     * @en Makes sure PhysicsSystem runs enough substeps for the new frame interval. The engine
+     * defaults to 1 substep of 1/60s; after thermal lowers the frame rate to 30 the frame interval
+     * is 1/30s, so one substep would simulate only half of real time. Kept optional at runtime
+     * (never statically imports physics) so thermal does not pull the physics module into the build.
+     * @zh 确保 PhysicsSystem 在新帧间隔下有足够的子步。引擎默认 1 个子步（1/60s）；温控降到 30fps
+     * 后帧间隔是 1/30s，只跑 1 个子步会让物理只模拟一半的真实时间。运行时可选访问，绝不静态
+     * import 物理模块，避免 thermal 把物理拖进包。
+     */
+    private _ensurePhysicsSubSteps (): void {
+        const sys = cclegacy.PhysicsSystem?.instance;
+        if (!sys) {
+            return;
+        }
+        const fixed = typeof sys.fixedTimeStep === 'number' && sys.fixedTimeStep > 0
+            ? sys.fixedTimeStep : 1 / 60;
+        const interval = 1 / Math.max(1, Number(game.frameRate) || 60);
+        const need = Math.max(1, Math.ceil(interval / fixed));
+        const current = typeof sys.maxSubSteps === 'number' ? sys.maxSubSteps : 1;
+        if (this._physicsMaxSubSteps === null) {
+            this._physicsMaxSubSteps = current;
+        }
+        if (need > current) {
+            sys.maxSubSteps = need;
+            this._physicsAppliedSubSteps = need;
+        }
+    }
+
+    /**
+     * @en Restores the physics substep count recorded by {@link _ensurePhysicsSubSteps}, but only
+     * when it is still at the value thermal may have raised (do not clobber an app that changed it).
+     * @zh 还原 {@link _ensurePhysicsSubSteps} 记录的物理子步数；只有当前值仍是温控可能设过的范围
+     * 才还原，避免覆盖应用自己改过的 maxSubSteps。
+     */
+    private _restorePhysicsSubSteps (): void {
+        const sys = cclegacy.PhysicsSystem?.instance;
+        if (!sys) {
+            return;
+        }
+        // 只还原"温控自己写进去、而且之后没被应用改过"的值。
+        // 旧守卫在 60fps 时右式为 0、条件恒真，会把应用运行期改过的 maxSubSteps 也拉回去。
+        if (this._physicsAppliedSubSteps !== null
+            && (sys.maxSubSteps ?? 1) === this._physicsAppliedSubSteps) {
+            sys.maxSubSteps = this._physicsMaxSubSteps ?? 1;
+        }
+        this._physicsMaxSubSteps = null;
+        this._physicsAppliedSubSteps = null;
+    }
+
     /** 档位表降序：返回第一个严格小于 v 的档（= 下一档）。
      *  必须从 i=0 扫起：外部把 game.frameRate 设成 120 时，表内 top 档 60 才是"下一档"，
      *  从 i=1 起会一步跳到 30（跨两档）。 */
@@ -173,6 +230,7 @@ export class FrameRateAction implements IThermalAction {
         this._currentFrameRate = next;
         this._writeFrameRate(next);
         this._syncSoftwareFrameLimit(next);
+        this._ensurePhysicsSubSteps();
         return true;
     }
 
@@ -189,6 +247,9 @@ export class FrameRateAction implements IThermalAction {
         this._currentFrameRate = next;
         this._writeFrameRate(next);
         this._syncSoftwareFrameLimit(next);
+        // 回到 60fps 时不主动把 maxSubSteps 降回去：多出来的子步会被 accumulator 兜住，
+        // 不影响正确性；提前降会让"应用自己改过"的判断更复杂。restore() 才做还原。
+        this._ensurePhysicsSubSteps();
         return true;
     }
 
@@ -215,6 +276,7 @@ export class FrameRateAction implements IThermalAction {
         this._currentFrameRate = this._originalFrameRate;
         this._writeFrameRate(this._currentFrameRate);
         this._syncSoftwareFrameLimit(this._currentFrameRate);
+        this._ensurePhysicsSubSteps();
     }
 
     /** 当前帧率档位梯度（不含原始值与地板） */
@@ -230,5 +292,6 @@ export class FrameRateAction implements IThermalAction {
         this._currentFrameRate = this._originalFrameRate;
         this._writeFrameRate(this._originalFrameRate);
         this._syncSoftwareFrameLimit(this._originalFrameRate);
+        this._restorePhysicsSubSteps();
     }
 }

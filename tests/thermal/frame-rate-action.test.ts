@@ -2,6 +2,7 @@ import { FrameRateAction, createDefaultLimiter } from '../../cocos/thermal/core/
 import { SoftwareFrameLimiter } from '../../cocos/thermal/core/software-frame-limiter';
 import type { FrameTickTarget } from '../../cocos/thermal/core/software-frame-limiter';
 import { game } from '../../cocos/game/game';
+import { cclegacy } from '../../cocos/core/global-exports';
 
 describe('FrameRateAction', () => {
     test('档位序列：60 -> 45 -> 30 一档档降', () => {
@@ -172,5 +173,71 @@ describe('FrameRateAction', () => {
             const getPacer = (limiter as unknown as { _getPacer: () => FrameTickTarget | null })._getPacer;
             expect(getPacer()).toBe(pacer);
         });
+    });
+});
+
+describe('物理子步：降帧时保证 PhysicsSystem 的 maxSubSteps 够用', () => {
+    let savedPhysics: unknown;
+
+    beforeEach(() => {
+        savedPhysics = cclegacy.PhysicsSystem;
+        game.frameRate = 60;
+    });
+
+    afterEach(() => {
+        if (savedPhysics === undefined) {
+            delete cclegacy.PhysicsSystem;
+        } else {
+            cclegacy.PhysicsSystem = savedPhysics;
+        }
+        game.frameRate = 60;
+    });
+
+    const makeAction = (): FrameRateAction => new FrameRateAction(
+        30, [60, 30], () => game.frameRate, (fps: number) => { game.frameRate = fps; },
+    );
+
+    test('降帧到 30 时 maxSubSteps 提到 2，restore 回到 1', () => {
+        const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        cclegacy.PhysicsSystem = { instance: sys };
+
+        const action = makeAction();
+        expect(action.stepDown()).toBe(true);
+        expect(game.frameRate).toBe(30);
+        expect(sys.maxSubSteps).toBe(2);
+
+        action.restore();
+        expect(game.frameRate).toBe(60);
+        expect(sys.maxSubSteps).toBe(1);
+    });
+
+    test('没有 PhysicsSystem 时降帧不抛错', () => {
+        delete cclegacy.PhysicsSystem;
+        const action = makeAction();
+        expect(() => action.stepDown()).not.toThrow();
+        expect(game.frameRate).toBe(30);
+    });
+
+    test('restore does not clobber a maxSubSteps changed by the app after our write', () => {
+        const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        cclegacy.PhysicsSystem = { instance: sys };
+        const action = makeAction();
+
+        expect(action.stepDown()).toBe(true);
+        expect(sys.maxSubSteps).toBe(2);
+        // 应用在温控运行期间自己改成了 4（不是温控写的值）
+        sys.maxSubSteps = 4;
+
+        action.restore();
+        expect(sys.maxSubSteps).toBe(4);
+    });
+
+    test('物理未启用/已经够用时不改写 maxSubSteps', () => {
+        const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 3 };
+        cclegacy.PhysicsSystem = { instance: sys };
+
+        const action = makeAction();
+        expect(action.stepDown()).toBe(true);
+        expect(sys.maxSubSteps).toBe(3);
     });
 });
