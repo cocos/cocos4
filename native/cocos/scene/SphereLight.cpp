@@ -35,6 +35,7 @@ SphereLight::SphereLight() {
 
 void SphereLight::initialize() {
     Light::initialize();
+    _artisticSoftEdge = 1.F;
 
     _size = 0.15F;
     _range = 1.0F;
