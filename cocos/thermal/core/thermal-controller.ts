@@ -532,9 +532,28 @@ export class ThermalController {
         // `_correctedTierIndex()` 可能再改一次索引，用后者会把 previous 记成中间值。
         const previous = this._notifiedTierIndex;
         this._notifiedTierIndex = this._tierIndex;
-        const tier = this._tierAction ? this._tierAction.getTier(this._tierIndex) : null;
+        const notifiedIndex = this._tierIndex;
+        const tier = this._tierAction ? this._tierAction.getTier(notifiedIndex) : null;
         if (this._tierChangeCb) {
-            this._tierChangeCb(this._tierIndex, tier || {});
+            this._tierChangeCb(notifiedIndex, tier || {});
+        }
+        // 用户回调可能 disable() / restore() / setTier() / 换表：此时旧档的 onApply 不能再执行，
+        // 否则业务画质会被重新调低（disable 已经把画质还原到 base 了）。
+        if (!this._enabled) {
+            return;
+        }
+        if (this._tierIndex !== notifiedIndex) {
+            return;
+        }
+        if (this._tierAction && tier) {
+            // getTier() 返回副本，不能比对象引用；按档位的有效字段与回调比较。
+            const currentTier = this._tierAction.getTier(this._tierIndex);
+            if (!currentTier
+                || currentTier.frameRate !== tier.frameRate
+                || currentTier.scale !== tier.scale
+                || currentTier.onApply !== tier.onApply) {
+                return;
+            }
         }
         const onApply = tier?.onApply;
         if (typeof onApply !== 'function') {
@@ -579,7 +598,12 @@ export class ThermalController {
         if (!this._tierAction) {
             return;
         }
-        const targetTier = this._tierAction.getTier(target);
+        const ladder = this._tierAction.getLadder();
+        const safeTarget = clampTierIndex(ladder.length, target);
+        if (safeTarget !== target) {
+            return;
+        }
+        const targetTier = this._tierAction.getTier(safeTarget);
         if (!targetTier) {
             return;
         }
@@ -589,7 +613,7 @@ export class ThermalController {
         const fields = this._allowedTierFields();
         const changes: TierApplyChange[] = [];
         if (fields.length > 0) {
-            this._tierAction.applyTier(target, { fields, changes });
+            this._tierAction.applyTier(safeTarget, { fields, changes });
         }
         // 被过滤/守卫挡住才原地不动；业务档位照常往下推进索引并触发 onApply，
         // 否则 setTier() 会停在这种档位上（stepDown/stepUp 早已支持，两者必须一致）。
@@ -597,7 +621,7 @@ export class ThermalController {
             return;
         }
         this._sampler?.reset();
-        this._setTierIndex(target);
+        this._setTierIndex(safeTarget);
         // 校正时机：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
         this._notifyTierChange('manual');
@@ -714,6 +738,9 @@ export class ThermalController {
      * 立即应用到杠杆（它就是用户认为的"正常画质"）。
      */
     public setDowngradeLadder (tiers: ThermalTier[], opts?: ThermalLadderOptions): void {
+        // 换表后旧表的档位索引没有意义；同帧的 setTier() 请求必须丢弃，
+        // 否则帧末 flush 会按旧请求把索引推到新表里不存在的档位。
+        this._pendingTierIndex = null;
         this._tierBase = resolveBase(opts, () => this._snapshotTier());
         this._userLadder = (Array.isArray(tiers) ? tiers : []).map((tier) => ({ ...tier }));
         const flat = validateLadder(this._userLadder, this._tierBase);
