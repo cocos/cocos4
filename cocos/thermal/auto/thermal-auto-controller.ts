@@ -1,0 +1,506 @@
+/*
+ Copyright (c) 2026 Xiamen Yaji Software Co., Ltd.
+
+ https://www.cocos.com/
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights
+ to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+ of the Software, and to permit persons to whom the Software is furnished to do so,
+ subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ THE SOFTWARE.
+*/
+
+import { ThermalController } from '../core/thermal-controller';
+import type { ThermalExecutor } from '../core/thermal-controller';
+import type { ThermalTierField } from '../core/tier-ladder';
+import type { TierApplyChange } from '../core/actions/tier-action';
+import { sanitizeAutoPolicy } from '../core/config-guard';
+import type { ConfigGuard } from '../core/config-guard';
+import type { MultiCameraDrsGuard } from '../core/multi-camera-drs-guard';
+import type {
+    FrameTimeSource,
+    IFrameTimeSampler,
+    IThermalAction,
+    IFsrBinding,
+    IThermalStrategy,
+    ThermalActionDirection,
+    ThermalActionLever,
+    ThermalAutoPolicy,
+    ThermalConfig,
+} from '../core/types';
+
+type ThermalLever = ThermalActionLever;
+
+/**
+ * @en The automatic state machine on top of the core controller. The engine levers (frame rate /
+ * shading scale), the software frame limiter and the multi-camera DRS guard live in the `thermal`
+ * unit; this unit only decides "when" the engine downgrades: sampling, threshold evaluation,
+ * recovery probes and backoff.
+ * @zh 基类控制器之上的自动状态机。引擎杠杆（帧率 / 分辨率）、软件限帧器与多相机 DRS 守卫都在
+ * `thermal` 单元里；本单元只决定"何时"降档：采样、阈值判定、试探升档与退避。
+ */
+export class ThermalAutoController extends ThermalController implements ThermalExecutor {
+    protected static readonly EVALUATE_INTERVAL_MS = 1000;
+    protected static readonly RESUME_WARMUP_MS = 5000;
+    /** 判定窗口里至少要有的样本数硬下限：只防"窗口几乎为空"，具体够不够看时间覆盖度。 */
+    protected static readonly MIN_DECISION_SAMPLES_HARD = 4;
+    /** 未实现 getWindowSpanMs 的采样器保持旧的条数门槛（不能因为拿不到覆盖度就放松保护）。 */
+    protected static readonly MIN_DECISION_SAMPLES_LEGACY = 30;
+
+    // ---- 试探升档的状态（只在自动模式有意义，core 不感知）----
+    /** 最近一次观察窗口里升上去的杠杆；一次升档可能同时动两个，所以是数组 */
+    protected _upProbeLever: ThermalLever[] | null = null;
+    protected _upProbeAt = 0;
+    protected _frameRateFailCount = 0;
+    protected _scaleFailCount = 0;
+    protected _frameRateUpBlockedUntil = 0;
+    protected _scaleUpBlockedUntil = 0;
+    /** 当前观察窗口是否由"自动试探"打开（手动 stepUp 打开时不自动连升） */
+    protected _probeIsAuto = false;
+    protected _nextAutoProbeAt = 0;
+
+    constructor (
+        config: ThermalConfig,
+        sampler: IFrameTimeSampler,
+        strategy: IThermalStrategy,
+        frameRateAction: IThermalAction,
+        scaleAction?: IThermalAction,
+        readCurrentFps?: () => number,
+        timeSource?: FrameTimeSource,
+        guard?: ConfigGuard,
+        fsr?: IFsrBinding,
+        drsGuard?: MultiCameraDrsGuard,
+    ) {
+        super(config, sampler, strategy, frameRateAction, scaleAction, readCurrentFps, timeSource, guard, fsr, drsGuard);
+        this._executor = this;
+    }
+
+    public onAfterUpdate (): void {
+        this._onAfterUpdateAuto();
+    }
+
+    /**
+     * @en This controller is only built by the thermal-auto unit, so the sampler and the strategy
+     * always exist; this helper narrows away the base controller nullability in one place.
+     * @zh 本控制器一定由 thermal-auto 构造，采样器与策略必然存在；这里集中收窄基类的可空类型。
+     */
+    private _autoParts (): { sampler: IFrameTimeSampler; strategy: IThermalStrategy } | null {
+        const sampler = this._sampler;
+        const strategy = this._strategy;
+        return sampler && strategy ? { sampler, strategy } : null;
+    }
+
+    protected _resetTransientState (): void {
+        super._resetTransientState();
+        this._upProbeLever = null;
+        this._upProbeAt = 0;
+        this._probeIsAuto = false;
+        this._nextAutoProbeAt = 0;
+        this._frameRateFailCount = 0;
+        this._scaleFailCount = 0;
+        this._frameRateUpBlockedUntil = 0;
+        this._scaleUpBlockedUntil = 0;
+    }
+
+    /**
+     * @en Enables/disables the periodic recovery probe (auto upgrade) at runtime.
+     * Disabling cancels any pending probe; the current level is kept as-is.
+     * @zh 运行时开关"自动试探升档"。关闭时取消待执行的试探，当前档位保持不变。
+     * 用途：同一套包跑「只降不升」/「降了会回升」两组对照，不必重新打包。
+     */
+    public setAutoUpgradeEnabled (enabled: boolean): void {
+        this._config.enableAutoUpgrade = enabled;
+        if (!enabled) {
+            this._nextAutoProbeAt = 0;
+        } else if (this._nextAutoProbeAt <= 0) {
+            this._nextAutoProbeAt = this._timeSource() + this._probeIntervalMs;
+        }
+    }
+
+    public isAutoUpgradeEnabled (): boolean {
+        return !!this._config.enableAutoUpgrade;
+    }
+
+    /**
+     * @en Turns the engine's automatic state machine on/off. In auto mode `setTier` / `stepDown` /
+     * `stepUp` are refused with a warning — never implicitly switched to manual.
+     * @zh 开关引擎的自动状态机。自动模式下 `setTier` / `stepDown` / `stepUp` 会被拒绝并告警 ——
+     * 绝不隐式切手动。
+     */
+    public setAutoMode (enabled: boolean): void {
+        if (this._autoMode === enabled) {
+            return;
+        }
+        this._autoMode = enabled;
+        if (enabled) {
+            // 引擎接管：丢弃尚未应用的手动目标，不留半截状态。
+            this._pendingTierIndex = null;
+        }
+    }
+
+    /**
+     * @en Read-only view of the mode: `'unset'` = `setAutoMode()` has never been called (the legacy
+     * compatibility state: the automatic state machine runs AND the manual API is allowed),
+     * `'auto'` = explicitly automatic (manual API refused), `'manual'` = explicitly manual (the
+     * automatic state machine is skipped).
+     * @zh 模式的只读三态：`'unset'` = 从未调用过 `setAutoMode()`（兼容态：自动状态机在跑，手动 API 也可用），
+     * `'auto'` = 显式自动（手动 API 被拒），`'manual'` = 显式手动（自动状态机不跑）。
+     */
+    public getMode (): 'auto' | 'manual' | 'unset' {
+        if (this._autoMode === null) {
+            return 'unset';
+        }
+        return this._autoMode ? 'auto' : 'manual';
+    }
+
+    /**
+     * @en Whether auto mode was explicitly enabled. Deliberately === true: it must agree with the
+     * `setTier` / `stepDown` / `stepUp` guards, which only refuse when auto mode was explicitly
+     * turned on. Use `getMode()` when the three states matter.
+     * @zh 是否显式开启了自动模式。刻意用 === true：它必须和 `setTier` / `stepDown` / `stepUp`
+     * 的守卫一致 —— 只有显式开启自动模式时那些入口才会被拒。需要区分三态时用 `getMode()`。
+     */
+    public isAutoMode (): boolean {
+        return this._autoMode === true;
+    }
+
+    /**
+     * @en Sets the auto-mode policy. Validated once here (never per frame, the numeric range clamp); fields that
+     * are omitted are left untouched.
+     * @zh 设置自动模式参数。在这里校验一次（绝不每帧做，数值范围钳制）；没提供的字段保持不变。
+     */
+    public setAutoPolicy (policy: ThermalAutoPolicy): void {
+        const clamped = sanitizeAutoPolicy(policy || {});
+        if (clamped.triggerPercent !== undefined) {
+            this._config.triggerPercent = clamped.triggerPercent;
+            this._strategy?.setThreshold(clamped.triggerPercent);
+        }
+        if (clamped.cooldownSeconds !== undefined) {
+            this._config.cooldownSeconds = clamped.cooldownSeconds;
+            this._strategy?.setCooldownSeconds(clamped.cooldownSeconds);
+        }
+        if (clamped.probeIntervalSeconds !== undefined) {
+            this._config.probeIntervalSeconds = clamped.probeIntervalSeconds;
+        }
+        if (clamped.recoveryProbeSeconds !== undefined) {
+            this._config.recoveryProbeSeconds = clamped.recoveryProbeSeconds;
+        }
+        if (clamped.recoveryBackoffSeconds !== undefined) {
+            this._config.recoveryBackoffSeconds = clamped.recoveryBackoffSeconds;
+        }
+        if (clamped.recoveryBackoffMaxSeconds !== undefined) {
+            this._config.recoveryBackoffMaxSeconds = clamped.recoveryBackoffMaxSeconds;
+        }
+        if (clamped.warmupSeconds !== undefined) {
+            this._config.warmupSeconds = clamped.warmupSeconds;
+        }
+        if (clamped.windowSeconds !== undefined) {
+            // 滑动窗口长度只能影响后续 resume() 的对齐（采样器窗口在构造时固定）。
+            this._config.windowSeconds = clamped.windowSeconds;
+        }
+        if (clamped.spikeCapFactor !== undefined) {
+            this._config.spikeCapFactor = clamped.spikeCapFactor;
+            // 立即按新倍数刷新采样器上限，不必等下一次降档。
+            this._syncFrameTimeCap(1000 / Math.max(1, this._readCurrentFps()));
+        }
+        if (clamped.enableAutoUpgrade !== undefined) {
+            this.setAutoUpgradeEnabled(clamped.enableAutoUpgrade);
+        }
+    }
+
+    /**
+     * @en Pauses sampling (used during loading).
+     * @zh 暂停采样（加载期用）。
+     */
+    public pause (): void {
+        if (this._paused) {
+            return;
+        }
+        this._paused = true;
+        this._sampler?.stop();
+    }
+
+    /**
+     * @en Resumes sampling. The old window is discarded and a warm-up starts. The warm-up is at least
+     * as long as the sampling window, otherwise the first decisions would run on a half-empty window.
+     * @zh 恢复采样。丢弃暂停前的窗口并重新预热；预热长度至少对齐采样窗长度，
+     * 否则恢复后的头几次决策会建立在"半空的窗口"上（噪声更大、容易误判）。
+     */
+    public resume (): void {
+        if (!this._paused) {
+            return;
+        }
+        const sampler = this._sampler;
+        if (!sampler) {
+            return;
+        }
+        this._paused = false;
+        sampler.start();
+        sampler.reset();
+        const now = this._timeSource();
+        // 窗口长度优先取采样器自己报的；注入的 mock 没实现该字段时退回配置值（默认 20s）。
+        const windowSeconds = sampler.windowSeconds ?? this._config.windowSeconds ?? 20;
+        this._warmupUntil = now + Math.max(ThermalAutoController.RESUME_WARMUP_MS, windowSeconds * 1000);
+        this._lastEvaluateAt = now;
+        // 校正时机之一：恢复后场景可能被外部改过画质，索引按杠杆真实状态对齐。
+        this._correctedTierIndex(true);
+    }
+
+    private get _recoveryProbeMs (): number {
+        return (this._config.recoveryProbeSeconds ?? 15) * 1000;
+    }
+
+    private get _probeIntervalMs (): number {
+        return (this._config.probeIntervalSeconds ?? 60) * 1000;
+    }
+
+    private _evaluate (): void {
+        if (this._paused) {
+            return;
+        }
+        // 显式 setAutoMode(false)（纯手动）后，引擎不再做阈值判定/冷却/退避/试探升档/
+        // 分辨率有效性探针。手动档位（setTier / stepDown / stepUp）不受影响；采样器继续跑。
+        if (this._autoMode === false) {
+            return;
+        }
+        const parts = this._autoParts();
+        if (!parts) {
+            return;
+        }
+        const sampler = parts.sampler;
+        const strategy = parts.strategy;
+        const now = this._timeSource();
+        if (now < this._warmupUntil) {
+            return;
+        }
+        if (this._warmupUntil !== Number.NEGATIVE_INFINITY) {
+            // 预热刚结束：打上 -Infinity 标记，只清一次窗口。
+            // 必须清空：平均帧时间按"帧"平均，启动阶段的加载卡顿、着色器编译/资源上传会把
+            // 均值抬高 triggerPercent；warmupSeconds = 0（测试/无预热）则跳过清窗，
+            // 保持"下一帧就能判定"的语义。
+            this._warmupUntil = Number.NEGATIVE_INFINITY;
+            if (this._warmupMs > 0) {
+                sampler.reset();
+                return;
+            }
+        }
+
+        this._updateRecoveryProbe(now);
+
+        const avgMs = sampler.getAverageFrameTimeMs();
+        if (avgMs <= 0) {
+            return; // 滑动窗口为空。
+        }
+
+        // 判定门槛：条数只做"窗口几乎为空"的硬下限，主要看时间覆盖度。
+        // 触发场景：预热结束 reset 之后、resume 之后、手动 stepUp 之后，窗口是"半空"的；
+        // 微信开发者工具/后台节流时每个 tick 间隔接近 1s，但 993ms < MAX_FRAME_DELTA_MS(1000) 不会被丢弃，
+        // 于是"一个 993ms 的假帧"直接变成 avg=993ms（diff +5858%）→ 误降一档。
+        // 实际运行时同样会发生（GC 长停顿、切前后台的边缘情况），所以要有覆盖度兜底，
+        // 而不是只靠时间阈值。
+        // 为什么改成覆盖度：固定条数（原 30 条）在低帧率下永远达不到——窗口 5s、持续 5fps
+        // 只有约 25 个样本，自动模式会永远不降档。改为"至少覆盖半个窗口"后，5fps 攒 2.5s
+        // 即可判定；硬下限只保留 4 条，防止只有一两个样本时被单个异常帧带偏。
+        // 以采样器的实际窗口为准，config 只作兜底：采样器窗口在构造时固定，
+        // setAutoPolicy({ windowSeconds }) 只改 _config；按 config 算覆盖度会要求一个
+        // 采样器永远达不到的跨度（例如采样器 5s、config 30s → 要求 15s），自动模式永不判定。
+        const windowSeconds = sampler.windowSeconds ?? this._config.windowSeconds ?? 20;
+        const windowMs = Math.max(1, windowSeconds) * 1000;
+        // 未实现 getWindowSpanMs 的采样器保持旧的 30 条门槛（不能因为拿不到覆盖度就放松保护）。
+        // 实现了覆盖度的采样器才用 4 条硬下限 + 半窗覆盖度。
+        const hasSpan = typeof sampler.getWindowSpanMs === 'function';
+        const minCount = hasSpan
+            ? ThermalAutoController.MIN_DECISION_SAMPLES_HARD
+            : ThermalAutoController.MIN_DECISION_SAMPLES_LEGACY;
+        const span = hasSpan ? sampler.getWindowSpanMs!() : windowMs;
+        // 没有 getSampleCount 的自定义采样器保持旧行为（旧代码同样只在方法存在时检查条数）。
+        const count = sampler.getSampleCount ? sampler.getSampleCount() : Number.POSITIVE_INFINITY;
+        if (count < minCount) {
+            return;
+        }
+        if (span < windowMs * 0.5) {
+            return;
+        }
+
+        // 预算不能缓存：降档后当前帧率就变了。
+        const targetMs = 1000 / this._readCurrentFps();
+        // 跟着预算走：降到 30fps 后预算变 33ms，钳制上限也应变成 100ms，否则会把正常的 33ms 帧也压掉。
+        this._syncFrameTimeCap(targetMs);
+        const action = strategy.update(avgMs, targetMs);
+        if (action === 'DOWN') {
+            this._doStepDown(avgMs, targetMs, now, false);
+            // 降档后：若启用自动升档，启动（或重置）试探计时，到 probeIntervalSeconds 后尝试升档。
+            if (this._config.enableAutoUpgrade) {
+                this._nextAutoProbeAt = now + this._probeIntervalMs;
+            }
+        } else if (this._config.enableAutoUpgrade) {
+            // 负载平稳：若启用自动升档，检查是否到了自动试探升档的时间。
+            this._maybeAutoProbe(now);
+        }
+    }
+
+    /**
+     * 自动试探升档：软温控没有"负载变轻"的被动信号，只能定期主动升一档、观察能否稳住。
+     * 到点且不在观察期内、不在退避期内，就做一次 scale-first 的自动试探。
+     */
+    private _maybeAutoProbe (now: number): void {
+        if (this._nextAutoProbeAt <= 0 || now < this._nextAutoProbeAt) {
+            return;
+        }
+        if (this._upProbeLever) {
+            // 正在观察上一次升档的成败，本轮不叠加试探。
+            return;
+        }
+        this._nextAutoProbeAt = 0;
+        const moved = this._stepUpByLadder(false, 0, 0, now);
+        if (moved) {
+            this._probeIsAuto = true;
+            return;
+        }
+        // 没动成有两种情况，必须分开处理：
+        //   1) 两个杠杆都到底（全性能）→ 无需再试；
+        //   2) 被退避挡住 → 必须把下一次试探排到退避到期时刻。
+        // 否则：`_nextAutoProbeAt` 已被清零，而"预算内"没有 DOWN 事件来重新调度，
+        // 探针就永久停摆 —— 静止场景（没有负载波动）里表现为"升档机制彻底失效"。
+        const blockedUntil = Math.max(
+            this._isUpBlocked('scale', now) ? this._scaleUpBlockedUntil : 0,
+            this._isUpBlocked('frameRate', now) ? this._frameRateUpBlockedUntil : 0,
+        );
+        if (blockedUntil > now) {
+            // 退避到期再试；退避可能比 probeInterval 长，这里直接对齐到到期时刻。
+            this._nextAutoProbeAt = blockedUntil;
+        }
+    }
+
+    private _updateRecoveryProbe (now: number): void {
+        if (!this._upProbeLever) {
+            return;
+        }
+        if (now - this._upProbeAt <= this._recoveryProbeMs) {
+            return;
+        }
+        // 升上去的杠杆撑过了整个观察期：清掉它们的失败计数。
+        for (const lever of this._upProbeLever) {
+            this._resetRecoveryFailCount(lever);
+        }
+        this._upProbeLever = null;
+        if (this._probeIsAuto) {
+            // 自动试探成功：立即继续下一档（不等 probeIntervalSeconds），直到升满或某档失败。
+            this._probeIsAuto = false;
+            this._nextAutoProbeAt = now;
+        }
+    }
+
+    /**
+     * @en Hook override: settle the probe window before the ladder step. Downgrading inside the
+     * recovery window means the previous probe failed, so the failed levers are counted and their
+     * backoff doubles. The step itself is still the base implementation.
+     * @zh 钩子覆写：推进阶梯前结算试探窗口。观察期内又降档 = 上次升档失败，按杠杆记失败并让退避翻倍；
+     * 推进本身仍走基类实现。
+     */
+    protected _doStepDown (preAvgMs: number, targetMs: number, now: number, force: boolean): boolean {
+        // 观察期内又降档 = 上次升档失败：记录失败、退避翻倍。
+        const probeLevers = this._upProbeLever;
+        const inProbeWindow = !force && !!probeLevers && now - this._upProbeAt <= this._recoveryProbeMs;
+        if (inProbeWindow && probeLevers) {
+            this._recordRecoveryFailure(probeLevers, now);
+        }
+        this._upProbeLever = null;
+        // 观察期内降档 = 上一轮试探失败；顺手清掉"自动试探"标记，避免接下来的手动 stepUp
+        // 被观察期结算误判成自动试探、提前触发自动连升。
+        this._probeIsAuto = false;
+
+        // 阶梯是唯一路径：降档 = index + 1 整档应用。
+        return this._stepDownByLadder(force, preAvgMs, targetMs);
+    }
+
+    /**
+     * @en Hook override: a manual up-step opens a probe window that is not an "automatic probe", so
+     * the auto loop must not chain more upgrades when the window succeeds.
+     * @zh 钩子覆写：手动升档打开观察窗，但不算"自动试探"，所以观察期结束后自动循环不会接着连升。
+     */
+    protected _doStepUp (preAvgMs: number, targetMs: number, now: number, force: boolean): boolean {
+        const moved = this._stepUpByLadder(force, preAvgMs, targetMs, now);
+        if (moved) {
+            this._probeIsAuto = false;
+        }
+        return moved;
+    }
+
+    /** 升档字段：在上层的基础上叠加逐杠杆退避窗口。 */
+    protected _upTierFields (force: boolean, now: number): ThermalTierField[] {
+        const fields: ThermalTierField[] = [];
+        if (this._frameRateEnabled && (force || !this._isUpBlocked('frameRate', now))) {
+            fields.push('frameRate');
+        }
+        if (this._scaleAction && this.isScaleEnabled() && (force || !this._isUpBlocked('scale', now))) {
+            fields.push('scale');
+        }
+        fields.reverse();
+        return fields;
+    }
+
+    /** 记下本次升档打开的观察窗（基类在推进后、通知前回调）。 */
+    protected _onTierAdvanced (direction: ThermalActionDirection, changes: TierApplyChange[], now: number): void {
+        if (direction === 'UP') {
+            this._upProbeLever = changes.map((change) => change.lever);
+            this._upProbeAt = now;
+        }
+    }
+
+    /** 记录一次升档失败（一次升档可能同时动了两个杠杆，所以按杠杆列表逐个记）。 */
+    private _recordRecoveryFailure (levers: ThermalLever[], now: number): void {
+        for (const lever of levers) {
+            if (lever === 'frameRate') {
+                this._frameRateFailCount += 1;
+                this._frameRateUpBlockedUntil = now + this._recoveryBackoffMs(this._frameRateFailCount);
+            } else {
+                this._scaleFailCount += 1;
+                this._scaleUpBlockedUntil = now + this._recoveryBackoffMs(this._scaleFailCount);
+            }
+        }
+    }
+
+    private _recoveryBackoffMs (failCount: number): number {
+        const baseMs = (this._config.recoveryBackoffSeconds ?? 60) * 1000;
+        const maxMs = (this._config.recoveryBackoffMaxSeconds ?? 600) * 1000;
+        return Math.min(baseMs * (2 ** (failCount - 1)), maxMs);
+    }
+
+    private _resetRecoveryFailCount (lever: ThermalLever): void {
+        if (lever === 'frameRate') {
+            this._frameRateFailCount = 0;
+        } else {
+            this._scaleFailCount = 0;
+        }
+    }
+
+    private _isUpBlocked (lever: ThermalLever, now: number): boolean {
+        return now < (lever === 'frameRate' ? this._frameRateUpBlockedUntil : this._scaleUpBlockedUntil);
+    }
+
+    private _onAfterUpdateAuto (): void {
+        // setTier() 的目标在帧末统一应用（同帧多次只应用一次）；它不能被下面的评估节流挡住。
+        if (this._pendingTierIndex !== null) {
+            this._flushPendingTier();
+        }
+        const now = this._timeSource();
+        if (now - this._lastEvaluateAt < ThermalAutoController.EVALUATE_INTERVAL_MS) {
+            return;
+        }
+        this._lastEvaluateAt = now;
+        this._evaluate();
+    }
+}

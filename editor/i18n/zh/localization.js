@@ -902,6 +902,10 @@ module.exports = link(mixin({
                 label: '网络',
                 description: '网络模块。',
             },
+            performance: {
+                label: '性能 / 温控',
+                description: '画质与功耗相关的可选特性。',
+            },
         },
         core: {
             label: "核心功能",
@@ -1018,6 +1022,14 @@ module.exports = link(mixin({
         particle_2d: {
             label: "2D 粒子系统",
             description: "应用于 2D 的粒子系统支持。",
+        },
+        thermal: {
+            label: '温控系统',
+            description: '帧时间驱动的画质降级：超出帧时间预算时按阶梯降低帧率与渲染分辨率，并由 FSR 补偿。可选特性，未启用时不参与构建。',
+        },
+        thermal_auto: {
+            label: '温控系统 · 自动策略',
+            description: '在温控系统之上增加自动降档与试探升档的状态机，需要同时启用温控系统。',
         },
         terrain: {
             label: "地形",
