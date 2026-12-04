@@ -22,12 +22,13 @@
  THE SOFTWARE.
 */
 
-import { JSB } from 'internal:constants';
-import { ccclass, disallowMultiple, displayName, editable, menu, range, serializable, type } from 'cc.decorator';
+import { EDITOR_NOT_IN_PREVIEW, JSB, NODEJS } from 'internal:constants';
+import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, type } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
-import { CCFloat, CCInteger, Vec3, warn } from '../../core';
+import { CCFloat, CCInteger, Color, Vec3, cclegacy, geometry, warn } from '../../core';
 import { Director, director } from '../../game/director';
+import { CameraUsage } from '../../render-scene/scene/camera';
 import { Component } from '../../scene-graph/component';
 import { Node } from '../../scene-graph/node';
 import type { LightProbeInfo } from '../../scene-graph/scene-globals';
@@ -37,6 +38,10 @@ import type { NeuralSceneCapture } from './neural-scene';
 import { createNeuralProbeController } from './neural/controller';
 import type { NeuralProbeRuntimeState } from './neural/controller';
 
+const probeBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(65, 225, 209, 255) : null;
+const lightBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(255, 183, 74, 255) : null;
+const editorBounds = EDITOR_NOT_IN_PREVIEW ? new geometry.AABB() : null;
+
 /**
  * Defines a world-aligned volume for training and applying indirect light from configured lights.
  * Uses the same tetrahedral probe interpolation as LightProbeGroup.
@@ -44,6 +49,7 @@ import type { NeuralProbeRuntimeState } from './neural/controller';
 @ccclass('cc.NeuralProbeVolume')
 @menu('Rendering/NeuralProbeVolume')
 @disallowMultiple
+@executeInEditMode
 export class NeuralProbeVolume extends Component {
     @serializable
     @editable
@@ -133,10 +139,14 @@ export class NeuralProbeVolume extends Component {
     }
 
     protected onEnable (): void {
+        if (EDITOR_NOT_IN_PREVIEW && !NODEJS && !cclegacy.GAME_VIEW) {
+            director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+        }
         if (this._started) this.scheduleTraining();
     }
 
     protected onDisable (): void {
+        if (EDITOR_NOT_IN_PREVIEW) director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
         director.off(Director.EVENT_AFTER_DRAW, this.startTraining, this);
         this._controller?.dispose();
         this._controller = null;
@@ -172,11 +182,7 @@ export class NeuralProbeVolume extends Component {
         if (!scene || !root || root.scene !== scene) {
             throw new Error('NeuralProbeVolume requires a scene and a capture root in the same scene.');
         }
-        const origin = this.node.worldPosition;
-        const { min, max } = this.useProbeBoundsForLight ? this.getWorldBounds() : {
-            min: Vec3.add(new Vec3(), this.minLightPosition, origin),
-            max: Vec3.add(new Vec3(), this.maxLightPosition, origin),
-        };
+        const { min, max } = this.getWorldLightBounds();
         const lightMin: [number, number, number] = [min.x, min.y, min.z];
         const lightMax: [number, number, number] = [max.x, max.y, max.z];
         if (lightMin.some((value, i) => !Number.isFinite(value) || !Number.isFinite(lightMax[i]) || value >= lightMax[i])) {
@@ -215,7 +221,42 @@ export class NeuralProbeVolume extends Component {
     }
 
     private scheduleTraining (): void {
-        if (!JSB && this.autoTrain) director.once(Director.EVENT_AFTER_DRAW, this.startTraining, this);
+        if (!JSB && (!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && this.autoTrain) {
+            director.once(Director.EVENT_AFTER_DRAW, this.startTraining, this);
+        }
+    }
+
+    private getWorldLightBounds (): { min: Vec3; max: Vec3 } {
+        if (this.useProbeBoundsForLight) return this.getWorldBounds();
+        const origin = this.node.worldPosition;
+        return {
+            min: Vec3.add(new Vec3(), this.minLightPosition, origin),
+            max: Vec3.add(new Vec3(), this.maxLightPosition, origin),
+        };
+    }
+
+    private drawEditorBounds (): void {
+        if (!EDITOR_NOT_IN_PREVIEW || NODEJS || cclegacy.GAME_VIEW
+            || !editorBounds || !probeBoundsColor || !lightBoundsColor
+            || Editor.Selection.getLastSelected('node') !== this.node.uuid) return;
+        const scene = this.node.scene?.renderScene;
+        const root = director.root;
+        if (!scene || !root) return;
+        const volumes = [{ ...this.getWorldBounds(), color: probeBoundsColor }];
+        if (!this.useProbeBoundsForLight) volumes.push({ ...this.getWorldLightBounds(), color: lightBoundsColor });
+        for (const window of root.windows) {
+            for (const camera of window.cameras) {
+                if (!camera.enabled || camera.scene !== scene
+                    || (camera.cameraUsage !== CameraUsage.SCENE_VIEW && camera.cameraUsage !== CameraUsage.EDITOR)) continue;
+                camera.initGeometryRenderer();
+                for (const { min, max, color } of volumes) {
+                    if (!(min.x < max.x && min.y < max.y && min.z < max.z)
+                        || ![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite)) continue;
+                    geometry.AABB.fromPoints(editorBounds, min, max);
+                    camera.geometryRenderer?.addBoundingBox(editorBounds, color, true, false);
+                }
+            }
+        }
     }
 
     private startTraining (): void {

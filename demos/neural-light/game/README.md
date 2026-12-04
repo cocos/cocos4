@@ -23,7 +23,7 @@ Corridor 打包依赖 Creator 自带的 `FBX-glTF-conv`。脚本默认查找本�
 ## 在项目场景中使用
 
 1. 使用此分支的 Cocos4 引擎，启用光照探针功能，并保留目标渲染后端的模块。两种模块都保留且渲染模式为自动时，浏览器未提供 WebGPU API 就会沿用 Cocos 的 WebGL 选择逻辑。探针读取引擎选定的后端，WebGPU 使用计算着色器推理，WebGL2 由 CPU 使用同一个模型输出 SH。训练流程和 IndexedDB 缓存格式相同。上面的独立示例构建使用 WebGPU。
-2. 给场景节点添加 `NeuralProbeVolume`，设置相对节点平移的轴对齐体积 `minPosition`、`maxPosition` 和 `probeCount`。把参与间接光的 `PointLight`、`SphereLight`、`SpotLight` 或 `DirectionalLight` 拖进 **Lights** 列表。空列表依次使用旧 `light` 字段或训练启动时找到的受支持光源。默认局部灯训练范围是探针体积，也可独立配置。
+2. 给场景节点添加 `NeuralProbeVolume`，设置相对节点平移的轴对齐体积 `minPosition`、`maxPosition` 和 `probeCount`。在 Creator 场景编辑器选中该节点时，青色线框显示探针覆盖范围。关闭 **Use Probe Bounds For Light** 后，橙色线框显示独立的局部灯位训练范围。把参与间接光的 `PointLight`、`SphereLight`、`SpotLight` 或 `DirectionalLight` 拖进 **Lights** 列表。空列表依次使用旧 `light` 字段或训练启动时找到的受支持光源。
 3. 正常加载并运行场景。组件在首帧之后启动。默认扫描场景的静态 `MeshRenderer`，可用已有的 `Bake To Light Probe` 排除物体，或用 `sourceRoot` 限制扫描区域。
 4. 采集器从可读的三角网格中提取世界空间三角形，按子网格解析实际 `builtin-standard` 材质。可读纹理采用代表性颜色和金属度，训练使用近似漫反射率。主线程分段采集，Worker 建立保留几何孔洞的三角形 BVH，再用数量受控的面片估算多次漫反射。
 5. Worker 试算一组灯位以优化探针分布，对固定探针生成方向性 SH 标签。点光和球灯共用位置模型。聚光灯模型额外接收方向、锥角和软边，平行光模型只接收方向。不同模型共享探针位置，并按场景输入、训练配置和模型类型分别缓存到 IndexedDB。运行时显式加入新的灯种时，组件准备该灯种的模型。
