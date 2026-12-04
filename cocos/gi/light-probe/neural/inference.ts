@@ -89,10 +89,10 @@ interface InferenceBuffers {
 
 export function createProbeInference (model: ProbeModel): ProbeInference {
     const gfx = deviceManager.gfxDevice;
-    if (gfx.gfxAPI === API.WEBGL2) return createCPUProbeInference(model);
+    if (gfx.gfxAPI === API.WEBGL || gfx.gfxAPI === API.WEBGL2) return createCPUProbeInference(model);
     const gpu = (gfx as unknown as { nativeDevice?: GPUDevice }).nativeDevice;
     if (gfx.gfxAPI !== API.WEBGPU || !gpu) {
-        throw new Error('Neural light probe inference requires Cocos WebGPU or WebGL2.');
+        throw new Error('Neural light probe inference requires Cocos WebGPU or WebGL.');
     }
     const [inputWidth, , , width] = model.layers;
     const shader = gpu.createShaderModule({ label: 'Neural probe SH', code: computeSource(model) });

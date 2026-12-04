@@ -31,8 +31,11 @@ import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
 import { isProbeLight, lightKind, sampleLight } from './light-sources';
 import type { ProbeLight } from './light-sources';
+import { deserializeProbeModels } from './model-asset';
 import type { ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './types';
 import { neuralProbeWorkerSource } from './worker-source';
+
+type ProbeModelSource = 'asset' | 'cache' | 'trained';
 
 export interface NeuralProbeRuntimeState {
     phase: string;
@@ -48,6 +51,7 @@ export interface NeuralProbeRuntimeState {
     captureDiagnostics?: unknown;
     model?: ProbeModel;
     models?: readonly ProbeModel[];
+    modelSource?: ProbeModelSource;
     verification?: { values: number; maxError: number };
     inference?: { position: ProbePoint; kind: ProbeLightKind; lights: number; milliseconds: number; backend: ProbeInference['backend'] };
     error?: string;
@@ -72,6 +76,12 @@ interface ActiveModel {
     inference: ProbeInference;
     pending: boolean;
     failed: boolean;
+}
+
+interface LoadedProbeModels {
+    ordered: ProbeModel[];
+    cacheWrites: Map<ProbeModel, string>;
+    source: ProbeModelSource;
 }
 
 interface ActiveField {
@@ -274,27 +284,28 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         });
     }
 
-    async function prepare (id: number, kinds: ProbeLightKind[], force: boolean): Promise<void> {
-        const started = performance.now();
-        const current = (): boolean => !disposed && generation === id;
-        const { min, max } = volume.getWorldBounds();
-        const placement: ProbePlacement = {
-            min: [min.x, min.y, min.z], max: [max.x, max.y, max.z], count: volume.probeCount,
-        };
-        change({
-            phase: 'capture',
-            progress: 0,
-            cacheHit: false,
-            cacheReadMs: 0,
-            workerMs: 0,
-            error: undefined,
-            inference: undefined,
-            verification: undefined,
-            cacheNotice: undefined,
-        });
+    async function loadModels (
+        placement: ProbePlacement,
+        kinds: ProbeLightKind[],
+        force: boolean,
+        current: () => boolean,
+    ): Promise<LoadedProbeModels | null> {
+        if (!force && volume.modelAsset) {
+            change({ phase: 'asset' });
+            const models = deserializeProbeModels(volume.modelAsset.json, placement, volume.getLightDomain());
+            const ordered = kinds.map((kind) => {
+                const model = models.get(kind);
+                if (!model) throw new Error(`The probe model asset does not contain a ${kind} light model.`);
+                return model;
+            });
+            return { ordered, cacheWrites: new Map(), source: 'asset' };
+        }
+
+        change({ phase: 'capture' });
+        const captureStarted = performance.now();
         const { snapshot, diagnostics } = await volume.captureScene();
-        if (!current()) return;
-        change({ phase: 'cache', captureMs: performance.now() - started, captureDiagnostics: diagnostics });
+        if (!current()) return null;
+        change({ phase: 'cache', captureMs: performance.now() - captureStarted, captureDiagnostics: diagnostics });
         if (!diagnostics.sourceTriangles) {
             throw new Error('NeuralProbeVolume found no readable static triangles with supported opaque standard materials.');
         }
@@ -303,21 +314,22 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         try {
             const keyStarted = performance.now();
             keys = await sceneModelKeys(snapshot, placement, kinds);
-            if (!current()) return;
+            if (!current()) return null;
             change({ keyMs: performance.now() - keyStarted });
             if (!force) {
                 const readStarted = performance.now();
                 const cached = await Promise.all(kinds.map((kind) => readModel(keys.get(kind)!, placement, kind)));
-                if (!current()) return;
+                if (!current()) return null;
                 for (const [i, artifact] of cached.entries()) if (artifact) artifacts.set(kinds[i], artifact);
                 change({ cacheHit: artifacts.size === kinds.length, cacheReadMs: performance.now() - readStarted });
             }
         } catch (error) {
             if (current()) change({ cacheNotice: String(error) });
         }
-        if (!current()) return;
+        if (!current()) return null;
 
         const missing = kinds.filter((kind) => !artifacts.has(kind));
+        const cacheWrites = new Map<ProbeModel, string>();
         for (const [index, kind] of missing.entries()) {
             // Transfer the original scene buffers to the last worker that needs them.
             const input = index === missing.length - 1 ? snapshot : {
@@ -326,11 +338,39 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             const workerStarted = performance.now();
             // eslint-disable-next-line no-await-in-loop -- Fit one model at a time to bound worker memory.
             const model = await train(input, placement, kind);
-            if (!current()) return;
+            if (!current()) return null;
             if (!isProbeModel(model, placement, kind)) throw new Error('Neural probe model has invalid dimensions or data.');
             artifacts.set(kind, model);
+            const key = keys.get(kind);
+            if (key) cacheWrites.set(model, key);
             change({ workerMs: state.workerMs + performance.now() - workerStarted });
         }
+        return { ordered: kinds.map((kind) => artifacts.get(kind)!), cacheWrites, source: missing.length ? 'trained' : 'cache' };
+    }
+
+    async function prepare (id: number, kinds: ProbeLightKind[], force: boolean): Promise<void> {
+        const started = performance.now();
+        const current = (): boolean => !disposed && generation === id;
+        const { min, max } = volume.getWorldBounds();
+        const placement: ProbePlacement = {
+            min: [min.x, min.y, min.z], max: [max.x, max.y, max.z], count: volume.probeCount,
+        };
+        change({
+            progress: 0,
+            cacheHit: false,
+            cacheReadMs: 0,
+            captureMs: 0,
+            keyMs: 0,
+            workerMs: 0,
+            captureDiagnostics: undefined,
+            error: undefined,
+            inference: undefined,
+            verification: undefined,
+            cacheNotice: undefined,
+        });
+        const loaded = await loadModels(placement, kinds, force, current);
+        if (!loaded || !current()) return;
+        const { ordered, cacheWrites, source } = loaded;
 
         const models = new Map<ProbeLightKind, ActiveModel>();
         let installed = false;
@@ -338,7 +378,6 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         const activationStarted = performance.now();
         change({ phase: 'activate', progress: 1 });
         try {
-            const ordered = kinds.map((kind) => artifacts.get(kind)!);
             const model = ordered[0];
             const positions = model.placement.positions;
             for (const [i, artifact] of ordered.entries()) {
@@ -377,12 +416,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             destroyModels(active?.models);
             active = next;
             installed = true;
-            for (const kind of missing) {
-                const key = keys.get(kind);
-                if (!key) continue;
+            for (const [artifact, key] of cacheWrites) {
                 try {
                     // eslint-disable-next-line no-await-in-loop -- Persist one trained model at a time.
-                    await writeModel(key, artifacts.get(kind)!);
+                    await writeModel(key, artifact);
                 } catch (error) {
                     if (current()) change({ cacheNotice: String(error) });
                 }
@@ -391,6 +428,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             change({
                 model,
                 models: ordered,
+                modelSource: source,
                 phase: 'ready',
                 activationMs: performance.now() - activationStarted,
                 totalMs: performance.now() - started,

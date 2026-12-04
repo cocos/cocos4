@@ -26,6 +26,7 @@ import { EDITOR_NOT_IN_PREVIEW, JSB, NODEJS } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, type } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
+import JsonAsset from '../../asset/assets/json-asset';
 import { CCFloat, CCInteger, Color, Vec3, cclegacy, geometry, warn } from '../../core';
 import { Director, director } from '../../game/director';
 import { CameraUsage } from '../../render-scene/scene/camera';
@@ -37,6 +38,8 @@ import { captureNeuralScene } from './neural-scene';
 import type { NeuralSceneCapture } from './neural-scene';
 import { createNeuralProbeController } from './neural/controller';
 import type { NeuralProbeRuntimeState } from './neural/controller';
+import { serializeProbeModels } from './neural/model-asset';
+import type { ProbeBounds } from './neural/types';
 
 const probeBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(65, 225, 209, 255) : null;
 const lightBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(255, 183, 74, 255) : null;
@@ -118,6 +121,13 @@ export class NeuralProbeVolume extends Component {
     @editable
     public autoTrain = true;
 
+    /** A pre-trained model resource saved for this scene. Takes precedence over runtime training. */
+    @serializable
+    @editable
+    @type(JsonAsset)
+    @displayName('Probe Model Asset')
+    public modelAsset: JsonAsset | null = null;
+
     public verifyInference = false;
 
     private _started = false;
@@ -164,6 +174,12 @@ export class NeuralProbeVolume extends Component {
         return this.getController().start(true);
     }
 
+    /** Exports the active models as JSON data suitable for a JsonAsset. */
+    public exportModelAsset (): ReturnType<typeof serializeProbeModels> | null {
+        const state = this.runtimeState;
+        return state?.phase === 'ready' && state.models?.length ? serializeProbeModels(state.models) : null;
+    }
+
     /**
      * Get the axis-aligned probe placement region in world space.
      * LightProbeGroup's points use the node's world translation.
@@ -182,13 +198,18 @@ export class NeuralProbeVolume extends Component {
         if (!scene || !root || root.scene !== scene) {
             throw new Error('NeuralProbeVolume requires a scene and a capture root in the same scene.');
         }
+        return captureNeuralScene(root, this.getLightDomain(), () => !this.enabledInHierarchy || this.node.scene !== scene);
+    }
+
+    /** @engineInternal */
+    public getLightDomain (): ProbeBounds {
         const { min, max } = this.getWorldLightBounds();
-        const lightMin: [number, number, number] = [min.x, min.y, min.z];
-        const lightMax: [number, number, number] = [max.x, max.y, max.z];
+        const lightMin: ProbeBounds['min'] = [min.x, min.y, min.z];
+        const lightMax: ProbeBounds['max'] = [max.x, max.y, max.z];
         if (lightMin.some((value, i) => !Number.isFinite(value) || !Number.isFinite(lightMax[i]) || value >= lightMax[i])) {
             throw new Error('The light training bounds must enclose a finite volume.');
         }
-        return captureNeuralScene(root, { min: lightMin, max: lightMax }, () => !this.enabledInHierarchy || this.node.scene !== scene);
+        return { min: lightMin, max: lightMax };
     }
 
     /**
@@ -221,7 +242,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private scheduleTraining (): void {
-        if (!JSB && (!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && this.autoTrain) {
+        if (!JSB && (!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && (this.modelAsset || this.autoTrain)) {
             director.once(Director.EVENT_AFTER_DRAW, this.startTraining, this);
         }
     }
