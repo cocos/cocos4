@@ -121,6 +121,12 @@ export class NeuralProbeVolume extends Component {
     @editable
     public autoTrain = true;
 
+    /** File packaged under the Worker directory in a mini-game build. */
+    @serializable
+    @editable
+    @displayName('Mini-game Training Worker Script')
+    public workerScriptPath = 'workers/neural-probe.js';
+
     /** A pre-trained model resource saved for this scene. Takes precedence over runtime training. */
     @serializable
     @editable

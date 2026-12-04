@@ -1,0 +1,241 @@
+'use strict';
+
+const { createHash, randomBytes, timingSafeEqual } = require('crypto');
+const { promises: fs } = require('fs');
+const { isAbsolute, relative, resolve, sep } = require('path');
+const { matchesVolume, validateModel } = require('./validation');
+
+const extensionName = 'neural-probe-model';
+const folder = 'db://assets/NeuralProbeModels';
+const maxBytes = 16 * 1024 * 1024;
+const token = randomBytes(32).toString('hex');
+let saving = false;
+
+class RequestError extends Error {
+    constructor(status, message) {
+        super(message);
+        this.status = status;
+    }
+}
+
+function isLocalRequest(req, requireOrigin) {
+    const { host, origin } = req.headers;
+    const remote = req.socket?.remoteAddress;
+    if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host)
+        || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)
+        || req.headers['sec-fetch-site'] === 'cross-site') return false;
+    const protocol = req.socket.encrypted ? 'https' : 'http';
+    return origin === `${protocol}://${host}` || (!requireOrigin && origin === undefined);
+}
+
+function hasToken(req) {
+    const supplied = req.headers['x-neural-probe-token'];
+    return typeof supplied === 'string' && /^[a-f0-9]{64}$/.test(supplied)
+        && timingSafeEqual(Buffer.from(supplied), Buffer.from(token));
+}
+
+function reply(res, status, value) {
+    res.statusCode = status;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(JSON.stringify(value));
+}
+
+async function readJson(req) {
+    const size = Number(req.headers['content-length']);
+    if (size > maxBytes) throw new RequestError(413, 'The neural probe model exceeds the preview upload limit.');
+    if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
+
+    let bytes = 0;
+    const chunks = [];
+    if (typeof req.body === 'string' || Buffer.isBuffer(req.body)) {
+        const chunk = Buffer.from(req.body);
+        bytes = chunk.length;
+        chunks.push(chunk);
+    } else {
+        for await (const chunk of req) {
+            bytes += chunk.length;
+            if (bytes <= maxBytes) chunks.push(chunk);
+        }
+    }
+    if (bytes > maxBytes) throw new RequestError(413, 'The neural probe model exceeds the preview upload limit.');
+    try {
+        return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+        throw new RequestError(400, 'The preview request must contain a JSON model.');
+    }
+}
+
+function parseReceiver(request) {
+    const ids = ['sceneUuid', 'nodeUuid', 'componentUuid'];
+    if (!request || !ids.every((key) => typeof request[key] === 'string' && /^[a-zA-Z0-9_+/$-]{10,64}$/.test(request[key]))) {
+        throw new RequestError(400, 'A scene, node and NeuralProbeVolume identifier are required.');
+    }
+    const { sceneUuid, nodeUuid, componentUuid } = request;
+    return { sceneUuid, nodeUuid, componentUuid };
+}
+
+async function inspectVolume(receiver, modelUuid) {
+    const target = await Editor.Message.request('scene', 'execute-scene-script', {
+        name: extensionName,
+        method: 'inspectVolume',
+        args: [{ ...receiver, modelUuid }],
+    });
+    if (!target || target.index < 0) {
+        throw new RequestError(409, 'The target NeuralProbeVolume is no longer in the open Creator scene.');
+    }
+    return target;
+}
+
+function isChild(path, parent) {
+    const remainder = relative(parent, path);
+    return remainder && !isAbsolute(remainder) && remainder !== '..' && !remainder.startsWith(`..${sep}`);
+}
+
+async function resolveFolder() {
+    const assetsRoot = await fs.realpath(resolve(Editor.Project.path, 'assets'));
+    const info = await Editor.Message.request('asset-db', 'query-asset-info', folder);
+    if (!info) {
+        // Create the folder using Asset DB so the editor can see its metadata.
+        await Editor.Message.request('asset-db', 'create-asset', folder, null);
+    }
+    const folderPath = await Editor.Message.request('asset-db', 'query-path', folder);
+    const physicalFolder = folderPath && await fs.realpath(folderPath);
+    if (!physicalFolder || !isChild(physicalFolder, assetsRoot)) {
+        throw new RequestError(409, 'The NeuralProbeModels folder is unavailable in this project.');
+    }
+    return physicalFolder;
+}
+
+function fingerprint(content) {
+    return createHash('sha256').update(content).digest('hex');
+}
+
+async function storeModel(receiver, model, target) {
+    const folderPath = await resolveFolder();
+    const owner = { sceneUuid: receiver.sceneUuid, componentUuid: receiver.componentUuid };
+    const content = JSON.stringify({ format: model.format, models: model.models, owner });
+    const name = fingerprint(JSON.stringify(owner)).slice(0, 32);
+    const suffix = fingerprint(content).slice(0, 24);
+
+    for (const stem of [name, `${name}-${suffix}`]) {
+        const url = `${folder}/${stem}.json`;
+        const info = await Editor.Message.request('asset-db', 'query-asset-info', url);
+        if (!info) {
+            const created = await Editor.Message.request('asset-db', 'create-asset', url, content, { overwrite: false, rename: false });
+            if (created?.uuid) return { uuid: created.uuid, url };
+            throw new RequestError(409, 'Creator could not create the model asset.');
+        }
+
+        const path = await Editor.Message.request('asset-db', 'query-path', url);
+        if (!path || !isChild(await fs.realpath(path), folderPath)) continue;
+        const old = await fs.readFile(path, 'utf8');
+        let existing;
+        try {
+            existing = JSON.parse(old);
+        } catch {
+            continue;
+        }
+        if (existing.owner?.sceneUuid !== owner.sceneUuid || existing.owner?.componentUuid !== owner.componentUuid) continue;
+        if (old === content) return { uuid: info.uuid, url };
+
+        const users = await Editor.Message.request('asset-db', 'query-asset-users', info.uuid);
+        const live = await inspectVolume(receiver, info.uuid);
+        if (live.boundUuid !== target.boundUuid) throw new RequestError(409, 'The model binding changed while the preview was saving.');
+        // Only update a model owned by this volume and unused by other scene assets or volumes.
+        if (live.shared || !Array.isArray(users) || users.some((uuid) => uuid !== receiver.sceneUuid)) continue;
+        const updated = await Editor.Message.request('asset-db', 'save-asset', url, content);
+        if (updated?.uuid === info.uuid) return { uuid: updated.uuid, url };
+        throw new RequestError(409, 'Creator could not update the model asset.');
+    }
+    throw new RequestError(409, 'The managed model asset filenames are already in use.');
+}
+
+async function requireCleanScene() {
+    if (await Editor.Message.request('scene', 'query-dirty')) {
+        throw new RequestError(409, 'Creator has unsaved scene edits. Save those changes before saving a preview model.');
+    }
+}
+
+async function saveModel(receiver, model) {
+    const initial = await inspectVolume(receiver);
+    if (!validateModel(model, initial)) {
+        throw new RequestError(400, 'The trained model is invalid or does not match the volume currently open in Creator.');
+    }
+
+    await requireCleanScene();
+    const asset = await storeModel(receiver, model, initial);
+    const target = await inspectVolume(receiver);
+    if (target.boundUuid !== initial.boundUuid || !matchesVolume(model, target)) {
+        throw new RequestError(409, 'The volume was edited while the preview was saving.');
+    }
+    await requireCleanScene();
+    if (target.boundUuid === asset.uuid) return asset;
+
+    const undoId = await Editor.Message.request('scene', 'begin-recording', receiver.nodeUuid);
+    try {
+        const current = await inspectVolume(receiver);
+        if (current.boundUuid !== initial.boundUuid || !matchesVolume(model, current)) {
+            throw new RequestError(409, 'The volume was edited while the preview was saving.');
+        }
+        const updated = await Editor.Message.request('scene', 'set-property', {
+            uuid: receiver.nodeUuid,
+            path: `__comps__.${current.index}.modelAsset`,
+            dump: { type: 'cc.JsonAsset', value: { uuid: asset.uuid } },
+            record: false,
+        });
+        if (updated === false || (await inspectVolume(receiver)).boundUuid !== asset.uuid) {
+            throw new RequestError(409, 'Creator could not bind the model to the target NeuralProbeVolume.');
+        }
+    } catch (error) {
+        if (undoId) await Editor.Message.request('scene', 'cancel-recording', undoId);
+        throw error;
+    }
+    if (undoId) await Editor.Message.request('scene', 'end-recording', undoId);
+
+    if ((await inspectVolume(receiver)).boundUuid !== asset.uuid) {
+        throw new RequestError(409, 'The target volume changed before Creator could save the scene.');
+    }
+    const saved = await Editor.Message.request('scene', 'save-scene');
+    if (!saved && await Editor.Message.request('scene', 'query-dirty')) {
+        throw new RequestError(409, 'Creator bound the model, but could not save the scene. The imported asset is still available.');
+    }
+    return asset;
+}
+
+const routes = {
+    get: [{
+        url: '/neural-probe-model/session',
+        async handle(req, res) {
+            if (!isLocalRequest(req, false)) return reply(res, 403, { error: 'Local Creator preview required.' });
+            reply(res, 200, { token });
+        },
+    }],
+    post: [{
+        url: '/neural-probe-model/save',
+        async handle(req, res) {
+            if (!isLocalRequest(req, true) || !hasToken(req)) {
+                return reply(res, 403, { error: 'Local Creator preview session required.' });
+            }
+            if (saving) return reply(res, 409, { error: 'Creator is already saving a neural probe model.' });
+            saving = true;
+            try {
+                const request = await readJson(req);
+                const receiver = parseReceiver(request);
+                const asset = await saveModel(receiver, request.model);
+                reply(res, 200, asset);
+            } catch (error) {
+                if (!(error instanceof RequestError)) console.error('[neural-probe-model]', error);
+                reply(res, error.status || 500, {
+                    error: error instanceof RequestError ? error.message : 'Creator could not save the neural probe model.',
+                });
+            } finally {
+                saving = false;
+            }
+        },
+    }],
+};
+
+module.exports = routes;
+Object.defineProperty(routes, 'default', { value: routes });

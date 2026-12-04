@@ -1,7 +1,10 @@
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const vm = require('node:vm');
 
 const source = '../../cocos/gi/light-probe/neural/';
 
@@ -101,4 +104,64 @@ test('angular light models keep the same probe positions and export finite direc
 test('embedded browser Worker matches its source', () => {
     const cwd = path.resolve(__dirname, '../..');
     execFileSync(process.execPath, ['scripts/build-neural-probe-worker.cjs', '--check'], { cwd });
+});
+
+test('finished WeChat and Douyin builds can load a standalone neural probe Worker', async (t) => {
+    const cwd = path.resolve(__dirname, '../..');
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-neural-worker-'));
+    t.after(() => fs.rm(temp, { recursive: true, force: true }));
+    const { trainProbeVolume } = await import(source + 'worker.mjs');
+    const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
+    const options = { trainingCount: 24, heldoutCount: 4, epochs: 8, seed: 4211 };
+    const expected = trainProbeVolume(roomWithDoor(), placement, options);
+
+    for (const [platform, configuredWorkers, workersPath] of [
+        ['WeChat', undefined, 'workers'],
+        ['WeChat subpackage', { path: 'preload-workers', isSubpackage: true }, 'preload-workers'],
+        ['Douyin', 'existing/workers', 'existing/workers'],
+    ]) {
+        await t.test(platform, async () => {
+            const build = path.join(temp, platform);
+            await fs.mkdir(build);
+            const manifestPath = path.join(build, 'game.json');
+            const baseConfig = { deviceOrientation: 'landscape' };
+            const config = { ...baseConfig, workers: configuredWorkers };
+            await fs.writeFile(manifestPath, JSON.stringify(config));
+            const output = execFileSync(process.execPath, ['scripts/build-neural-probe-worker.cjs', '--minigame', build], {
+                cwd, encoding: 'utf8',
+            });
+            assert.ok(output.includes(`${workersPath}/neural-probe.js`));
+            assert.deepEqual(JSON.parse(await fs.readFile(manifestPath, 'utf8')), {
+                ...baseConfig, workers: configuredWorkers ?? workersPath,
+            });
+
+            const replies = [];
+            let onMessage;
+            const filename = path.join(build, workersPath, 'neural-probe.js');
+            vm.runInNewContext(await fs.readFile(filename, 'utf8'), {
+                globalThis: null,
+                worker: {
+                    onMessage(listener) { onMessage = listener; },
+                    postMessage(message) { replies.push(structuredClone(message)); },
+                },
+            }, { filename });
+
+            const { positions, albedos, twoSided, lightDomain } = roomWithDoor();
+            onMessage(structuredClone({
+                type: 'train-volume',
+                packaged: true,
+                snapshot: { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain },
+                placement,
+                options,
+            }));
+            const result = replies.pop();
+            assert.equal(result.type, 'result');
+            assert.ok(result.artifact.weights instanceof ArrayBuffer);
+            assert.deepEqual(new Float32Array(result.artifact.weights), expected.weights);
+            assert.deepEqual(result.artifact.validation.map(({ position, expected: buffer }) => ({
+                position, expected: new Float32Array(buffer),
+            })), expected.validation);
+            assert.ok(replies.length && replies.every(({ type }) => type === 'progress'));
+        });
+    }
 });

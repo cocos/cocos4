@@ -22,11 +22,16 @@
  THE SOFTWARE.
 */
 
+import { MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import { Light } from '../../../3d/lights/light-component';
 import { Vec3, warn } from '../../../core';
+import { createWorker } from '../../../misc/worker';
+import type { IWorker } from '../../../misc/worker';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
 import type { LightProbesData } from '../light-probe';
 import { isProbeModel, readModel, sceneModelKeys, trainingOptions, writeModel } from './cache';
+import { saveProbeModelsInCreator } from './creator-preview';
+import type { ProbeModelEditorReference } from './creator-preview';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
 import { isProbeLight, lightKind, sampleLight } from './light-sources';
@@ -52,6 +57,8 @@ export interface NeuralProbeRuntimeState {
     model?: ProbeModel;
     models?: readonly ProbeModel[];
     modelSource?: ProbeModelSource;
+    editorAsset?: ProbeModelEditorReference;
+    editorSaveError?: string;
     verification?: { values: number; maxError: number };
     inference?: { position: ProbePoint; kind: ProbeLightKind; lights: number; milliseconds: number; backend: ProbeInference['backend'] };
     error?: string;
@@ -92,10 +99,34 @@ interface ActiveField {
     dirty: boolean;
 }
 
+type WorkerProbeModel = Omit<ProbeModel, 'weights' | 'validation'> & {
+    weights: Float32Array | ArrayBuffer;
+    validation: { position: number[]; expected: Float32Array | ArrayBuffer }[];
+};
+
 type TrainingMessage =
     | { type: 'progress'; phase: string; progress: number }
-    | { type: 'result'; artifact: ProbeModel }
+    | { type: 'result'; artifact: WorkerProbeModel }
     | { type: 'error'; message: string };
+
+const packagedTrainingWorker = MINIGAME || RUNTIME_BASED;
+
+function openTrainingWorker (path: string): IWorker {
+    if (packagedTrainingWorker) return createWorker(path);
+    const url = URL.createObjectURL(new Blob([neuralProbeWorkerSource], { type: 'text/javascript' }));
+    let worker: Worker;
+    try {
+        worker = new Worker(url);
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+    return {
+        postMessage: (message, transfer = []): void => worker.postMessage(message, transfer),
+        onMessage: (listener): void => { worker.onmessage = ({ data }): void => listener(data); },
+        onError: (listener): void => { worker.onerror = listener; },
+        terminate: (): void => worker.terminate(),
+    };
+}
 
 const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4,
     Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];
@@ -248,38 +279,70 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
 
     function train (snapshot: ProbeSceneSnapshot, placement: ProbePlacement, kind: ProbeLightKind): Promise<ProbeModel> {
         change({ phase: 'worker', progress: 0, trainingRuns: state.trainingRuns + 1 });
-        const url = URL.createObjectURL(new Blob([neuralProbeWorkerSource], { type: 'text/javascript' }));
-        let worker: Worker;
-        try {
-            worker = new Worker(url);
-        } finally {
-            URL.revokeObjectURL(url);
-        }
+        const worker = openTrainingWorker(volume.workerScriptPath);
         return new Promise((resolve, reject) => {
+            let closed = false;
+            let timer: ReturnType<typeof setTimeout> | undefined;
             const close = (): void => {
-                worker.terminate();
+                closed = true;
+                if (timer !== undefined) clearTimeout(timer);
                 cancelTraining = null;
+                try { worker.terminate(); } catch (error) { warn(error); }
             };
-            cancelTraining = (): void => { close(); reject(new Error('Neural probe training cancelled.')); };
-            worker.onmessage = ({ data }: MessageEvent<TrainingMessage>): void => {
-                if (data.type === 'progress') {
-                    change({ phase: data.phase, progress: data.progress });
-                    return;
-                }
-                close();
-                if (data.type === 'result') resolve(data.artifact);
-                else reject(new Error(data.message));
-            };
-            worker.onerror = (error): void => { close(); reject(new Error(error.message || 'Neural probe Worker failed to start.')); };
-            try {
-                const options = { ...trainingOptions[kind], lightKind: kind };
-                worker.postMessage(
-                    { type: 'train-volume', snapshot, placement, options },
-                    [snapshot.positions.buffer, snapshot.albedos.buffer, snapshot.twoSided.buffer],
-                );
-            } catch (error) {
+            const fail = (error: unknown): void => {
+                if (closed) return;
                 close();
                 reject(error);
+            };
+            const trackProgress = (): void => {
+                if (!packagedTrainingWorker) return;
+                if (timer !== undefined) clearTimeout(timer);
+                timer = setTimeout(() => fail(new Error('Neural probe training Worker stopped responding.')), 120_000);
+            };
+            cancelTraining = (): void => fail(new Error('Neural probe training cancelled.'));
+            try {
+                worker.onMessage((data: TrainingMessage): void => {
+                    if (closed) return;
+                    if (data?.type === 'progress') {
+                        trackProgress();
+                        change({ phase: data.phase, progress: data.progress });
+                        return;
+                    }
+                    if (data?.type !== 'result') {
+                        fail(new Error(data?.type === 'error' ? data.message : 'Invalid neural probe Worker reply.'));
+                        return;
+                    }
+                    try {
+                        const { artifact } = data;
+                        const weights = artifact.weights instanceof Float32Array ? artifact.weights : new Float32Array(artifact.weights);
+                        const validation = artifact.validation.map(({ position, expected }) => ({
+                            position, expected: expected instanceof Float32Array ? expected : new Float32Array(expected),
+                        }));
+                        close();
+                        resolve({ ...artifact, weights, validation });
+                    } catch (error) {
+                        fail(error);
+                    }
+                });
+                worker.onError((error: unknown): void => {
+                    const message = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
+                        ? error.message : 'Neural probe Worker failed.';
+                    fail(new Error(message));
+                });
+                trackProgress();
+                const options = { ...trainingOptions[kind], lightKind: kind };
+                const { positions, albedos, twoSided, lightDomain } = snapshot;
+                const buffers = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };
+                const request = {
+                    type: 'train-volume',
+                    snapshot: packagedTrainingWorker ? buffers : snapshot,
+                    placement,
+                    options,
+                    packaged: packagedTrainingWorker,
+                };
+                worker.postMessage(request, [buffers.positions, buffers.albedos, buffers.twoSided]);
+            } catch (error) {
+                fail(error);
             }
         });
     }
@@ -367,6 +430,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             inference: undefined,
             verification: undefined,
             cacheNotice: undefined,
+            editorSaveError: undefined,
+            editorAsset: undefined,
         });
         const loaded = await loadModels(placement, kinds, force, current);
         if (!loaded || !current()) return;
@@ -433,6 +498,17 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
                 activationMs: performance.now() - activationStarted,
                 totalMs: performance.now() - started,
             });
+            if (PREVIEW && source !== 'asset') {
+                const sceneUuid = volume.node.scene?.uuid;
+                if (!sceneUuid || !current()) return;
+                try {
+                    const target = { sceneUuid, nodeUuid: volume.node.uuid, componentUuid: volume.uuid };
+                    const reference = await saveProbeModelsInCreator(target, ordered, current);
+                    if (reference && current()) change({ editorAsset: reference });
+                } catch (error) {
+                    if (current()) change({ editorSaveError: String(error) });
+                }
+            }
         } finally {
             initializing = false;
             if (!installed) destroyModels(models);

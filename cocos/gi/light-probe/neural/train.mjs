@@ -8,6 +8,11 @@ const lightSofteningSquared = 0.18 ** 2;
 const bounceCount = 3;
 const patchTransport = new WeakMap();
 
+export function workerNow() {
+    return typeof performance !== 'undefined' && performance && typeof performance.now === 'function'
+        ? performance.now() : Date.now();
+}
+
 const plus = (a, b) => a.map((value, axis) => value + b[axis]);
 const minus = (a, b) => a.map((value, axis) => value - b[axis]);
 const scaleBy = (a, value) => a.map((number) => number * value);
@@ -584,7 +589,7 @@ export function samplePilotField(proxy, positions, count = 12) {
 }
 
 export function trainSceneModel(proxy, options = {}, progress = () => {}) {
-    const started = performance.now();
+    const started = workerNow();
     const settings = {
         trainingCount: options.trainingCount ?? 192,
         heldoutCount: options.heldoutCount ?? 24,
@@ -615,13 +620,13 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}) {
     getPatchTransport(proxy);
     const probeTransport = buildProbeTransport(probes, proxy, true);
     progress('transport', 1);
-    const transportEnd = performance.now();
+    const transportEnd = workerNow();
 
     const random = createRandom(settings.seed);
     const samples = sampleEmitterPoses(proxy, settings, random);
     progress('samples', 0);
     const targets = computeDiffuseTargets(samples, proxy, probeTransport, shBasisCount, progress, lightKind);
-    const samplesEnd = performance.now();
+    const samplesEnd = workerNow();
 
     const layers = layerSizes(probes.length, lightKind);
     const inputs = samples.slice(0, settings.trainingCount)
@@ -636,7 +641,7 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}) {
     }, settings.epochs);
     const weights = fitRadianceReadout(inputs, targets, layers, latentWeights);
     progress('training', 1);
-    const trainingEnd = performance.now();
+    const trainingEnd = workerNow();
     const format = lightKind === 'omni' ? modelFormat : lightKind === 'spot' ? spotModelFormat : directionalModelFormat;
     const artifact = {
         format,
@@ -663,7 +668,7 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}) {
     };
     progress('verify', 0);
     const { validation, metrics } = validateTraining(artifact, samples, targets, settings.trainingCount);
-    const finished = performance.now();
+    const finished = workerNow();
     progress('verify', 1);
     return {
         ...artifact,

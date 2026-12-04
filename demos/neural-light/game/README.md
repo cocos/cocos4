@@ -33,11 +33,23 @@ Corridor 打包依赖 Creator 自带的 `FBX-glTF-conv`。脚本默认查找本�
 
 局部灯中心离开训练范围时，组件撤销该灯的神经间接光。训练范围应覆盖需要重光照的灯位。要表现经过门窗的室外间接光，应把对应室外灯位和遮挡几何纳入训练。局部灯的训练使用固定软化距离衰减。灯的尺寸和正值 `range` 仍用于 Cocos 直接光路径。聚光的窄锥和接近遮挡边界的角度需要验证拟合精度。
 
-## 发布预训练模型
+## Creator 自动保存与发布预训练模型
 
-训练完成后可以调用 `volume.exportModelAsset()`，将返回的数据用 `JSON.stringify()` 保存成 `.json` 文件。把文件导入 Creator，并将 `JsonAsset` 指定给同一场景组件的 **Probe Model Asset**。Creator 通过场景的资源引用加载它。对照工程的「下载探针模型」按钮可以直接保存这个文件。
+将 [Creator 扩展](../creator-extension)复制到工程的 `extensions/neural-probe-model/`，启动 Creator 并用本机浏览器预览。预览前保存场景，训练期间保持该场景打开。首次完成训练后，扩展在 `assets/NeuralProbeModels/` 下导入模型 JSON，设置该 `NeuralProbeVolume` 的 **Probe Model Asset** 并保存场景。对照工程的「重新训练并保存」可以更新模型。提交场景和生成的资源（含 `.meta`），构建会通过场景引用收集模型。
+
+独立 Web 页面也可以通过 `volume.exportModelAsset()` 取得模型数据，序列化为 JSON。导入 Creator 后，可将该 `JsonAsset` 赋给组件的 **Probe Model Asset**。
 
 已配置资源时，组件加载并校验其中的权重、探针点位和灯位范围，再直接推理。此路径跳过场景采集、IndexedDB 和训练 Worker，也可以在关闭 **Auto Train** 时启用。资源与训练时的场景对应，变更静态几何、材质或训练范围后应重新生成模型。`retrain()` 可以显式重新训练并导出新版本。发布到微信或抖音前需要验证目标构建和真机的材质、资源加载以及渲染后端。
+
+## 小游戏运行时训练
+
+需要在小游戏内训练时，在构建后生成独立 Worker 文件。以下命令使用引擎根目录的脚本，参数指向包含 `game.json` 的小游戏构建目录。
+
+```bash
+node scripts/build-neural-probe-worker.cjs --minigame /path/to/mini-game-build
+```
+
+默认生成 `workers/neural-probe.js`，并在 `game.json` 中声明 Worker 目录。工程已有 Worker 目录时，将 **Mini-game Training Worker Script**（`workerScriptPath`）设为对应目录下的 `neural-probe.js`，再构建并运行命令。若 Worker 位于微信分包，先按微信平台要求加载该 Worker 分包，再启动训练。组件通过 `pal/worker` 加载这个文件。随游戏交付预训练模型时，正常加载模型的路径会跳过 Worker。
 
 ## 验证方法
 
