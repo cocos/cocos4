@@ -35,6 +35,7 @@
 #endif
 
 #include <sys/types.h>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -50,6 +51,7 @@
     #include "platform/java/jni/JniHelper.h"
     #include "platform/java/jni/JniImp.h"
 #elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    #include <fcntl.h>
     #include "cocos/platform/openharmony/FileUtils-OpenHarmony.h"
 #endif
 
@@ -126,9 +128,14 @@ static int fdGetter(const ccstd::string &url, off_t *start, off_t *length) {
 #elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
     FileUtilsOpenHarmony *fileUtils = dynamic_cast<FileUtilsOpenHarmony *>(FileUtils::getInstance());
     if (fileUtils) {
-        RawFileDescriptor64 descriptor;
-        fileUtils->getRawFileDescriptor(url, descriptor);
-        fd = descriptor.fd;
+        RawFileDescriptor64 descriptor{};
+        if (fileUtils->getRawFileDescriptor(url, descriptor) == FileUtils::Status::OK) {
+            // AssetFd and the existing SLES path expect an owned fd greater than zero.
+            fd = fcntl(descriptor.fd, F_DUPFD_CLOEXEC, 1);
+            *start = descriptor.start;
+            *length = descriptor.length;
+            OH_ResourceManager_ReleaseRawFileDescriptor64(&descriptor);
+        }
     }
 #endif
     if (fd <= 0) {
@@ -434,6 +441,22 @@ bool AudioEngineImpl::initDecoder() {
     return true;
 }
 
+bool AudioEngineImpl::decodePcm(const ccstd::string &fullPath, PcmData &data) {
+#if CC_PLATFORM == CC_PLATFORM_ANDROID
+    const int bufferFrames = bufferSizeInFrames;
+#elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    const int bufferFrames = _audioPlayerProvider->getBufferSizeInFrames();
+#endif
+    std::unique_ptr<AudioDecoder> decoder(AudioDecoderProvider::createAudioDecoder(
+        _engineEngine, fullPath, bufferFrames, outputSampleRate, fdGetter));
+    if (!decoder || !decoder->start()) {
+        CC_LOG_DEBUG("[Audio Decoder] Decode failed %s", fullPath.c_str());
+        return false;
+    }
+    data = decoder->getResult();
+    return true;
+}
+
 PCMHeader AudioEngineImpl::getPCMHeader(const char *url) {
     PCMHeader header{};
     ccstd::string fileFullPath = FileUtils::getInstance()->fullPathForFilename(url);
@@ -441,36 +464,57 @@ PCMHeader AudioEngineImpl::getPCMHeader(const char *url) {
         CC_LOG_DEBUG("file %s does not exist or failed to load", url);
         return header;
     }
-    if (_audioPlayerProvider->getPcmHeader(url, header)) {
+    if (_audioPlayerProvider->getPcmHeader(fileFullPath, header)) {
         CC_LOG_DEBUG("file %s pcm data already cached", url);
         return header;
     }
-#if CC_PLATFORM == CC_PLATFORM_ANDROID
-    AudioDecoder *decoder = AudioDecoderProvider::createAudioDecoder(_engineEngine, fileFullPath, bufferSizeInFrames, outputSampleRate, fdGetter);
-#elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
-    AudioDecoder *decoder = AudioDecoderProvider::createAudioDecoder(
-        _engineEngine, fileFullPath, _audioPlayerProvider->getBufferSizeInFrames(), outputSampleRate, fdGetter);
-#endif
-    if (decoder == nullptr) {
-        CC_LOG_DEBUG("decode %s failed, the file formate might not support", url);
+    PcmData data;
+    if (!decodePcm(fileFullPath, data)) {
         return header;
     }
-    if (!decoder->start()) {
-        CC_LOG_DEBUG("[Audio Decoder] Decode failed %s", url);
-        return header;
-    }
-    // Ready to decode
-    do {
-        PcmData data = decoder->getResult();
-        header.bytesPerFrame = data.bitsPerSample / 8;
-        header.channelCount = data.numChannels;
-        header.dataFormat = AudioDataFormat::SIGNED_16;
-        header.sampleRate = data.sampleRate;
-        header.totalFrames = data.numFrames;
-    } while (false);
-
-    AudioDecoderProvider::destroyAudioDecoder(&decoder);
+    header.bytesPerFrame = data.bitsPerSample / 8;
+    header.channelCount = data.numChannels;
+    header.dataFormat = AudioDataFormat::SIGNED_16;
+    header.sampleRate = data.sampleRate;
+    header.totalFrames = data.numFrames;
     return header;
+}
+
+namespace {
+ccstd::vector<uint8_t> copyPcmChannel(const PcmData &data, uint32_t channelID) {
+    if (!data.isValid() || channelID >= static_cast<uint32_t>(data.numChannels)) {
+        return {};
+    }
+    const size_t sampleBytes = data.bitsPerSample / 8;
+    const size_t frameBytes = sampleBytes * data.numChannels;
+    const auto frames = static_cast<size_t>(data.numFrames);
+    if (frameBytes == 0 || frames > data.pcmBuffer->size() / frameBytes) {
+        return {};
+    }
+    ccstd::vector<uint8_t> pcmData(frames * sampleBytes);
+    const char *input = data.pcmBuffer->data() + channelID * sampleBytes;
+    for (size_t i = 0; i < frames; ++i) {
+        memcpy(pcmData.data() + i * sampleBytes, input + i * frameBytes, sampleBytes);
+    }
+    return pcmData;
+}
+} // namespace
+
+void AudioEngineImpl::getPCMBufferAsync(const ccstd::string &path, uint32_t channel, const AudioEngine::PCMBufferCallback &callback) {
+    const auto fullPath = FileUtils::getInstance()->fullPathForFilename(path);
+    if (fullPath.empty()) {
+        callback({});
+        return;
+    }
+    _audioPlayerProvider->getPcmDataOnWorker(fullPath, [channel, callback](bool ok, const PcmData &data) {
+        auto bytes = std::make_shared<ccstd::vector<uint8_t>>(ok ? copyPcmChannel(data, channel) : ccstd::vector<uint8_t>{});
+        gCallerThreadUtils.performFunctionInCallerThread([callback, bytes]() { callback(*bytes); });
+    });
+}
+
+int AudioEngineImpl::getPCMOutputSampleRate() {
+    // AudioDecoder resamples every successful PCM result to this rate.
+    return outputSampleRate;
 }
 
 ccstd::vector<uint8_t> AudioEngineImpl::getOriginalPCMBuffer(const char *url, uint32_t channelID) {
@@ -481,46 +525,13 @@ ccstd::vector<uint8_t> AudioEngineImpl::getOriginalPCMBuffer(const char *url, ui
         return pcmData;
     }
     PcmData data;
-    if (_audioPlayerProvider->getPcmData(url, data)) {
+    if (_audioPlayerProvider->getPcmData(fileFullPath, data)) {
         CC_LOG_DEBUG("file %s pcm data already cached", url);
     } else {
-#if CC_PLATFORM == CC_PLATFORM_ANDROID
-        AudioDecoder *decoder = AudioDecoderProvider::createAudioDecoder(_engineEngine, fileFullPath, bufferSizeInFrames, outputSampleRate, fdGetter);
-#else
-        AudioDecoder *decoder = AudioDecoderProvider::createAudioDecoder(
-            _engineEngine, fileFullPath, _audioPlayerProvider->getBufferSizeInFrames(), outputSampleRate, fdGetter);
-#endif
-        if (decoder == nullptr) {
-            CC_LOG_DEBUG("decode %s failed, the file formate might not support", url);
+        if (!decodePcm(fileFullPath, data)) {
             return pcmData;
         }
-        if (!decoder->start()) {
-            CC_LOG_DEBUG("[Audio Decoder] Decode failed %s", url);
-            return pcmData;
-        }
-        data = decoder->getResult();
-        _audioPlayerProvider->registerPcmData(url, data);
-        AudioDecoderProvider::destroyAudioDecoder(&decoder);
+        _audioPlayerProvider->registerPcmData(fileFullPath, data);
     }
-    do {
-        const uint32_t channelCount = data.numChannels;
-        if (channelID >= channelCount) {
-            CC_LOG_ERROR("channelID invalid, total channel count is %d but %d is required", channelCount, channelID);
-            break;
-        }
-        // bytesPerSample  = bitsPerSample / 8, according to 1 byte = 8 bits
-        const uint32_t bytesPerFrame = data.numChannels * data.bitsPerSample / 8;
-        const uint32_t numFrames = data.numFrames;
-        const uint32_t bytesPerChannelInFrame = bytesPerFrame / channelCount;
-
-        pcmData.resize(bytesPerChannelInFrame * numFrames);
-        uint8_t *p = pcmData.data();
-        char *tmpBuf = data.pcmBuffer->data(); // shared ptr
-        for (int itr = 0; itr < numFrames; itr++) {
-            memcpy(p, tmpBuf + itr * bytesPerFrame + channelID * bytesPerChannelInFrame, bytesPerChannelInFrame);
-            p += bytesPerChannelInFrame;
-        }
-    } while (false);
-
-    return pcmData;
+    return copyPcmChannel(data, channelID);
 }

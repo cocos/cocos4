@@ -378,6 +378,8 @@ NO_WERROR   cocos/audio/common/utils/primitives.cpp
             )
         elseif(OPENHARMONY)
             cocos_source_files(
+                cocos/audio/openharmony/AudioDecoderAac.cpp
+                cocos/audio/openharmony/AudioDecoderAac.h
                 cocos/audio/openharmony/PcmAudioService.cpp
                 cocos/audio/openharmony/PcmAudioService.h
                 cocos/audio/openharmony/UrlAudioPlayer.cpp
@@ -3689,6 +3691,11 @@ if(OPENHARMONY)
         libohsensor.so
         ${CC_EXTERNAL_LIBS}
     )
+
+    if(USE_AUDIO)
+        list(APPEND LIBS libnative_media_acodec.so libnative_media_codecbase.so libnative_media_core.so
+                         libnative_media_avsource.so libnative_media_avdemuxer.so)
+    endif()
 
     if(USE_GAMEPAD)
         list(APPEND LIBS libohgame_controller.z.so)

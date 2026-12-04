@@ -43,6 +43,7 @@
 namespace cc {
 
 struct CustomEvent;
+struct PcmData;
 
 class IAudioPlayer;
 class AudioPlayerProvider;
@@ -78,10 +79,14 @@ public:
 
     void setAudioFocusForAllPlayers(bool isFocus);
 
+    void getPCMBufferAsync(const ccstd::string &path, uint32_t channel, const std::function<void(const ccstd::vector<uint8_t> &)> &callback);
+    static int getPCMOutputSampleRate();
     PCMHeader getPCMHeader(const char *url);
     std::vector<uint8_t> getOriginalPCMBuffer(const char *url, uint32_t channelID);
 
 private:
+    bool decodePcm(const ccstd::string &fullPath, PcmData &data);
+
     // engine interfaces
     SLObjectItf _engineObject;
     SLEngineItf _engineEngine;
