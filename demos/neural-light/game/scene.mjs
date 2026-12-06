@@ -333,9 +333,9 @@ export async function createGameScene(cc, sceneKey = 'sponza') {
     }
 
     function getActorProbeState() {
-        const topology = probeInfo.neuralProbeField?.data;
         const renderedModel = knight.torso?.model;
         const center = renderedModel?.worldBounds?.center;
+        const topology = center ? probeInfo.findNeuralProbeField(center)?.data : null;
         const position = center ? [center.x, center.y, center.z] : null;
         const renderSH = Array.from(renderedModel?._localSHData ?? []);
         const state = {

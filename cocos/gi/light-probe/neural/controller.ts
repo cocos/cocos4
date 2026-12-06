@@ -57,6 +57,7 @@ export interface NeuralProbeRuntimeState {
     model?: ProbeModel;
     models?: readonly ProbeModel[];
     modelSource?: ProbeModelSource;
+    missingLightKinds?: readonly ProbeLightKind[];
     editorAsset?: ProbeModelEditorReference;
     editorSaveError?: string;
     verification?: { values: number; maxError: number };
@@ -67,6 +68,7 @@ export interface NeuralProbeRuntimeState {
 
 export interface NeuralProbeController {
     readonly state: Readonly<NeuralProbeRuntimeState>;
+    getContributingLights(): readonly Light[];
     start(force?: boolean): Promise<void>;
     update(): void;
     dispose(): void;
@@ -110,6 +112,13 @@ type TrainingMessage =
     | { type: 'error'; message: string };
 
 const packagedTrainingWorker = MINIGAME || RUNTIME_BASED;
+let packagedWorkerTail = Promise.resolve();
+
+function queuePackagedTraining (run: () => Promise<LoadedProbeModels | null>): Promise<LoadedProbeModels | null> {
+    const training = packagedWorkerTail.then(run);
+    packagedWorkerTail = training.then(() => undefined, () => undefined);
+    return training;
+}
 
 function openTrainingWorker (path: string): IWorker {
     if (packagedTrainingWorker) return createWorker(path);
@@ -356,11 +365,12 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         if (!force && volume.modelAsset) {
             change({ phase: 'asset' });
             const models = deserializeProbeModels(volume.modelAsset.json, placement, volume.getLightDomain());
-            const ordered = kinds.map((kind) => {
-                const model = models.get(kind);
-                if (!model) throw new Error(`The probe model asset does not contain a ${kind} light model.`);
-                return model;
-            });
+            const missingLightKinds = kinds.filter((kind) => !models.has(kind));
+            const ordered = kinds.filter((kind) => models.has(kind)).map((kind) => models.get(kind)!);
+            change({ missingLightKinds });
+            if (!ordered.length) {
+                throw new Error(`The probe model asset has no model for the configured light kinds: ${missingLightKinds.join(', ')}.`);
+            }
             return { ordered, cacheWrites: new Map(), source: 'asset' };
         }
         if (JSB) throw new Error('Native neural probes require a model trained in Creator.');
@@ -433,8 +443,15 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             cacheNotice: undefined,
             editorSaveError: undefined,
             editorAsset: undefined,
+            missingLightKinds: undefined,
         });
-        const loaded = await loadModels(placement, kinds, force, current);
+        const needsWorkerSlot = packagedTrainingWorker && (force || !volume.modelAsset);
+        if (needsWorkerSlot) change({ phase: 'worker-queue' });
+        // Hold one slot across capture and training, so queued volumes retain no scene buffers.
+        const load = (): Promise<LoadedProbeModels | null> => (current()
+            ? loadModels(placement, kinds, force, current)
+            : Promise.resolve(null));
+        const loaded = await (needsWorkerSlot ? queuePackagedTraining(load) : load());
         if (!loaded || !current()) return;
         const { ordered, cacheWrites, source } = loaded;
 
@@ -446,12 +463,12 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
         try {
             const model = ordered[0];
             const positions = model.placement.positions;
-            for (const [i, artifact] of ordered.entries()) {
+            for (const artifact of ordered) {
                 if (!artifact.placement.positions.every((point, index) => same(point, positions[index]))) {
                     throw new Error('Neural probe models must share the same probe positions.');
                 }
                 const inference = createProbeInference(artifact);
-                models.set(kinds[i], { model: artifact, inference, pending: false, failed: false });
+                models.set(artifact.lightKind ?? 'omni', { model: artifact, inference, pending: false, failed: false });
             }
             if (volume.verifyInference) {
                 let maxError = 0;
@@ -544,6 +561,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
 
     return {
         get state (): Readonly<NeuralProbeRuntimeState> { return state; },
+        getContributingLights (): readonly Light[] {
+            if (!active) return [];
+            return Array.from(active.samples).filter(([, sample]) => sample.current && sample.predicted).map(([light]) => light);
+        },
         start,
         update (): void {
             if (disposed) return;

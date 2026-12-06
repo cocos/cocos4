@@ -31,6 +31,7 @@
 #include "base/Macros.h"
 #include "base/Ptr.h"
 #include "base/RefCounted.h"
+#include "base/std/container/string.h"
 #include "base/std/container/vector.h"
 #include "math/Vec3.h"
 #include "math/Vec4.h"
@@ -170,10 +171,11 @@ public:
     void syncData(Node *node, const ccstd::vector<Vec3> &probes);
     void update(bool updateTet = true);
 
-    // The scene-local runtime field is separate from the serialized baked data.
-    bool setNeuralProbeFieldNative(LightProbesData *data, const Vec3 &min, const Vec3 &max);
-    void clearNeuralProbeFieldNative();
+    // The scene-local runtime fields are separate from the serialized baked data.
+    bool setNeuralProbeFieldNative(const ccstd::string &owner, LightProbesData *data, const Vec3 &min, const Vec3 &max, int32_t priority);
+    void clearNeuralProbeFieldNative(const ccstd::string &owner);
     LightProbesData *findNeuralProbeData(const Vec3 &position) const;
+    ccstd::string findNeuralProbeOwner(const LightProbesData *data) const;
 
     inline void setGIScale(float val) {
         if (_giScale == val) {
@@ -292,6 +294,15 @@ public:
     IntrusivePtr<LightProbesData> _data;
 
 private:
+    struct NeuralProbeField {
+        ccstd::string owner;
+        IntrusivePtr<LightProbesData> data;
+        Vec3 min;
+        Vec3 max;
+        double volume;
+        int32_t priority;
+    };
+
     void onProbeBakingChanged(Node *node);
     void clearAllSHUBOs();
     void resetAllTetraIndices();
@@ -299,9 +310,7 @@ private:
     Scene *_scene{nullptr};
     ccstd::vector<ILightProbeNode> _nodes;
     LightProbes *_resource{nullptr};
-    IntrusivePtr<LightProbesData> _neuralProbeData;
-    Vec3 _neuralProbeMin;
-    Vec3 _neuralProbeMax;
+    ccstd::vector<NeuralProbeField> _neuralProbeFields;
 };
 
 } // namespace gi

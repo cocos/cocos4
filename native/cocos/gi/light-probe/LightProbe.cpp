@@ -319,30 +319,55 @@ void LightProbeInfo::activate(Scene *scene, LightProbes *resource) {
     _resource->initialize(this);
 }
 
-bool LightProbeInfo::setNeuralProbeFieldNative(LightProbesData *data, const Vec3 &min, const Vec3 &max) {
-    if (!data || data == _data.get() || data->empty() ||
+bool LightProbeInfo::setNeuralProbeFieldNative(const ccstd::string &owner, LightProbesData *data, const Vec3 &min, const Vec3 &max, int32_t priority) {
+    if (owner.empty() || !data || data == _data.get() || data->empty() ||
         !std::isfinite(min.x) || !std::isfinite(min.y) || !std::isfinite(min.z) ||
         !std::isfinite(max.x) || !std::isfinite(max.y) || !std::isfinite(max.z) ||
         min.x >= max.x || min.y >= max.y || min.z >= max.z) {
         return false;
     }
-    _neuralProbeData = data;
-    _neuralProbeMin = min;
-    _neuralProbeMax = max;
+    const double volume = (static_cast<double>(max.x) - min.x) * (static_cast<double>(max.y) - min.y) * (static_cast<double>(max.z) - min.z);
+    const auto existing = std::find_if(_neuralProbeFields.begin(), _neuralProbeFields.end(), [&owner](const NeuralProbeField &field) {
+        return field.owner == owner;
+    });
+    const NeuralProbeField field{owner, data, min, max, volume, priority};
+    if (existing == _neuralProbeFields.end()) {
+        _neuralProbeFields.push_back(field);
+    } else {
+        *existing = field;
+    }
+    // Keep overlap resolution independent of registration order, matching the Web resolver.
+    std::sort(_neuralProbeFields.begin(), _neuralProbeFields.end(), [](const NeuralProbeField &a, const NeuralProbeField &b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        if (a.volume != b.volume) return a.volume < b.volume;
+        return a.owner < b.owner;
+    });
     return true;
 }
 
-void LightProbeInfo::clearNeuralProbeFieldNative() {
-    _neuralProbeData = nullptr;
+void LightProbeInfo::clearNeuralProbeFieldNative(const ccstd::string &owner) {
+    const auto existing = std::find_if(_neuralProbeFields.begin(), _neuralProbeFields.end(), [&owner](const NeuralProbeField &field) {
+        return field.owner == owner;
+    });
+    if (existing != _neuralProbeFields.end()) _neuralProbeFields.erase(existing);
 }
 
 LightProbesData *LightProbeInfo::findNeuralProbeData(const Vec3 &position) const {
-    if (_neuralProbeData && _neuralProbeData->hasRuntimeCoefficients() &&
-        position.x >= _neuralProbeMin.x && position.y >= _neuralProbeMin.y && position.z >= _neuralProbeMin.z &&
-        position.x <= _neuralProbeMax.x && position.y <= _neuralProbeMax.y && position.z <= _neuralProbeMax.z) {
-        return _neuralProbeData.get();
+    for (const auto &field : _neuralProbeFields) {
+        if (position.x >= field.min.x && position.y >= field.min.y && position.z >= field.min.z &&
+            position.x <= field.max.x && position.y <= field.max.y && position.z <= field.max.z &&
+            field.data->hasRuntimeCoefficients()) {
+            return field.data.get();
+        }
     }
     return nullptr;
+}
+
+ccstd::string LightProbeInfo::findNeuralProbeOwner(const LightProbesData *data) const {
+    const auto field = std::find_if(_neuralProbeFields.begin(), _neuralProbeFields.end(), [data](const NeuralProbeField &entry) {
+        return entry.data.get() == data;
+    });
+    return field == _neuralProbeFields.end() ? ccstd::string{} : field->owner;
 }
 
 void LightProbeInfo::onProbeBakeFinished() {

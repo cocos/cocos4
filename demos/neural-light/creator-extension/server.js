@@ -8,8 +8,10 @@ const { matchesVolume, validateModel } = require('./validation');
 const extensionName = 'neural-probe-model';
 const folder = 'db://assets/NeuralProbeModels';
 const maxBytes = 16 * 1024 * 1024;
+const maxPendingSaves = 32;
 const token = randomBytes(32).toString('hex');
-let saving = false;
+let pendingSaves = 0;
+let saveTail = Promise.resolve();
 
 class RequestError extends Error {
     constructor(status, message) {
@@ -204,6 +206,15 @@ async function saveModel(receiver, model) {
     return asset;
 }
 
+function enqueueSave(task) {
+    if (pendingSaves >= maxPendingSaves) throw new RequestError(429, 'The Creator preview model save queue is full.');
+    ++pendingSaves;
+    // Both the asset and scene writes must finish before the next component is bound.
+    const save = saveTail.then(task).finally(() => { --pendingSaves; });
+    saveTail = save.catch(() => {});
+    return save;
+}
+
 const routes = {
     get: [{
         url: '/neural-probe-model/session',
@@ -218,20 +229,20 @@ const routes = {
             if (!isLocalRequest(req, true) || !hasToken(req)) {
                 return reply(res, 403, { error: 'Local Creator preview session required.' });
             }
-            if (saving) return reply(res, 409, { error: 'Creator is already saving a neural probe model.' });
-            saving = true;
             try {
-                const request = await readJson(req);
-                const receiver = parseReceiver(request);
-                const asset = await saveModel(receiver, request.model);
-                reply(res, 200, asset);
+                await enqueueSave(async () => {
+                    if (res.destroyed) return;
+                    const request = await readJson(req);
+                    if (res.destroyed) return;
+                    const receiver = parseReceiver(request);
+                    const asset = await saveModel(receiver, request.model);
+                    if (!res.destroyed) reply(res, 200, asset);
+                });
             } catch (error) {
                 if (!(error instanceof RequestError)) console.error('[neural-probe-model]', error);
-                reply(res, error.status || 500, {
+                if (!res.destroyed) reply(res, error.status || 500, {
                     error: error instanceof RequestError ? error.message : 'Creator could not save the neural probe model.',
                 });
-            } finally {
-                saving = false;
             }
         },
     }],

@@ -505,6 +505,7 @@ export class Model {
     private _tetrahedronIndex = -1;
     private _lastWorldBoundCenter = v3(Infinity, Infinity, Infinity);
     private _lastLightProbesData: LightProbesData | null = null;
+    private _activeNeuralProbeOwner = '';
     private _lastLightProbeRevision = -1;
     private _neuralProbeWeights: Vec4 | null = null;
     private _neuralProbeTopology: LightProbesData['tetrahedrons'] | null = null;
@@ -654,6 +655,7 @@ export class Model {
         this._worldBounds = null;
         this._modelBounds = null;
         this._lastLightProbesData = null;
+        this._activeNeuralProbeOwner = '';
         this._neuralProbeWeights = null;
         this._neuralProbeTopology = null;
         this._tetrahedronIndex = -1;
@@ -817,6 +819,7 @@ export class Model {
      * @zh 清除模型的球谐 ubo
      */
     public clearSHUBOs (): void {
+        this._activeNeuralProbeOwner = '';
         if (!this._localSHData) {
             return;
         }
@@ -826,6 +829,11 @@ export class Model {
         }
 
         this.updateSHBuffer();
+    }
+
+    /** @engineInternal Identifier of the volume currently supplying this model's uploaded SH. */
+    public getActiveNeuralProbeOwner (): string {
+        return this._activeNeuralProbeOwner;
     }
 
     /**
@@ -840,11 +848,8 @@ export class Model {
         const center = this._worldBounds.center;
         const sceneGlobals = this.node?.scene?.globals;
         const field = this.allowNeuralProbe && !this.isDynamicBatching && (!this._lightmap || sceneGlobals?.disableLightmap)
-            ? sceneGlobals?.lightProbeInfo.neuralProbeField : null;
-        const neuralData = field?.data.hasRuntimeCoefficients
-            && center.x >= field.min.x && center.y >= field.min.y && center.z >= field.min.z
-            && center.x <= field.max.x && center.y <= field.max.y && center.z <= field.max.z ? field.data : null;
-        const useNeural = neuralData !== null;
+            ? sceneGlobals?.lightProbeInfo.findNeuralProbeField(center) : null;
+        const useNeural = !!field;
         if (useNeural !== this._useNeuralProbe) {
             this._useNeuralProbe = useNeural;
             this._tetrahedronIndex = -1;
@@ -862,7 +867,7 @@ export class Model {
         }
 
         const lightProbes = getPipelineSceneData().lightProbes;
-        const data = neuralData ?? lightProbes?.data;
+        const data = field?.data ?? lightProbes?.data;
         if (!data || data.empty()) {
             if (this._lastLightProbesData) {
                 this._lastLightProbesData = null;
@@ -895,6 +900,7 @@ export class Model {
             SHCls.updateUBOData(this._localSHData, UBOSHEnum.SH_LINEAR_CONST_R_OFFSET, coefficients);
             this._localSHData[UBOSHEnum.COUNT - 1] = useNeural ? 1 : 0;
             this.updateSHBuffer();
+            this._activeNeuralProbeOwner = field?.id ?? '';
         } else {
             this.clearSHUBOs();
         }

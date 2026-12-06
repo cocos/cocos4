@@ -44,7 +44,7 @@ using namespace cc::gi;
 %ignore cc::gi::Triangle;
 %ignore cc::gi::ILightProbeNode;
 %ignore cc::gi::LightProbesData::getTopologyRevision;
-%ignore cc::gi::LightProbeInfo::findNeuralProbeData;
+%ignore cc::gi::LightProbeInfo::findNeuralProbeOwner;
 // Float32Array is bound in jsb_scene_manual.cpp without copying through a JS array.
 %ignore cc::gi::LightProbesData::setRuntimeCoefficients;
 %ignore cc::gi::LightProbesData::clearRuntimeCoefficients;
@@ -63,6 +63,7 @@ using namespace cc::gi;
 //  1. 'Rename Section' should be placed before attribute definition and %import/%include
 //  2. namespace is needed
 
+%rename(_findNeuralProbeData) cc::gi::LightProbeInfo::findNeuralProbeData;
 
 // ----- Module Macro Section ------
 // Brief: Generated code should be wrapped inside a macro

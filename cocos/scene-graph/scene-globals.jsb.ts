@@ -176,31 +176,42 @@ export type LightProbeInfo = JsbLightProbeInfo;
 export type { NeuralProbeField };
 //legacyCC.LightProbeInfo = LightProbeInfo;
 
-const neuralProbeFields = new WeakMap<LightProbeInfo, NeuralProbeField>();
+const neuralProbeFields = new WeakMap<LightProbeInfo, Map<object, NeuralProbeField>>();
 const lightProbeInfoProto = LightProbeInfo.prototype as LightProbeInfo & {
-    setNeuralProbeFieldNative(data: NeuralProbeField['data'], min: Readonly<Vec3>, max: Readonly<Vec3>): boolean;
-    clearNeuralProbeFieldNative(): void;
+    _findNeuralProbeData(center: Readonly<Vec3>): NeuralProbeField['data'] | null;
+    setNeuralProbeFieldNative(id: string, data: NeuralProbeField['data'], min: Readonly<Vec3>, max: Readonly<Vec3>, priority: number): boolean;
+    clearNeuralProbeFieldNative(id: string): void;
 };
-Object.defineProperty(lightProbeInfoProto, 'neuralProbeField', {
-    get (this: LightProbeInfo): NeuralProbeField | null {
-        return neuralProbeFields.get(this) ?? null;
-    },
-});
-lightProbeInfoProto.setNeuralProbeField = function setNeuralProbeField (field: NeuralProbeField): void {
-    const previous = neuralProbeFields.get(this);
-    if (previous && previous.owner !== field.owner) {
-        throw new Error('Only one active NeuralProbeVolume is supported per scene.');
+lightProbeInfoProto.findNeuralProbeField = function findNeuralProbeField (center: Readonly<Vec3>): NeuralProbeField | null {
+    const fields = neuralProbeFields.get(this);
+    if (!fields) return null;
+    const data = this._findNeuralProbeData(center);
+    if (!data) return null;
+    for (const field of fields.values()) {
+        if (field.data === data) return field;
     }
-    if (!this.setNeuralProbeFieldNative(field.data, field.min, field.max)) {
+    return null;
+};
+lightProbeInfoProto.setNeuralProbeField = function setNeuralProbeField (field: NeuralProbeField): void {
+    if (!this.setNeuralProbeFieldNative(field.id, field.data, field.min, field.max, field.priority)) {
         throw new Error('Invalid runtime neural probe field.');
     }
-    neuralProbeFields.set(this, field);
+    let fields = neuralProbeFields.get(this);
+    if (!fields) {
+        fields = new Map();
+        neuralProbeFields.set(this, fields);
+    }
+    const previous = fields.get(field.owner);
+    if (previous && previous.id !== field.id) this.clearNeuralProbeFieldNative(previous.id);
+    fields.set(field.owner, field);
 };
 lightProbeInfoProto.clearNeuralProbeField = function clearNeuralProbeField (owner: object): void {
-    if (neuralProbeFields.get(this)?.owner === owner) {
-        this.clearNeuralProbeFieldNative();
-        neuralProbeFields.delete(this);
-    }
+    const fields = neuralProbeFields.get(this);
+    if (!fields) return;
+    const field = fields.get(owner);
+    if (!field) return;
+    this.clearNeuralProbeFieldNative(field.id);
+    fields.delete(owner);
 };
 
 export const SceneGlobals: typeof JsbSceneGlobals = jsb.SceneGlobals;

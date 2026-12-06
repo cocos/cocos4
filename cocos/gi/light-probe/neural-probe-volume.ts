@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { EDITOR_NOT_IN_PREVIEW, JSB, NODEJS } from 'internal:constants';
+import { EDITOR_NOT_IN_PREVIEW, JSB, NODEJS, PREVIEW } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, type } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
@@ -39,6 +39,7 @@ import type { NeuralSceneCapture } from './neural-scene';
 import { createNeuralProbeController } from './neural/controller';
 import type { NeuralProbeRuntimeState } from './neural/controller';
 import { serializeProbeModels } from './neural/model-asset';
+import { drawProbeDiagnostics, removeProbeDiagnostics } from './neural/preview-diagnostics';
 import type { ProbeBounds } from './neural/types';
 
 const probeBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(65, 225, 209, 255) : null;
@@ -121,6 +122,23 @@ export class NeuralProbeVolume extends Component {
     @editable
     public autoTrain = true;
 
+    @serializable
+    @editable
+    @type(CCInteger)
+    @displayName('Probe Priority')
+    public priority = 0;
+
+    @serializable
+    @editable
+    @displayName('Show Probe Diagnostics')
+    public showProbeDiagnostics = false;
+
+    @serializable
+    @editable
+    @type(Node)
+    @displayName('Probe Diagnostic Receiver')
+    public diagnosticReceiver: Node | null = null;
+
     /** File packaged under the Worker directory in a mini-game build. */
     @serializable
     @editable
@@ -140,6 +158,8 @@ export class NeuralProbeVolume extends Component {
     private _controller: ReturnType<typeof createNeuralProbeController> | null = null;
     private _probeInfo: LightProbeInfo | null = null;
     private _runtimeProbeData: LightProbesData | null = null;
+    private _diagnosticsEntry: HTMLElement | null = null;
+    private _nextDiagnosticsUpdate = 0;
 
     public get runtimeState (): Readonly<NeuralProbeRuntimeState> | null {
         return this._controller?.state ?? null;
@@ -147,6 +167,11 @@ export class NeuralProbeVolume extends Component {
 
     public get runtimeProbeData (): LightProbesData | null {
         return this._runtimeProbeData;
+    }
+
+    /** Lights contributing to this volume's current inferred SH. */
+    public getContributingLights (): readonly Light[] {
+        return this._controller?.getContributingLights() ?? [];
     }
 
     protected start (): void {
@@ -169,10 +194,26 @@ export class NeuralProbeVolume extends Component {
         this._probeInfo?.clearNeuralProbeField(this);
         this._probeInfo = null;
         this._runtimeProbeData = null;
+        if (PREVIEW && !JSB) {
+            removeProbeDiagnostics(this._diagnosticsEntry);
+            this._diagnosticsEntry = null;
+        }
     }
 
     protected update (): void {
         this._controller?.update();
+        if (PREVIEW && !JSB) {
+            if (this.showProbeDiagnostics) {
+                const now = performance.now();
+                if (now >= this._nextDiagnosticsUpdate) {
+                    this._nextDiagnosticsUpdate = now + 250;
+                    this._diagnosticsEntry = drawProbeDiagnostics(this, this._diagnosticsEntry);
+                }
+            } else if (this._diagnosticsEntry) {
+                removeProbeDiagnostics(this._diagnosticsEntry);
+                this._diagnosticsEntry = null;
+            }
+        }
     }
 
     public async retrain (): Promise<void> {
@@ -240,7 +281,7 @@ export class NeuralProbeVolume extends Component {
         data.updateTetrahedrons();
         if (data.empty()) throw new Error('Probe positions do not form a tetrahedral volume.');
         const probeInfo = scene.globals.lightProbeInfo;
-        probeInfo.setNeuralProbeField({ owner: this, data, min, max });
+        probeInfo.setNeuralProbeField({ owner: this, id: this.uuid, priority: this.priority | 0, data, min, max });
         if (this._probeInfo !== probeInfo) this._probeInfo?.clearNeuralProbeField(this);
         this._probeInfo = probeInfo;
         this._runtimeProbeData = data;

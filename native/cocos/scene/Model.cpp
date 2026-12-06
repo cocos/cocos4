@@ -69,6 +69,12 @@ const ccstd::string CC_DISABLE_DIRECTIONAL_LIGHT = "CC_DISABLE_DIRECTIONAL_LIGHT
 const ccstd::vector<cc::scene::IMacroPatch> STATIC_LIGHTMAP_PATHES{{"CC_USE_LIGHTMAP", 1}};
 const ccstd::vector<cc::scene::IMacroPatch> STATIONARY_LIGHTMAP_PATHES{{"CC_USE_LIGHTMAP", 2}};
 const ccstd::vector<cc::scene::IMacroPatch> HIGHP_LIGHTMAP_PATHES{{"CC_LIGHT_MAP_VERSION", 2}};
+
+const cc::gi::LightProbeInfo *getSceneLightProbeInfo(const cc::Node *node) {
+    const auto *scene = node ? node->getScene() : nullptr;
+    const auto *globals = scene ? scene->getSceneGlobals() : nullptr;
+    return globals ? globals->getLightProbeInfo() : nullptr;
+}
 } // namespace
 
 namespace cc {
@@ -418,15 +424,18 @@ void Model::clearSHUBOs() {
     updateSHBuffer();
 }
 
+ccstd::string Model::getActiveNeuralProbeOwner() const {
+    const auto *info = getSceneLightProbeInfo(_node);
+    return _useNeuralProbe && _lastLightProbesData && info ? info->findNeuralProbeOwner(_lastLightProbesData) : ccstd::string{};
+}
+
 void Model::updateSHUBOs() {
     if ((!_useLightProbe && !_allowNeuralProbe && !_useNeuralProbe) || !_worldBounds) {
         return;
     }
 
     const auto &center = _worldBounds->getCenter();
-    const auto *scene = _node ? _node->getScene() : nullptr;
-    const auto *globals = scene ? scene->getSceneGlobals() : nullptr;
-    const auto *info = globals ? globals->getLightProbeInfo() : nullptr;
+    const auto *info = getSceneLightProbeInfo(_node);
     auto *data = _allowNeuralProbe && !_isDynamicBatching && !_lightmap && info ? info->findNeuralProbeData(center) : nullptr;
     const bool useNeural = data != nullptr;
     if (useNeural != _useNeuralProbe) {

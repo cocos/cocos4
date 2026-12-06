@@ -1245,9 +1245,11 @@ export interface ILightProbeNode {
     probes: Vec3[] | null;
 }
 
-/** @engineInternal Scene-local runtime data from one NeuralProbeVolume. */
+/** @engineInternal Scene-local runtime data from a NeuralProbeVolume. */
 export interface NeuralProbeField {
     readonly owner: object;
+    readonly id: string;
+    readonly priority: number;
     readonly data: LightProbesData;
     readonly min: Readonly<Vec3>;
     readonly max: Readonly<Vec3>;
@@ -1259,24 +1261,34 @@ export interface NeuralProbeField {
  */
 @ccclass('cc.LightProbeInfo')
 export class LightProbeInfo {
-    private _neuralProbeField: NeuralProbeField | null = null;
+    private _neuralProbeFields = new Map<object, NeuralProbeField>();
 
     /** @engineInternal */
-    public get neuralProbeField (): NeuralProbeField | null {
-        return this._neuralProbeField;
+    public findNeuralProbeField (center: Readonly<Vec3>): NeuralProbeField | null {
+        let best: NeuralProbeField | null = null;
+        let bestSize = Infinity;
+        const { x, y, z } = center;
+        for (const field of this._neuralProbeFields.values()) {
+            const { data, min, max, id, priority } = field;
+            if (!data.hasRuntimeCoefficients || !(x >= min.x && y >= min.y && z >= min.z && x <= max.x && y <= max.y && z <= max.z)) continue;
+            const size = (max.x - min.x) * (max.y - min.y) * (max.z - min.z);
+            if (!best || priority > best.priority
+                || (priority === best.priority && (size < bestSize || (size === bestSize && id < best.id)))) {
+                best = field;
+                bestSize = size;
+            }
+        }
+        return best;
     }
 
     /** @engineInternal */
     public setNeuralProbeField (field: NeuralProbeField): void {
-        if (this._neuralProbeField && this._neuralProbeField.owner !== field.owner) {
-            throw new Error('Only one active NeuralProbeVolume is supported per scene.');
-        }
-        this._neuralProbeField = field;
+        this._neuralProbeFields.set(field.owner, field);
     }
 
     /** @engineInternal */
     public clearNeuralProbeField (owner: object): void {
-        if (this._neuralProbeField?.owner === owner) this._neuralProbeField = null;
+        this._neuralProbeFields.delete(owner);
     }
     /**
      * @en GI multiplier

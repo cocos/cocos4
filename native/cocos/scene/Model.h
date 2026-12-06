@@ -196,6 +196,7 @@ public:
     }
     inline bool getAllowNeuralProbe() const { return _allowNeuralProbe; }
     inline void setAllowNeuralProbe(bool value) { _allowNeuralProbe = value; }
+    ccstd::string getActiveNeuralProbeOwner() const;
     inline bool getBakeToReflectionProbe() const { return _bakeToReflectionProbe; }
     inline void setBakeToReflectionProbe(bool val) {
         _bakeToReflectionProbe = val;
