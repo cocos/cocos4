@@ -43,6 +43,11 @@ using namespace cc::gi;
 %ignore cc::gi::Edge;
 %ignore cc::gi::Triangle;
 %ignore cc::gi::ILightProbeNode;
+%ignore cc::gi::LightProbesData::getTopologyRevision;
+%ignore cc::gi::LightProbeInfo::findNeuralProbeData;
+// Float32Array is bound in jsb_scene_manual.cpp without copying through a JS array.
+%ignore cc::gi::LightProbesData::setRuntimeCoefficients;
+%ignore cc::gi::LightProbesData::clearRuntimeCoefficients;
 
 
 // ----- Rename Section ------
@@ -89,6 +94,8 @@ using namespace cc::gi;
 //
 %attribute(cc::gi::LightProbesData, ccstd::vector<cc::gi::Vertex>&, probes, getProbes, setProbes);
 %attribute(cc::gi::LightProbesData, ccstd::vector<cc::gi::Tetrahedron>&, tetrahedrons, getTetrahedrons, setTetrahedrons);
+%attribute(cc::gi::LightProbesData, uint32_t, revision, getRevision);
+%attribute(cc::gi::LightProbesData, bool, hasRuntimeCoefficients, hasRuntimeCoefficients);
 
 %attribute(cc::gi::LightProbes, float, giScale, getGIScale, setGIScale);
 %attribute(cc::gi::LightProbes, uint32_t, giSamples, getGISamples, setGISamples);

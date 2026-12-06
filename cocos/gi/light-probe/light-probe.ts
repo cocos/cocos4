@@ -76,10 +76,10 @@ export class LightProbesData {
 
     /**
      * @experimental
-     * @en Replaces the Web runtime's irradiance SH coefficients. The array stores each probe's
+     * @en Replaces the runtime irradiance SH coefficients. The array stores each probe's
      * nine coefficients in basis order, with linear R, G and B for each basis. Passing null
      * restores the serialized coefficients. The input is copied before returning.
-     * @zh 更新 Web 运行时的辐照度球谐系数。每个探针按球谐基函数顺序存放九组线性 RGB。
+     * @zh 更新运行时的辐照度球谐系数。每个探针按球谐基函数顺序存放九组线性 RGB。
      * 传入 null 可恢复序列化系数。函数返回前会复制输入数据。
      */
     public setRuntimeCoefficients (data: Float32Array | null): void {

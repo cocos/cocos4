@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
+import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import { Light } from '../../../3d/lights/light-component';
 import { Vec3, warn } from '../../../core';
 import { createWorker } from '../../../misc/worker';
@@ -363,6 +363,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume): NeuralP
             });
             return { ordered, cacheWrites: new Map(), source: 'asset' };
         }
+        if (JSB) throw new Error('Native neural probes require a model trained in Creator.');
 
         change({ phase: 'capture' });
         const captureStarted = performance.now();

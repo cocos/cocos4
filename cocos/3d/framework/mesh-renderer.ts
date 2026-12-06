@@ -1206,7 +1206,7 @@ export class MeshRenderer extends ModelRenderer {
     }
 
     private _updateNeuralProbeReceiver (): void {
-        if (JSB || !this._model || !cclegacy.internal.LightProbesData) return;
+        if (!this._model || !cclegacy.internal.LightProbesData) return;
         const primitives = this._mesh?.struct.primitives;
         // All sub-models share one SH block. Preserve existing behavior for mixed material families.
         this._model.allowNeuralProbe = !!primitives?.length && primitives.every(

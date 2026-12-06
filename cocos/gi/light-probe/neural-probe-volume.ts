@@ -224,8 +224,8 @@ export class NeuralProbeVolume extends Component {
      */
     public applyPositions (positions: ReadonlyArray<Readonly<Vec3>>): LightProbesData {
         const scene = this.node.scene;
-        if (JSB || !scene) {
-            throw new Error('Runtime neural probe fields require a Web scene.');
+        if (!scene) {
+            throw new Error('Runtime neural probe fields require an active scene.');
         }
         const { min, max } = this.getWorldBounds();
         if (positions.length !== this.probeCount || positions.some(({ x, y, z }) => (
@@ -248,7 +248,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private scheduleTraining (): void {
-        if (!JSB && (!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && (this.modelAsset || this.autoTrain)) {
+        if ((!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && (this.modelAsset || (!JSB && this.autoTrain))) {
             director.once(Director.EVENT_AFTER_DRAW, this.startTraining, this);
         }
     }
@@ -295,8 +295,8 @@ export class NeuralProbeVolume extends Component {
     }
 
     private getController (): ReturnType<typeof createNeuralProbeController> {
-        if (JSB || !this.enabledInHierarchy || !this.node.scene) {
-            throw new Error('NeuralProbeVolume requires an active Web scene.');
+        if (!this.enabledInHierarchy || !this.node.scene) {
+            throw new Error('NeuralProbeVolume requires an active scene.');
         }
         this._controller ??= createNeuralProbeController(this);
         return this._controller;

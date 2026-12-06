@@ -46,6 +46,10 @@ namespace cc {
 
 class Material;
 
+namespace gi {
+class LightProbesData;
+}
+
 namespace scene {
 
 /**
@@ -190,6 +194,8 @@ public:
         _useLightProbe = val;
         onMacroPatchesStateChanged();
     }
+    inline bool getAllowNeuralProbe() const { return _allowNeuralProbe; }
+    inline void setAllowNeuralProbe(bool value) { _allowNeuralProbe = value; }
     inline bool getBakeToReflectionProbe() const { return _bakeToReflectionProbe; }
     inline void setBakeToReflectionProbe(bool val) {
         _bakeToReflectionProbe = val;
@@ -267,6 +273,8 @@ protected:
     uint32_t _descriptorSetCount{1};
     uint32_t _priority{0};
     uint32_t _updateStamp{0};
+    uint32_t _lastLightProbeRevision{0};
+    uint32_t _lastLightProbeTopologyRevision{0};
     int32_t _reflectionProbeId{-1};
     int32_t _reflectionProbeBlendId{-1};
     float _reflectionProbeBlendWeight{0.F};
@@ -283,6 +291,7 @@ protected:
     IntrusivePtr<geometry::AABB> _worldBounds;
     IntrusivePtr<geometry::AABB> _modelBounds;
     IntrusivePtr<Texture2D> _lightmap;
+    IntrusivePtr<gi::LightProbesData> _lastLightProbesData;
 
     bool _enabled{false};
     bool _castShadow{false};
@@ -292,12 +301,15 @@ protected:
     bool _localDataUpdated{false};
     bool _worldBoundsDirty{true};
     bool _useLightProbe = false;
+    bool _allowNeuralProbe{false};
+    bool _useNeuralProbe{false};
     bool _bakeToReflectionProbe{true};
     bool _receiveDirLight{true};
     // For JS
     bool _isCalledFromJS{false};
 
     Vec3 _lastWorldBoundCenter{INFINITY, INFINITY, INFINITY};
+    Vec4 _neuralProbeWeights;
 
     Vec4 _shadowBias{0.F, 0.F, -1.F, -1.F};
     Vec4 _lightmapUVParam;

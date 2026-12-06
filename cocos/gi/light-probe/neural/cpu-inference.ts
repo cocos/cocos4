@@ -26,7 +26,7 @@ import type { ProbeInference } from './inference';
 import type { ProbeModel } from './types';
 
 /**
- * Evaluate a small probe model in the WebGL2 renderer without a GPU readback.
+ * Evaluate a small probe model on the CPU without a GPU readback.
  * The weight layout and per-layer precision match the worker's CPU reference.
  */
 export function createCPUProbeInference (model: ProbeModel): ProbeInference {

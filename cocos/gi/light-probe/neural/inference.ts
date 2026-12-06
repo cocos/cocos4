@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { JSB } from 'internal:constants';
 import { deviceManager } from '../../../gfx/device-manager';
 import { API } from '../../../gfx/base/define';
 import { createCPUProbeInference } from './cpu-inference';
@@ -88,6 +89,7 @@ interface InferenceBuffers {
 }
 
 export function createProbeInference (model: ProbeModel): ProbeInference {
+    if (JSB) return createCPUProbeInference(model);
     const gfx = deviceManager.gfxDevice;
     if (gfx.gfxAPI === API.WEBGL || gfx.gfxAPI === API.WEBGL2) return createCPUProbeInference(model);
     const gpu = (gfx as unknown as { nativeDevice?: GPUDevice }).nativeDevice;

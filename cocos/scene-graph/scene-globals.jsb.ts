@@ -36,6 +36,7 @@ import type {
     OctreeInfo as JsbOctreeInfo,
     SceneGlobals as JsbSceneGlobals,
     LightProbeInfo as JsbLightProbeInfo,
+    NeuralProbeField,
     SkinInfo as JsbSkinInfo,
     PostSettingsInfo as JsbPostSettingsInfo,
 } from './scene-globals';
@@ -172,7 +173,35 @@ legacyCC.OctreeInfo = OctreeInfo;
 
 export const LightProbeInfo: typeof JsbLightProbeInfo = jsb.LightProbeInfo;
 export type LightProbeInfo = JsbLightProbeInfo;
+export type { NeuralProbeField };
 //legacyCC.LightProbeInfo = LightProbeInfo;
+
+const neuralProbeFields = new WeakMap<LightProbeInfo, NeuralProbeField>();
+const lightProbeInfoProto = LightProbeInfo.prototype as LightProbeInfo & {
+    setNeuralProbeFieldNative(data: NeuralProbeField['data'], min: Readonly<Vec3>, max: Readonly<Vec3>): boolean;
+    clearNeuralProbeFieldNative(): void;
+};
+Object.defineProperty(lightProbeInfoProto, 'neuralProbeField', {
+    get (this: LightProbeInfo): NeuralProbeField | null {
+        return neuralProbeFields.get(this) ?? null;
+    },
+});
+lightProbeInfoProto.setNeuralProbeField = function setNeuralProbeField (field: NeuralProbeField): void {
+    const previous = neuralProbeFields.get(this);
+    if (previous && previous.owner !== field.owner) {
+        throw new Error('Only one active NeuralProbeVolume is supported per scene.');
+    }
+    if (!this.setNeuralProbeFieldNative(field.data, field.min, field.max)) {
+        throw new Error('Invalid runtime neural probe field.');
+    }
+    neuralProbeFields.set(this, field);
+};
+lightProbeInfoProto.clearNeuralProbeField = function clearNeuralProbeField (owner: object): void {
+    if (neuralProbeFields.get(this)?.owner === owner) {
+        this.clearNeuralProbeFieldNative();
+        neuralProbeFields.delete(this);
+    }
+};
 
 export const SceneGlobals: typeof JsbSceneGlobals = jsb.SceneGlobals;
 export type SceneGlobals = JsbSceneGlobals;

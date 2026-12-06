@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include "Delaunay.h"
 #include "SH.h"
 #include "base/Macros.h"
@@ -47,27 +48,46 @@ public:
     LightProbesData() = default;
 
     inline ccstd::vector<Vertex> &getProbes() { return _probes; }
-    inline void setProbes(const ccstd::vector<Vertex> &probes) { _probes = probes; }
+    inline void setProbes(const ccstd::vector<Vertex> &probes) {
+        _probes = probes;
+        onTopologyChanged();
+    }
     inline ccstd::vector<Tetrahedron> &getTetrahedrons() { return _tetrahedrons; }
-    inline void setTetrahedrons(const ccstd::vector<Tetrahedron> &tetrahedrons) { _tetrahedrons = tetrahedrons; }
+    inline void setTetrahedrons(const ccstd::vector<Tetrahedron> &tetrahedrons) {
+        _tetrahedrons = tetrahedrons;
+        ++_topologyRevision;
+        ++_revision;
+    }
 
     inline bool empty() const { return _probes.empty() || _tetrahedrons.empty(); }
     inline void reset() {
         _probes.clear();
         _tetrahedrons.clear();
+        onTopologyChanged();
     }
     void updateProbes(ccstd::vector<Vec3> &points);
     void updateTetrahedrons();
 
     inline bool hasCoefficients() const { return !empty() && !_probes[0].coefficients.empty(); }
+    inline bool hasRuntimeCoefficients() const { return !empty() && !_runtimeCoefficients.empty(); }
+    inline uint32_t getRevision() const { return _revision; }
+    inline uint32_t getTopologyRevision() const { return _topologyRevision; }
+    bool setRuntimeCoefficients(const float *values, size_t count);
+    void clearRuntimeCoefficients();
     bool getInterpolationSHCoefficients(int32_t tetIndex, const Vec4 &weights, ccstd::vector<Vec3> &coefficients) const;
     int32_t getInterpolationWeights(const Vec3 &position, int32_t tetIndex, Vec4 &weights) const;
 
 private:
+    void onTopologyChanged();
+    int32_t getClosestHullWeights(const Vec3 &position, Vec4 &weights) const;
     static Vec3 getTriangleBarycentricCoord(const Vec3 &p0, const Vec3 &p1, const Vec3 &p2, const Vec3 &position);
     void getBarycentricCoord(const Vec3 &position, const Tetrahedron &tetrahedron, Vec4 &weights) const;
     void getTetrahedronBarycentricCoord(const Vec3 &position, const Tetrahedron &tetrahedron, Vec4 &weights) const;
     void getOuterCellBarycentricCoord(const Vec3 &position, const Tetrahedron &tetrahedron, Vec4 &weights) const;
+
+    ccstd::vector<Vec3> _runtimeCoefficients;
+    uint32_t _revision{0};
+    uint32_t _topologyRevision{0};
 
 public:
     ccstd::vector<Vertex> _probes;
@@ -149,6 +169,11 @@ public:
     bool removeNode(Node *node);
     void syncData(Node *node, const ccstd::vector<Vec3> &probes);
     void update(bool updateTet = true);
+
+    // The scene-local runtime field is separate from the serialized baked data.
+    bool setNeuralProbeFieldNative(LightProbesData *data, const Vec3 &min, const Vec3 &max);
+    void clearNeuralProbeFieldNative();
+    LightProbesData *findNeuralProbeData(const Vec3 &position) const;
 
     inline void setGIScale(float val) {
         if (_giScale == val) {
@@ -274,6 +299,9 @@ private:
     Scene *_scene{nullptr};
     ccstd::vector<ILightProbeNode> _nodes;
     LightProbes *_resource{nullptr};
+    IntrusivePtr<LightProbesData> _neuralProbeData;
+    Vec3 _neuralProbeMin;
+    Vec3 _neuralProbeMax;
 };
 
 } // namespace gi
