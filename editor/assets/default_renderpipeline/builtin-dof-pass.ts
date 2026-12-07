@@ -265,7 +265,7 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
     }
     windowResize(
         ppl: rendering.BasicPipeline,
-        _pplConfigs: Readonly<PipelineConfigs>,
+        pplConfigs: Readonly<PipelineConfigs>,
         cameraConfigs: Readonly<CameraConfigs & DofPassConfigs>,
         window: renderer.RenderWindow): void {
         if (cameraConfigs.enableDof && this._material && !this._usesDiskFilter(this._material)) {
