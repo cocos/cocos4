@@ -68,6 +68,26 @@ export interface DofPassConfigs {
     enableDof: boolean;
 }
 
+const dofTargets = new WeakMap<renderer.RenderWindow, {
+    pipeline: rendering.BasicPipeline;
+    name: string;
+    width: number;
+    height: number;
+    format: gfx.Format;
+}>();
+
+function ensureDofTarget(ppl: rendering.BasicPipeline, window: renderer.RenderWindow, configs: Readonly<CameraConfigs>): string {
+    const { width, height, radianceFormat } = configs;
+    const target = dofTargets.get(window);
+    if (target?.pipeline === ppl && target.width === width && target.height === height && target.format === radianceFormat) {
+        return target.name;
+    }
+    const name = `DofRadiance${window.renderWindowId}`;
+    ppl.addRenderTarget(name, radianceFormat, width, height);
+    dofTargets.set(window, { pipeline: ppl, name, width, height, format: radianceFormat });
+    return name;
+}
+
 @ccclass('BuiltinDepthOfFieldPass')
 @menu('Rendering/BuiltinDepthOfFieldPass')
 @requireComponent(BuiltinPipelineSettings)
@@ -243,6 +263,15 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
             ++cameraConfigs.remainingPasses;
         }
     }
+    windowResize(
+        ppl: rendering.BasicPipeline,
+        _pplConfigs: Readonly<PipelineConfigs>,
+        cameraConfigs: Readonly<CameraConfigs & DofPassConfigs>,
+        window: renderer.RenderWindow): void {
+        if (cameraConfigs.enableDof && this._material && !this._usesDiskFilter(this._material)) {
+            ensureDofTarget(ppl, window, cameraConfigs);
+        }
+    }
     setup(
         ppl: rendering.BasicPipeline,
         pplConfigs: Readonly<PipelineConfigs>,
@@ -279,6 +308,9 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
                 outputRadianceName);
         }
     }
+    private _usesDiskFilter(material: Material): boolean {
+        return material.passes.length === 1 || (this._dofFilter === DofFilter.Disk && supportsFilterSelection(material));
+    }
     private _addDepthOfFieldPasses(
         ppl: rendering.BasicPipeline,
         pplConfigs: Readonly<PipelineConfigs>,
@@ -297,8 +329,7 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
 
         const technique = dofMaterial.effectAsset?.techniques[dofMaterial.technique];
         const hasGaussianPasses = technique?.passes[0]?.pass === gaussianHorizontalPass;
-        const singlePass = dofMaterial.passes.length === 1;
-        const useDisk = singlePass || (this._dofFilter === DofFilter.Disk && supportsFilterSelection(dofMaterial));
+        const useDisk = this._usesDiskFilter(dofMaterial);
         if (hasGaussianPasses || useDisk) {
             // Both filters use distance along the camera's forward axis.
             this._focusPosVec4.transformMat4(camera.matView);
@@ -307,13 +338,13 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         }
         if (useDisk) {
             const pass = ppl.addRenderPass(width, height, diskPass);
-            this._drawFilterPass(pass, camera, dofMaterial, singlePass ? 0 : 2, inputRadiance, inputDepthStencil, outputRadianceName);
+            const passIndex = dofMaterial.passes.length === 1 ? 0 : 2;
+            this._drawFilterPass(pass, camera, dofMaterial, passIndex, inputRadiance, inputDepthStencil, outputRadianceName);
             return pass;
         }
 
-        const id = cameraConfigs.renderWindowId;
-        const tempRadiance = `DofRadiance${id}`;
-        ppl.addRenderTarget(tempRadiance, cameraConfigs.radianceFormat, width, height);
+        // DOF can be enabled or switched to Gaussian without a window resize.
+        const tempRadiance = ensureDofTarget(ppl, camera.window!, cameraConfigs);
 
         if (hasGaussianPasses) {
             this._cocTexSize.y = 0;
