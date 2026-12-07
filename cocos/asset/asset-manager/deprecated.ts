@@ -239,8 +239,9 @@ export class CCLoader {
      * @return {Object}
      * @deprecated since v3.0 loader.getItem is deprecated, please use assetManager.assets.get instead
      */
-    public getItem (id: string): { content: Asset | null | undefined; } | null {
-        return assetManager.assets.has(id) ? { content: assetManager.assets.get(id) } : null;
+    public getItem (id): { content: Asset | null | undefined; } | null {
+        const key = id as string;
+        return assetManager.assets.has(key) ? { content: assetManager.assets.get(key) } : null;
     }
 
     /**
