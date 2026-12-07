@@ -262,6 +262,12 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         return (this._config.recoveryProbeSeconds ?? 15) * 1000;
     }
 
+    /** 采样窗长度（毫秒）。升档观察期不会超过它：平均帧时间只覆盖窗内的样本。 */
+    private get _samplingWindowMs (): number {
+        const windowSeconds = this._sampler?.windowSeconds ?? this._config.windowSeconds ?? 20;
+        return Math.max(1, windowSeconds) * 1000;
+    }
+
     private get _probeIntervalMs (): number {
         return (this._config.probeIntervalSeconds ?? 60) * 1000;
     }
@@ -297,11 +303,15 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             }
         }
 
-        this._updateRecoveryProbe(now);
-
         const avgMs = sampler.getAverageFrameTimeMs();
         if (avgMs <= 0) {
             return; // 滑动窗口为空。
+        }
+
+        // 升档观察期用它自己的证据结算：拿升档后攒下的平均帧时间和当前预算比，超线就失败，
+        // 记失败并立即降回一档。它不查降档门槛，也不等降档判定 —— 两个方向彻底解耦。
+        if (this._updateRecoveryProbe(now, avgMs)) {
+            return; // 已经因升档失败降回一档，本拍不再走降档判定。
         }
 
         // 判定门槛：条数只做"窗口几乎为空"的硬下限，主要看时间覆盖度。
@@ -384,31 +394,64 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         }
     }
 
-    private _updateRecoveryProbe (now: number): void {
+    /**
+     * @en Settles the upgrade probe on its own evidence. The up-step clears the sampler, so after
+     * `recoveryProbeSeconds` the window holds only post-upgrade samples: compare their average
+     * frame time with the current budget. Staying on the trigger line means the upgrade held;
+     * exceeding it means the upgrade failed, so the failure is counted, the window is closed and
+     * the tier is stepped back down immediately — no downgrade gate involved.
+     * @zh 升档观察期用"自己的证据"结算：升档清空了采样窗，观察期到点时窗里全是升档后的样本，
+     * 直接拿平均帧时间和当前预算比。没有超触发线 = 撑住了；超了 = 升档失败，记失败、关窗，
+     * 并立即降回一档（不必等降档门槛，也不参与降档判定）。
+     * @returns 是否已经因失败降回一档（true 时本拍不再走降档判定）。
+     */
+    private _updateRecoveryProbe (now: number, avgMs: number): boolean {
         if (!this._upProbeLever) {
-            return;
+            return false;
         }
-        if (now - this._upProbeAt <= this._recoveryProbeMs) {
-            return;
+        // 观察期不会超过采样窗：平均值只覆盖窗内的样本，多等没有意义。
+        const probeMs = Math.min(this._recoveryProbeMs, this._samplingWindowMs);
+        if (now - this._upProbeAt < probeMs) {
+            return false;
         }
-        // 升上去的杠杆撑过了整个观察期：清掉它们的失败计数。
-        for (const lever of this._upProbeLever) {
-            this._resetRecoveryFailCount(lever);
-        }
+
+        const levers = this._upProbeLever;
+        const wasAuto = this._probeIsAuto;
         this._upProbeLever = null;
-        if (this._probeIsAuto) {
-            // 自动试探成功：立即继续下一档（不等 probeIntervalSeconds），直到升满或某档失败。
-            this._probeIsAuto = false;
-            this._nextAutoProbeAt = now;
+        this._probeIsAuto = false;
+
+        const targetMs = 1000 / this._readCurrentFps();
+        const trigger = (this._config.triggerPercent ?? 10) / 100;
+        // 与降档判定同一条线：差值达到 triggerPercent 就算"没撑住"。
+        const held = targetMs > 0 && avgMs < targetMs * (1 + trigger);
+
+        if (held) {
+            for (const lever of levers) {
+                this._resetRecoveryFailCount(lever);
+            }
+            if (wasAuto) {
+                // 自动试探成功：立即继续下一档（不等 probeIntervalSeconds），直到升满或某档失败。
+                this._nextAutoProbeAt = now;
+            }
+            return false;
         }
+
+        // 升档失败：按实际动过的杠杆记失败、退避翻倍，然后立即降回一档。
+        this._recordRecoveryFailure(levers, now);
+        if (this._config.enableAutoUpgrade) {
+            this._nextAutoProbeAt = now + this._probeIntervalMs;
+        }
+        this._doStepDown(avgMs, targetMs, now, false);
+        return true;
     }
 
     /**
-     * @en Hook override: settle the probe window before the ladder step. Downgrading inside the
-     * recovery window means the previous probe failed, so the failed levers are counted and their
-     * backoff doubles. The step itself is still the base implementation.
-     * @zh 钩子覆写：推进阶梯前结算试探窗口。观察期内又降档 = 上次升档失败，按杠杆记失败并让退避翻倍；
-     * 推进本身仍走基类实现。
+     * @en Hook override: an automatic downgrade while the probe is still open (before the probe's
+     * own verdict) also means the previous upgrade failed, so the failed levers are counted and
+     * their backoff doubles. The probe normally settles on its own at `recoveryProbeSeconds`; this
+     * is the backstop for a downgrade that happens first.
+     * @zh 钩子覆写：观察窗还开着就发生了自动降档（还没到探针自己的结算点），同样说明升档失败，
+     * 按杠杆记失败并让退避翻倍。探针通常会在观察期到点时自己结算，这里是兜底。
      */
     protected _doStepDown (preAvgMs: number, targetMs: number, now: number, force: boolean): boolean {
         // 观察期内又降档 = 上次升档失败：记录失败、退避翻倍。

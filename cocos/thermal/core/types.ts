@@ -113,7 +113,14 @@ export interface ThermalAutoPolicy {
     cooldownSeconds?: number;
     /** @en Quiet period after a downgrade before the first probe upgrade, in seconds. Default 60. @zh 降档后到第一次试探升档的静默期（秒），默认 60。 */
     probeIntervalSeconds?: number;
-    /** @en Observation window after an upgrade, in seconds. Default 15. @zh 升档后的观察窗（秒），默认 15。 */
+    /**
+     * @en Upgrade observation window in seconds. When it elapses, the average frame time collected
+     * after the upgrade is compared with the current budget: staying on the trigger line means the
+     * upgrade held; exceeding it means it failed (counted as a failure, then stepped back down
+     * immediately). The observation never outlasts the sampling window. Default 15.
+     * @zh 升档观察期（秒）。到点时拿升档后攒下的平均帧时间和当前预算比：不超过触发线 = 撑住了；
+     * 超过 = 升档失败（记失败并立即降回一档）。观察期不会超过采样窗。默认 15。
+     */
     recoveryProbeSeconds?: number;
     /** @en Base backoff after a failed upgrade, in seconds (doubles per failure). Default 60. @zh 升档失败的基础退避（秒），连续失败翻倍，默认 60。 */
     recoveryBackoffSeconds?: number;
@@ -227,10 +234,12 @@ export interface ThermalConfig {
      */
     probeIntervalSeconds?: number;
     /**
-     * @en Recovery probe window in seconds. If a downgrade happens within this window after an
-     * upgrade, the upgrade is treated as failed and the next upgrade of that lever is backed off.
-     * Default 15.
-     * @zh 升档试验窗口（秒）。升档后该窗口内又降档，视为升档失败，对该杠杆的下次升档退避。默认 15。
+     * @en Upgrade observation window in seconds. When it elapses, the average frame time collected
+     * after the upgrade is compared with the current budget: staying on the trigger line means the
+     * upgrade held; exceeding it means it failed (counted as a failure, then stepped back down
+     * immediately). The observation never outlasts the sampling window. Default 15.
+     * @zh 升档观察期（秒）。到点时拿升档后攒下的平均帧时间和当前预算比：不超过触发线 = 撑住了；
+     * 超过 = 升档失败（记失败并立即降回一档）。观察期不会超过采样窗。默认 15。
      */
     recoveryProbeSeconds?: number;
     /**
