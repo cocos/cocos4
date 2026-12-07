@@ -23,6 +23,7 @@
 */
 
 import { director } from '../../game/director';
+import { ClearFlagBit } from '../../gfx/base/define';
 import { Layers } from '../../scene-graph/layers';
 import { warn as debugWarn } from '../../core/platform/debug';
 
@@ -34,6 +35,12 @@ import { warn as debugWarn } from '../../core/platform/debug';
  */
 export interface DrsCameraLike {
     visibility?: number;
+    /**
+     * @en The camera's clear flags (`camera.clearFlag`). Only the COLOR bit is read: a camera that
+     * does not clear color draws on top of what is already in the window.
+     * @zh 相机的清屏标志（`camera.clearFlag`）。只读 COLOR 位：不清色的相机是叠在窗口已有内容上画。
+     */
+    clearFlag?: number;
     window?: { renderWindowId?: number } | null;
     scene?: unknown;
     node?: { name?: string } | null;
@@ -42,16 +49,29 @@ export interface DrsCameraLike {
 /** @en Returns the cameras that will be rendered this frame, or null when unavailable. */
 export type DrsCameraListProvider = () => readonly DrsCameraLike[] | null | undefined;
 
-/** @en One render window shared by several full-pipeline (3D) cameras. */
+/** @en One render window whose resolution lever must stay at 1.0. */
 export interface MultiCameraWindowInfo {
     renderWindowId: number;
     count: number;
     names: string[];
+    /**
+     * @en true when at least one full-pipeline camera in this window does not clear color, i.e. it
+     * draws on top of content that is already there (2D background, UI, the page behind a
+     * transparent canvas). The DRS composite pass clears the whole window, so such a camera must
+     * not be scaled either — even when it is the only camera in the window.
+     * @zh 该窗口里至少有一台完整管线相机不要求清色，即它要叠在已有内容（2D 背景、UI、透明画布
+     * 后面的页面）上画。DRS 的收尾 pass 会清整窗，所以这种相机即便窗口里只有它一台也不能缩放。
+     */
+    needsExistingColor: boolean;
 }
 
 /** @en Result of one read-only DRS guard check. */
 export interface MultiCameraDrsStatus {
-    /** true when at least one window has more than one full-pipeline (3D) camera. */
+    /**
+     * @en true when at least one window has more than one full-pipeline (3D) camera, or a full-pipeline
+     * camera that does not clear color.
+     * @zh 至少一个窗口里有多台完整管线（3D）相机，或有一台不清色的完整管线相机时为 true。
+     */
     blocked: boolean;
     windows: MultiCameraWindowInfo[];
 }
@@ -76,13 +96,16 @@ function defaultCameraList (): readonly DrsCameraLike[] | null {
 }
 
 /**
- * @en Read-only multi-camera DRS guard. A render window shared by several full-pipeline (3D)
- * cameras must keep the native resolution: the per-camera DRS composite pass clears the whole window
- * (`LoadOp.CLEAR`) and would erase the other cameras' output. The guard only answers "may the
- * resolution lever go below 1.0 right now?"; it never modifies cameras.
- * @zh 只读的多相机 DRS 守卫。同一渲染窗口上有多台完整管线（3D）相机时必须保持原生分辨率：per-camera
- * 的 DRS 合成 pass 会清整窗（`LoadOp.CLEAR`），抹掉其他相机的画面。守卫只回答"现在能不能把分辨率
- * 杠杆降到 1.0 以下"，从不修改相机。
+ * @en Read-only DRS guard. The per-camera DRS composite pass clears the whole window
+ * (`LoadOp.CLEAR`), so the resolution lever must stay at 1.0 whenever that would erase something:
+ * either the window is shared by several full-pipeline (3D) cameras, or a full-pipeline camera does
+ * not clear color and therefore draws on top of what is already there (a 2D background, the UI pass,
+ * the page behind a transparent canvas). The guard only answers "may the resolution lever go below
+ * 1.0 right now?"; it never modifies cameras.
+ * @zh 只读的 DRS 守卫。per-camera 的 DRS 合成 pass 会清整窗（`LoadOp.CLEAR`），所以只要会擦掉东西，
+ * 分辨率杠杆就必须停在 1.0：要么同一窗口上有多台完整管线（3D）相机，要么某台完整管线相机不清色、
+ * 因而是在已有内容（2D 背景、UI、透明画布后面的页面）上叠加。守卫只回答"现在能不能把分辨率杠杆
+ * 降到 1.0 以下"，从不修改相机。
  */
 export class MultiCameraDrsGuard {
     private _warned = false;
@@ -91,12 +114,17 @@ export class MultiCameraDrsGuard {
     }
 
     /**
-     * @en Groups the current full-pipeline (3D) cameras by render window. The predicate is exactly the
-     * builtin pipeline's: `(camera.visibility & Layers.Enum.DEFAULT) !== 0`. Cameras without a scene or
-     * a window are skipped (the pipeline skips them too). Never throws.
-     * @zh 按渲染窗口归类当前的完整管线（3D）相机，判据与内置管线完全一致：
-     * `(camera.visibility & Layers.Enum.DEFAULT) !== 0`。没有 scene / window 的相机跳过（管线也跳过）。
-     * 不会抛异常。
+     * @en Groups the current full-pipeline (3D) cameras by render window. The camera predicate is
+     * exactly the builtin pipeline's: `(camera.visibility & Layers.Enum.DEFAULT) !== 0`. A window is
+     * reported when it has more than one such camera, or when one of them does not clear color — that
+     * camera is drawing on top of existing content, and the DRS composite pass would erase it. Cameras
+     * without a scene or a window are skipped (the pipeline skips them too); a missing `clearFlag`
+     * counts as "clears color", so an incomplete camera description keeps the old behaviour. Never
+     * throws.
+     * @zh 按渲染窗口归类当前的完整管线（3D）相机，相机判据与内置管线完全一致：
+     * `(camera.visibility & Layers.Enum.DEFAULT) !== 0`。窗口里这种相机多于一台，或其中一台不清色时
+     * 上报——不清色说明它叠在已有内容上，DRS 合成 pass 会把它擦掉。没有 scene / window 的相机跳过
+     * （管线也跳过）；`clearFlag` 缺失按"会清色"处理，保证描述不全的相机维持旧行为。不会抛异常。
      */
     public check (): MultiCameraDrsStatus {
         let cameras: readonly DrsCameraLike[] | null | undefined;
@@ -124,15 +152,20 @@ export class MultiCameraDrsGuard {
             }
             let info = perWindow.get(id);
             if (!info) {
-                info = { renderWindowId: id, count: 0, names: [] };
+                info = { renderWindowId: id, count: 0, names: [], needsExistingColor: false };
                 perWindow.set(id, info);
             }
             info.count += 1;
             info.names.push(camera.node && typeof camera.node.name === 'string' ? camera.node.name : '(unnamed camera)');
+            // 不清色 = 明确要求保留窗口已有颜色：DRS 收尾 pass 会整窗 CLEAR，缩放它就会把之前画好的
+            // 内容（2D 背景 / UI / 透明画布后面的页面）擦掉。
+            if (typeof camera.clearFlag === 'number' && (camera.clearFlag & ClearFlagBit.COLOR) === 0) {
+                info.needsExistingColor = true;
+            }
         }
         const windows: MultiCameraWindowInfo[] = [];
         perWindow.forEach((info): void => {
-            if (info.count > 1) {
+            if (info.count > 1 || info.needsExistingColor) {
                 windows.push(info);
             }
         });
@@ -155,10 +188,17 @@ export class MultiCameraDrsGuard {
         }
         this._warned = true;
         const first = status.windows[0];
-        debugWarn(`[Thermal] Window ${first.renderWindowId} has ${first.count} full-pipeline (3D) cameras `
-            + `[${first.names.join(', ')}]: the thermal resolution lever is disabled for that window, because the DRS `
-            + 'composite pass clears the whole window and would erase the other cameras\' output. '
-            + 'The frame-rate lever is unaffected.');
+        if (first.count > 1) {
+            debugWarn(`[Thermal] Window ${first.renderWindowId} has ${first.count} full-pipeline (3D) cameras `
+                + `[${first.names.join(', ')}]: the thermal resolution lever is disabled for that window, because the DRS `
+                + 'composite pass clears the whole window and would erase the other cameras\' output. '
+                + 'The frame-rate lever is unaffected.');
+        } else {
+            debugWarn(`[Thermal] Window ${first.renderWindowId}: camera "${first.names[0] ?? '(unnamed camera)'}" `
+                + 'does not clear color (it draws on top of existing content): the thermal resolution lever is disabled '
+                + 'for that window, because the DRS composite pass clears the whole window and would erase what was '
+                + 'already drawn. The frame-rate lever is unaffected.');
+        }
         return true;
     }
 

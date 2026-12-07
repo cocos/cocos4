@@ -1,4 +1,5 @@
 import { Layers } from '../../cocos/scene-graph/layers';
+import { ClearFlagBit } from '../../cocos/gfx/base/define';
 import { MultiCameraDrsGuard } from '../../cocos/thermal/core/multi-camera-drs-guard';
 import type { DrsCameraLike } from '../../cocos/thermal/core/multi-camera-drs-guard';
 import { warn } from '../../cocos/core/platform/debug';
@@ -27,13 +28,49 @@ describe('MultiCameraDrsGuard（只读多相机守卫）', () => {
         (warn as unknown as jest.Mock).mockClear();
     });
 
-    test('单台 3D 相机：允许降分辨率', () => {
+    test('单台 3D 相机（clearFlag 缺失按"会清色"处理）：允许降分辨率', () => {
         const guard = new MultiCameraDrsGuard(() => [threeD(1)]);
 
         const status = guard.check();
         expect(status.blocked).toBe(false);
         expect(status.windows).toEqual([]);
         expect(guard.allowsDownscale()).toBe(true);
+    });
+
+    test('单台只清深度的 3D 相机（叠在已有画面上）：拦截，并标注 needsExistingColor', () => {
+        const guard = new MultiCameraDrsGuard(() => [
+            threeD(1, 'Main Camera', { clearFlag: ClearFlagBit.DEPTH }),
+        ]);
+
+        const status = guard.check();
+        expect(status.blocked).toBe(true);
+        expect(status.windows).toHaveLength(1);
+        expect(status.windows[0]).toMatchObject({
+            renderWindowId: 1,
+            count: 1,
+            needsExistingColor: true,
+            names: ['Main Camera'],
+        });
+        expect(guard.allowsDownscale()).toBe(false);
+    });
+
+    test('单台清色的 3D 相机（COLOR | DEPTH）：允许降分辨率', () => {
+        const guard = new MultiCameraDrsGuard(() => [
+            threeD(1, 'Main Camera', { clearFlag: ClearFlagBit.COLOR | ClearFlagBit.DEPTH }),
+        ]);
+
+        expect(guard.check().blocked).toBe(false);
+    });
+
+    test('2D 背景 + 只清深度的 3D 相机：2D 相机不计入，但 3D 相机自己的 clearFlag 触发拦截', () => {
+        const guard = new MultiCameraDrsGuard(() => [
+            uiCamera(1),
+            threeD(1, 'Main Camera', { clearFlag: ClearFlagBit.DEPTH }),
+        ]);
+
+        const status = guard.check();
+        expect(status.blocked).toBe(true);
+        expect(status.windows[0].count).toBe(1);   // 只数到那台完整管线相机
     });
 
     test('同窗口两台 3D 相机：拦截，并给出窗口 id 与相机名', () => {
@@ -100,5 +137,18 @@ describe('MultiCameraDrsGuard（只读多相机守卫）', () => {
 
         expect(guard.warnBlockedOnce(guard.check())).toBe(false);
         expect(guardWarnings()).toHaveLength(0);
+    });
+
+    test('不清色导致的拦截：告警说明原因（不是"多台相机"）', () => {
+        const guard = new MultiCameraDrsGuard(() => [
+            threeD(1, 'Main Camera', { clearFlag: ClearFlagBit.DEPTH }),
+        ]);
+
+        expect(guard.warnBlockedOnce(guard.check())).toBe(true);
+        const warnings = guardWarnings();
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain('does not clear color');
+        expect(warnings[0]).not.toContain('full-pipeline (3D) cameras');
+        expect(warnings[0]).toContain('The frame-rate lever is unaffected.');
     });
 });

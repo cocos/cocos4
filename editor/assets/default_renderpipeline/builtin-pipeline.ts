@@ -1831,6 +1831,15 @@ if (rendering) {
                     && cameraConfigs.shadingScale !== 1.0;
             }
 
+            // DRS 只在相机自己会清掉窗口颜色时可用。不要求清色的相机（只清深度 / 只清模板）是在已有
+            // 窗口内容上叠加——2D 背景、UI，或透明画布后面的页面——而 DRS 的收尾合成 pass 会以
+            // `LoadOp.CLEAR` 清整窗（见 addCopyToScreenPass），缩放它就会把之前画好的内容擦掉。
+            // 这里直接按原生分辨率渲染；温控侧的多相机守卫用同一判据拦截写入，所以上报的档位不会骗人。
+            if (cameraConfigs.enableShadingScale && !forwardNeedClearColor(camera)) {
+                cameraConfigs.shadingScale = 1.0;
+                cameraConfigs.enableShadingScale = false;
+            }
+
             cameraConfigs.nativeWidth = Math.max(Math.floor(window.width), 1);
             cameraConfigs.nativeHeight = Math.max(Math.floor(window.height), 1);
 
