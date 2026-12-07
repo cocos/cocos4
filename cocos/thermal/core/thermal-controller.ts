@@ -527,7 +527,7 @@ export class ThermalController {
      * @zh 用当前索引与档位触发 `onTierChange`，以及该档自己的 `onApply`。
      * 执行到这里时引擎字段已经改完，回调只需要把业务侧调成这一档该有的样子。
      */
-    protected _notifyTierChange (reason: ThermalTierChangeReason = 'auto'): void {
+    protected _notifyTierChange (reason: ThermalTierChangeReason = 'auto', allowDisabledBaseApply = false): void {
         // `previous` 取"上一次通知过的索引"而不是 `_tierIndex` 的历史值：切档过程中
         // `_correctedTierIndex()` 可能再改一次索引，用后者会把 previous 记成中间值。
         const previous = this._notifiedTierIndex;
@@ -539,7 +539,10 @@ export class ThermalController {
         }
         // 用户回调可能 disable() / restore() / setTier() / 换表：此时旧档的 onApply 不能再执行，
         // 否则业务画质会被重新调低（disable 已经把画质还原到 base 了）。
-        if (!this._enabled) {
+        // 例外：disable() 自己那次「回 base」——关闭时 `_enabled` 已经是 false，而基准档的
+        // onApply 正是业务侧唯一能把画质还原回来的地方，必须放行（只有 disable 会传 true，
+        // 且只放行 base 档，旧档仍然一个都不跑）。
+        if (!this._enabled && !(allowDisabledBaseApply && notifiedIndex === 0)) {
             return;
         }
         if (this._tierIndex !== notifiedIndex) {
@@ -686,9 +689,11 @@ export class ThermalController {
     }
 
     /**
-     * @en Stops the loop: unregisters the listener, stops the sampler, restores all actions and
+     * @en Stops the loop: unregisters the listener, stops the sampler, restores all actions —
+     * including the base tier's `onApply`, so the business side goes back to base as well — and
      * clears the callbacks (zero-overhead when disabled).
-     * @zh 停止循环：注销监听、停止采样、还原所有动作并清空回调（关闭后零开销）。
+     * @zh 停止循环：注销监听、停止采样、还原所有动作（**包括 base 档的 `onApply`**，业务侧也回到
+     * base）并清空回调（关闭后零开销）。
      */
     public disable (): void {
         if (this._drsAttached) {
@@ -707,7 +712,9 @@ export class ThermalController {
         this._actionCb = null;
         this._tierChangeCb = null;
         this._pendingTierIndex = null;
-        this.restore();
+        // 关闭时也要把业务侧还原到 base：此时 `_enabled` 已是 false，必须显式放行 base 档的
+        // onApply（`_restore(true)`），否则引擎回 base、业务还停在低档，之后再 enable() 也补不回来。
+        this._restore(true);
     }
 
     /**
@@ -904,16 +911,32 @@ export class ThermalController {
     /**
      * @en Restores all actions, makes the levers match `base` (index 0), resets the tier index to 0
      * and clears the sampler window. If the loop is still running, a new warm-up window starts.
+     * The base tier's `onApply` runs only while the loop is enabled; `disable()` uses the internal
+     * `_restore(true)` because it must restore the business side after flipping `_enabled` off.
      * @zh 还原所有动作、让杠杆等于 base（索引 0）、档位归零并清空采样窗口。
-     * 若循环仍在运行，会重新开始预热窗口。
+     * 若循环仍在运行，会重新开始预热窗口。base 档的 `onApply` 只在启用状态下执行；
+     * `disable()` 走内部 `_restore(true)`，因为它必须在关掉 `_enabled` 之后仍还原业务侧。
      */
     public restore (): void {
+        this._restore(false);
+    }
+
+    /**
+     * @en The actual restore. `allowDisabledBaseApply` is only for `disable()`: it flips `_enabled`
+     * before restoring, so without this exception the base tier's `onApply` (the only hook that can
+     * undo a business downgrade such as "shadows off") would be gated out — the engine would sit on
+     * base while the business kept the low tier's look.
+     * @zh 真正的还原逻辑。`allowDisabledBaseApply` 只给 `disable()` 用：它先把 `_enabled` 置 false
+     * 再还原，若没有这个例外，基准档的 `onApply`（业务侧唯一能撤销「关阴影」这类降级的钩子）会被
+     * 守卫拦掉，结果就是引擎停在 base、业务还留着低档的样子。
+     */
+    private _restore (allowDisabledBaseApply: boolean): void {
         this._frameRateAction.restore();
         this._scaleAction?.restore();
         this._fsr?.restore();
         this._applyTierSilently(0);
         this._setTierIndex(0);
-        this._notifyTierChange('restore');
+        this._notifyTierChange('restore', allowDisabledBaseApply);
         this._resetTransientState();
         this._sampler?.reset();
         if (this._enabled && !this._paused) {
