@@ -22,11 +22,14 @@
  THE SOFTWARE.
 */
 
+import { game } from '../../game';
+import { warn as debugWarn } from '../../core/platform/debug';
 import { ThermalController } from './thermal-controller';
 import { DynamicResolutionFsrBinding } from './fsr-binding';
 import { ConfigGuard, sanitizeConfig, sanitizeTriggerPercent } from './config-guard';
 import { FrameRateAction } from './actions/frame-rate-action';
 import { ScaleAction } from './actions/scale-action';
+import { isFrameRateDivisor, largestFrameRateDivisorAtMost } from './actions/levels';
 import { MultiCameraDrsGuard } from './multi-camera-drs-guard';
 import type { Material } from '../../asset/assets/material';
 import type {
@@ -92,7 +95,7 @@ export class Thermal {
     private _controller: ThermalController | null = null;
     private _config: ThermalConfig = {};
     private _actionCb: ((event: ThermalActionEvent) => void) | null = null;
-    private _tierChangeCb: ((index: number, tier: ThermalTier) => void) | null = null;
+    private _tierChangeCb: ((index: number, tier: ThermalTier, applied: ThermalTier) => void) | null = null;
     private _fsr: DynamicResolutionFsrBinding | null = null;
     private _guard = new ConfigGuard();
     private _pendingLadder: { tiers: ThermalTier[]; opts?: ThermalLadderOptions } | null = null;
@@ -293,10 +296,11 @@ export class Thermal {
     }
 
     /**
-     * @en Registers the tier-change callback (index, tier).
-     * @zh 注册档位变化回调 (index, tier)。
+     * @en Registers the tier-change callback (index, tier, applied). `tier` is the declared tier,
+     * `applied` is what the levers actually landed on.
+     * @zh 注册档位变化回调 (index, tier, applied)。`tier` 是声明档位，`applied` 是杠杆真实落点。
      */
-    public onTierChange (cb: (index: number, tier: ThermalTier) => void): void {
+    public onTierChange (cb: (index: number, tier: ThermalTier, applied: ThermalTier) => void): void {
         this._tierChangeCb = cb;
         this._controller?.onTierChange(cb);
     }
@@ -501,13 +505,35 @@ export class Thermal {
         return Math.min(1, Math.max(0.3, raw));
     }
 
+    /**
+     * @en Resolves `minFrameRate`. The floor must be an integer divisor of the ceiling
+     * (`game.frameRate`, normalised to 60 when unlimited) — 45 on 60Hz would judder. An illegal
+     * floor is rejected with a warning and replaced by the closest legal floor at most 30, instead
+     * of being silently passed through and executed as a different rate.
+     * @zh 解析 `minFrameRate`。地板必须是天花板（`game.frameRate`，不限帧时归一到 60）的整数分频 ——
+     * 60Hz 下的 45 会 judder。非法地板会明确告警，并回退到"不超过 30 的最大合法值"，而不是静默透传、
+     * 再被跑成别的帧率。
+     */
+    private static _sanitizeMinFrameRate (fps: number): number {
+        // `game.frameRate` 的 getter 是 `string | number`（项目可能写 '60'），统一转成数字再判。
+        const rawCeiling = Number(game.frameRate);
+        const ceiling = Number.isFinite(rawCeiling) && rawCeiling > 0 ? rawCeiling : 60;
+        if (isFrameRateDivisor(fps, ceiling)) {
+            return fps;
+        }
+        const fallback = largestFrameRateDivisorAtMost(ceiling, 30);
+        debugWarn(`[Thermal] minFrameRate=${fps} rejected: not an integer divisor of ${ceiling} (judder); using ${fallback}`);
+        return fallback;
+    }
+
     private _createController (): ThermalController {
         const config = this._config;
         const guard = this._guard;
         // 采样器/策略属于 auto 单元：core 只把净化后的参数写回 config，由 auto 自己构造。
         config.triggerPercent = this._sanitizeTriggerPercent(config.triggerPercent);
         const rawMinFps = config.minFrameRate;
-        const minFps = Math.max(1, Math.floor(Number.isFinite(rawMinFps as number) ? rawMinFps as number : 30));
+        const requestedMinFps = Math.max(1, Math.floor(Number.isFinite(rawMinFps as number) ? rawMinFps as number : 30));
+        const minFps = Thermal._sanitizeMinFrameRate(requestedMinFps);
         const minScale = Thermal._sanitizeMinScale(config.minScale);
         config.minScale = minScale;
         config.minFrameRate = minFps;

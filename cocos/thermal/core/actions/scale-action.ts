@@ -113,20 +113,34 @@ export class ScaleAction implements IThermalAction {
      * @param tiers - descending tiers between the original scale and the floor
      * @param minScale - optional new floor
      */
-    public setTiers (tiers: number[], minScale?: number): void {
+    public setTiers (tiers: number[], minScale?: number, keepCurrent = false): void {
         if (Number.isFinite(minScale as number)) {
             this._minScale = minScale as number;
         }
         this._tiers = (tiers || []).filter((v) => Number.isFinite(v));
         this._levels = buildLevels(this._originalScale, this._tiers, this._minScale);
-        // 还原到最高档：旧档位在新梯度上不存在，留着会让档位判断失真
-        this._currentScale = this._levels[0];
-        this._writeScale(this._currentScale);
+        if (keepCurrent) {
+            // 只是按阶梯重建表：当前值还在新表里就别动，否则把内部值对齐到最高档。
+            // 不写引擎 —— 这张表可能是在 enable() 之前同步的，不能提前改项目画质。
+            const current = this._currentScale;
+            if (!this._levels.some((value) => Math.abs(value - current) <= LEVEL_EPSILON)) {
+                this._currentScale = this._levels.length > 0 ? this._levels[0] : this._originalScale;
+            }
+        } else {
+            // 还原到最高档：旧档位在新梯度上不存在，留着会让档位判断失真
+            this._currentScale = this._levels[0];
+            this._writeScale(this._currentScale);
+        }
     }
 
     /** 当前档位梯度（不含原始缩放与地板），供状态展示 */
     public getTiers (): number[] {
         return this._tiers.slice();
+    }
+
+    /** 实际可执行的档位（含原始缩放与地板），供控制器做"声明值是否可达"的体检。 */
+    public getLevels (): number[] {
+        return this._levels.slice();
     }
 
     /**

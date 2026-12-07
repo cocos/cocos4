@@ -53,7 +53,11 @@ const TIER_EPSILON = 1e-6;
 const DRS_EPSILON = 1e-6;
 
 /** 某些杠杆可选实现 getTiers（测试替身可能没有） */
-type LeverWithTiers = IThermalAction & { getTiers?: () => number[] };
+type LeverWithTiers = IThermalAction & {
+    getTiers?: () => number[];
+    getLevels?: () => number[];
+    setTiers?: (tiers: number[], floor?: number, keepCurrent?: boolean) => void;
+};
 /** scale 动作带 `forceScale`（守卫抬回原生分辨率时用），测试替身可以不带。 */
 type DrsScaleAction = IThermalAction & { forceScale?: (scale: number) => void };
 
@@ -117,7 +121,7 @@ export class ThermalController {
      * setTier() 记录的目标档位。只记录、不立即 apply；帧末 AFTER_UPDATE 统一应用一次。
      */
     protected _pendingTierIndex: number | null = null;
-    private _tierChangeCb: ((index: number, tier: ThermalTier) => void) | null = null;
+    private _tierChangeCb: ((index: number, tier: ThermalTier, applied: ThermalTier) => void) | null = null;
     /**
      * 自动模式三态（帧末统一应用 / 手动/自动互斥）：
      * - `null`（默认，未调用 setAutoMode）= 现网兼容态：引擎自动判定 + 手动 API 都可用；
@@ -372,6 +376,96 @@ export class ThermalController {
     }
 
     /**
+     * @en Copies the values declared by the user ladder into the levers' own tier tables, so
+     * "declared value" and "executable value" become one table. The two-axis path has always done
+     * this (it derives the ladder from the lever tables); the custom-ladder path used to install the
+     * table and leave the levers untouched, which is why a tier declaring 45 / 0.8 was accepted and
+     * then executed as 30 / 0.7.
+     *
+     * Only levers the ladder actually steps are touched: a field with a single distinct value (the
+     * base only) keeps the lever's default table, so a business-only ladder does not silently
+     * change an unrelated lever.
+     * @zh 把用户阶梯里声明的取值写回杠杆自己的档位表，保证"声明值"和"可执行值"是同一张表。
+     * 两轴路径一直这么做（阶梯由杠杆档位表反推）；自定义阶梯以前只装表、不动杠杆，所以声明
+     * 45 / 0.8 的档位会被接受、然后按 30 / 0.7 执行。
+     *
+     * 只同步阶梯真正会走到的杠杆：某个字段只有一个取值（只有 base）时保留杠杆默认表，
+     * 避免"纯业务档位"的阶梯悄悄改掉另一根杠杆。
+     */
+    private _syncLeverTiers (ladder: ThermalTier[]): void {
+        const collect = (field: ThermalTierField): number[] => {
+            const values: number[] = [];
+            for (const tier of ladder) {
+                const value = tier[field];
+                if (typeof value === 'number' && Number.isFinite(value) && values.indexOf(value) < 0) {
+                    values.push(value);
+                }
+            }
+            return values;
+        };
+        const frameRateTiers = collect('frameRate');
+        if (frameRateTiers.length > 1) {
+            (this._frameRateAction as LeverWithTiers).setTiers?.(frameRateTiers, this._config.minFrameRate, true);
+        }
+        const scaleTiers = collect('scale');
+        if (scaleTiers.length > 1 && this._scaleAction) {
+            (this._scaleAction as LeverWithTiers).setTiers?.(scaleTiers, this._config.minScale, true);
+        }
+    }
+
+    /**
+     * @en Set-time reachability check for the residual cases the one-table sync cannot fix: a value
+     * below the lever floor (the lever excludes it from its level table), or a lever that is
+     * disabled. Warns once per tier + field, at the moment the ladder is set, instead of leaving the
+     * only hint to a mid-downgrade `unreachable` warning.
+     * @zh 设表期可达性体检，覆盖一张表也修不了的残余情况：取值低于杠杆地板（杠杆把它排除在档位表外），
+     * 或杠杆被禁用。按"档位 + 字段"告警一次，在设表那一刻就暴露，而不是等降档跑到一半才来一条
+     * `unreachable`。
+     */
+    private _checkLadderReachable (ladder: ThermalTier[]): void {
+        const levelsOf = (action: IThermalAction | undefined): number[] | undefined => {
+            const getLevels = (action as LeverWithTiers | undefined)?.getLevels;
+            return typeof getLevels === 'function' ? getLevels.call(action) : undefined;
+        };
+        const frameLevels = levelsOf(this._frameRateAction);
+        const scaleLevels = levelsOf(this._scaleAction);
+        const reachable = (levels: number[] | undefined, value: number): boolean => {
+            if (!levels) {
+                return true;   // 测试替身没有档位表：不检查，别误报
+            }
+            return levels.some((level) => Math.abs(level - value) <= 1e-6);
+        };
+        for (let index = 0; index < ladder.length; index++) {
+            const tier = ladder[index];
+            if (typeof tier.frameRate === 'number' && !reachable(frameLevels, tier.frameRate)) {
+                this._guard.warnOnce(
+                    `reachable:${index}:frameRate`,
+                    `[Thermal] tier ${index} frameRate=${tier.frameRate} is not an executable level `
+                    + `(floor ${this._config.minFrameRate ?? 'default'}); it will land on a different level`,
+                );
+            }
+            if (typeof tier.scale === 'number' && !reachable(scaleLevels, tier.scale)) {
+                this._guard.warnOnce(
+                    `reachable:${index}:scale`,
+                    `[Thermal] tier ${index} scale=${tier.scale} is not an executable level `
+                    + `(floor ${this._config.minScale ?? 'default'}); it will land on a different level`,
+                );
+            }
+        }
+    }
+
+    /** @en What the levers actually landed on (reported next to the declared tier). @zh 杠杆的真实落点（与声明档位一起上报）。 */
+    private _appliedTier (): ThermalTier {
+        const applied: ThermalTier = {
+            frameRate: this._frameRateAction.getCurrent(),
+        };
+        if (this._scaleAction) {
+            applied.scale = this._scaleAction.getCurrent();
+        }
+        return applied;
+    }
+
+    /**
      * @en Sets the tier index and mirrors it into the executor.
      * @zh 设置档位索引，并同步给执行器。
      */
@@ -534,8 +628,11 @@ export class ThermalController {
         this._notifiedTierIndex = this._tierIndex;
         const notifiedIndex = this._tierIndex;
         const tier = this._tierAction ? this._tierAction.getTier(notifiedIndex) : null;
+        // 声明值（tier）与真实落点（applied）一起给：两者不一致时业务能当场发现，
+        // 而不是只拿到"配置里写的那个数"。
+        const applied = this._appliedTier();
         if (this._tierChangeCb) {
-            this._tierChangeCb(notifiedIndex, tier || {});
+            this._tierChangeCb(notifiedIndex, tier || {}, applied);
         }
         // 用户回调可能 disable() / restore() / setTier() / 换表：此时旧档的 onApply 不能再执行，
         // 否则业务画质会被重新调低（disable 已经把画质还原到 base 了）。
@@ -568,6 +665,7 @@ export class ThermalController {
                 index: this._tierIndex,
                 previous,
                 tier: tier as ThermalTier,
+                applied,
                 reason,
             });
         } catch (e) {
@@ -751,6 +849,10 @@ export class ThermalController {
         this._tierBase = resolveBase(opts, () => this._snapshotTier());
         this._userLadder = (Array.isArray(tiers) ? tiers : []).map((tier) => ({ ...tier }));
         const flat = validateLadder(this._userLadder, this._tierBase);
+        // 一张表：先把阶梯声明的取值装进杠杆，再装阶梯。否则阶梯说 0.8、杠杆只认 0.85/0.7，
+        // 就会重演"声明 45/0.8、实跑 30/0.7、回调报 45/0.8"。
+        this._syncLeverTiers(flat);
+        this._checkLadderReachable(flat);
         this._setLadder(flat);
         this._setTierIndex(0);
         if (this._enabled) {
@@ -778,7 +880,11 @@ export class ThermalController {
             ? resolveBase(undefined, () => this._snapshotTier())
             : resolveBase({ base: tier }, () => this._snapshotTier());
         if (this._userLadder !== null) {
-            this._setLadder(validateLadder(this._userLadder, this._tierBase));
+            const flat = validateLadder(this._userLadder, this._tierBase);
+            // base 变了也要重新同步：base 本身也是阶梯索引 0 的一档，它必须可执行。
+            this._syncLeverTiers(flat);
+            this._checkLadderReachable(flat);
+            this._setLadder(flat);
         } else {
             this._rebuildLadder();
         }
@@ -856,10 +962,13 @@ export class ThermalController {
     }
 
     /**
-     * @en Registers the tier-change callback: (index, tier) after `setTier` / a step / `setBase`.
-     * @zh 注册档位变化回调：`setTier` / 升降档 / `setBase` 生效后收到 (index, tier)。
+     * @en Registers the tier-change callback: (index, tier, applied) after `setTier` / a step /
+     * `setBase`. `tier` is the declared tier, `applied` is what the levers actually landed on; the
+     * two differ only when a declared value is unreachable (below the floor or a disabled lever).
+     * @zh 注册档位变化回调：`setTier` / 升降档 / `setBase` 生效后收到 (index, tier, applied)。
+     * `tier` 是声明档位，`applied` 是杠杆真实落点；只有声明值不可达（低于地板或杠杆被禁用）时两者才不同。
      */
-    public onTierChange (cb: (index: number, tier: ThermalTier) => void): void {
+    public onTierChange (cb: (index: number, tier: ThermalTier, applied: ThermalTier) => void): void {
         this._tierChangeCb = cb;
     }
 

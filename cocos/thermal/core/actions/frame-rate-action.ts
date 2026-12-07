@@ -26,9 +26,10 @@ import { MINIGAME, WECHAT_MINI_PROGRAM } from 'internal:constants';
 import { game } from '../../../game';
 import { director } from '../../../game/director';
 import { cclegacy } from '../../../core/global-exports';
+import { warn as debugWarn } from '../../../core/platform/debug';
 import { defaultReadCurrentFps } from '../thermal-controller';
 import type { IThermalAction } from '../types';
-import { buildLevels } from './levels';
+import { buildLevels, isFrameRateDivisor, largestFrameRateDivisorAtMost } from './levels';
 import {
     defaultSoftwareFrameLimitEnabled,
     SOFTWARE_FRAME_LIMIT_THRESHOLD,
@@ -122,6 +123,8 @@ export class FrameRateAction implements IThermalAction {
      */
     private _physics3D: PhysicsBudgetRecord | null = null;
     private _physics2D: PhysicsBudgetRecord | null = null;
+    /** 非法帧率的告警去重（`fps@ceiling`），避免每次换表都刷屏。 */
+    private _invalidWarned = new Set<string>();
 
     /**
      * @param minFrameRate - The floor frame rate. Default 30.
@@ -140,14 +143,15 @@ export class FrameRateAction implements IThermalAction {
         writeFrameRate: (fps: number) => void = defaultWriteFrameRate,
         limiter: SoftwareFrameLimiter = createDefaultLimiter(),
     ) {
-        this._minFrameRate = minFrameRate;
         this._writeFrameRate = writeFrameRate;
         this._readFrameRate = readFrameRate;
         this._limiter = limiter;
         this._originalFrameRate = readFrameRate();
+        // 地板也必须合法：buildLevels 会把地板无条件加成档位，45 的地板会绕过 _sanitizeTiers。
+        this._minFrameRate = this._sanitizeFloor(minFrameRate);
         this._currentFrameRate = this._originalFrameRate;
-        this._tiers = (tiers || []).slice();
-        this._levels = buildLevels(this._originalFrameRate, this._tiers, minFrameRate);
+        this._tiers = this._sanitizeTiers(tiers || []);
+        this._levels = buildLevels(this._originalFrameRate, this._tiers, this._minFrameRate);
     }
 
     /** 外部可能直接改 game.frameRate（项目自带的 setFps、其他系统），决策前读实时值 */
@@ -156,6 +160,51 @@ export class FrameRateAction implements IThermalAction {
         if (typeof live === 'number' && Number.isFinite(live) && live > 0) {
             this._currentFrameRate = live;
         }
+    }
+
+    /**
+     * 过滤掉非整数分频的档位（60Hz 下的 45 会 judder）。构造与 `setTiers()` 共用，
+     * 所以两轴配置、运行时调参、自定义阶梯三条入口都不会把 45 留在档位表里。
+     */
+    private _sanitizeTiers (tiers: number[]): number[] {
+        const ceiling = this._originalFrameRate;
+        const out: number[] = [];
+        for (const value of tiers) {
+            if (!Number.isFinite(value)) {
+                continue;
+            }
+            if (!isFrameRateDivisor(value, ceiling)) {
+                const key = `${value}@${ceiling}`;
+                if (!this._invalidWarned.has(key)) {
+                    this._invalidWarned.add(key);
+                    debugWarn(`[Thermal] frameRate ${value} rejected: not an integer divisor of ${ceiling} (judder)`);
+                }
+                continue;
+            }
+            if (out.indexOf(value) < 0) {
+                out.push(value);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 地板同样必须是整数分频：`buildLevels()` 会把地板无条件加成档位，非法地板（45）会绕过
+     * `_sanitizeTiers()` 直接变成可执行档位。非法值按"配置被拒、回到默认 30"处理（再按天花板
+     * 取不超过 30 的最大合法分频），与门面 `_sanitizeMinFrameRate` 的口径一致，不猜用户想要别的数。
+     */
+    private _sanitizeFloor (floor: number): number {
+        const ceiling = this._originalFrameRate;
+        if (Number.isFinite(floor) && isFrameRateDivisor(floor, ceiling)) {
+            return floor;
+        }
+        const fallback = largestFrameRateDivisorAtMost(ceiling, 30);
+        const key = `floor:${floor}@${ceiling}`;
+        if (!this._invalidWarned.has(key)) {
+            this._invalidWarned.add(key);
+            debugWarn(`[Thermal] minFrameRate ${floor} rejected: not an integer divisor of ${ceiling} (judder); using ${fallback}`);
+        }
+        return fallback;
     }
 
     /**
@@ -345,18 +394,32 @@ export class FrameRateAction implements IThermalAction {
     }
 
     /**
-     * @en Replaces the frame-rate ladder at runtime. Restores to the original frame rate first,
-     * because "tier 1 of the old ladder" has no meaning on the new one.
-     * @zh 运行时替换帧率档位梯度。先把帧率还原到原值 —— 旧梯度的档位在新梯度上没有意义。
+     * @en Replaces the frame-rate ladder at runtime. Non-divisor values (45 on 60Hz) are rejected
+     * here too, so every entry point ends up with an executable table. By default the lever is
+     * restored to the original frame rate first, because "tier 1 of the old ladder" has no meaning on
+     * the new one; pass `keepCurrent` when the caller is only re-syncing the table from a ladder it
+     * just installed and must not flash the quality back to the top tier.
+     * @zh 运行时替换帧率档位梯度。非整数分频值（60Hz 下的 45）在这里同样被拒绝，保证每条入口最终
+     * 拿到的都是可执行的表。默认先把帧率还原到原值 —— 旧梯度的档位在新梯度上没有意义；如果调用方只是
+     * 按刚装好的阶梯同步档位表、不能把画质闪回顶档，就传 `keepCurrent`。
      */
-    public setTiers (tiers: number[], floor?: number): void {
+    public setTiers (tiers: number[], floor?: number, keepCurrent = false): void {
         if (Number.isFinite(floor as number)) {
-            this._minFrameRate = floor as number;
+            this._minFrameRate = this._sanitizeFloor(floor as number);
         }
-        this._tiers = (tiers || []).filter((v) => Number.isFinite(v));
+        this._tiers = this._sanitizeTiers(tiers || []);
         this._levels = buildLevels(this._originalFrameRate, this._tiers, this._minFrameRate);
-        this._currentFrameRate = this._originalFrameRate;
-        this._writeFrameRate(this._currentFrameRate);
+        if (keepCurrent) {
+            const current = this._currentFrameRate;
+            if (!this._levels.some((value) => Math.abs(value - current) <= LEVEL_EPSILON)) {
+                // 只重新对齐内部值，不写引擎：这张表可能是在 enable() 之前同步的，
+                // 不能在温控还没接管时就把项目自己的帧率改掉。
+                this._currentFrameRate = this._levels.length > 0 ? this._levels[0] : this._originalFrameRate;
+            }
+        } else {
+            this._currentFrameRate = this._originalFrameRate;
+            this._writeFrameRate(this._currentFrameRate);
+        }
         this._syncSoftwareFrameLimit(this._currentFrameRate);
         this._ensurePhysicsBudget();
     }
@@ -364,6 +427,11 @@ export class FrameRateAction implements IThermalAction {
     /** 当前帧率档位梯度（不含原始值与地板） */
     public getTiers (): number[] {
         return this._tiers.slice();
+    }
+
+    /** 实际可执行的档位（含原始值与地板），供控制器做"声明值是否可达"的体检。 */
+    public getLevels (): number[] {
+        return this._levels.slice();
     }
 
     /**

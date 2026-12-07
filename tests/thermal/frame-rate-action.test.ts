@@ -6,16 +6,29 @@ import { director } from '../../cocos/game/director';
 import { cclegacy } from '../../cocos/core/global-exports';
 
 describe('FrameRateAction', () => {
-    test('档位序列：60 -> 45 -> 30 一档档降', () => {
+    test('档位序列：60 -> 30 -> 20 一档档降', () => {
         let current = 60;
         const written: number[] = [];
-        const action = new FrameRateAction(30, [60, 45, 30], () => current, (fps) => { current = fps; written.push(fps); });
+        const action = new FrameRateAction(20, [60, 30, 20], () => current, (fps) => { current = fps; written.push(fps); });
 
-        expect(action.stepDown()).toBe(true); // 60 -> 45
-        expect(written).toEqual([45]);
-        expect(action.stepDown()).toBe(true); // 45 -> 30
-        expect(written).toEqual([45, 30]);
+        expect(action.stepDown()).toBe(true); // 60 -> 30
+        expect(written).toEqual([30]);
+        expect(action.stepDown()).toBe(true); // 30 -> 20
+        expect(written).toEqual([30, 20]);
         expect(action.stepDown()).toBe(false); // 到底
+    });
+
+    test('非整数分频的档位被拒绝：60Hz 下 45 不会进档位表', () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* silence */ });
+        try {
+            let current = 60;
+            const action = new FrameRateAction(30, [60, 45, 30], () => current, (fps) => { current = fps; });
+            expect(action.getTiers()).toEqual([60, 30]);
+            expect(action.getLevels()).toEqual([60, 30]);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('frameRate 45 rejected'));
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     test('E02：外部改了 game.frameRate 后，stepDown 以实时值为准', () => {
@@ -71,26 +84,25 @@ describe('FrameRateAction', () => {
 
     test('stepUp 一档档升，到原帧率封顶', () => {
         let current = 60;
-        const action = new FrameRateAction(30, [60, 45, 30], () => current, (fps) => { current = fps; });
+        const action = new FrameRateAction(20, [60, 30, 20], () => current, (fps) => { current = fps; });
 
-        action.stepDown(); // 45
         action.stepDown(); // 30
-        expect(action.stepUp()).toBe(true); // 30 -> 45
-        expect(action.stepUp()).toBe(true); // 45 -> 60
+        action.stepDown(); // 20
+        expect(action.stepUp()).toBe(true); // 20 -> 30
+        expect(action.stepUp()).toBe(true); // 30 -> 60
         expect(action.stepUp()).toBe(false); // 到顶
         expect(current).toBe(60);
     });
 
-    test('原帧率不在标准档位里（如 90），动态生成阶梯', () => {
+    test('原帧率 90：60 是 1.5 分频被拒，动态生成 45 / 30 两档', () => {
         let current = 90;
         const written: number[] = [];
         const action = new FrameRateAction(30, [60, 45, 30], () => current, (fps) => { current = fps; written.push(fps); });
 
-        expect(action.stepDown()).toBe(true); // 90 -> 60
-        expect(action.stepDown()).toBe(true); // 60 -> 45
+        expect(action.stepDown()).toBe(true); // 90 -> 45
         expect(action.stepDown()).toBe(true); // 45 -> 30
         expect(action.stepDown()).toBe(false); // 到底
-        expect(written).toEqual([60, 45, 30]);
+        expect(written).toEqual([45, 30]);
         action.restore();
         expect(current).toBe(90);
     });

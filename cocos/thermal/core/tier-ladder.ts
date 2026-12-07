@@ -23,6 +23,7 @@
 */
 
 import { warn as debugWarn } from '../../core/platform/debug';
+import { isFrameRateDivisor } from './actions/levels';
 import type {
     ThermalLadderOptions,
     ThermalTier,
@@ -208,7 +209,39 @@ export function validateLadder (tiers: ThermalTier[], base: ThermalTier): Therma
         debugWarn(`[Thermal] ladder has ${list.length} tiers > ${MAX_LADDER_TIERS}; truncated to ${MAX_LADDER_TIERS}`);
         items = list.slice(0, MAX_LADDER_TIERS);
     }
-    return expandLadder(items, base);
+    return rejectNonDivisorFrameRates(expandLadder(items, base), base.frameRate);
+}
+
+/**
+ * @en Rejects frame rates that are not an integer divisor of the base frame rate (the "ceiling").
+ * A rejected tier inherits the previous tier's frame rate, so the ladder stays index-stable and the
+ * declared table never contains a value the engine cannot execute without judder. This is the
+ * "reject, don't silently rewrite" half of the two-table fix: 45 on 60Hz is reported and dropped,
+ * not quietly turned into 30.
+ * @zh 拒绝不是 base 帧率（天花板）整数分频的档位。被拒绝的档位沿用上一档的帧率，所以阶梯索引
+ * 保持稳定，声明表里也不会留下"引擎执行不了（会抖）"的值。这是"两套表"修复里"拒绝、不静默改写"
+ * 的那一半：60Hz 下的 45 会被明确告警并丢弃，而不是悄悄变成 30。
+ */
+function rejectNonDivisorFrameRates (flat: ThermalTier[], ceiling: number | undefined): ThermalTier[] {
+    if (typeof ceiling !== 'number' || !Number.isFinite(ceiling) || ceiling <= 0 || flat.length < 2) {
+        return flat;
+    }
+    for (let i = 1; i < flat.length; i++) {
+        const tier = flat[i];
+        const fps = tier.frameRate;
+        if (typeof fps !== 'number' || isFrameRateDivisor(fps, ceiling)) {
+            continue;
+        }
+        const previous = flat[i - 1].frameRate;
+        const fallback = typeof previous === 'number' ? `using ${previous}` : 'field dropped';
+        debugWarn(`[Thermal] tier ${i} frameRate=${fps} rejected: not an integer divisor of ${ceiling} (judder); ${fallback}`);
+        if (typeof previous === 'number') {
+            tier.frameRate = previous;
+        } else {
+            delete tier.frameRate;
+        }
+    }
+    return flat;
 }
 
 /**

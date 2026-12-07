@@ -1,0 +1,130 @@
+import { director } from '../../cocos/game/director';
+import { ThermalAutoController as ThermalController } from '../../cocos/thermal/auto/thermal-auto-controller';
+import { FrameRateAction } from '../../cocos/thermal/core/actions/frame-rate-action';
+import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
+
+/**
+ * 「一张表」不变量（领导 12/7 意见 4）：
+ * - 阶梯声明的取值就是杠杆可执行的档位；
+ * - 非整数分频的帧率（60Hz 下的 45）设表期被拒绝；
+ * - 回调同时给出声明值与真实落点，两者不再打架。
+ */
+describe('Thermal · 阶梯与杠杆一张表', () => {
+    beforeEach(() => {
+        jest.spyOn(director, 'on').mockImplementation((t: any, cb: any) => cb);
+        jest.spyOn(director, 'off').mockImplementation((t: any, cb: any) => cb);
+    });
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
+    const build = () => {
+        let fps = 60;
+        let scale = 1;
+        const fr = new FrameRateAction(30, [60, 30], () => fps, (v: number) => { fps = v; });
+        const sa = new ScaleAction(0.7, [0.85, 0.7], () => scale, (v: number) => { scale = v; });
+        const sampler = {
+            start: () => { /* noop */ }, stop: () => { /* noop */ }, reset: jest.fn(),
+            getAverageFrameTimeMs: () => 20, getSampleCount: () => 100,
+        };
+        const strategy = {
+            update: () => 'NONE' as const, setThreshold: jest.fn(), setRecoverThreshold: jest.fn(),
+            setRecoverWindowSeconds: jest.fn(), setCooldownSeconds: jest.fn(), reset: jest.fn(),
+        };
+        const c = new ThermalController(
+            { warmupSeconds: 0 }, sampler as any, strategy as any,
+            fr as any, sa as any, () => fps, () => 0,
+        );
+        return { c, read: () => ({ fps, scale }) };
+    };
+
+    test('领导那条配置 45 / 0.8：45 被拒、0.8 精确生效，回调不再报假数', () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c, read } = build();
+        const changes: any[] = [];
+        c.onTierChange((index, tier, applied) => changes.push({ index, tier, applied }));
+
+        c.enable();
+        c.setDowngradeLadder([{ frameRate: 45, scale: 0.8 }], { base: { frameRate: 60, scale: 1.0 } });
+
+        // 45 在设表期就被拒绝（继承 base 的 60），阶梯里留下的是可执行值
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('frameRate=45 rejected'));
+        expect(c.getDowngradeLadder().map((t) => ({ fps: t.frameRate, scale: t.scale }))).toEqual([
+            { fps: 60, scale: 1 },
+            { fps: 60, scale: 0.8 },
+        ]);
+
+        expect(c.stepDown()).toBe(true);
+        // 落点：60 / 0.8 —— 0.8 现在是真档位，不会越过去掉到 0.7
+        expect(read()).toEqual({ fps: 60, scale: 0.8 });
+        expect(c.getState()).toMatchObject({ frameRate: 60, shadingScale: 0.8 });
+
+        // 回调：声明值 == 真实落点
+        const last = changes[changes.length - 1];
+        expect(last.index).toBe(1);
+        expect(last.tier).toEqual({ frameRate: 60, scale: 0.8 });
+        expect(last.applied).toEqual({ frameRate: 60, scale: 0.8 });
+        c.disable();
+    });
+
+    test('阶梯写 30 / 0.8：两个字段都精确落地（一张表）', () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c, read } = build();
+        const actions: any[] = [];
+        c.onAction((e) => actions.push({ lever: e.lever, from: e.from, to: e.to }));
+
+        c.enable();
+        c.setDowngradeLadder([{ frameRate: 30, scale: 0.8 }], { base: { frameRate: 60, scale: 1.0 } });
+        expect(c.stepDown()).toBe(true);
+
+        expect(read()).toEqual({ fps: 30, scale: 0.8 });
+        // 0.8 是精确落点，不是越过去的 0.7
+        expect(actions).toEqual([
+            { lever: 'frameRate', from: 60, to: 30 },
+            { lever: 'scale', from: 1, to: 0.8 },
+        ]);
+        c.disable();
+    });
+
+    test('onApply 的 ctx.applied 与 getState 同源', () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c } = build();
+        const contexts: any[] = [];
+        c.enable();
+        c.setDowngradeLadder([
+            { frameRate: 30, scale: 0.8, onApply: (ctx) => contexts.push(ctx) },
+        ], { base: { frameRate: 60, scale: 1.0 } });
+
+        expect(c.stepDown()).toBe(true);
+        expect(contexts).toHaveLength(1);
+        expect(contexts[0].applied).toEqual({ frameRate: 30, scale: 0.8 });
+        expect(contexts[0].applied).toEqual({
+            frameRate: c.getState().frameRate,
+            scale: c.getState().shadingScale,
+        });
+        c.disable();
+    });
+
+    test('设表期就体检：低于地板的档位当场告警', () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c } = build();
+        c.enable();
+        c.setDowngradeLadder([{ scale: 0.5 }], { base: { frameRate: 60, scale: 1.0 } });
+
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('not an executable level'));
+        c.disable();
+    });
+
+    test('业务档位（只有 onApply）不会顺手改掉另一根杠杆的表', () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c } = build();
+        const applied: string[] = [];
+        c.enable();
+        c.setDowngradeLadder([{ onApply: () => applied.push('tier1') }], { base: { frameRate: 60, scale: 1.0 } });
+        expect(c.stepDown()).toBe(true);
+        expect(applied).toEqual(['tier1']);
+        // 没有声明任何帧率/分辨率取值，杠杆表保持默认
+        expect(c.getState()).toMatchObject({ frameRate: 60, shadingScale: 1 });
+        c.disable();
+    });
+});

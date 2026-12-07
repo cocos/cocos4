@@ -81,16 +81,19 @@ describe('Thermal facade', () => {
         warn.mockRestore();
     });
 
-    test('E05：minFrameRate=45 原样透传（是否 judder 由用户负责）', () => {
+    test('E05：minFrameRate=45 被拒（60Hz 下非整数分频会 judder）→ 回退 30 并告警', () => {
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* silence */ });
-        const facade = new Thermal();
-        (FrameRateAction as unknown as jest.Mock).mockClear();
-        facade.enable({ minFrameRate: 45 });
+        try {
+            const facade = new Thermal();
+            (FrameRateAction as unknown as jest.Mock).mockClear();
+            facade.enable({ minFrameRate: 45 });
 
-        // 不再判断"是否整除当前天花板"：用户给 45 就按 45 算
-        expect(FrameRateAction).toHaveBeenCalledWith(45, [60, 30]);
-        expect(warn).not.toHaveBeenCalled();
-        warn.mockRestore();
+            // 45 不是 60 的整数分频：拒绝，回退到"不超过 30 的最大合法值"
+            expect(FrameRateAction).toHaveBeenCalledWith(30, [60, 30]);
+            expect(warn).toHaveBeenCalledWith(expect.stringContaining('minFrameRate=45 rejected'));
+        } finally {
+            warn.mockRestore();
+        }
     });
 
     test('minFrameRate=NaN / Infinity 回落 30（非有限值不进杠杆）', () => {

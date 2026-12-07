@@ -53,3 +53,32 @@ export function buildLevels (original: number, tiers: number[], min: number): nu
     set.add(min);
     return Array.from(set).sort((a, b) => b - a);
 }
+
+/**
+ * @en Whether `fps` is an integer divisor of `ceiling`. On a 60Hz display a non-divisor (45) makes
+ * the frame loop alternate between 1 and 2 vsync intervals — visible judder — so the thermal module
+ * rejects it at configuration time instead of silently running a different rate.
+ * @zh `fps` 是否为天花板 `ceiling` 的整数分频。60Hz 屏上非整数分频（45）会让帧循环在 1 个和 2 个
+ * vsync 间隔之间来回跳，产生可见抖动；温控在配置期直接拒绝，而不是静默跑成别的帧率。
+ */
+export function isFrameRateDivisor (fps: number, ceiling: number): boolean {
+    if (!Number.isFinite(fps) || !Number.isFinite(ceiling) || fps <= 0 || ceiling <= 0) {
+        return false;
+    }
+    const ratio = ceiling / fps;
+    return Math.abs(ratio - Math.round(ratio)) <= 1e-6;
+}
+
+/**
+ * @en The largest legal frame rate that does not exceed `max` (fallback for an illegal floor).
+ * @zh 不超过 `max` 的最大合法帧率（非法地板值的回退）。
+ */
+export function largestFrameRateDivisorAtMost (ceiling: number, max: number): number {
+    const start = Math.min(Math.floor(max), Math.floor(ceiling));
+    for (let fps = start; fps >= 1; fps--) {
+        if (isFrameRateDivisor(fps, ceiling)) {
+            return fps;
+        }
+    }
+    return ceiling;
+}

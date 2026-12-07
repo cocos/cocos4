@@ -202,14 +202,15 @@ describe('Thermal Step B · ① 阶梯是事实来源', () => {
         controller.disable();
     });
 
-    test('显式 base 不在杠杆梯度里：落最近档并告警', () => {
+    test('显式 base 自动进入杠杆梯度（一张表：不再落到 0.85）', () => {
         const { controller, read } = build();
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* silence */ });
         try {
             controller.enable();
             controller.setDowngradeLadder([{ scale: 0.7 }], { base: { scale: 0.9 } });
-            expect(read().scale).toBeCloseTo(0.85);
-            expect(warn).toHaveBeenCalledWith(expect.stringContaining('unreachable'));
+            // 0.9 现在也是杠杆档位，所以 base 精确落在 0.9
+            expect(read().scale).toBeCloseTo(0.9);
+            expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('unreachable'));
         } finally {
             warn.mockRestore();
         }
@@ -554,7 +555,7 @@ describe('Thermal Step B · ③ 对外 API + 自动模式禁用清单', () => {
         controller.disable();
     });
 
-    test('onTierChange：setTier 生效后收到一次 (index, tier)', () => {
+    test('onTierChange：setTier 生效后收到一次 (index, tier, applied)', () => {
         const { controller } = build();
         controller.enable();
         controller.setDowngradeLadder([{ scale: 0.85 }, { scale: 0.7 }]);
@@ -563,7 +564,8 @@ describe('Thermal Step B · ③ 对外 API + 自动模式禁用清单', () => {
         controller.setTier(1);
         fire();
         expect(cb).toHaveBeenCalledTimes(1);
-        expect(cb).toHaveBeenCalledWith(1, { frameRate: 60, scale: 0.85 });
+        // 第三参是杠杆真实落点；可达档位上与声明值一致。
+        expect(cb).toHaveBeenCalledWith(1, { frameRate: 60, scale: 0.85 }, { frameRate: 60, scale: 0.85 });
         controller.disable();
     });
 

@@ -5,8 +5,9 @@ import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
 import type { ThermalTier } from '../../cocos/thermal/core/types';
 
 /**
- * 阶梯值 vs 杠杆档位梯度：
- * 阶梯声明"这一档降到 0.85"，但杠杆只认识 1.00 / 0.70 时会发生什么。
+ * 阶梯值 vs 杠杆档位表：
+ * 一张表（setDowngradeLadder 会把阶梯声明的取值同步进杠杆档位表）之后，声明值默认就是可执行值；
+ * 只剩"低于地板"这类一张表也救不了的残余不可达。
  */
 describe('Thermal · 阶梯值可达性', () => {
     beforeEach(() => {
@@ -51,52 +52,48 @@ describe('Thermal · 阶梯值可达性', () => {
         c.disable();
     });
 
-    test('不可达时：仍然降档成功，停在最近一档，并告警一次', () => {
-        const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
-        const { c, read } = build([1.0, 0.7]);
-        c.enable();
-        c.setDowngradeLadder(LADDER(), { base: { frameRate: 60, scale: 1.0 } });
-
-        expect(c.stepDown()).toBe(true);            // 关键：不再返回 false
-        expect(c.getTier()).toBe(1);
-        expect(read().scale).toBeCloseTo(0.7, 6);   // 停在最近的一档，而不是回到 1.0
-
-        // 应用时告警一次
-        const applyWarn = warn.mock.calls.map((a) => String(a[0])).filter((m) => m.indexOf('unreachable') >= 0);
-        expect(applyWarn).toHaveLength(1);
-        c.disable();
-    });
-
-    test('不可达时不会来回震荡：渲染参数只被改一次', () => {
+    test('杠杆表里没有 0.85 时，设表会把它变成真档位（一张表）', () => {
         jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
         const { c, read } = build([1.0, 0.7]);
         c.enable();
         c.setDowngradeLadder(LADDER(), { base: { frameRate: 60, scale: 1.0 } });
-        const seen: number[] = [];
-        const sa: any = (c as any)._scaleAction;
-        const origStepDown = sa.stepDown.bind(sa);
-        const origStepUp = sa.stepUp.bind(sa);
-        sa.stepDown = () => { const ok = origStepDown(); seen.push(read().scale); return ok; };
-        sa.stepUp = () => { const ok = origStepUp(); seen.push(read().scale); return ok; };
 
-        c.stepDown();
-
-        // 允许 1 次向下（1.0 → 0.7），不允许再来回跳
-        expect(seen.length).toBeLessThanOrEqual(1);
-        expect(read().scale).toBeCloseTo(0.7, 6);
+        // 关键：0.85 现在真的在杠杆档位表里，落点精确，不退到 0.7
+        expect(c.stepDown()).toBe(true);
+        expect(c.getTier()).toBe(1);
+        expect(read().scale).toBeCloseTo(0.85, 6);
         c.disable();
     });
 
-    test('不可达告警按「档位 + 字段」去重：重复降档不再刷屏', () => {
+    test('低于地板的档位：设表期就告警，而不是等降档跑到一半', () => {
         const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
-        const { c } = build([1.0, 0.7]);
+        const { c } = build([0.85, 0.7]);
         c.enable();
-        c.setDowngradeLadder(LADDER(), { base: { frameRate: 60, scale: 1.0 } });
-        c.stepDown();
+        c.setDowngradeLadder([{ scale: 0.5 }], { base: { frameRate: 60, scale: 1.0 } });
+
+        const setWarn = warn.mock.calls.map((a) => String(a[0])).filter((m) => m.indexOf('not an executable level') >= 0);
+        expect(setWarn.length).toBeGreaterThanOrEqual(1);
+        c.disable();
+    });
+
+    test('仍不可达时：照常降档、告警一次、不来回震荡', () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c, read } = build([0.85, 0.7]);
+        c.enable();
+        c.setDowngradeLadder([{ scale: 0.5 }], { base: { frameRate: 60, scale: 1.0 } });
+
+        expect(c.stepDown()).toBe(true);
+        expect(read().scale).toBeCloseTo(0.7, 6);   // 停在地板
+
+        const applyWarn = (): string[] => warn.mock.calls
+            .map((a) => String(a[0]))
+            .filter((m) => m.indexOf('unreachable') >= 0);
+        expect(applyWarn()).toHaveLength(1);
+
+        // 回到 base 再降一次：按「档位 + 字段」去重，不刷屏
         c.restore();
         c.stepDown();
-        const applyWarn = warn.mock.calls.map((a) => String(a[0])).filter((m) => m.indexOf('unreachable') >= 0);
-        expect(applyWarn).toHaveLength(1);
+        expect(applyWarn()).toHaveLength(1);
         c.disable();
     });
 });

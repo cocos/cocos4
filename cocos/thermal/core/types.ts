@@ -77,6 +77,12 @@ export interface ThermalTierApplyContext {
     readonly previous: number;
     /** @en The tier object itself, already expanded with inherited fields. @zh 这一档的对象本身（已按继承规则展开）。 */
     readonly tier: Readonly<ThermalTier>;
+    /**
+     * @en What the levers actually landed on. Equals `tier` for a reachable tier; differs only when
+     * a declared value is unreachable (below the floor, or its lever is disabled).
+     * @zh 杠杆的真实落点。可达档位上与 `tier` 相同；只有声明值不可达（低于地板，或对应杠杆被禁用）时才不同。
+     */
+    readonly applied: Readonly<ThermalTier>;
     /** @en Why the change happened. @zh 变化原因。 */
     readonly reason: ThermalTierChangeReason;
 }
