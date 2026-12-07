@@ -397,7 +397,6 @@ describe('ThermalController', () => {
         let fps = 60;
         const config = {
             warmupSeconds: 0,
-            recoveryProbeSeconds: 15,
             recoveryBackoffSeconds: 60,
             recoveryBackoffMaxSeconds: 600,
             triggerPercent: 15,
@@ -494,8 +493,6 @@ describe('ThermalController', () => {
         controller.disable();
     });
 
-
-    // ==================== 自动试探升档（probe-based recovery） ====================
 
     test('spikeCapFactor 配置生效：采样器上限 = 帧时间预算 × 5', () => {
         const sampler = makeSampler(20);
