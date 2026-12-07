@@ -2,6 +2,7 @@ import { FrameRateAction, createDefaultLimiter } from '../../cocos/thermal/core/
 import { SoftwareFrameLimiter } from '../../cocos/thermal/core/software-frame-limiter';
 import type { FrameTickTarget } from '../../cocos/thermal/core/software-frame-limiter';
 import { game } from '../../cocos/game/game';
+import { director } from '../../cocos/game/director';
 import { cclegacy } from '../../cocos/core/global-exports';
 
 describe('FrameRateAction', () => {
@@ -176,12 +177,14 @@ describe('FrameRateAction', () => {
     });
 });
 
-describe('物理子步：降帧时保证 PhysicsSystem 的 maxSubSteps 够用', () => {
+describe('物理子步预算：3D / 2D 两套系统都要够用', () => {
     let savedPhysics: unknown;
 
     beforeEach(() => {
         savedPhysics = cclegacy.PhysicsSystem;
         game.frameRate = 60;
+        // 默认没有 2D 物理：避免本组用例碰到真实注册的 PhysicsSystem2D 单例。
+        jest.spyOn(director, 'getSystem').mockReturnValue(undefined);
     });
 
     afterEach(() => {
@@ -191,13 +194,21 @@ describe('物理子步：降帧时保证 PhysicsSystem 的 maxSubSteps 够用', 
             cclegacy.PhysicsSystem = savedPhysics;
         }
         game.frameRate = 60;
+        jest.restoreAllMocks();
     });
 
-    const makeAction = (): FrameRateAction => new FrameRateAction(
-        30, [60, 30], () => game.frameRate, (fps: number) => { game.frameRate = fps; },
+    const makeAction = (tiers: number[] = [60, 30], floor = 30): FrameRateAction => new FrameRateAction(
+        floor, tiers, () => game.frameRate, (fps: number) => { game.frameRate = fps; },
     );
 
-    test('降帧到 30 时 maxSubSteps 提到 2，restore 回到 1', () => {
+    /** 让 director.getSystem('PHYSICS_2D') 返回给的 2D 系统（字符串 ID 与引擎一致）。 */
+    const register2D = (sys: { fixedTimeStep: number, maxSubSteps: number } | null): void => {
+        (director.getSystem as jest.Mock).mockImplementation(
+            (name: string) => (name === 'PHYSICS_2D' ? sys ?? undefined : undefined),
+        );
+    };
+
+    test('3D：降帧到 30 时 maxSubSteps 提到 2，restore 回到 1', () => {
         const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
         cclegacy.PhysicsSystem = { instance: sys };
 
@@ -211,14 +222,56 @@ describe('物理子步：降帧时保证 PhysicsSystem 的 maxSubSteps 够用', 
         expect(sys.maxSubSteps).toBe(1);
     });
 
-    test('没有 PhysicsSystem 时降帧不抛错', () => {
+    test('2D：降帧到 30 时 PhysicsSystem2D.maxSubSteps 也要提到 2（半速主因）', () => {
+        const sys2D = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        register2D(sys2D);
+
+        const action = makeAction();
+        expect(action.stepDown()).toBe(true);
+        expect(sys2D.maxSubSteps).toBe(2);
+
+        action.restore();
+        expect(sys2D.maxSubSteps).toBe(1);
+    });
+
+    test('3D 与 2D 同时启用时两套都要补偿、也都要还原', () => {
+        const sys3D = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        const sys2D = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        cclegacy.PhysicsSystem = { instance: sys3D };
+        register2D(sys2D);
+
+        const action = makeAction([60, 30, 15], 15);
+        action.stepDown();                     // 60 -> 30
+        expect(sys3D.maxSubSteps).toBe(2);
+        expect(sys2D.maxSubSteps).toBe(2);
+
+        action.stepDown();                     // 30 -> 15，需要 4 步
+        expect(sys3D.maxSubSteps).toBe(4);
+        expect(sys2D.maxSubSteps).toBe(4);
+
+        action.restore();
+        expect(sys3D.maxSubSteps).toBe(1);
+        expect(sys2D.maxSubSteps).toBe(1);
+    });
+
+    test('2D 物理的 fixedTimeStep 是 1/120 时按 4 步补偿（不是写死 2）', () => {
+        const sys2D = { fixedTimeStep: 1 / 120, maxSubSteps: 1 };
+        register2D(sys2D);
+
+        const action = makeAction();
+        action.stepDown();                     // 30fps，间隔 33.3ms / 8.33ms = 4 步
+        expect(sys2D.maxSubSteps).toBe(4);
+    });
+
+    test('没有 3D / 2D 物理时降帧不抛错', () => {
         delete cclegacy.PhysicsSystem;
+        register2D(null);
         const action = makeAction();
         expect(() => action.stepDown()).not.toThrow();
         expect(game.frameRate).toBe(30);
     });
 
-    test('restore does not clobber a maxSubSteps changed by the app after our write', () => {
+    test('restore 不覆盖业务在我们写入之后改的值（3D）', () => {
         const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
         cclegacy.PhysicsSystem = { instance: sys };
         const action = makeAction();
@@ -232,7 +285,36 @@ describe('物理子步：降帧时保证 PhysicsSystem 的 maxSubSteps 够用', 
         expect(sys.maxSubSteps).toBe(4);
     });
 
-    test('物理未启用/已经够用时不改写 maxSubSteps', () => {
+    test('restore 不覆盖业务在我们写入之后改的值（2D）', () => {
+        const sys2D = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        register2D(sys2D);
+        const action = makeAction();
+
+        action.stepDown();
+        expect(sys2D.maxSubSteps).toBe(2);
+        sys2D.maxSubSteps = 5;
+
+        action.restore();
+        expect(sys2D.maxSubSteps).toBe(5);
+    });
+
+    test('业务在两次降档之间改过值时，restore 回到业务的值而不是最初的值', () => {
+        const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        cclegacy.PhysicsSystem = { instance: sys };
+        const action = makeAction([60, 30, 15], 15);
+
+        action.stepDown();                     // 60 -> 30：温控写 2（基线 1）
+        expect(sys.maxSubSteps).toBe(2);
+        sys.maxSubSteps = 3;                   // 业务随后改成 3
+
+        action.stepDown();                     // 30 -> 15：温控写 4
+        expect(sys.maxSubSteps).toBe(4);
+
+        action.restore();
+        expect(sys.maxSubSteps).toBe(3);       // 不能覆盖成最初的 1，也不能留 4
+    });
+
+    test('物理已经够用时不改写 maxSubSteps', () => {
         const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 3 };
         cclegacy.PhysicsSystem = { instance: sys };
 

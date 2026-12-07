@@ -24,6 +24,7 @@
 
 import { MINIGAME, WECHAT_MINI_PROGRAM } from 'internal:constants';
 import { game } from '../../../game';
+import { director } from '../../../game/director';
 import { cclegacy } from '../../../core/global-exports';
 import { defaultReadCurrentFps } from '../thermal-controller';
 import type { IThermalAction } from '../types';
@@ -36,6 +37,34 @@ import {
 import type { FrameTickTarget } from '../software-frame-limiter';
 
 const LEVEL_EPSILON = 1e-6;
+
+/** 2D 物理系统注册到 director 的名字（PhysicsSystem2D.ID）；用字符串避免静态 import。 */
+const PHYSICS_2D_SYSTEM_ID = 'PHYSICS_2D';
+
+/**
+ * @en Read-only view of a physics system's budget fields. Both `PhysicsSystem` (3D) and
+ * `PhysicsSystem2D` expose exactly these two public members, so one code path serves both.
+ * @zh 物理系统预算字段的只读视图。3D 的 `PhysicsSystem` 与 `PhysicsSystem2D` 都只暴露这两个公开成员，
+ * 所以两套系统可以共用同一段补偿代码。
+ */
+interface PhysicsBudgetTarget {
+    fixedTimeStep?: number;
+    maxSubSteps?: number;
+}
+
+/**
+ * @en Bookkeeping for one physics system, so `restore()` puts back what the app had.
+ * `applied === null` means "we no longer own this value" (the app changed it and we did not
+ * write again), so restore must leave the system alone.
+ * @zh 单个物理系统的记账，供 `restore()` 还原业务原来的值。
+ * `applied === null` 表示"这个值已经不归我们所有"（业务改过、我们之后没再写），此时 restore 不碰它。
+ */
+interface PhysicsBudgetRecord {
+    /** @en Value to restore to. @zh 回滚目标值。 */
+    baseline: number;
+    /** @en Last value thermal really wrote, or null. @zh 温控最后一次真正写进去的值，或 null。 */
+    applied: number | null;
+}
 
 function defaultWriteFrameRate (fps: number): void {
     game.frameRate = fps;
@@ -89,12 +118,10 @@ export class FrameRateAction implements IThermalAction {
     private _readFrameRate: () => number;
     private _limiter: SoftwareFrameLimiter;
     /**
-     * 物理子步的原始值。只在第一次需要时记录；restore() 里只还原"确实改过"的情况。
-     * null = 从未改过物理配置。
+     * 物理预算的记账：3D 与 2D 各一条。null = 还没干预过（或已还原）。
      */
-    private _physicsMaxSubSteps: number | null = null;
-    /** 温控最后一次实际写进 PhysicsSystem.maxSubSteps 的值；restore 只还原"这个值还在"的情况。 */
-    private _physicsAppliedSubSteps: number | null = null;
+    private _physics3D: PhysicsBudgetRecord | null = null;
+    private _physics2D: PhysicsBudgetRecord | null = null;
 
     /**
      * @param minFrameRate - The floor frame rate. Default 30.
@@ -151,52 +178,107 @@ export class FrameRateAction implements IThermalAction {
     }
 
     /**
-     * @en Makes sure PhysicsSystem runs enough substeps for the new frame interval. The engine
-     * defaults to 1 substep of 1/60s; after thermal lowers the frame rate to 30 the frame interval
-     * is 1/30s, so one substep would simulate only half of real time. Kept optional at runtime
-     * (never statically imports physics) so thermal does not pull the physics module into the build.
-     * @zh 确保 PhysicsSystem 在新帧间隔下有足够的子步。引擎默认 1 个子步（1/60s）；温控降到 30fps
-     * 后帧间隔是 1/30s，只跑 1 个子步会让物理只模拟一半的真实时间。运行时可选访问，绝不静态
-     * import 物理模块，避免 thermal 把物理拖进包。
+     * @en Makes sure the enabled physics systems run enough substeps for the new frame interval.
+     * The engine defaults to a single substep of 1/60s and caps the substeps per rendered frame at
+     * `maxSubSteps`, so at 30fps one substep only simulates half of real time and every rigid body
+     * (and collision timing) runs at half speed. This covers BOTH systems: 3D `PhysicsSystem` and 2D
+     * `PhysicsSystem2D` — a 2D game takes the frame-rate lever only (the scale lever does not resize
+     * a Canvas/UI camera), so 2D physics is the one that hits a lowered frame rate by default.
+     *
+     * Both are resolved at runtime (3D through `cclegacy`, 2D through the director's system table) and
+     * never imported, so thermal does not pull physics into the build.
+     * @zh 确保已启用的物理系统在新帧间隔下有足够的子步。引擎默认 1 个子步（1/60s），且每帧子步数
+     * 上限是 `maxSubSteps`；温控降到 30fps 后帧间隔是 1/30s，只跑 1 个子步会让物理只模拟一半的真实
+     * 时间（刚体移动、碰撞时序全部半速）。这里同时覆盖两套系统：3D `PhysicsSystem` 与 2D
+     * `PhysicsSystem2D` —— 2D 游戏只能用帧率杠杆（scale 不缩 Canvas/UI 相机），所以降帧时 2D 物理
+     * 才是默认会踩到的那一个。
+     *
+     * 两者都在运行时取（3D 走 `cclegacy`，2D 走 director 的系统表），绝不静态 import 物理模块，
+     * 避免 thermal 把物理拖进包。
      */
-    private _ensurePhysicsSubSteps (): void {
-        const sys = cclegacy.PhysicsSystem?.instance;
+    private _ensurePhysicsBudget (): void {
+        const interval = this._physicsFrameInterval();
+        this._physics3D = this._raisePhysicsBudget(this._get3DPhysics(), this._physics3D, interval);
+        this._physics2D = this._raisePhysicsBudget(this._get2DPhysics(), this._physics2D, interval);
+    }
+
+    /** 一帧的真实间隔（秒）。帧率未知 / 为 0（不限帧）时按 60 处理，与改动前一致。 */
+    private _physicsFrameInterval (): number {
+        const fps = this._currentFrameRate;
+        const safe = Number.isFinite(fps) && fps > 0 ? fps : 60;
+        return 1 / safe;
+    }
+
+    /**
+     * 把 `sys.maxSubSteps` 抬到"一个帧间隔能被固定步长整除"的值，并记账以便 restore。
+     * 已经够用时不写；业务在两次干预之间改过该值时，以业务的值作为新的回滚基线。
+     */
+    private _raisePhysicsBudget (
+        sys: PhysicsBudgetTarget | null,
+        record: PhysicsBudgetRecord | null,
+        interval: number,
+    ): PhysicsBudgetRecord | null {
         if (!sys) {
-            return;
+            return record;
         }
         const fixed = typeof sys.fixedTimeStep === 'number' && sys.fixedTimeStep > 0
             ? sys.fixedTimeStep : 1 / 60;
-        const interval = 1 / Math.max(1, Number(game.frameRate) || 60);
         const need = Math.max(1, Math.ceil(interval / fixed));
         const current = typeof sys.maxSubSteps === 'number' ? sys.maxSubSteps : 1;
-        if (this._physicsMaxSubSteps === null) {
-            this._physicsMaxSubSteps = current;
+        let baseline = record ? record.baseline : current;
+        let applied = record ? record.applied : null;
+        if (applied !== null && current !== applied) {
+            // 业务在我们两次写入之间改过这个值：旧基线已经过期，以业务的值作为新基线，
+            // 否则下一次 restore 会把业务后来设置的 3 覆盖成温控最初看到的 1。
+            baseline = current;
+            applied = null;
         }
-        if (need > current) {
-            sys.maxSubSteps = need;
-            this._physicsAppliedSubSteps = need;
+        if (need <= current) {
+            return record === null && applied === null ? null : { baseline, applied };
+        }
+        sys.maxSubSteps = need;
+        return { baseline, applied: need };
+    }
+
+    /**
+     * @en Restores the substep budget of both systems, but only while the value is still the one
+     * thermal wrote (an app that changed it afterwards keeps its own value).
+     * @zh 还原两套系统的子步预算；只有当前值仍是温控写的那个值才还原（业务之后改过的值不动）。
+     */
+    private _restorePhysicsBudget (): void {
+        this._restorePhysicsBudgetOne(this._get3DPhysics(), this._physics3D);
+        this._restorePhysicsBudgetOne(this._get2DPhysics(), this._physics2D);
+        this._physics3D = null;
+        this._physics2D = null;
+    }
+
+    private _restorePhysicsBudgetOne (sys: PhysicsBudgetTarget | null, record: PhysicsBudgetRecord | null): void {
+        if (!sys || !record || record.applied === null) {
+            return;
+        }
+        const current = typeof sys.maxSubSteps === 'number' ? sys.maxSubSteps : 1;
+        if (current === record.applied) {
+            sys.maxSubSteps = record.baseline;
         }
     }
 
     /**
-     * @en Restores the physics substep count recorded by {@link _ensurePhysicsSubSteps}, but only
-     * when it is still at the value thermal may have raised (do not clobber an app that changed it).
-     * @zh 还原 {@link _ensurePhysicsSubSteps} 记录的物理子步数；只有当前值仍是温控可能设过的范围
-     * 才还原，避免覆盖应用自己改过的 maxSubSteps。
+     * @en The 3D physics system, published on `cclegacy` by the physics unit.
+     * @zh 3D 物理系统：由 physics 单元挂到 `cclegacy` 上。
      */
-    private _restorePhysicsSubSteps (): void {
-        const sys = cclegacy.PhysicsSystem?.instance;
-        if (!sys) {
-            return;
-        }
-        // 只还原"温控自己写进去、而且之后没被应用改过"的值。
-        // 旧守卫在 60fps 时右式为 0、条件恒真，会把应用运行期改过的 maxSubSteps 也拉回去。
-        if (this._physicsAppliedSubSteps !== null
-            && (sys.maxSubSteps ?? 1) === this._physicsAppliedSubSteps) {
-            sys.maxSubSteps = this._physicsMaxSubSteps ?? 1;
-        }
-        this._physicsMaxSubSteps = null;
-        this._physicsAppliedSubSteps = null;
+    private _get3DPhysics (): PhysicsBudgetTarget | null {
+        return (cclegacy.PhysicsSystem?.instance as PhysicsBudgetTarget | undefined) ?? null;
+    }
+
+    /**
+     * @en The 2D physics system, resolved through the director's system table (`PhysicsSystem2D.ID`).
+     * Returns null when the project has no 2D physics, so 2D physics is never imported into the build.
+     * @zh 2D 物理系统：通过 director 的系统表解析（`PhysicsSystem2D.ID`）。项目没启用 2D 物理时返回
+     * null，这样 2D 物理永远不会被静态 import 进包。
+     */
+    private _get2DPhysics (): PhysicsBudgetTarget | null {
+        const sys = director.getSystem(PHYSICS_2D_SYSTEM_ID);
+        return (sys as unknown as PhysicsBudgetTarget | undefined) ?? null;
     }
 
     /** 档位表降序：返回第一个严格小于 v 的档（= 下一档）。
@@ -230,7 +312,7 @@ export class FrameRateAction implements IThermalAction {
         this._currentFrameRate = next;
         this._writeFrameRate(next);
         this._syncSoftwareFrameLimit(next);
-        this._ensurePhysicsSubSteps();
+        this._ensurePhysicsBudget();
         return true;
     }
 
@@ -249,7 +331,7 @@ export class FrameRateAction implements IThermalAction {
         this._syncSoftwareFrameLimit(next);
         // 回到 60fps 时不主动把 maxSubSteps 降回去：多出来的子步会被 accumulator 兜住，
         // 不影响正确性；提前降会让"应用自己改过"的判断更复杂。restore() 才做还原。
-        this._ensurePhysicsSubSteps();
+        this._ensurePhysicsBudget();
         return true;
     }
 
@@ -276,7 +358,7 @@ export class FrameRateAction implements IThermalAction {
         this._currentFrameRate = this._originalFrameRate;
         this._writeFrameRate(this._currentFrameRate);
         this._syncSoftwareFrameLimit(this._currentFrameRate);
-        this._ensurePhysicsSubSteps();
+        this._ensurePhysicsBudget();
     }
 
     /** 当前帧率档位梯度（不含原始值与地板） */
@@ -292,6 +374,6 @@ export class FrameRateAction implements IThermalAction {
         this._currentFrameRate = this._originalFrameRate;
         this._writeFrameRate(this._originalFrameRate);
         this._syncSoftwareFrameLimit(this._originalFrameRate);
-        this._restorePhysicsSubSteps();
+        this._restorePhysicsBudget();
     }
 }
