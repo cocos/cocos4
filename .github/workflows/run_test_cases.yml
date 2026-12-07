@@ -117,24 +117,28 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - name: Checkout test-projects
+      - &checkout_test_projects_windows
+        name: Checkout test-projects
+        env:
+          PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
         shell: bash
         run: |
           set -x
           TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
           CCTEST_PLUGINS="E:/pr-test/TestPlugin"
-          if [ ! -d $TEST_PROJECTS_EXTERNAL ]; then
-              mkdir -p $TEST_PROJECTS_EXTERNAL
-              git clone https://github.com/cocos/cocos-test-projects.git $TEST_PROJECTS_EXTERNAL
-          else
-              echo "directory $TEST_PROJECTS_EXTERNAL is ready"
+          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
+              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
           fi
-          git -C $TEST_PROJECTS_EXTERNAL reset --hard
-          git -C $TEST_PROJECTS_EXTERNAL fetch --all --prune
-          git -C $TEST_PROJECTS_EXTERNAL checkout origin/${{ steps.parse_pr.outputs.pr_base_ref }}
-          git -C $TEST_PROJECTS_EXTERNAL pull origin ${{ steps.parse_pr.outputs.pr_base_ref }} --allow-unrelated-histories
-          rm -rf $TEST_PROJECTS_EXTERNAL/extensions/automation-framework
-          7z x -y $CCTEST_PLUGINS/*.zip -o$TEST_PROJECTS_EXTERNAL/extensions/automation-framework
+          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
+          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
+          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
+          # Remove untracked assets left by previous test runs before switching commits.
+          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
+          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
+          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
+          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
+          7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
 
       - name: Run test cases
         timeout-minutes: 100
@@ -240,24 +244,28 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - name: Checkout test-projects
+      - &checkout_test_projects_macos
+        name: Checkout test-projects
+        env:
+          PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
         shell: bash
         run: |
           set -x
           TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
           CCTEST_PLUGINS="../../TestPlugin"
-          if [ ! -d $TEST_PROJECTS_EXTERNAL ]; then
-              mkdir -p $TEST_PROJECTS_EXTERNAL
-              git clone https://github.com/cocos/cocos-test-projects.git $TEST_PROJECTS_EXTERNAL
-          else
-              echo "directory $TEST_PROJECTS_EXTERNAL is ready"
+          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
+              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
           fi
-          git -C $TEST_PROJECTS_EXTERNAL reset --hard
-          git -C $TEST_PROJECTS_EXTERNAL fetch --all --prune
-          git -C $TEST_PROJECTS_EXTERNAL checkout origin/${{ steps.parse_pr.outputs.pr_base_ref }}
-          git -C $TEST_PROJECTS_EXTERNAL pull origin ${{ steps.parse_pr.outputs.pr_base_ref }} --allow-unrelated-histories
-          rm -rf $TEST_PROJECTS_EXTERNAL/extensions/automation-framework
-          unzip -oq $CCTEST_PLUGINS/*.zip -d $TEST_PROJECTS_EXTERNAL/extensions/automation-framework
+          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
+          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
+          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
+          # Remove untracked assets left by previous test runs before switching commits.
+          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
+          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
+          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
+          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
+          unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
       
       - name: Run test cases
         timeout-minutes: 100
@@ -374,24 +382,7 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - name: Checkout test-projects
-        shell: bash
-        run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
-          CCTEST_PLUGINS="E:/pr-test/TestPlugin"
-          if [ ! -d $TEST_PROJECTS_EXTERNAL ]; then
-              mkdir -p $TEST_PROJECTS_EXTERNAL
-              git clone https://github.com/cocos/cocos-test-projects.git $TEST_PROJECTS_EXTERNAL
-          else
-              echo "directory $TEST_PROJECTS_EXTERNAL is ready"
-          fi
-          git -C $TEST_PROJECTS_EXTERNAL reset --hard
-          git -C $TEST_PROJECTS_EXTERNAL fetch --all --prune
-          git -C $TEST_PROJECTS_EXTERNAL checkout origin/${{ steps.parse_pr.outputs.pr_base_ref }}
-          git -C $TEST_PROJECTS_EXTERNAL pull origin ${{ steps.parse_pr.outputs.pr_base_ref }} --allow-unrelated-histories
-          rm -rf $TEST_PROJECTS_EXTERNAL/extensions/automation-framework
-          7z x -y $CCTEST_PLUGINS/*.zip -o$TEST_PROJECTS_EXTERNAL/extensions/automation-framework
+      - *checkout_test_projects_windows
 
       - name: Run test cases
         timeout-minutes: 100
@@ -496,24 +487,7 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - name: Checkout test-projects
-        shell: bash
-        run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
-          CCTEST_PLUGINS="../../TestPlugin"
-          if [ ! -d $TEST_PROJECTS_EXTERNAL ]; then
-              mkdir -p $TEST_PROJECTS_EXTERNAL
-              git clone https://github.com/cocos/cocos-test-projects.git $TEST_PROJECTS_EXTERNAL
-          else
-              echo "directory $TEST_PROJECTS_EXTERNAL is ready"
-          fi
-          git -C $TEST_PROJECTS_EXTERNAL reset --hard
-          git -C $TEST_PROJECTS_EXTERNAL fetch --all --prune
-          git -C $TEST_PROJECTS_EXTERNAL checkout origin/${{ steps.parse_pr.outputs.pr_base_ref }}
-          git -C $TEST_PROJECTS_EXTERNAL pull origin ${{ steps.parse_pr.outputs.pr_base_ref }} --allow-unrelated-histories
-          rm -rf $TEST_PROJECTS_EXTERNAL/extensions/automation-framework
-          unzip -oq $CCTEST_PLUGINS/*.zip -d $TEST_PROJECTS_EXTERNAL/extensions/automation-framework
+      - *checkout_test_projects_macos
       
       - name: Run test cases
         timeout-minutes: 100
