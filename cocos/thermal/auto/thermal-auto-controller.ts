@@ -115,6 +115,20 @@ export class ThermalAutoController extends ThermalController implements ThermalE
     }
 
     /**
+     * @en Resets everything (scene switch) and then re-arms the auto probe. `reset()` zeroes
+     * `_nextAutoProbeAt` through `_resetTransientState()`; with a low tier and a light scene nothing
+     * else would schedule it again (no DOWN event), so auto upgrade would stall silently — the same
+     * "zero means both *never scheduled* and *probe started*" trap as the manual step paths.
+     * @zh 全量重置（换场景）之后重新排期自动试探。`reset()` 会经 `_resetTransientState()` 把
+     * `_nextAutoProbeAt` 清零；若此时处于较低档且场景轻载，就再没有 DOWN 事件来重新调度，
+     * 自动升档会静默停摆——与手动升降档那条路径是同一个"0 既表示从未排期、又表示探针已启动"的坑。
+     */
+    public reset (): void {
+        super.reset();
+        this._rearmAutoProbeIfIdle(this._timeSource());
+    }
+
+    /**
      * @en Enables/disables the periodic recovery probe (auto upgrade) at runtime.
      * Disabling cancels any pending probe; the current level is kept as-is.
      * @zh 运行时开关"自动试探升档"。关闭时取消待执行的试探，当前档位保持不变。
@@ -466,7 +480,17 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         this._probeIsAuto = false;
 
         // 阶梯是唯一路径：降档 = index + 1 整档应用。
-        return this._stepDownByLadder(force, preAvgMs, targetMs);
+        const moved = this._stepDownByLadder(force, preAvgMs, targetMs);
+        if (force && moved) {
+            // 手动降档成功：和 setTier() 同一契约——窗作废、不记失败，但排期必须重排。
+            // 不能按"刚才有没有窗"来排：`_nextAutoProbeAt` 在探针启动时已被清零，而手动
+            // 降档可能发生在根本没有窗的时候（首个探针之前、或自动探针链升到顶之后），
+            // 那些场景同样会永久停摆。已经排过（> 0）时 `_rearmAutoProbeIfIdle` 不动它，
+            // 所以不会翻倍；自动路径（force=false）也不走这里——_evaluate() 的 DOWN 分支与
+            // _updateRecoveryProbe() 的失败分支各自排过。
+            this._rearmAutoProbeIfIdle(now);
+        }
+        return moved;
     }
 
     /**
@@ -478,6 +502,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         const moved = this._stepUpByLadder(force, preAvgMs, targetMs, now);
         if (moved) {
             this._probeIsAuto = false;
+            if (force) {
+                // 手动升档打开的新窗结算时 wasAuto=false、不会再排期；这里先排一次，
+                // 否则探针启动时清零的 _nextAutoProbeAt 会让升档永久停摆。
+                this._rearmAutoProbeIfIdle(now);
+            }
         }
         return moved;
     }
@@ -501,6 +530,40 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             this._upProbeLever = changes.map((change) => change.lever);
             this._upProbeAt = now;
         }
+    }
+
+    /**
+     * @en An explicit tier change (`setTier()` flush / `setDowngradeLadder()` / `setBase()`, and the
+     * manual `stepDown()` / `stepUp()` paths) owns the levers from now on, so a pending
+     * upgrade-observation window no longer describes anything: it is voided without counting a
+     * failure (a manual downgrade is not evidence that the last upgrade failed). Auto-upgrade is
+     * re-armed, because `_nextAutoProbeAt` is zeroed when a probe starts: leaving it at 0 with the
+     * probe gone would stop probing for good in a quiet scene (no DOWN event left to reschedule it).
+     * @zh 显式改档（`setTier()` 落盘 / `setDowngradeLadder()` / `setBase()`，以及手动
+     * `stepDown()` / `stepUp()`）之后杠杆归业务所有，挂着的升档观察窗不再描述任何东西：作废它，
+     * 但不记失败（手动降档不是"上次升档失败"的证据）。同时把自动升档重新排期：探针启动时会把
+     * `_nextAutoProbeAt` 清零，探针没了却停在 0，静止场景就再也没有 DOWN 事件来重新调度，
+     * 升档会永久停摆。
+     */
+    protected _onExplicitTierApply (): void {
+        this._voidProbeWindow(this._timeSource());
+    }
+
+    /** @en Re-arms auto-upgrade when it is enabled but the schedule has been zeroed. @zh 自动升档还开着、但排期已被清零时，重新排到 now + probeInterval。 */
+    private _rearmAutoProbeIfIdle (now: number): void {
+        if (this._config.enableAutoUpgrade && this._nextAutoProbeAt <= 0) {
+            this._nextAutoProbeAt = now + this._probeIntervalMs;
+        }
+    }
+
+    /** @en Voids the pending upgrade window without counting a failure, and keeps auto-upgrade from stalling. @zh 作废挂着的升档观察窗（不记失败），并保证自动升档不会因此停摆。 */
+    private _voidProbeWindow (now: number): void {
+        if (!this._upProbeLever) {
+            return;
+        }
+        this._upProbeLever = null;
+        this._probeIsAuto = false;
+        this._rearmAutoProbeIfIdle(now);
     }
 
     /** 记录一次升档失败（一次升档可能同时动了两个杠杆，所以按杠杆列表逐个记）。 */

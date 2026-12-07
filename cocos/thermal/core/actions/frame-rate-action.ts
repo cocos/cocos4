@@ -435,6 +435,19 @@ export class FrameRateAction implements IThermalAction {
     }
 
     /**
+     * @en The frame-rate ceiling recorded at construction (the project's original rate). It is the
+     * only correct divisor base for "is this frame rate executable without judder": the ladder must
+     * not judge divisibility against a *declared* base (a device tier may declare a lower base than
+     * the engine rate, which would wrongly reject legal tiers such as 20 on a 60Hz project).
+     * @zh 构造时记录的帧率天花板（项目原帧率）。它是判断"这个帧率能不能不抖地执行"唯一正确的分频
+     * 基准：阶梯不能拿*声明的* base 去判整除（设备分档可能把 base 声明得比引擎帧率低，那样会把
+     * 60Hz 项目里合法的 20 档误拒）。
+     */
+    public getCeiling (): number {
+        return this._originalFrameRate;
+    }
+
+    /**
      * @en Restores the frame rate recorded at construction time.
      * @zh 还原到构造时记录的原帧率。
      */

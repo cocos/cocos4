@@ -62,6 +62,20 @@ describe('MultiCameraDrsGuard（只读多相机守卫）', () => {
         expect(guard.check().blocked).toBe(false);
     });
 
+    test('单台天空盒清色的 3D 相机（ClearFlag.SKYBOX = 14）：允许降分辨率', () => {
+        // ClearFlag.SKYBOX === SkyBoxFlagValue.VALUE(8) | DEPTH_STENCIL(6)：它用天空盒清了颜色，
+        // 与内置管线 forwardNeedClearColor() 的判据（COLOR | 天空盒位）一致，必须放行。
+        const skybox = (ClearFlagBit.STENCIL << 1) | ClearFlagBit.DEPTH_STENCIL;
+        const guard = new MultiCameraDrsGuard(() => [
+            threeD(1, 'Main Camera', { clearFlag: skybox }),
+        ]);
+
+        expect(guard.check().blocked).toBe(false);
+        expect(guard.allowsDownscale()).toBe(true);
+        // 默认 3D 场景模板（3d.scene / default.scene：_clearFlags: 14）就是这个值。
+        expect(skybox).toBe(14);
+    });
+
     test('2D 背景 + 只清深度的 3D 相机：2D 相机不计入，但 3D 相机自己的 clearFlag 触发拦截', () => {
         const guard = new MultiCameraDrsGuard(() => [
             uiCamera(1),

@@ -79,6 +79,16 @@ describe('内置管线 · DRS 闸门', () => {
         expect(configs.width).toBe(Math.floor(1280 * 0.7));
     });
 
+    test('天空盒清色（ClearFlag.SKYBOX = 14，默认 3D 场景模板）：仍然正常降分辨率', () => {
+        // 与温控守卫必须同源：SKYBOX 位（ClearFlagBit.STENCIL << 1）也算"会清色"。
+        const configs = resolveConfigs(
+            makeCamera({ clearFlag: (ClearFlagBit.STENCIL << 1) | ClearFlagBit.DEPTH_STENCIL }), 0.7,
+        );
+
+        expect(configs.enableShadingScale).toBe(true);
+        expect(configs.shadingScale).toBeCloseTo(0.7);
+    });
+
     test('完全不清屏（clearFlag = NONE）同样按原生分辨率渲染', () => {
         const configs = resolveConfigs(makeCamera({ clearFlag: ClearFlagBit.NONE }), 0.7);
 

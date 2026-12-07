@@ -18,10 +18,13 @@ describe('Thermal · 阶梯与杠杆一张表', () => {
         jest.restoreAllMocks();
     });
 
-    const build = () => {
+    const build = (opts: { minFrameRate?: number; frameRateTiers?: number[] } = {}) => {
         let fps = 60;
         let scale = 1;
-        const fr = new FrameRateAction(30, [60, 30], () => fps, (v: number) => { fps = v; });
+        const minFrameRate = opts.minFrameRate ?? 30;
+        const fr = new FrameRateAction(
+            minFrameRate, opts.frameRateTiers ?? [60, 30], () => fps, (v: number) => { fps = v; },
+        );
         const sa = new ScaleAction(0.7, [0.85, 0.7], () => scale, (v: number) => { scale = v; });
         const sampler = {
             start: () => { /* noop */ }, stop: () => { /* noop */ }, reset: jest.fn(),
@@ -32,7 +35,7 @@ describe('Thermal · 阶梯与杠杆一张表', () => {
             setRecoverWindowSeconds: jest.fn(), setCooldownSeconds: jest.fn(), reset: jest.fn(),
         };
         const c = new ThermalController(
-            { warmupSeconds: 0 }, sampler as any, strategy as any,
+            { warmupSeconds: 0, minFrameRate: opts.minFrameRate }, sampler as any, strategy as any,
             fr as any, sa as any, () => fps, () => 0,
         );
         return { c, read: () => ({ fps, scale }) };
@@ -125,6 +128,42 @@ describe('Thermal · 阶梯与杠杆一张表', () => {
         expect(applied).toEqual(['tier1']);
         // 没有声明任何帧率/分辨率取值，杠杆表保持默认
         expect(c.getState()).toMatchObject({ frameRate: 60, shadingScale: 1 });
+        c.disable();
+    });
+
+    test('分频判据用杠杆的天花板，不用声明的 base：base=30 时 20fps 仍然可执行', () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        // 引擎 60Hz、地板 20（60 的 1/3，合法）；设备分档把"正常画质"声明成 30fps
+        const { c, read } = build({ minFrameRate: 20, frameRateTiers: [60, 30, 20] });
+        c.enable();
+        c.setDowngradeLadder([{ frameRate: 20 }], { base: { frameRate: 30 } });
+
+        // 20 是 60 的分频、也在杠杆档位表里：不许被 base=30 误判成"非整数分频"而改成死档
+        expect(c.getDowngradeLadder().map((t) => t.frameRate)).toEqual([30, 20]);
+        expect(c.stepDown()).toBe(true);
+        expect(read().fps).toBe(20);
+        c.disable();
+    });
+
+    test('降档期 unreachable 告警按声明值去重：换表后的新值会再告警', () => {
+        const warn = jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c } = build();
+        const unreachable = (): string[] => warn.mock.calls
+            .map((a) => String(a[0]))
+            .filter((m) => m.indexOf('unreachable') >= 0);
+        c.enable();
+
+        // 地板 0.7、声明 0.5：能降档，但落不到声明值。
+        c.setDowngradeLadder([{ scale: 0.5 }], { base: { frameRate: 60, scale: 1.0 } });
+        expect(c.stepDown()).toBe(true);
+        expect(unreachable()).toHaveLength(1);
+        expect(unreachable()[0]).toContain('scale=0.5');
+
+        // 换表成另一个仍不可达的值：同一索引、同一字段，必须再告警。
+        c.setDowngradeLadder([{ scale: 0.4 }], { base: { frameRate: 60, scale: 1.0 } });
+        expect(c.stepDown()).toBe(true);
+        expect(unreachable()).toHaveLength(2);
+        expect(unreachable()[1]).toContain('scale=0.4');
         c.disable();
     });
 });

@@ -195,32 +195,51 @@ export function expandLadder (tiers: ThermalTier[], base: ThermalTier): ThermalT
 
 /**
  * @en Truncates an over-long user ladder, then expands it with `expandLadder()` (inheritance +
- * silent clamping). Index 0 is `base`; index k is tiers[k - 1]. Truncation is the only path that
- * drops tier data, so it is the only one that warns. Never reorders: the engine must not guess what
- * the user meant.
- * @zh 先截断超长的用户阶梯，再交给 `expandLadder()` 展开（继承 + 静默钳制）。索引 0 是 `base`，
- * 索引 k 是 tiers[k - 1]。截断是唯一会丢弃档位数据的路径，所以只有它告警。
+ * silent clamping), then rejects frame rates the lever cannot execute (see
+ * {@link rejectNonDivisorFrameRates}). Index 0 is `base`; index k is tiers[k - 1]. Truncation and a
+ * rejected frame rate are the only paths that drop user data, and both warn. Never reorders: the
+ * engine must not guess what the user meant.
+ *
+ * `frameRateCeiling` must be the lever's own ceiling. Omitting it falls back to `base.frameRate`,
+ * which is only safe when there is no lever to ask (unit tests).
+ * @zh 先截断超长的用户阶梯，再交给 `expandLadder()` 展开（继承 + 静默钳制），最后拒绝杠杆执行不了的
+ * 帧率（见 {@link rejectNonDivisorFrameRates}）。索引 0 是 `base`，索引 k 是 tiers[k - 1]。
+ * 截断与被拒绝的帧率是仅有的两条丢弃用户数据的路径，两者都会告警。
  * 绝不重排：引擎不猜用户意图。
+ *
+ * `frameRateCeiling` 必须是杠杆自己的天花板。省略时回落 `base.frameRate`，只在"没有杠杆可问"
+ *（单元测试）时安全。
  */
-export function validateLadder (tiers: ThermalTier[], base: ThermalTier): ThermalTier[] {
+export function validateLadder (tiers: ThermalTier[], base: ThermalTier, frameRateCeiling?: number): ThermalTier[] {
     const list = Array.isArray(tiers) ? tiers : [];
     let items = list;
     if (list.length > MAX_LADDER_TIERS) {
         debugWarn(`[Thermal] ladder has ${list.length} tiers > ${MAX_LADDER_TIERS}; truncated to ${MAX_LADDER_TIERS}`);
         items = list.slice(0, MAX_LADDER_TIERS);
     }
-    return rejectNonDivisorFrameRates(expandLadder(items, base), base.frameRate);
+    return rejectNonDivisorFrameRates(expandLadder(items, base), frameRateCeiling ?? base.frameRate);
 }
 
 /**
- * @en Rejects frame rates that are not an integer divisor of the base frame rate (the "ceiling").
- * A rejected tier inherits the previous tier's frame rate, so the ladder stays index-stable and the
- * declared table never contains a value the engine cannot execute without judder. This is the
- * "reject, don't silently rewrite" half of the two-table fix: 45 on 60Hz is reported and dropped,
- * not quietly turned into 30.
- * @zh 拒绝不是 base 帧率（天花板）整数分频的档位。被拒绝的档位沿用上一档的帧率，所以阶梯索引
- * 保持稳定，声明表里也不会留下"引擎执行不了（会抖）"的值。这是"两套表"修复里"拒绝、不静默改写"
- * 的那一半：60Hz 下的 45 会被明确告警并丢弃，而不是悄悄变成 30。
+ * @en Rejects frame rates that are not an integer divisor of the frame-rate ceiling. A rejected tier
+ * inherits the previous tier's frame rate, so the ladder stays index-stable and the declared table
+ * never contains a value the engine cannot execute without judder. This is the "reject, don't
+ * silently rewrite" half of the two-table fix: 45 on 60Hz is reported and dropped, not quietly
+ * turned into 30.
+ *
+ * `ceiling` must be the *lever's* ceiling (`FrameRateAction.getCeiling()`, i.e. the engine's original
+ * frame rate), not a declared base: a device tier may declare a base below the engine rate, and
+ * judging divisibility against that proxy would reject legal tiers (20 on a 60Hz project is a legal
+ * 1/3 divisor, but not a divisor of a declared 30fps base). The base is only the fallback for direct
+ * calls that have no lever (unit tests).
+ * @zh 拒绝不是帧率天花板整数分频的档位。被拒绝的档位沿用上一档的帧率，所以阶梯索引保持稳定，
+ * 声明表里也不会留下"引擎执行不了（会抖）"的值。这是"两套表"修复里"拒绝、不静默改写"的那一半：
+ * 60Hz 下的 45 会被明确告警并丢弃，而不是悄悄变成 30。
+ *
+ * `ceiling` 必须是**杠杆的**天花板（`FrameRateAction.getCeiling()`，即引擎原帧率），不能用声明的
+ * base：设备分档可能把 base 声明得比引擎帧率低，拿那个代理值判整除会误拒合法档位（60Hz 项目里
+ * 20 是合法的 1/3 分频，但不是声明 30fps base 的分频）。base 只作为"没有杠杆可问"的直接调用
+ *（单元测试）的兜底。
  */
 function rejectNonDivisorFrameRates (flat: ThermalTier[], ceiling: number | undefined): ThermalTier[] {
     if (typeof ceiling !== 'number' || !Number.isFinite(ceiling) || ceiling <= 0 || flat.length < 2) {

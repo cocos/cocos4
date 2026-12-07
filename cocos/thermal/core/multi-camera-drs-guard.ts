@@ -28,6 +28,21 @@ import { Layers } from '../../scene-graph/layers';
 import { warn as debugWarn } from '../../core/platform/debug';
 
 /**
+ * @en The bits that mean "this camera clears the window's color". It is exactly the builtin
+ * pipeline's predicate (`forwardNeedClearColor()` in builtin-pipeline.ts): the COLOR bit plus the
+ * skybox bit (`ClearFlagBit.STENCIL << 1` === `SkyBoxFlagValue.VALUE`). A `ClearFlag.SKYBOX` camera
+ * clears color with the skybox, so the DRS composite pass' full-window CLEAR erases nothing and the
+ * resolution lever is safe there. Reading only `ClearFlagBit.COLOR` would misclassify every
+ * skybox camera — including the default 3D scene template (`_clearFlags: 14`).
+ * @zh "这台相机会清窗口颜色"的位掩码。与内置管线 `forwardNeedClearColor()` 完全同源：COLOR 位 +
+ * 天空盒位（`ClearFlagBit.STENCIL << 1` === `SkyBoxFlagValue.VALUE`）。`ClearFlag.SKYBOX` 的相机
+ * 用天空盒清了颜色，DRS 收尾 pass 的整窗 CLEAR 擦不掉任何东西，分辨率杠杆在那里是安全的。
+ * 只看 `ClearFlagBit.COLOR` 会把所有天空盒相机误判成"不清色"——包括默认 3D 场景模板
+ * （`_clearFlags: 14`）。
+ */
+const CLEARS_COLOR_MASK = ClearFlagBit.COLOR | (ClearFlagBit.STENCIL << 1);
+
+/**
  * @en Minimal read-only view of a render camera. Only public fields are read; the guard never
  * touches `camera.pipelineSettings`, never adds/removes components and never writes any camera.
  * @zh 渲染相机的只读最小视图。只读公开字段：本守卫不碰 `camera.pipelineSettings`，不增删组件，
@@ -36,9 +51,10 @@ import { warn as debugWarn } from '../../core/platform/debug';
 export interface DrsCameraLike {
     visibility?: number;
     /**
-     * @en The camera's clear flags (`camera.clearFlag`). Only the COLOR bit is read: a camera that
-     * does not clear color draws on top of what is already in the window.
-     * @zh 相机的清屏标志（`camera.clearFlag`）。只读 COLOR 位：不清色的相机是叠在窗口已有内容上画。
+     * @en The camera's clear flags (`camera.clearFlag`). A camera whose flags do not include
+     * {@link CLEARS_COLOR_MASK} draws on top of what is already in the window.
+     * @zh 相机的清屏标志（`camera.clearFlag`）。标志位里不含 {@link CLEARS_COLOR_MASK} 的相机，
+     * 是在窗口已有内容上叠加。
      */
     clearFlag?: number;
     window?: { renderWindowId?: number } | null;
@@ -157,9 +173,9 @@ export class MultiCameraDrsGuard {
             }
             info.count += 1;
             info.names.push(camera.node && typeof camera.node.name === 'string' ? camera.node.name : '(unnamed camera)');
-            // 不清色 = 明确要求保留窗口已有颜色：DRS 收尾 pass 会整窗 CLEAR，缩放它就会把之前画好的
-            // 内容（2D 背景 / UI / 透明画布后面的页面）擦掉。
-            if (typeof camera.clearFlag === 'number' && (camera.clearFlag & ClearFlagBit.COLOR) === 0) {
+            // 不含"清色位"（COLOR / 天空盒）= 明确要求保留窗口已有颜色：DRS 收尾 pass 会整窗 CLEAR，
+            // 缩放它就会把之前画好的内容（2D 背景 / UI / 透明画布后面的页面）擦掉。
+            if (typeof camera.clearFlag === 'number' && (camera.clearFlag & CLEARS_COLOR_MASK) === 0) {
                 info.needsExistingColor = true;
             }
         }

@@ -56,6 +56,7 @@ const DRS_EPSILON = 1e-6;
 type LeverWithTiers = IThermalAction & {
     getTiers?: () => number[];
     getLevels?: () => number[];
+    getCeiling?: () => number;
     setTiers?: (tiers: number[], floor?: number, keepCurrent?: boolean) => void;
 };
 /** scale 动作带 `forceScale`（守卫抬回原生分辨率时用），测试替身可以不带。 */
@@ -209,11 +210,20 @@ export class ThermalController {
      * 生成的阶梯会去掉分辨率台阶，因为它们已经走不到。
      */
     public setScaleEnabled (enabled: boolean): void {
-        this._scaleAction?.setEnabled?.(enabled);
+        const action = this._scaleAction;
+        const changed = !!action
+            && typeof action.setEnabled === 'function'
+            && (action.isEnabled?.() ?? true) !== enabled;
+        action?.setEnabled?.(enabled);
         // 禁用会还原 scale：索引必须按杠杆实际状态重新对齐，否则会指向和实际不符的档。
         this._correctedTierIndex(true, 0);
         // 杠杆可用性变了 → 阶梯可描述的档位也变了（axes 阶梯才需要；user 阶梯原样保留）。
         this._rebuildLadder();
+        // 杠杆启停会把 scale 推回原值：和 setTier/setBase 同一契约，显式改档要作废升档观察窗。
+        // 值没变（重复调用）时不动窗，避免无意义地丢掉正在观察的升档证据。
+        if (changed) {
+            this._onExplicitTierApply();
+        }
     }
 
     /**
@@ -234,6 +244,9 @@ export class ThermalController {
         this._correctedTierIndex(true, 0);
         // 杠杆可用性变了 → 阶梯可描述的档位也变了（axes 阶梯才需要；user 阶梯原样保留）。
         this._rebuildLadder();
+        // 帧率启停是显式改档（禁用会把帧率还原成原值，等价于业务接管杠杆）：旧观察窗不再描述
+        // 任何东西，作废并重排；否则探针到点会拿已恢复的帧率当"上次升档失败"的落点。
+        this._onExplicitTierApply();
     }
 
     public isFrameRateEnabled (): boolean {
@@ -286,6 +299,8 @@ export class ThermalController {
         // 档位表变了，阶梯里"每一档长什么样"也就变了：重建后再按真实杠杆状态对齐索引。
         this._rebuildLadder();
         this._correctedTierIndex(true, 0);
+        // 两轴 setter 也会把杠杆推回最高档：和 setTier/setBase 一样，显式改档要作废升档观察窗。
+        this._onExplicitTierApply();
     }
 
     /**
@@ -306,7 +321,7 @@ export class ThermalController {
     protected _rebuildLadder (): void {
         if (this._userLadder !== null) {
             // 用户阶梯是唯一事实来源：两轴配置不再参与（双轴展开规则的最后一条）。
-            this._setLadder(validateLadder(this._userLadder, this._tierBase));
+            this._setLadder(validateLadder(this._userLadder, this._tierBase, this._frameRateCeiling()));
             return;
         }
         const scaleTiers = this._scaleAction && this.isScaleEnabled()
@@ -376,6 +391,22 @@ export class ThermalController {
     }
 
     /**
+     * @en The frame-rate lever's own ceiling (the engine's original rate), used as the single source
+     * when deciding whether a declared frame rate is an integer divisor. `undefined` for a lever that
+     * cannot report it (test doubles): `validateLadder()` then falls back to the declared base.
+     * @zh 帧率杠杆自己的天花板（引擎原帧率），作为"声明值是否整数分频"的唯一判据来源。
+     * 杠杆报不出来时（测试替身）返回 `undefined`，`validateLadder()` 才回落到声明的 base。
+     */
+    private _frameRateCeiling (): number | undefined {
+        const getCeiling = (this._frameRateAction as LeverWithTiers).getCeiling;
+        if (typeof getCeiling !== 'function') {
+            return undefined;
+        }
+        const ceiling = getCeiling.call(this._frameRateAction);
+        return Number.isFinite(ceiling) && ceiling > 0 ? ceiling : undefined;
+    }
+
+    /**
      * @en Copies the values declared by the user ladder into the levers' own tier tables, so
      * "declared value" and "executable value" become one table. The two-axis path has always done
      * this (it derives the ladder from the lever tables); the custom-ladder path used to install the
@@ -414,13 +445,16 @@ export class ThermalController {
     }
 
     /**
-     * @en Set-time reachability check for the residual cases the one-table sync cannot fix: a value
-     * below the lever floor (the lever excludes it from its level table), or a lever that is
-     * disabled. Warns once per tier + field, at the moment the ladder is set, instead of leaving the
-     * only hint to a mid-downgrade `unreachable` warning.
+     * @en Set-time reachability check for the residual case the one-table sync cannot fix: a value
+     * below the lever floor (the lever excludes it from its level table), so it will land on a
+     * different level at downgrade time. Warns once per tier + field + declared value, at the moment
+     * the ladder is set, instead of leaving the only hint to a mid-downgrade `unreachable` warning.
+     * The declared value is part of the key on purpose: re-setting the same table must stay silent,
+     * while replacing it with another unreachable value at the same index must warn again.
      * @zh 设表期可达性体检，覆盖一张表也修不了的残余情况：取值低于杠杆地板（杠杆把它排除在档位表外），
-     * 或杠杆被禁用。按"档位 + 字段"告警一次，在设表那一刻就暴露，而不是等降档跑到一半才来一条
-     * `unreachable`。
+     * 降档时只能落在别的档位上。按"档位 + 字段 + 声明值"告警一次，在设表那一刻就暴露，而不是
+     * 等降档跑到一半才来一条 `unreachable`。声明值刻意进 key：同一张表重复设保持安静，换表后同一
+     * 索引上另一个仍不可达的值必须再告警。
      */
     private _checkLadderReachable (ladder: ThermalTier[]): void {
         const levelsOf = (action: IThermalAction | undefined): number[] | undefined => {
@@ -439,14 +473,14 @@ export class ThermalController {
             const tier = ladder[index];
             if (typeof tier.frameRate === 'number' && !reachable(frameLevels, tier.frameRate)) {
                 this._guard.warnOnce(
-                    `reachable:${index}:frameRate`,
+                    `reachable:${index}:frameRate:${tier.frameRate}`,
                     `[Thermal] tier ${index} frameRate=${tier.frameRate} is not an executable level `
                     + `(floor ${this._config.minFrameRate ?? 'default'}); it will land on a different level`,
                 );
             }
             if (typeof tier.scale === 'number' && !reachable(scaleLevels, tier.scale)) {
                 this._guard.warnOnce(
-                    `reachable:${index}:scale`,
+                    `reachable:${index}:scale:${tier.scale}`,
                     `[Thermal] tier ${index} scale=${tier.scale} is not an executable level `
                     + `(floor ${this._config.minScale ?? 'default'}); it will land on a different level`,
                 );
@@ -725,6 +759,9 @@ export class ThermalController {
         this._setTierIndex(safeTarget);
         // 校正时机：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
+        // 业务/用户显式改档：自动单元在这里作废"升档观察窗"，否则那张旧窗的口径
+        // （升档后到点判成败）会被套到业务刚选的档位上，观察期一到再降一档。
+        this._onExplicitTierApply();
         this._notifyTierChange('manual');
         for (const change of changes) {
             this._emitAction(
@@ -848,7 +885,7 @@ export class ThermalController {
         this._pendingTierIndex = null;
         this._tierBase = resolveBase(opts, () => this._snapshotTier());
         this._userLadder = (Array.isArray(tiers) ? tiers : []).map((tier) => ({ ...tier }));
-        const flat = validateLadder(this._userLadder, this._tierBase);
+        const flat = validateLadder(this._userLadder, this._tierBase, this._frameRateCeiling());
         // 一张表：先把阶梯声明的取值装进杠杆，再装阶梯。否则阶梯说 0.8、杠杆只认 0.85/0.7，
         // 就会重演"声明 45/0.8、实跑 30/0.7、回调报 45/0.8"。
         this._syncLeverTiers(flat);
@@ -859,6 +896,8 @@ export class ThermalController {
             this._applyTierSilently(0);
             this._sampler?.reset();
         }
+        // 换表 = 显式改档：旧表的升档观察窗（若 auto 正开着）不能再结算到新表上。
+        this._onExplicitTierApply();
         this._notifyTierChange('restore');
     }
 
@@ -880,7 +919,7 @@ export class ThermalController {
             ? resolveBase(undefined, () => this._snapshotTier())
             : resolveBase({ base: tier }, () => this._snapshotTier());
         if (this._userLadder !== null) {
-            const flat = validateLadder(this._userLadder, this._tierBase);
+            const flat = validateLadder(this._userLadder, this._tierBase, this._frameRateCeiling());
             // base 变了也要重新同步：base 本身也是阶梯索引 0 的一档，它必须可执行。
             this._syncLeverTiers(flat);
             this._checkLadderReachable(flat);
@@ -901,6 +940,8 @@ export class ThermalController {
         }
         const changes: TierApplyChange[] = [];
         this._tierAction.applyTier(target, { fields: this._allowedTierFields(), changes });
+        // 改 base = 显式改档：旧 base 打开的观察窗不再成立。
+        this._onExplicitTierApply();
         for (const change of changes) {
             this._emitAction(
                 change.to < change.from ? 'DOWN' : 'UP',
@@ -1191,6 +1232,20 @@ export class ThermalController {
      * 从而保持与之前 auto-only 实现完全一致的事件顺序。
      */
     protected _onTierAdvanced (direction: ThermalActionDirection, changes: TierApplyChange[], now: number): void {
+        // base controller records nothing
+    }
+
+    /**
+     * @en Hook called when the app *explicitly* drove the tier (`setTier()` flush, `setDowngradeLadder()`,
+     * `setBase()`), right after the levers were applied and before `onTierChange` / `onApply`. The auto
+     * unit voids its upgrade-observation window here: that window's evidence ("did the automatic
+     * upgrade hold?") stops describing anything once the app picks a tier itself. The base controller
+     * records nothing.
+     * @zh 业务/用户**显式**驱动档位时（`setTier()` 落盘、`setDowngradeLadder()`、`setBase()`）的钩子，
+     * 在杠杆已应用之后、`onTierChange` / `onApply` 之前触发。auto 单元在这里作废升档观察窗：
+     * 一旦业务自己选了档位，那张窗的证据（"自动升档撑住了吗"）就不再描述任何东西。基类不记录。
+     */
+    protected _onExplicitTierApply (): void {
         // base controller records nothing
     }
 

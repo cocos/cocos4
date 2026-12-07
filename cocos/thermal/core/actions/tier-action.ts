@@ -160,9 +160,10 @@ export class TierAction {
      * 这时已经停在最近的一档，但和声明不一致 —— 明确告警一次，别让用户以为温控坏了。
      *
      * 这是实际降档失败时唯一的线索（含 landed 值）；不要与设表期检查合并 —— 设表期检查已删除。
+     * 去重键带上声明值：同一张表反复走到同一档保持安静，换表后同一索引上的新声明值必须再告警。
      */
     private _warnUnreachable (index: number, field: ThermalTierField, declared: number, landed: number): void {
-        const key = `${index}:${field}`;
+        const key = `${index}:${field}:${declared}`;
         if (this._warnedUnreachable.has(key)) {
             return;
         }
