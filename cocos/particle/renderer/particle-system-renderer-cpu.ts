@@ -189,6 +189,13 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     private _defaultMat: Material | null = null;
     private _node_scale: Vec3;
     private _particleVertexData: PVData;
+    private readonly _contacts: Vec3[] = [];
+    private _contactCount = 0;
+    private readonly _recordContact = (_particle: Particle, position: Vec3): void => {
+        const index = this._contactCount++;
+        (this._contacts[index] ??= new Vec3()).set(position);
+    };
+
     private _particles: RecyclePool<Particle> | null = null;
     private readonly _eventOrigins = new Map<Particle, Vec3>();
     private readonly _eventBounds = new geometry.AABB();
@@ -463,6 +470,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         }
 
         const collision = ps.collisionModule;
+        const reportContacts = collision.enable && ps.subEmitters.some((entry) => entry?.event === SubEmitterEvent.Collision);
         let collide = dt > 0 && collision.enable && (collision.usePlane || collision.useColliders);
         let world: Mat4 | null = null;
         if (collide && ps.simulationSpace !== ParticleSpace.World) {
@@ -537,7 +545,11 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             });
 
             if (collide) {
-                collision.move(p, dt, world, collisionInverse, physics, frameStart);
+                this._contactCount = 0;
+                collision.move(p, dt, world, collisionInverse, physics, frameStart, reportContacts ? this._recordContact : undefined);
+                for (let j = 0; j < this._contactCount && p.remainingLifetime >= 0; ++j) {
+                    ps.onParticleCollision(p, this._contacts[j]);
+                }
             } else {
                 Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
             }
