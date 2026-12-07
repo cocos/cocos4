@@ -502,6 +502,7 @@ export class RenderAdditiveLightQueue {
             switch (light.type) {
             case LightType.SPHERE:
                 // UBOForwardLight
+                this._lightBufferData[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = (light as SphereLight).artisticSoftEdge;
                 Vec3.toArray(_vec4Array, (light as SphereLight).position);
                 _vec4Array[3] = LightType.SPHERE;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_POS_OFFSET);
@@ -557,8 +558,8 @@ export class RenderAdditiveLightQueue {
                 }
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_COLOR_OFFSET);
 
-                // cc_lightBoundingSizeVS, light angle attenuation strength
-                _vec4Array[0] = 0;
+                // cc_lightBoundingSizeVS, artistic soft edge and angle attenuation strength
+                _vec4Array[0] = (light as SpotLight).artisticSoftEdge;
                 _vec4Array[1] = 0;
                 _vec4Array[2] = 0;
                 _vec4Array[3] = (light as SpotLight).angleAttenuationStrength;
@@ -566,6 +567,7 @@ export class RenderAdditiveLightQueue {
                 break;
             case LightType.POINT:
                 // UBOForwardLight
+                this._lightBufferData[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = (light as PointLight).artisticSoftEdge;
                 Vec3.toArray(_vec4Array, (light as PointLight).position);
                 _vec4Array[3] = LightType.POINT;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_POS_OFFSET);
