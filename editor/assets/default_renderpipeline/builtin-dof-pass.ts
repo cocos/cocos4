@@ -111,7 +111,7 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
     @property
     private _material: Material | null = null;
     @property
-    private _dofFilter = DofFilter.Gaussian;
+    private _dofFilter = DofFilter.Disk;
     @property
     private _minRange = 0;
     @property
