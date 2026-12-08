@@ -88,15 +88,19 @@ export function defaultSoftwareFrameLimitEnabled (minigame: boolean, wechatMiniP
  * limiting. When the target frame rate is at or above 60 (the default) or not set, every frame is
  * rendered, which is exactly the engine's previous behaviour (zero regression). For lower targets the
  * callback is throttled: RAF keeps firing at 60Hz, but only every N-th frame actually ticks.
- * Time the host spends slower than the target (or a pause/long GC) is dropped instead of repaid, so
- * a slow period is never followed by a burst of frames at the old, faster pace.
+ * Time the host spends slower than the target (or a pause/long GC) is dropped instead of repaid,
+ * except for at most one interval: that single interval of credit is what keeps two callbacks of
+ * 48ms/52ms at a 50ms target from being halved, and it bounds any recovery to at most one extra
+ * frame, so a slow period is never followed by a replay burst at the old, faster pace.
  *
  * Limitation: a target that does not divide 60 evenly (e.g. 45 on a 60Hz display) produces uneven
  * frame intervals (16.7ms / 33.3ms alternating) and therefore judder. This is a physical limit of
  * software limiting, not a bug - thermal tiers should use divisors of 60 such as 30/20/15.
  * @zh 判断当前帧是否应渲染，实现软件限帧。目标帧率 >= 60（默认）或未设限时每帧都渲染，与引擎改动前
  * 完全一致（零回归）。目标更低时对回调节流：RAF 仍以 60Hz 触发，但每隔 N 帧才真正 tick。
- * 宿主比目标慢（或暂停、长 GC）的时间会被丢掉而不是补发，所以慢一段之后不会用原来更快的节奏连发。
+ * 宿主比目标慢（或暂停、长 GC）的时间会被丢掉而不是补发，只保留最多一个间隔的"信用"：这一个间隔
+ * 正是 50ms 目标下 48ms / 52ms 两次回调不被打成一半的原因，同时把恢复后的补帧上限压到最多 1 帧，
+ * 所以慢一段之后不会用原来更快的节奏连发。
  *
  * 局限：不能整除 60 的目标帧率（如 60Hz 屏上的 45）会造成帧间隔不均（16.7ms / 33.3ms 交替）→
  * 抖动，这是软件限帧的物理限制而非 bug，温控档位建议用 30/20/15 这类 60 的整除档。
@@ -120,25 +124,31 @@ export function shouldRenderFrame (state: FrameLimiterState, now: number, target
     }
     const intervalMs = 1000 / targetFrameRate;
     // Clamp a backward clock jump to 0 so it cannot starve the limiter. No delta cap is needed:
-    // the modulo below drops every whole interval of forward backlog, however large.
-    // 时间源回退钳到 0，避免把累加器打成负数、反向多丢帧。正向欠账不论多大都由下面的取余丢弃，
-    // 不需要再单独封顶单次 delta。
+    // the credit cap after the frame below drops every whole interval of forward backlog, however
+    // large.
+    // 时间源回退钳到 0，避免把累加器打成负数、反向多丢帧。正向欠账不论多大都会在下面那一帧之后
+    // 被"信用封顶"丢掉，不需要再单独封顶单次 delta。
     const delta = Math.max(now - state.lastTime, 0);
     state.accumulator += delta;
     state.lastTime = now;
     if (state.accumulator < intervalMs) {
         return false; // Not enough accumulated time for one frame yet, skip.
     }
-    // One callback can only render one frame. Whatever is left beyond that frame's interval is
-    // time the host already spent *before* this callback (a host slower than the target, a pause,
-    // a long GC): it cannot be paid back by rendering extra frames later without running at full
-    // speed. Keep only the sub-interval remainder and drop the whole missed intervals.
-    // Without this, 20fps for one minute at a 30fps target accumulates ~20s of budget, so the
-    // limiter passes every frame for ~20s after the host recovers to 60fps.
-    // 一次回调最多只能渲染一帧。扣掉这一帧的间隔后，剩下的整段间隔都是"回调之前"已经过去的时间
-    // （宿主比目标慢、暂停、长 GC）：如果留着，宿主恢复后就会用满速把这些帧补回来。这里只保留
-    // 不足一个间隔的余数，整段错过的预算直接丢掉。
-    state.accumulator %= intervalMs;
+    // One callback can only render one frame. Subtract that frame's interval, then keep at most one
+    // more interval of credit:
+    // - a host slower than the target (or a pause / long GC) cannot build a replayable backlog, so
+    //   recovering to 60fps does not replay the missed frames at full speed;
+    // - normal jitter keeps the interval it already earned. Two callbacks of 48ms / 52ms add up to
+    //   two intervals at a 50ms target; taking the modulo after one render threw the second interval
+    //   away and cut the rate in half even though the host was already delivering frames on target.
+    // 一次回调最多只能渲染一帧。扣掉这一帧的间隔后，最多再保留一个间隔的"信用"：
+    // - 宿主比目标慢（或暂停、长 GC）时攒不出可回放的欠账，恢复后不会用满速补帧；
+    // - 正常抖动保留已经挣到的那一个间隔：50ms 目标下 48ms / 52ms 两次回调正好是两帧，取余会把
+    //   第二个间隔丢掉，宿主明明已按目标帧率回调却被砍成一半。
+    state.accumulator -= intervalMs;
+    if (state.accumulator > intervalMs) {
+        state.accumulator = intervalMs;
+    }
     return true;
 }
 

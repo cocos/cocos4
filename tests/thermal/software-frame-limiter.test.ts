@@ -65,7 +65,7 @@ describe('thermal software frame limiter', () => {
                 consecutiveRenders = 0;
             }
         }
-        // 整段欠账被丢弃，只留下不足一个间隔的余数：最多连发 3 帧就回到隔帧节奏。
+        // 整段欠账被丢弃，只保留最多一个间隔的信用：最多连发 3 帧就回到隔帧节奏。
         // 不丢弃欠账时会连续渲染几百帧。
         expect(maxConsecutive).toBeLessThanOrEqual(3);
     });
@@ -197,6 +197,58 @@ describe('thermal software frame limiter', () => {
             }
             expect(original.mock.calls.length).toBeGreaterThanOrEqual(28);
             expect(original.mock.calls.length).toBeLessThanOrEqual(32);
+        });
+
+        test('宿主已按目标帧率回调（48/52ms 交替）：不因正常抖动再砍一半', () => {
+            const limiter = makeLimiter(true);
+            limiter.setTarget(20);            // 50ms 一帧
+            now = 0;
+            limiter.attach();
+            const tick = pacer.onTick as () => void;
+
+            // 6 秒 120 次回调，平均正好 50ms：除第一次不足一帧外应逐帧放行（约 119 帧）。
+            // 取余实现会把"第二个 50ms 间隔"丢掉，只放行 60 帧。
+            for (let i = 0; i < 120; i++) {
+                now += i % 2 === 0 ? 48 : 52;
+                tick();
+            }
+            expect(original.mock.calls.length).toBeGreaterThanOrEqual(118);
+            expect(original.mock.calls.length).toBeLessThanOrEqual(120);
+        });
+
+        test('联合验收：慢宿主恢复不补帧，恢复后 48/52ms 抖动也不再被砍一半', () => {
+            const limiter = makeLimiter(true);
+            limiter.setTarget(20);            // 50ms 一帧
+            now = 0;
+            limiter.attach();
+            const tick = pacer.onTick as () => void;
+
+            // 一段慢宿主：10fps 回调（100ms）跑 30 秒，目标一直是 20fps。
+            for (let i = 0; i < 300; i++) {
+                now += 100;
+                tick();
+            }
+            expect(original).toHaveBeenCalledTimes(300);
+
+            // 宿主恢复到 60fps 的第一秒：按 20fps 放行，最多多 1 帧（保留的那一个间隔的信用），
+            // 不能把慢的那 30 秒补回来。取余实现是 20 帧，这里允许 21 帧。
+            original.mockClear();
+            for (let i = 0; i < 60; i++) {
+                now += 16.7;
+                tick();
+            }
+            expect(original.mock.calls.length).toBeGreaterThanOrEqual(20);
+            expect(original.mock.calls.length).toBeLessThanOrEqual(21);
+
+            // 同一目标下，宿主按 48/52ms 交替回调：除第一个 48ms 外都应逐帧放行。
+            // 两个场景必须在同一只限帧器上一起过：修取余是 60 帧，修恢复却会留下可回放欠账。
+            original.mockClear();
+            for (let i = 0; i < 120; i++) {
+                now += i % 2 === 0 ? 48 : 52;
+                tick();
+            }
+            expect(original.mock.calls.length).toBeGreaterThanOrEqual(118);
+            expect(original.mock.calls.length).toBeLessThanOrEqual(120);
         });
 
         test('业务把 game.frameRate 写回 60：下一 tick 自动卸载限帧器并逐帧放行', () => {
