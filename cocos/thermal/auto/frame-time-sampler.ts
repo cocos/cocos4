@@ -30,7 +30,10 @@ const MAX_FRAME_DELTA_MS = 1000;
 
 interface FrameTimeSample {
     time: number;
+    /** 参与均值计算的帧时间（可能被单帧钳制压过） */
     frameTime: number;
+    /** 未钳制的原始帧间隔，只用于"有效覆盖时长"（慢机器上钳制会让覆盖度永远不够） */
+    coverageTime: number;
 }
 
 function defaultFrameTimeSource (): number {
@@ -169,6 +172,26 @@ export class FrameTimeSampler implements IFrameTimeSampler {
         return this._samples[this._samples.length - 1].time - this._samples[0].time;
     }
 
+    /**
+     * @en Effective time really covered by the recorded samples: the sum of their **uncapped** raw
+     * frame intervals. A suspended/backgrounded gap is dropped from the window (no sample is
+     * recorded for it), so it does not inflate coverage the way `getWindowSpanMs()` does with its
+     * first-to-last span. The raw interval is used on purpose: the spike cap compresses a slow
+     * machine's frames (125ms recorded as 50ms), and summing the capped values would make coverage
+     * unreachable on exactly the devices that need a downgrade the most.
+     * @zh 样本真正覆盖的有效时长：各样本**未钳制**的原始帧间隔之和。挂起/后台的整段间隔不会被记
+     * 样本，因此不会像 `getWindowSpanMs()` 的首尾跨度那样被"没渲染的时间"注水。刻意用原始间隔：
+     * 单帧钳制会把慢机器的帧压扁（125ms 记成 50ms），累加钳制值会让"最该降档的设备"永远凑不够
+     * 覆盖度。
+     */
+    public getCoverageMs (): number {
+        let total = 0;
+        for (let i = 0; i < this._samples.length; i++) {
+            total += this._samples[i].coverageTime;
+        }
+        return total;
+    }
+
     public getAverageFrameTimeMs (): number {
         const { length } = this._samples;
         if (length === 0) {
@@ -198,10 +221,13 @@ export class FrameTimeSampler implements IFrameTimeSampler {
         // 它们躲过了上面的丢弃，却会按原长度进均值：60fps 下窗口约 1200 个样本，
         // 20 个 300ms 的顿帧就能把均值抬 +24%（越过 10% 的触发线 → 误降档）。
         // 钳制只压缩"单帧的权重"，不改变"整段都慢"的判定 —— 持续高负载的每一帧都慢，钳制后仍然慢。
+        // coverageTime 保留未钳制的原始间隔：覆盖度必须反映"真实渲染了多久"，
+        // 否则 8fps 的机器每秒只攒 400ms，永远凑不够半个窗口、一档都不降。
+        const coverageTime = frameTime;
         if (this._capMs > 0 && frameTime > this._capMs) {
             frameTime = this._capMs;
         }
-        this._samples.push({ time: now, frameTime });
+        this._samples.push({ time: now, frameTime, coverageTime });
         const cutoff = now - this._windowSeconds * 1000;
         while (this._samples.length > 0 && this._samples[0].time < cutoff) {
             this._samples.shift();

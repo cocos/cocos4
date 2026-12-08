@@ -316,4 +316,93 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
             expect(controller.isScaleEnabled()).toBe(true);
         });
     });
+
+    describe('拦截期间步进：档位与恢复值保持一致', () => {
+        const addSecondCamera = (): void => { cameras.push(threeD(1, 'Second Camera')); };
+        const removeSecondCamera = (): void => { cameras.length = 0; cameras.push(threeD(1)); };
+
+        test('拦截期间 stepUp 回 base：解除后不被旧的 0.7 覆盖', () => {
+            controller.setDowngradeLadder(
+                [{ frameRate: 30 }, { scale: 0.85 }, { scale: 0.7 }],
+                { base: { frameRate: 60, scale: 1.0 } },
+            );
+            expect(controller.stepDown()).toBe(true);   // 30 / 1.0
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.85
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.7
+            expect(controller.getTier()).toBe(3);
+            expect(scale).toBeCloseTo(0.7);
+
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            expect(controller.stepUp()).toBe(true);     // 帧率回到 60 / 原生分辨率
+            expect(controller.getTier()).toBe(0);
+
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            // 解除拦截后按当前档位（base 1.0）恢复，不是拦下那一刻的 0.7
+            expect(scale).toBeCloseTo(1.0);
+            expect(controller.getTier()).toBe(0);
+        });
+
+        test('拦截期间只改帧率地再降一档：解除后恢复的是新档位的缩放', () => {
+            controller.disable();
+            const frameRateAction = new FrameRateAction(20, [60, 30, 20], () => fps, (v) => { fps = v; });
+            const scaleAction = new ScaleAction(0.6, [0.85, 0.7], () => scale, (v) => { scale = v; });
+            scaleAction.setDownscaleGuard((): boolean => guard.allowsDownscale());
+            controller = new ThermalAutoController(
+                { warmupSeconds: 0 }, makeSampler(), makeStrategy(), frameRateAction, scaleAction,
+                () => 60, () => now, undefined, undefined, guard,
+            );
+            controller.enable();
+            controller.setDowngradeLadder(
+                [{ frameRate: 30, scale: 0.85 }, { frameRate: 20, scale: 0.7 }],
+                { base: { frameRate: 60, scale: 1.0 } },
+            );
+
+            expect(controller.stepDown()).toBe(true);   // 30 / 0.85
+            expect(controller.getTier()).toBe(1);
+            expect(scale).toBeCloseTo(0.85);
+
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            // 下一档是 20fps / 0.7：帧率照常降，分辨率被拦
+            expect(controller.stepDown()).toBe(true);
+            expect(fps).toBe(20);
+            expect(controller.getTier()).toBe(2);
+
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            // 恢复的是新档位的 0.7，不是拦下那一刻的 0.85
+            expect(scale).toBeCloseTo(0.7);
+        });
+
+        test('分辨率离基准 ≥2 档时 setTier(0) 不被提前返回吞掉：解除后仍是原生分辨率', () => {
+            controller.setDowngradeLadder(
+                [{ scale: 0.85 }, { scale: 0.7 }],
+                { base: { frameRate: 60, scale: 1.0 } },
+            );
+            expect(controller.stepDown()).toBe(true);   // 0.85
+            expect(controller.stepDown()).toBe(true);   // 0.7
+            expect(controller.getTier()).toBe(2);
+            expect(scale).toBeCloseTo(0.7);
+
+            addSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+            // 被强制的 1.0 让"校正后的索引"看起来已经是 0，setTier(0) 会走提前返回分支
+            expect(controller.getTier()).toBe(0);
+
+            expect(controller.setTier(0)).toBe(true);
+            removeSecondCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+
+            // 解除后按 base（原生分辨率）恢复，不是拦下时的 0.7
+            expect(scale).toBeCloseTo(1.0);
+            expect(controller.getTier()).toBe(0);
+        });
+    });
 });

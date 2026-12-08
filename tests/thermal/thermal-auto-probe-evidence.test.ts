@@ -231,4 +231,38 @@ describe('升档观察：有效前台样本 + 纯业务档位退避', () => {
         expect(stepUp).toHaveBeenCalledTimes(2);
         expect(rig.ctrl._upProbeLever).toEqual([]);
     });
+
+    test('切后台 12s（不到一个窗口）不算覆盖度：回前台 2s 内不结算', () => {
+        const rig = makeRig({
+            ladder: [{ scale: 0.85 }, { scale: 0.7 }],
+            base: { frameRate: 60, scale: 1.0 },
+            withScale: true,
+            config: { recoveryProbeSeconds: 15 },
+        });
+        expect(rig.controller.stepDown()).toBe(true);
+        expect(rig.controller.stepDown()).toBe(true);
+        frame(16);
+        expect(rig.controller.getTier()).toBe(2);
+        expect(rig.scale()).toBeCloseTo(0.7, 5);
+
+        expect(rig.controller.stepUp()).toBe(true);   // 手动升到 0.85，打开 15s 观察窗
+        expect(rig.ctrl._upProbeLever).toEqual(['scale']);
+        const upAt = now;
+
+        for (let i = 0; i < 62; i++) {
+            frame(16);                                // 升档后正常跑约 1s
+        }
+        now += 12000;
+        frame(16);                                    // 切后台 12s：整段间隔被采样器丢掉
+        for (let i = 0; i < 25; i++) {
+            frame(100);                               // 回来 2.5s、10fps 的唤醒抖动
+        }
+
+        // 有效覆盖只有 1s + 2.5s；墙钟虽然早过了 15s，观察窗必须还开着
+        expect(rig.ctrl._upProbeLever).not.toBeNull();
+        expect(rig.ctrl._scaleFailCount).toBe(0);
+        expect(rig.controller.getTier()).toBe(1);
+        expect(rig.scale()).toBeCloseTo(0.85, 5);
+        expect(now - upAt).toBeGreaterThan(15000);
+    });
 });

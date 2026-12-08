@@ -301,8 +301,8 @@ export class ThermalController {
         // 档位表变了，阶梯里"每一档长什么样"也就变了：重建后再按真实杠杆状态对齐索引。
         this._rebuildLadder();
         this._correctedTierIndex(true, 0);
-        // 两轴 setter 会把杠杆推回最高档：旧的拦截恢复值作废。
-        this._voidDrsRestore();
+        // 两轴 setter 会把杠杆推回最高档：拦截恢复值对齐到新档位。
+        this._syncDrsRestoreToTier();
         // 两轴 setter 也会把杠杆推回最高档：和 setTier/setBase 一样，显式改档要作废升档观察窗。
         this._onExplicitTierApply();
     }
@@ -795,12 +795,13 @@ export class ThermalController {
         this._setTierIndex(safeTarget);
         // 校正时机：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
-        // 显式改档：守卫拦下时记的恢复值作废，解除拦截时不许覆盖这次选择。
-        this._voidDrsRestore();
+        // 显式改档：拦截恢复值对齐到新档位，解除拦截时不许覆盖这次选择。
+        this._syncDrsRestoreToTier();
         // 业务/用户显式改档：自动单元在这里作废"升档观察窗"，否则那张旧窗的口径
         // （升档后到点判成败）会被套到业务刚选的档位上，观察期一到再降一档。
         this._onExplicitTierApply();
-        this._notifyTierChange('manual');
+        // 回到 base 用 'restore'（契约里 restore() / disable() / setTier(0) 同一类），其余是手动改档。
+        this._notifyTierChange(safeTarget === 0 ? 'restore' : 'manual');
         for (const change of changes) {
             this._emitAction(
                 change.to < change.from ? 'DOWN' : 'UP',
@@ -930,8 +931,8 @@ export class ThermalController {
         this._checkLadderReachable(flat);
         this._setLadder(flat);
         this._setTierIndex(0);
-        // 换表 = 显式改档：旧的拦截恢复值作废。
-        this._voidDrsRestore();
+        // 换表 = 显式改档：拦截恢复值对齐到新 base。
+        this._syncDrsRestoreToTier();
         if (this._enabled) {
             this._applyTierSilently(0);
             this._sampler?.reset();
@@ -955,6 +956,9 @@ export class ThermalController {
      * 未启用时只更新表与索引（不写引擎、不通知），由 `enable()` 负责落地。
      */
     public setBase (tier?: ThermalTier): void {
+        // 改 base 会重新展开阶梯（表和索引都变了），同帧挂着的 setTier() 请求对新表没有意义 ——
+        // 与 setDowngradeLadder() 对齐，直接作废，免得帧末又把旧目标落盘覆盖这次 setBase。
+        this._pendingTierIndex = null;
         this._tierBase = tier === undefined
             ? resolveBase(undefined, () => this._snapshotTier())
             : resolveBase({ base: tier }, () => this._snapshotTier());
@@ -980,8 +984,8 @@ export class ThermalController {
         }
         const changes: TierApplyChange[] = [];
         this._tierAction.applyTier(target, { fields: this._allowedTierFields(), changes });
-        // 改 base = 显式改档：旧的拦截恢复值作废。
-        this._voidDrsRestore();
+        // 改 base = 显式改档：拦截恢复值对齐到当前档位。
+        this._syncDrsRestoreToTier();
         // 改 base = 显式改档：旧 base 打开的观察窗不再成立。
         this._onExplicitTierApply();
         for (const change of changes) {
@@ -1030,6 +1034,12 @@ export class ThermalController {
         const clamped = this._clampTierIndexTo(ladder.length, index);
         const tier = ladder[clamped];
         if (clamped === current && !(tier && this._tierNeedsLeverChange(tier))) {
+            // 守卫拦下时缩放被强制抬到 1.0，校正后的索引可能已经"看起来"等于目标档。
+            // 这次显式改档仍要落地索引并同步拦截恢复值，否则解除拦截时会把旧缩放写回来。
+            if (this._drsBlocked && clamped !== this._tierIndex) {
+                this._setTierIndex(clamped);
+                this._syncDrsRestoreToTier();
+            }
             return true;
         }
         this._pendingTierIndex = clamped;
@@ -1221,6 +1231,21 @@ export class ThermalController {
         this._drsBlockedScale = 1;
     }
 
+    /**
+     * @en Re-targets the DRS restore value at the tier the ladder now points to. While the guard is
+     * engaged the index still moves (frame-rate-only steps, explicit tier changes), so releasing the
+     * guard must restore the *new* tier's scale, not the one captured before the block.
+     * @zh 把 DRS 恢复值对齐到当前档位。拦截期间索引仍可能前进（只改帧率的步进、显式改档），
+     * 解除拦截时要恢复的是"新档位的缩放"，而不是拦下那一刻的旧值。
+     */
+    private _syncDrsRestoreToTier (): void {
+        if (!this._drsBlocked || !this._tierAction) {
+            return;
+        }
+        const tier = this._tierAction.getTier(this._tierIndex);
+        this._drsBlockedScale = tier && typeof tier.scale === 'number' ? tier.scale : 1;
+    }
+
     protected _resetTransientState (): void {
         this._pendingTierIndex = null;
         this._drsBlocked = false;
@@ -1341,6 +1366,8 @@ export class ThermalController {
         this._setTierIndex(target);
         // 校正时机之三：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
+        // 步进也是显式改档：拦截恢复值对齐到新档位（拦截期间可能只应用了帧率）。
+        this._syncDrsRestoreToTier();
         this._onTierAdvanced('DOWN', changes, this._timeSource());
         this._notifyTierChange(force ? 'manual' : 'auto');
         // 一字段一事件：下游按"一次动作 = 一根杠杆"聚合，合并成一条会让统计错乱。
@@ -1386,6 +1413,8 @@ export class ThermalController {
         this._setTierIndex(target);
         // applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
+        // 步进也是显式改档：拦截恢复值对齐到新档位。
+        this._syncDrsRestoreToTier();
         this._onTierAdvanced('UP', changes, now);
         this._notifyTierChange(force ? 'manual' : 'auto');
         for (const change of changes) {

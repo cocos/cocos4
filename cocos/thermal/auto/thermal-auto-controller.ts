@@ -313,8 +313,9 @@ export class ThermalAutoController extends ThermalController implements ThermalE
      * @zh 采样器里的证据够不够支撑一次判定（`requiredSpanMs` 是这次判定需要的覆盖时长）。
      * 升档观察与降档判定共用这一条：降档要覆盖半个采样窗，升档要覆盖观察期的 90%。窗口太薄在
      * 两个方向上都是错误证据 —— 切后台回来只有一两帧，拿它判要么把撑住的升档降回去，要么被一帧
-     * 唤醒卡顿误降档。没有 `getWindowSpanMs` 的采样器保持旧的 30 条门槛；没有 `getSampleCount`
-     * 的保持"不查条数"。
+     * 唤醒卡顿误降档。覆盖度优先用 `getCoverageMs()`（未钳制的原始帧间隔之和）：首尾跨度会把
+     * 挂起/后台的整段间隔算进去，切回来一两秒就能凑够；没有该接口时回退到 `getWindowSpanMs()`。没有
+     * `getWindowSpanMs` 的采样器保持旧的 30 条门槛；没有 `getSampleCount` 的保持"不查条数"。
      */
     private _hasEnoughEvidence (requiredSpanMs: number): boolean {
         const sampler = this._sampler;
@@ -324,7 +325,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         const span = typeof sampler.getWindowSpanMs === 'function'
             ? sampler.getWindowSpanMs()
             : undefined;
-        const minCount = span === undefined
+        // 覆盖度优先用"有效帧时间之和"：首尾跨度会把挂起/后台的整段间隔算进去。
+        const coverage = typeof sampler.getCoverageMs === 'function'
+            ? sampler.getCoverageMs()
+            : span;
+        const minCount = coverage === undefined
             ? ThermalAutoController.MIN_DECISION_SAMPLES_LEGACY
             : ThermalAutoController.MIN_DECISION_SAMPLES_HARD;
         const count = typeof sampler.getSampleCount === 'function'
@@ -333,7 +338,7 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         if (count < minCount) {
             return false;
         }
-        return span === undefined || span >= requiredSpanMs;
+        return coverage === undefined || coverage >= requiredSpanMs;
     }
 
     private get _probeIntervalMs (): number {

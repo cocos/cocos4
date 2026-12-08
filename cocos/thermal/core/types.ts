@@ -331,6 +331,17 @@ export interface IFrameTimeSampler {
      * （低帧率下固定条数永远达不到）。未提供的采样器保持只看条数的旧行为。
      */
     getWindowSpanMs?(): number;
+    /**
+     * @en Effective time actually covered by the recorded samples, in milliseconds: the sum of the
+     * recorded frame times. Unlike the first-to-last span, a suspended/backgrounded gap contributes
+     * nothing — the sampler drops intervals above `MAX_FRAME_DELTA_MS` without recording them — so a
+     * decision can never be made on a window whose coverage was inflated by time the app did not
+     * render. Optional; without it the controller falls back to `getWindowSpanMs`.
+     * @zh 窗口内样本真正覆盖的有效时长（ms）：各样本帧时间之和。与"首尾跨度"不同，挂起/后台的
+     * 整段间隔不计入（采样器把超过 `MAX_FRAME_DELTA_MS` 的间隔整段丢掉、不记样本），所以判定
+     * 不会拿被"没渲染的时间"注水的窗口当证据。可选；未提供时控制器回退到 `getWindowSpanMs`。
+     */
+    getCoverageMs?(): number;
     reset (): void;
     /**
      * @en Length of the sliding window in seconds. Optional: when provided, the controller aligns its

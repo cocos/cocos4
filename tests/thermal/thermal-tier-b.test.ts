@@ -636,4 +636,39 @@ describe('Thermal Step B · ③ 对外 API + 自动模式禁用清单', () => {
         controller.disable();
         expect(read().scale).toBeCloseTo(0.85);
     });
+
+    test('setTier(0) 回 base：base 档 onApply 收到的 reason 是 restore', () => {
+        const { controller, read } = build();
+        const reasons: string[] = [];
+        controller.enable();
+        controller.setDowngradeLadder(
+            [{ frameRate: 30 }],
+            { base: { frameRate: 60, scale: 1.0, onApply: (ctx) => reasons.push(ctx.reason) } },
+        );
+        expect(controller.stepDown()).toBe(true);
+        expect(read().fps).toBe(30);
+        reasons.length = 0;
+
+        expect(controller.setTier(0)).toBe(true);
+        fire();
+
+        // 契约（types.ts）：'restore' 包含 restore() / disable() / setTier(0)
+        expect(reasons).toEqual(['restore']);
+        controller.disable();
+    });
+
+    test('同帧 setTier 后 setBase：旧请求被作废，不会被帧末覆盖', () => {
+        const { controller, read } = build();
+        controller.enable();
+        controller.setDowngradeLadder([{ frameRate: 30 }], { base: { frameRate: 60, scale: 1.0 } });
+
+        expect(controller.setTier(1)).toBe(true);              // 请求 30fps 档
+        controller.setBase({ scale: 0.85 });                    // 同帧换 base，当前档按新 base 重放
+        expect(read()).toEqual({ fps: 60, scale: 0.85 });
+
+        fire();
+        expect(controller.getTier()).toBe(0);                   // 旧 setTier(1) 不许再落盘
+        expect(read()).toEqual({ fps: 60, scale: 0.85 });
+        controller.disable();
+    });
 });
