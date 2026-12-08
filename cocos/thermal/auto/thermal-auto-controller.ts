@@ -60,7 +60,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
     protected static readonly MIN_DECISION_SAMPLES_LEGACY = 30;
 
     // ---- 试探升档的状态（只在自动模式有意义，core 不感知）----
-    /** 最近一次观察窗口里升上去的杠杆；一次升档可能同时动两个，所以是数组 */
+    /**
+     * 最近一次观察窗口里升上去的杠杆；一次升档可能同时动两个，所以是数组。
+     * 空数组不是"没有观察窗"——它表示升到的是纯业务档位（只有 `onApply`，没动任何杠杆）：
+     * 窗照样开、照样结算，失败记到档位级退避上（`_tierFailCount`）。
+     */
     protected _upProbeLever: ThermalLever[] | null = null;
     protected _upProbeAt = 0;
     protected _frameRateFailCount = 0;
@@ -70,6 +74,15 @@ export class ThermalAutoController extends ThermalController implements ThermalE
     /** 当前观察窗口是否由"自动试探"打开（手动 stepUp 打开时不自动连升） */
     protected _probeIsAuto = false;
     protected _nextAutoProbeAt = 0;
+    /**
+     * 纯业务档位（只有 `onApply`，升/降档没动任何杠杆）的失败记账。
+     * 这类档位没有 frameRate / scale 可记，`_frameRateFailCount` / `_scaleFailCount` 永远不会
+     * 增加，`recoveryBackoffSeconds` 于是整条失效：失败后只按 `probeIntervalSeconds` 重排，
+     * 退避期里仍会反复试探、反复切档。所以单开一份档位级记账。
+     * @zh 纯业务档位的失败退避（不依赖杠杆）。
+     */
+    protected _tierFailCount = 0;
+    protected _tierUpBlockedUntil = 0;
 
     constructor (
         config: ThermalConfig,
@@ -112,6 +125,8 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         this._scaleFailCount = 0;
         this._frameRateUpBlockedUntil = 0;
         this._scaleUpBlockedUntil = 0;
+        this._tierFailCount = 0;
+        this._tierUpBlockedUntil = 0;
     }
 
     /**
@@ -282,6 +297,45 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         return Math.max(1, windowSeconds) * 1000;
     }
 
+    /** 一次升档观察实际要等的时长：不超过采样窗（平均值只覆盖窗内的样本）。 */
+    private get _probeWindowMs (): number {
+        return Math.min(this._recoveryProbeMs, this._samplingWindowMs);
+    }
+
+    /**
+     * @en Whether the sampler holds enough evidence for a decision that needs `requiredSpanMs` of
+     * coverage. Both directions share this one rule: a downgrade needs half a sampling window, an
+     * upgrade probe needs 90% of its observation period. A thin window is the same lie in both
+     * cases — a backgrounded app returns with one or two frames, and a verdict on those either
+     * rolls a healthy upgrade back or downgrades on one wake-up stall. Samplers without
+     * `getWindowSpanMs` keep the legacy 30-sample gate; samplers without `getSampleCount` keep the
+     * old "no count check" behaviour.
+     * @zh 采样器里的证据够不够支撑一次判定（`requiredSpanMs` 是这次判定需要的覆盖时长）。
+     * 升档观察与降档判定共用这一条：降档要覆盖半个采样窗，升档要覆盖观察期的 90%。窗口太薄在
+     * 两个方向上都是错误证据 —— 切后台回来只有一两帧，拿它判要么把撑住的升档降回去，要么被一帧
+     * 唤醒卡顿误降档。没有 `getWindowSpanMs` 的采样器保持旧的 30 条门槛；没有 `getSampleCount`
+     * 的保持"不查条数"。
+     */
+    private _hasEnoughEvidence (requiredSpanMs: number): boolean {
+        const sampler = this._sampler;
+        if (!sampler) {
+            return true;
+        }
+        const span = typeof sampler.getWindowSpanMs === 'function'
+            ? sampler.getWindowSpanMs()
+            : undefined;
+        const minCount = span === undefined
+            ? ThermalAutoController.MIN_DECISION_SAMPLES_LEGACY
+            : ThermalAutoController.MIN_DECISION_SAMPLES_HARD;
+        const count = typeof sampler.getSampleCount === 'function'
+            ? sampler.getSampleCount()
+            : Number.POSITIVE_INFINITY;
+        if (count < minCount) {
+            return false;
+        }
+        return span === undefined || span >= requiredSpanMs;
+    }
+
     private get _probeIntervalMs (): number {
         return (this._config.probeIntervalSeconds ?? 60) * 1000;
     }
@@ -323,38 +377,16 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         }
 
         // 升档观察期用它自己的证据结算：拿升档后攒下的平均帧时间和当前预算比，超线就失败，
-        // 记失败并立即降回一档。它不查降档门槛，也不等降档判定 —— 两个方向彻底解耦。
+        // 记失败并立即降回一档。它不查降档门槛，也不等降档判定 —— 两个方向彻底解耦，
+        // 但窗口是否"够厚"共用同一条判定（见 _hasEnoughEvidence）。
         if (this._updateRecoveryProbe(now, avgMs)) {
             return; // 已经因升档失败降回一档，本拍不再走降档判定。
         }
 
-        // 判定门槛：条数只做"窗口几乎为空"的硬下限，主要看时间覆盖度。
-        // 触发场景：预热结束 reset 之后、resume 之后、手动 stepUp 之后，窗口是"半空"的；
-        // 微信开发者工具/后台节流时每个 tick 间隔接近 1s，但 993ms < MAX_FRAME_DELTA_MS(1000) 不会被丢弃，
-        // 于是"一个 993ms 的假帧"直接变成 avg=993ms（diff +5858%）→ 误降一档。
-        // 实际运行时同样会发生（GC 长停顿、切前后台的边缘情况），所以要有覆盖度兜底，
-        // 而不是只靠时间阈值。
-        // 为什么改成覆盖度：固定条数（原 30 条）在低帧率下永远达不到——窗口 5s、持续 5fps
-        // 只有约 25 个样本，自动模式会永远不降档。改为"至少覆盖半个窗口"后，5fps 攒 2.5s
-        // 即可判定；硬下限只保留 4 条，防止只有一两个样本时被单个异常帧带偏。
-        // 以采样器的实际窗口为准，config 只作兜底：采样器窗口在构造时固定，
-        // setAutoPolicy({ windowSeconds }) 只改 _config；按 config 算覆盖度会要求一个
-        // 采样器永远达不到的跨度（例如采样器 5s、config 30s → 要求 15s），自动模式永不判定。
-        const windowSeconds = sampler.windowSeconds ?? this._config.windowSeconds ?? 20;
-        const windowMs = Math.max(1, windowSeconds) * 1000;
-        // 未实现 getWindowSpanMs 的采样器保持旧的 30 条门槛（不能因为拿不到覆盖度就放松保护）。
-        // 实现了覆盖度的采样器才用 4 条硬下限 + 半窗覆盖度。
-        const hasSpan = typeof sampler.getWindowSpanMs === 'function';
-        const minCount = hasSpan
-            ? ThermalAutoController.MIN_DECISION_SAMPLES_HARD
-            : ThermalAutoController.MIN_DECISION_SAMPLES_LEGACY;
-        const span = hasSpan ? sampler.getWindowSpanMs!() : windowMs;
-        // 没有 getSampleCount 的自定义采样器保持旧行为（旧代码同样只在方法存在时检查条数）。
-        const count = sampler.getSampleCount ? sampler.getSampleCount() : Number.POSITIVE_INFINITY;
-        if (count < minCount) {
-            return;
-        }
-        if (span < windowMs * 0.5) {
+        // 判定门槛：降档要覆盖半个采样窗（升档观察期在 _updateRecoveryProbe 里按自己的长度判）。
+        // 以采样器的实际窗口为准：采样器窗口在构造时固定，`setAutoPolicy({ windowSeconds })` 只改
+        // _config，按 config 算覆盖度会要求一个采样器永远达不到的跨度（5s 采样器 + config 30s → 15s）。
+        if (!this._hasEnoughEvidence(this._samplingWindowMs * 0.5)) {
             return;
         }
 
@@ -387,6 +419,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             // 正在观察上一次升档的成败，本轮不叠加试探。
             return;
         }
+        if (now < this._tierUpBlockedUntil) {
+            // 纯业务档位失败后的退避：到期再试，别在退避期里反复切档。
+            this._nextAutoProbeAt = this._tierUpBlockedUntil;
+            return;
+        }
         this._nextAutoProbeAt = 0;
         const moved = this._stepUpByLadder(false, 0, 0, now);
         if (moved) {
@@ -401,6 +438,7 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         const blockedUntil = Math.max(
             this._isUpBlocked('scale', now) ? this._scaleUpBlockedUntil : 0,
             this._isUpBlocked('frameRate', now) ? this._frameRateUpBlockedUntil : 0,
+            this._tierUpBlockedUntil > now ? this._tierUpBlockedUntil : 0,
         );
         if (blockedUntil > now) {
             // 退避到期再试；退避可能比 probeInterval 长，这里直接对齐到到期时刻。
@@ -414,9 +452,19 @@ export class ThermalAutoController extends ThermalController implements ThermalE
      * frame time with the current budget. Staying on the trigger line means the upgrade held;
      * exceeding it means the upgrade failed, so the failure is counted, the window is closed and
      * the tier is stepped back down immediately — no downgrade gate involved.
+     *
+     * The window is only settled once it holds enough valid foreground samples (see
+     * {@link _hasEnoughEvidence}): a backgrounded app comes back with one or two frames, and a
+     * verdict on those would roll back a healthy upgrade. Until then the probe simply stays open.
+     * A failed probe on a business-only tier (no lever changed) is counted against the tier, so
+     * `recoveryBackoffSeconds` covers those tiers too.
      * @zh 升档观察期用"自己的证据"结算：升档清空了采样窗，观察期到点时窗里全是升档后的样本，
      * 直接拿平均帧时间和当前预算比。没有超触发线 = 撑住了；超了 = 升档失败，记失败、关窗，
      * 并立即降回一档（不必等降档门槛，也不参与降档判定）。
+     *
+     * 到点不等于有证据：窗口里必须有足够的有效前台样本（见 {@link _hasEnoughEvidence}），
+     * 切后台回来只有一两帧时窗继续开着，不结算；纯业务档位（没动任何杠杆）失败的记账落到
+     * 档位级退避上，让 `recoveryBackoffSeconds` 也覆盖这类档位。
      * @returns 是否已经因失败降回一档（true 时本拍不再走降档判定）。
      */
     private _updateRecoveryProbe (now: number, avgMs: number): boolean {
@@ -424,8 +472,12 @@ export class ThermalAutoController extends ThermalController implements ThermalE
             return false;
         }
         // 观察期不会超过采样窗：平均值只覆盖窗内的样本，多等没有意义。
-        const probeMs = Math.min(this._recoveryProbeMs, this._samplingWindowMs);
+        const probeMs = this._probeWindowMs;
         if (now - this._upProbeAt < probeMs) {
+            return false;
+        }
+        if (!this._hasEnoughEvidence(probeMs * 0.9)) {
+            // 证据不足（典型：切后台 25 秒回来只有两帧）：窗继续开着，等覆盖够了再结算。
             return false;
         }
 
@@ -440,6 +492,11 @@ export class ThermalAutoController extends ThermalController implements ThermalE
         const held = targetMs > 0 && avgMs < targetMs * (1 + trigger);
 
         if (held) {
+            if (levers.length === 0) {
+                // 纯业务档位撑住了：清零档位级失败计数，退避不再累计。
+                this._tierFailCount = 0;
+                this._tierUpBlockedUntil = 0;
+            }
             for (const lever of levers) {
                 this._resetRecoveryFailCount(lever);
             }
@@ -470,7 +527,7 @@ export class ThermalAutoController extends ThermalController implements ThermalE
     protected _doStepDown (preAvgMs: number, targetMs: number, now: number, force: boolean): boolean {
         // 观察期内又降档 = 上次升档失败：记录失败、退避翻倍。
         const probeLevers = this._upProbeLever;
-        const inProbeWindow = !force && !!probeLevers && now - this._upProbeAt <= this._recoveryProbeMs;
+        const inProbeWindow = !force && !!probeLevers && now - this._upProbeAt <= this._probeWindowMs;
         if (inProbeWindow && probeLevers) {
             this._recordRecoveryFailure(probeLevers, now);
         }
@@ -568,6 +625,14 @@ export class ThermalAutoController extends ThermalController implements ThermalE
 
     /** 记录一次升档失败（一次升档可能同时动了两个杠杆，所以按杠杆列表逐个记）。 */
     private _recordRecoveryFailure (levers: ThermalLever[], now: number): void {
+        if (levers.length === 0) {
+            // 纯业务档位（只有 onApply）升/降档没动任何杠杆，没有 frameRate / scale 可记 ——
+            // 若不单开一份记账，`recoveryBackoffSeconds` 对这类档位整条失效，退避期内仍会
+            // 按 probeIntervalSeconds 反复试探、反复切档。
+            this._tierFailCount += 1;
+            this._tierUpBlockedUntil = now + this._recoveryBackoffMs(this._tierFailCount);
+            return;
+        }
         for (const lever of levers) {
             if (lever === 'frameRate') {
                 this._frameRateFailCount += 1;

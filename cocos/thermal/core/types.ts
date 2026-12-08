@@ -123,9 +123,14 @@ export interface ThermalAutoPolicy {
      * @en Upgrade observation window in seconds. When it elapses, the average frame time collected
      * after the upgrade is compared with the current budget: staying on the trigger line means the
      * upgrade held; exceeding it means it failed (counted as a failure, then stepped back down
-     * immediately). The observation never outlasts the sampling window. Default 15.
+     * immediately). The observation never outlasts the sampling window, and it is only settled once
+     * the window holds enough valid foreground samples — a suspended/backgrounded gap produces no
+     * frames, so judging on the one or two frames after returning would roll back a healthy upgrade.
+     * Default 15.
      * @zh 升档观察期（秒）。到点时拿升档后攒下的平均帧时间和当前预算比：不超过触发线 = 撑住了；
-     * 超过 = 升档失败（记失败并立即降回一档）。观察期不会超过采样窗。默认 15。
+     * 超过 = 升档失败（记失败并立即降回一档）。观察期不会超过采样窗；而且只有窗里攒够有效的
+     * 前台样本才结算 —— 切后台 / 挂起期间不出帧，拿回来那一两帧判档会把撑住的升档误降回去。
+     * 默认 15。
      */
     recoveryProbeSeconds?: number;
     /** @en Base backoff after a failed upgrade, in seconds (doubles per failure). Default 60. @zh 升档失败的基础退避（秒），连续失败翻倍，默认 60。 */
@@ -243,9 +248,14 @@ export interface ThermalConfig {
      * @en Upgrade observation window in seconds. When it elapses, the average frame time collected
      * after the upgrade is compared with the current budget: staying on the trigger line means the
      * upgrade held; exceeding it means it failed (counted as a failure, then stepped back down
-     * immediately). The observation never outlasts the sampling window. Default 15.
+     * immediately). The observation never outlasts the sampling window, and it is only settled once
+     * the window holds enough valid foreground samples — a suspended/backgrounded gap produces no
+     * frames, so judging on the one or two frames after returning would roll back a healthy upgrade.
+     * Default 15.
      * @zh 升档观察期（秒）。到点时拿升档后攒下的平均帧时间和当前预算比：不超过触发线 = 撑住了；
-     * 超过 = 升档失败（记失败并立即降回一档）。观察期不会超过采样窗。默认 15。
+     * 超过 = 升档失败（记失败并立即降回一档）。观察期不会超过采样窗；而且只有窗里攒够有效的
+     * 前台样本才结算 —— 切后台 / 挂起期间不出帧，拿回来那一两帧判档会把撑住的升档误降回去。
+     * 默认 15。
      */
     recoveryProbeSeconds?: number;
     /**
