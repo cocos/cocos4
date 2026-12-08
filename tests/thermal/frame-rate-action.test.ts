@@ -368,6 +368,27 @@ describe('物理子步预算：3D / 2D 两套系统都要够用', () => {
         expect(sys.maxSubSteps).toBe(3);       // 不能覆盖成最初的 1，也不能留 4
     });
 
+    test('业务连改两次：再次接管时以最终业务值为基线，不被旧基线覆盖', () => {
+        const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 1 };
+        cclegacy.PhysicsSystem = { instance: sys };
+        const action = makeAction([60, 30, 10], 10);
+
+        action.stepDown();                     // 60 -> 30：温控写 2（基线 1）
+        expect(sys.maxSubSteps).toBe(2);
+        sys.maxSubSteps = 3;                   // 业务第一次改：3
+        action.stepUp();                       // 30 -> 60：需要 1 ≤ 3，不写；基线应刷成 3
+        expect(sys.maxSubSteps).toBe(3);
+
+        sys.maxSubSteps = 5;                   // 业务第二次改：5（温控此时没在写）
+        action.stepDown();                     // 60 -> 30：需要 2 ≤ 5，不写；基线应刷成 5
+        expect(sys.maxSubSteps).toBe(5);
+        action.stepDown();                     // 30 -> 10：需要 6 > 5，写 6
+        expect(sys.maxSubSteps).toBe(6);
+
+        action.restore();
+        expect(sys.maxSubSteps).toBe(5);       // 不是旧基线 3
+    });
+
     test('物理已经够用时不改写 maxSubSteps', () => {
         const sys = { fixedTimeStep: 1 / 60, maxSubSteps: 3 };
         cclegacy.PhysicsSystem = { instance: sys };

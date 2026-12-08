@@ -276,7 +276,8 @@ export class FrameRateAction implements IThermalAction {
 
     /**
      * 把 `sys.maxSubSteps` 抬到"一个帧间隔能被固定步长整除"的值，并记账以便 restore。
-     * 已经够用时不写；业务在两次干预之间改过该值时，以业务的值作为新的回滚基线。
+     * 已经够用时不写；只要当前值不归温控所有（还没写过，或业务在写入之后改过），就以当前业务值
+     * 作为新的回滚基线 —— 业务连改两次时，第二次也必须被看见。
      */
     private _raisePhysicsBudget (
         sys: PhysicsBudgetTarget | null,
@@ -292,9 +293,10 @@ export class FrameRateAction implements IThermalAction {
         const current = typeof sys.maxSubSteps === 'number' ? sys.maxSubSteps : 1;
         let baseline = record ? record.baseline : current;
         let applied = record ? record.applied : null;
-        if (applied !== null && current !== applied) {
-            // 业务在我们两次写入之间改过这个值：旧基线已经过期，以业务的值作为新基线，
-            // 否则下一次 restore 会把业务后来设置的 3 覆盖成温控最初看到的 1。
+        if (applied === null || current !== applied) {
+            // 温控没有"持有"当前值：要么上次只记了基线没写（applied === null，值仍归业务），
+            // 要么业务在我们写入之后又改过。两种都以当前业务值作为新基线，否则业务改两次时
+            // 第二次的 5 会被第一次记下的 3 覆盖。
             baseline = current;
             applied = null;
         }
