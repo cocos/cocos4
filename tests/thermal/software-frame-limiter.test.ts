@@ -50,7 +50,7 @@ describe('thermal software frame limiter', () => {
         expect(state.accumulator).toBeLessThan(18);
     });
 
-    test('暂停/初始化后大时间跳变被封顶，快速恢复隔帧节奏', () => {
+    test('暂停/初始化后大时间跳变最多连发几帧，随后恢复隔帧节奏', () => {
         const state = newState();
         shouldRenderFrame(state, 0, 30); // 初始化
         // 模拟暂停后恢复：时间跳变 10 秒
@@ -65,8 +65,9 @@ describe('thermal software frame limiter', () => {
                 consecutiveRenders = 0;
             }
         }
-        // 封顶 100ms 后，最多连续渲染约 5 帧就回到隔帧节奏（不封顶时会连续渲染几十帧）
-        expect(maxConsecutive).toBeLessThanOrEqual(5);
+        // 整段欠账被丢弃，只留下不足一个间隔的余数：最多连发 3 帧就回到隔帧节奏。
+        // 不丢弃欠账时会连续渲染几百帧。
+        expect(maxConsecutive).toBeLessThanOrEqual(3);
     });
 
     test('默认门控：只在小游戏平台开启', () => {
@@ -172,6 +173,84 @@ describe('thermal software frame limiter', () => {
                 tick();
             }
             expect(original).toHaveBeenCalledTimes(5);
+        });
+
+        test('宿主 20fps 一分钟 → 恢复 60fps 的第一秒仍按 30fps 放行（丢掉错过的帧预算）', () => {
+            const limiter = makeLimiter(true);
+            limiter.setTarget(30);
+            now = 0;
+            limiter.attach();
+            const tick = pacer.onTick as () => void;
+
+            // 宿主只能按 20fps 回调，目标 30：每一帧都该放行，但不应攒下预算。
+            for (let i = 0; i < 60 * 20; i++) {
+                now += 50;
+                tick();
+            }
+            expect(original).toHaveBeenCalledTimes(60 * 20);
+
+            // 宿主恢复 60fps 后的第一秒：只应有约 30 帧，而不是把一分钟的欠账一次性补成 60 帧。
+            original.mockClear();
+            for (let i = 0; i < 60; i++) {
+                now += 16.7;
+                tick();
+            }
+            expect(original.mock.calls.length).toBeGreaterThanOrEqual(28);
+            expect(original.mock.calls.length).toBeLessThanOrEqual(32);
+        });
+
+        test('业务把 game.frameRate 写回 60：下一 tick 自动卸载限帧器并逐帧放行', () => {
+            let live = 30;
+            original = jest.fn();
+            pacer = { onTick: original };
+            const limiter = new SoftwareFrameLimiter(() => pacer, true, () => live);
+            limiter.setTarget(30);
+            now = 0;
+            limiter.attach();
+            const tick = pacer.onTick as () => void;
+
+            // 温控压在 30：每两帧放行一次。
+            now = 16.7; tick();
+            now = 33.4; tick();
+            expect(original).toHaveBeenCalledTimes(1);
+
+            live = 60; // 业务绕过温控把目标写回 60
+            now = 50.1; tick();
+            expect(pacer.onTick).toBe(original);
+            expect(limiter.attached).toBe(false);
+
+            original.mockClear();
+            const afterDetach = pacer.onTick as () => void;
+            for (let i = 0; i < 5; i++) {
+                now += 16.7;
+                afterDetach();
+            }
+            expect(original).toHaveBeenCalledTimes(5);
+        });
+
+        test('业务把目标改成另一个低于 60 的值：限帧器跟随新目标', () => {
+            let live = 30;
+            original = jest.fn();
+            pacer = { onTick: original };
+            const limiter = new SoftwareFrameLimiter(() => pacer, true, () => live);
+            limiter.setTarget(30);
+            now = 0;
+            limiter.attach();
+            const tick = pacer.onTick as () => void;
+
+            live = 20;
+            now = 16.7; tick();
+            expect(limiter.attached).toBe(true);
+            expect(limiter.targetFrameRate).toBe(20);
+
+            // 目标 20fps = 每 50ms 一帧：此后 500ms 只应有约 10 帧。
+            original.mockClear();
+            for (let i = 0; i < 30; i++) {
+                now += 16.7;
+                tick();
+            }
+            expect(original.mock.calls.length).toBeGreaterThanOrEqual(9);
+            expect(original.mock.calls.length).toBeLessThanOrEqual(11);
         });
     });
 });

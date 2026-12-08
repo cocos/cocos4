@@ -174,6 +174,48 @@ describe('FrameRateAction', () => {
             expect(current).toBe(60);
             expect(limiter.attached).toBe(false);
         });
+
+        test('业务把 game.frameRate 写回 60 后，stepUp 到顶也必须卸载旧的 30fps 限帧', () => {
+            let current = 60;
+            const { pacer, limiter } = makeLimiter();
+            const original = pacer.onTick;
+            const action = new FrameRateAction(30, [60, 30], () => current, (fps) => { current = fps; }, limiter);
+
+            action.stepDown();
+            expect(limiter.attached).toBe(true);
+
+            current = 60; // 业务绕过温控写回 60
+            expect(action.stepUp()).toBe(false); // 已经到顶，没有档位可升
+            expect(limiter.attached).toBe(false);
+            expect(pacer.onTick).toBe(original);
+        });
+
+        test('业务把 game.frameRate 写回 60 后，getCurrent 也会让旧限帧器停压', () => {
+            let current = 60;
+            const { pacer, limiter } = makeLimiter();
+            const original = pacer.onTick;
+            const action = new FrameRateAction(30, [60, 30], () => current, (fps) => { current = fps; }, limiter);
+
+            action.stepDown();
+            current = 60;
+            expect(action.getCurrent()).toBe(60);
+            expect(limiter.attached).toBe(false);
+            expect(pacer.onTick).toBe(original);
+        });
+
+        test('业务写回 60 后再换表（keepCurrent）：不能把旧限帧器重新挂回 30', () => {
+            let current = 60;
+            const { limiter } = makeLimiter();
+            const action = new FrameRateAction(30, [60, 30], () => current, (fps) => { current = fps; }, limiter);
+
+            action.stepDown();
+            expect(limiter.attached).toBe(true);
+
+            current = 60;
+            action.setTiers([60, 30], 30, true);
+            expect(current).toBe(60); // 不闪回、也不写低档
+            expect(limiter.attached).toBe(false);
+        });
     });
 
     describe('默认限帧器的接缝', () => {

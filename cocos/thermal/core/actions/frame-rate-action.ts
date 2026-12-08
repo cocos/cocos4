@@ -91,6 +91,7 @@ export function createDefaultLimiter (): SoftwareFrameLimiter {
     return new SoftwareFrameLimiter(
         getGamePacer,
         defaultSoftwareFrameLimitEnabled(MINIGAME, WECHAT_MINI_PROGRAM),
+        defaultReadCurrentFps,
     );
 }
 
@@ -102,12 +103,13 @@ export function createDefaultLimiter (): SoftwareFrameLimiter {
  * While thermal drives the rate below 60 (and below the project's original rate), this action also
  * attaches a {@link SoftwareFrameLimiter}, because some mini-game platforms ignore the preferred
  * frame rate and would keep ticking at 60Hz. The limiter is detached on the way back up, on
- * `restore()` and on `setTiers()`, so a game that never uses thermal stays on the v4.0.0 code path.
+ * `restore()`, on `setTiers()`, and as soon as the app writes `game.frameRate` back to 60 itself,
+ * so a game that never uses thermal stays on the v4.0.0 code path.
  * @zh 温控的帧率动作：按离散档位逐档降/升帧率，绝不一步到地板。构造时记录原帧率，restore() 还原。
  *
  * 当温控把帧率压到 60 以下（且低于项目原帧率）时，本动作会挂上 {@link SoftwareFrameLimiter}：
- * 部分小游戏平台会忽略 preferred frame rate，仍按 60Hz 出 tick。回升、`restore()`、`setTiers()`
- * 时都会卸载，所以不用温控的项目仍走 v4.0.0 的路径。
+ * 部分小游戏平台会忽略 preferred frame rate，仍按 60Hz 出 tick。回升、`restore()`、`setTiers()`、
+ * 以及业务自己把 `game.frameRate` 写回 60 时都会卸载，所以不用温控的项目仍走 v4.0.0 的路径。
  */
 export class FrameRateAction implements IThermalAction {
     private _originalFrameRate: number;
@@ -157,8 +159,17 @@ export class FrameRateAction implements IThermalAction {
     /** 外部可能直接改 game.frameRate（项目自带的 setFps、其他系统），决策前读实时值 */
     private _syncCurrent (): void {
         const live = this._readFrameRate();
-        if (typeof live === 'number' && Number.isFinite(live) && live > 0) {
+        if (typeof live === 'number' && Number.isFinite(live) && live > 0 && live !== this._currentFrameRate) {
             this._currentFrameRate = live;
+            // 业务把目标帧率改走（典型是写回 60）时不经过本动作，限帧器的目标还停在旧值。
+            // 这里立刻对齐：达到无需限帧的门槛就卸载，否则跟随新的目标值。
+            if (this._limiter.attached) {
+                if (live >= SOFTWARE_FRAME_LIMIT_THRESHOLD || live >= this._originalFrameRate - LEVEL_EPSILON) {
+                    this._limiter.detach();
+                } else {
+                    this._limiter.setTarget(live);
+                }
+            }
         }
     }
 
@@ -210,9 +221,14 @@ export class FrameRateAction implements IThermalAction {
     /**
      * @en Keeps the software frame limiter attached exactly while thermal drives the rate below 60
      * and below the project's original rate. A project that already runs at 30 on a platform that
-     * ignores it keeps the v4.0.0 behaviour; only thermal's own downgrade is compensated.
+     * ignores it keeps the v4.0.0 behaviour; only thermal's own downgrade is compensated. Once
+     * attached, the limiter keeps following the live `game.frameRate` on its own every tick (see
+     * `_syncCurrent()` and `SoftwareFrameLimiter`), so a later app write is not stuck under an old
+     * target.
      * @zh 只在温控把帧率压到 60 以下、且低于项目原帧率期间保持软件限帧挂载。项目自己就设在 30 的情况
-     * 仍按 v4.0.0 行为（平台忽略），只补偿温控自己造成的降帧。
+     * 仍按 v4.0.0 行为（平台忽略），只补偿温控自己造成的降帧。挂载之后，限帧器每次 tick 会自己跟随
+     * 实时 `game.frameRate`（见 `_syncCurrent()` 与 `SoftwareFrameLimiter`），业务之后改目标不会
+     * 被旧目标压住。
      */
     private _syncSoftwareFrameLimit (fps: number): void {
         const thermalDriven = fps > 0
@@ -404,6 +420,9 @@ export class FrameRateAction implements IThermalAction {
      * 按刚装好的阶梯同步档位表、不能把画质闪回顶档，就传 `keepCurrent`。
      */
     public setTiers (tiers: number[], floor?: number, keepCurrent = false): void {
+        // 换表前先对齐实时帧率：业务可能在上一次决策之后直接改过 game.frameRate，
+        // keepCurrent 若拿旧值对齐，会把限帧器重新挂到业务已经放弃的档位上。
+        this._syncCurrent();
         if (Number.isFinite(floor as number)) {
             this._minFrameRate = this._sanitizeFloor(floor as number);
         }

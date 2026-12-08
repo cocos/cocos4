@@ -58,8 +58,13 @@ export interface FrameTickTarget {
  */
 export const SOFTWARE_FRAME_LIMIT_THRESHOLD = 60;
 
-/** Maximum delta between two callbacks that is accounted, to survive pause/resume time jumps. */
-const MAX_FRAME_DELTA_MS = 100;
+/**
+ * @en Reads the engine's live target frame rate. Optional: when supplied, an attached limiter
+ * follows external changes (the app writing `game.frameRate`) instead of enforcing a stale target.
+ * @zh 读取引擎当前的目标帧率。可选：提供后，已挂载的限帧器会跟随外部改动（业务直接写
+ * `game.frameRate`），而不是一直执行过期目标。
+ */
+export type LiveFrameRateReader = () => number;
 
 /**
  * @en Default policy for the thermal software frame limiter: only environments where the platform may
@@ -83,12 +88,15 @@ export function defaultSoftwareFrameLimitEnabled (minigame: boolean, wechatMiniP
  * limiting. When the target frame rate is at or above 60 (the default) or not set, every frame is
  * rendered, which is exactly the engine's previous behaviour (zero regression). For lower targets the
  * callback is throttled: RAF keeps firing at 60Hz, but only every N-th frame actually ticks.
+ * Time the host spends slower than the target (or a pause/long GC) is dropped instead of repaid, so
+ * a slow period is never followed by a burst of frames at the old, faster pace.
  *
  * Limitation: a target that does not divide 60 evenly (e.g. 45 on a 60Hz display) produces uneven
  * frame intervals (16.7ms / 33.3ms alternating) and therefore judder. This is a physical limit of
  * software limiting, not a bug - thermal tiers should use divisors of 60 such as 30/20/15.
  * @zh 判断当前帧是否应渲染，实现软件限帧。目标帧率 >= 60（默认）或未设限时每帧都渲染，与引擎改动前
  * 完全一致（零回归）。目标更低时对回调节流：RAF 仍以 60Hz 触发，但每隔 N 帧才真正 tick。
+ * 宿主比目标慢（或暂停、长 GC）的时间会被丢掉而不是补发，所以慢一段之后不会用原来更快的节奏连发。
  *
  * 局限：不能整除 60 的目标帧率（如 60Hz 屏上的 45）会造成帧间隔不均（16.7ms / 33.3ms 交替）→
  * 抖动，这是软件限帧的物理限制而非 bug，温控档位建议用 30/20/15 这类 60 的整除档。
@@ -111,15 +119,26 @@ export function shouldRenderFrame (state: FrameLimiterState, now: number, target
         return true;
     }
     const intervalMs = 1000 / targetFrameRate;
-    // Cap the delta so a large time jump (pause/resume or initialization) cannot flood the
-    // accumulator and make the limiter render at full speed for a long time.
-    const delta = Math.min(now - state.lastTime, MAX_FRAME_DELTA_MS);
+    // Clamp a backward clock jump to 0 so it cannot starve the limiter. No delta cap is needed:
+    // the modulo below drops every whole interval of forward backlog, however large.
+    // 时间源回退钳到 0，避免把累加器打成负数、反向多丢帧。正向欠账不论多大都由下面的取余丢弃，
+    // 不需要再单独封顶单次 delta。
+    const delta = Math.max(now - state.lastTime, 0);
     state.accumulator += delta;
     state.lastTime = now;
     if (state.accumulator < intervalMs) {
         return false; // Not enough accumulated time for one frame yet, skip.
     }
-    state.accumulator -= intervalMs; // Keep the remainder to avoid accumulating error.
+    // One callback can only render one frame. Whatever is left beyond that frame's interval is
+    // time the host already spent *before* this callback (a host slower than the target, a pause,
+    // a long GC): it cannot be paid back by rendering extra frames later without running at full
+    // speed. Keep only the sub-interval remainder and drop the whole missed intervals.
+    // Without this, 20fps for one minute at a 30fps target accumulates ~20s of budget, so the
+    // limiter passes every frame for ~20s after the host recovers to 60fps.
+    // 一次回调最多只能渲染一帧。扣掉这一帧的间隔后，剩下的整段间隔都是"回调之前"已经过去的时间
+    // （宿主比目标慢、暂停、长 GC）：如果留着，宿主恢复后就会用满速把这些帧补回来。这里只保留
+    // 不足一个间隔的余数，整段错过的预算直接丢掉。
+    state.accumulator %= intervalMs;
     return true;
 }
 
@@ -141,10 +160,18 @@ export class SoftwareFrameLimiter {
     /**
      * @param getPacer - Returns the pacer to wrap, or null when it is not available yet.
      * @param platformEnabled - Whether this platform needs software limiting at all (Web/Native: false).
+     * @param readLiveFrameRate - Optional reader of the engine's current target frame rate. When
+     *   supplied, every tick checks it: if the app wrote a new `game.frameRate`, the limiter follows
+     *   that value (and detaches once it reaches the no-limit threshold) instead of keeping the
+     *   target that thermal last wrote. Omitted in unit tests that drive `setTarget()` directly.
+     * @zh 可选：读取引擎当前目标帧率的函数。提供后每次 tick 都会检查，业务直接改了
+     * `game.frameRate` 时限帧器会跟随新值（达到"无需限帧"门槛后自动卸载），而不是继续执行温控
+     * 上次写入的旧目标。单元测试直接驱动 `setTarget()` 时可以省略。
      */
     constructor (
         private readonly _getPacer: () => FrameTickTarget | null,
         private readonly _platformEnabled: boolean,
+        private readonly _readLiveFrameRate?: LiveFrameRateReader,
     ) {
     }
 
@@ -160,8 +187,12 @@ export class SoftwareFrameLimiter {
 
     /** @en Updates the target frame rate. Does not attach by itself. @zh 更新目标帧率。本身不挂载。 */
     public setTarget (fps: number): void {
-        if (Number.isFinite(fps) && fps > 0) {
+        if (Number.isFinite(fps) && fps > 0 && fps !== this._targetFrameRate) {
             this._targetFrameRate = fps;
+            // The old accumulated budget belongs to the old target; start the new target fresh so a
+            // change 60 → 30 cannot immediately pass a burst of frames with the 60fps budget.
+            // 旧预算属于旧目标；换目标时重新计时，避免 60 → 30 时用 60fps 的余量先连发几帧。
+            this._state = { accumulator: 0, lastTime: performance.now() };
         }
     }
 
@@ -191,6 +222,17 @@ export class SoftwareFrameLimiter {
         this.detach();
         this._originalOnTick = original;
         this._boundTick = (): void => {
+            // The app may have written `game.frameRate` behind thermal's back (project setFps,
+            // another system, or a tier change that has not reached us yet). Follow the live value
+            // every tick: keeping the stale target would leave an old 30fps clamp pressing on a
+            // game that now asks for 60fps, with no further thermal call to release it.
+            // 业务可能绕过温控直接写 `game.frameRate`（项目自己的 setFps、其他系统、或还没通知到
+            // 温控的档位切换）。每次 tick 都跟随实时值：否则旧的 30fps 限帧会一直压在已经要 60fps
+            // 的游戏上，而且没有下一次温控调用能把它放开。
+            if (!this._syncTargetFromLive()) {
+                original();
+                return;
+            }
             if (!shouldRenderFrame(this._state, performance.now(), this._targetFrameRate)) {
                 return;
             }
@@ -199,6 +241,29 @@ export class SoftwareFrameLimiter {
         pacer.onTick = this._boundTick;
         this._installedPacer = pacer;
         this._state = { accumulator: 0, lastTime: performance.now() };
+        return true;
+    }
+
+    /**
+     * @en Re-aligns the enforced target with the live `game.frameRate`. Returns false when limiting
+     * is no longer needed (the target reached the no-limit threshold and the wrapper was detached),
+     * so the caller must pass the current frame through.
+     * @zh 把执行目标与实时 `game.frameRate` 对齐。返回 false 表示已不需要限帧（目标达到门槛并已
+     * 卸载包装），调用方必须放行当前帧。
+     */
+    private _syncTargetFromLive (): boolean {
+        if (!this._readLiveFrameRate) {
+            return true;
+        }
+        const live = this._readLiveFrameRate();
+        if (!Number.isFinite(live) || live <= 0 || live === this._targetFrameRate) {
+            return true;
+        }
+        if (live >= SOFTWARE_FRAME_LIMIT_THRESHOLD) {
+            this.detach();
+            return false;
+        }
+        this.setTarget(live);
         return true;
     }
 
