@@ -222,6 +222,8 @@ export class ThermalController {
         // 杠杆启停会把 scale 推回原值：和 setTier/setBase 同一契约，显式改档要作废升档观察窗。
         // 值没变（重复调用）时不动窗，避免无意义地丢掉正在观察的升档证据。
         if (changed) {
+            // 开关分辨率杠杆 = 显式改档：旧的拦截恢复值作废，否则重新打开时会被写回旧值。
+            this._voidDrsRestore();
             this._onExplicitTierApply();
         }
     }
@@ -299,6 +301,8 @@ export class ThermalController {
         // 档位表变了，阶梯里"每一档长什么样"也就变了：重建后再按真实杠杆状态对齐索引。
         this._rebuildLadder();
         this._correctedTierIndex(true, 0);
+        // 两轴 setter 会把杠杆推回最高档：旧的拦截恢复值作废。
+        this._voidDrsRestore();
         // 两轴 setter 也会把杠杆推回最高档：和 setTier/setBase 一样，显式改档要作废升档观察窗。
         this._onExplicitTierApply();
     }
@@ -759,6 +763,8 @@ export class ThermalController {
         this._setTierIndex(safeTarget);
         // 校正时机：applyTier 之后核对一次（杠杆可能因地板/禁用没走满）。
         this._correctedTierIndex(true);
+        // 显式改档：守卫拦下时记的恢复值作废，解除拦截时不许覆盖这次选择。
+        this._voidDrsRestore();
         // 业务/用户显式改档：自动单元在这里作废"升档观察窗"，否则那张旧窗的口径
         // （升档后到点判成败）会被套到业务刚选的档位上，观察期一到再降一档。
         this._onExplicitTierApply();
@@ -892,6 +898,8 @@ export class ThermalController {
         this._checkLadderReachable(flat);
         this._setLadder(flat);
         this._setTierIndex(0);
+        // 换表 = 显式改档：旧的拦截恢复值作废。
+        this._voidDrsRestore();
         if (this._enabled) {
             this._applyTierSilently(0);
             this._sampler?.reset();
@@ -940,6 +948,8 @@ export class ThermalController {
         }
         const changes: TierApplyChange[] = [];
         this._tierAction.applyTier(target, { fields: this._allowedTierFields(), changes });
+        // 改 base = 显式改档：旧的拦截恢复值作废。
+        this._voidDrsRestore();
         // 改 base = 显式改档：旧 base 打开的观察窗不再成立。
         this._onExplicitTierApply();
         for (const change of changes) {
@@ -1161,6 +1171,22 @@ export class ThermalController {
         if (blockedScale < 1 - DRS_EPSILON) {
             scaleAction.forceScale?.(blockedScale);
         }
+    }
+
+    /**
+     * @en Drops the scale value captured when the DRS guard engaged. An explicit tier change
+     * (`setTier` / `setBase` / `setDowngradeLadder` / the two-axis setters) or toggling the scale
+     * lever means the app owns the scale from now on; restoring the pre-block value on release
+     * would overwrite that choice (e.g. `setTier(0)` back to native, then the guard quietly writes
+     * 0.7 back while `getTier()` still reports 0).
+     * @zh 作废 DRS 守卫拦下时记下的恢复值。显式改档（`setTier` / `setBase` /
+     * `setDowngradeLadder` / 两轴 setter）或开关分辨率杠杆之后，缩放归业务所有；解除拦截时再
+     * 写回旧值就会覆盖业务刚选的档位（例如 `setTier(0)` 回原生分辨率，守卫却把 0.7 写回去，
+     * 而 `getTier()` 还显示 0）。
+     */
+    private _voidDrsRestore (): void {
+        // 1 = "没有要恢复的值"（1.0 本来就是原生分辨率，不需要写）。
+        this._drsBlockedScale = 1;
     }
 
     protected _resetTransientState (): void {

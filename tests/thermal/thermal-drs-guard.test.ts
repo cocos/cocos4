@@ -1,5 +1,6 @@
 import { director, DirectorEvent } from '../../cocos/game/director';
 import { Layers } from '../../cocos/scene-graph/layers';
+import { ClearFlagBit } from '../../cocos/gfx/base/define';
 import { ThermalAutoController } from '../../cocos/thermal/auto/thermal-auto-controller';
 import { ScaleAction } from '../../cocos/thermal/core/actions/scale-action';
 import { FrameRateAction } from '../../cocos/thermal/core/actions/frame-rate-action';
@@ -257,6 +258,62 @@ describe('ThermalAutoController 多相机 DRS 守卫（只读）', () => {
 
             fire(DirectorEvent.BEFORE_RENDER);
             expect(scale).toBeCloseTo(1.0);   // 不能把上一轮的 0.85 恢复回来
+        });
+    });
+
+    describe('拦截期间显式改档 / 开关分辨率：旧的恢复值作废', () => {
+        const onlyDepthCamera = (): void => {
+            cameras[0].clearFlag = ClearFlagBit.DEPTH | ClearFlagBit.STENCIL;
+        };
+        const clearingCamera = (): void => {
+            cameras[0].clearFlag = ClearFlagBit.ALL;
+        };
+
+        test('拦截期间 setTier(0) 回基准档：解除后不被旧的 0.7 覆盖', () => {
+            controller.setDowngradeLadder([{ scale: 0.7 }]);
+            expect(controller.stepDown()).toBe(true);
+            expect(scale).toBeCloseTo(0.7);
+            expect(controller.getTier()).toBe(1);
+
+            // 单相机只清深度：守卫按"相机不清色"拦下，缩放临时抬回 1.0。
+            onlyDepthCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            // 拦截期间显式回基准档（base = 原生分辨率）。
+            expect(controller.setTier(0)).toBe(true);
+            fire(DirectorEvent.AFTER_UPDATE);
+            expect(controller.getTier()).toBe(0);
+
+            // 相机恢复清色：解除拦截时不能再把拦下前的 0.7 写回去。
+            clearingCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+
+            expect(scale).toBeCloseTo(1.0);
+            expect(controller.getTier()).toBe(0);
+        });
+
+        test('拦截期间 setScaleEnabled(false)：重新打开后不写回旧的 0.7', () => {
+            controller.setDowngradeLadder([{ scale: 0.7 }]);
+            expect(controller.stepDown()).toBe(true);
+            expect(scale).toBeCloseTo(0.7);
+
+            onlyDepthCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            expect(scale).toBeCloseTo(1.0);
+
+            // 关掉分辨率杠杆：缩放还原到原值，守卫在此期间不介入。
+            controller.setScaleEnabled(false);
+            expect(controller.isScaleEnabled()).toBe(false);
+            expect(scale).toBeCloseTo(1.0);
+
+            clearingCamera();
+            fire(DirectorEvent.BEFORE_RENDER);
+            controller.setScaleEnabled(true);
+            fire(DirectorEvent.BEFORE_RENDER);   // 重新打开：旧快照不许生效
+
+            expect(scale).toBeCloseTo(1.0);
+            expect(controller.isScaleEnabled()).toBe(true);
         });
     });
 });
