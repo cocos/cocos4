@@ -166,4 +166,46 @@ describe('Thermal · 阶梯与杠杆一张表', () => {
         expect(unreachable()[1]).toContain('scale=0.4');
         c.disable();
     });
+
+    test('纯业务阶梯：base 20fps / 0.8 可达（并进档位表，默认档位不丢）', () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c, read } = build({ minFrameRate: 15 });
+        c.enable();
+        // 每一档都只有 onApply，数值只在 base 声明：旧实现因为"字段只有一个取值"跳过同步，
+        // 20fps / 0.8 不在杠杆表里，落成地板 15fps / 0.7。
+        c.setDowngradeLadder([{ onApply: () => { /* biz */ } }], { base: { frameRate: 20, scale: 0.8 } });
+
+        expect(read()).toEqual({ fps: 20, scale: 0.8 });
+        expect(c.getState()).toMatchObject({ frameRate: 20, shadingScale: 0.8 });
+        expect(c.getTier()).toBe(0);
+        expect(c.getDowngradeLadder()[0]).toEqual({ frameRate: 20, scale: 0.8 });
+        // 合并而不是整表替换：杠杆自己的默认档位还在
+        expect(c.getFrameRateTiers()).toContain(30);
+        expect(c.getScaleTiers()).toContain(0.85);
+        c.disable();
+    });
+
+    test('setBase 到 20 / 0.8：换 base 后当前档重放到 20 / 0.8', () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c, read } = build({ minFrameRate: 15 });
+        c.enable();
+        c.setDowngradeLadder([{ onApply: () => { /* biz */ } }], { base: { frameRate: 60, scale: 1.0 } });
+        expect(read()).toEqual({ fps: 60, scale: 1 });
+
+        c.setBase({ frameRate: 20, scale: 0.8 });
+        expect(read()).toEqual({ fps: 20, scale: 0.8 });
+        expect(c.getTier()).toBe(0);
+        c.disable();
+    });
+
+    test('轴展开阶梯：setBase 20 / 0.8 也能落地（base 先并进杠杆档位表）', () => {
+        jest.spyOn(console, 'warn').mockImplementation(() => { /* noop */ });
+        const { c, read } = build({ minFrameRate: 15 });
+        c.enable();
+        // 没有用户阶梯：走两轴展开路径，base 20/0.8 一样不能落到地板。
+        c.setBase({ frameRate: 20, scale: 0.8 });
+        expect(read()).toEqual({ fps: 20, scale: 0.8 });
+        expect(c.getTier()).toBe(0);
+        c.disable();
+    });
 });

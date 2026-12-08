@@ -328,6 +328,16 @@ export class ThermalController {
             this._setLadder(validateLadder(this._userLadder, this._tierBase, this._frameRateCeiling()));
             return;
         }
+        // base 也是"正常画质"：自定义 base（如 20fps / 0.8）可能不在杠杆默认档位表里，
+        // 先把它并进去，否则轴展开出来的 base 档一步走不到、会落到地板。
+        const baseForSync: ThermalTier = {};
+        if (this._frameRateEnabled) {
+            baseForSync.frameRate = this._tierBase.frameRate;
+        }
+        if (this._scaleAction && this.isScaleEnabled()) {
+            baseForSync.scale = this._tierBase.scale;
+        }
+        this._syncLeverTiers([baseForSync]);
         const scaleTiers = this._scaleAction && this.isScaleEnabled()
             ? this._readTiers(this._scaleAction, this._config.scaleTiers, 'scale')
             : [];
@@ -417,15 +427,18 @@ export class ThermalController {
      * table and leave the levers untouched, which is why a tier declaring 45 / 0.8 was accepted and
      * then executed as 30 / 0.7.
      *
-     * Only levers the ladder actually steps are touched: a field with a single distinct value (the
-     * base only) keeps the lever's default table, so a business-only ladder does not silently
-     * change an unrelated lever.
+     * A field with several distinct values replaces the lever table. A field that only appears at
+     * the base (a business-only ladder: every tier is `onApply`, the numbers are inherited) is
+     * *merged* into the existing table instead — replacing it would delete the lever's own levels
+     * (30fps, 0.85). Skipping the sync entirely left a legal base such as 20fps / 0.8 unreachable,
+     * so it landed on the floor (15fps / 0.7) instead.
      * @zh 把用户阶梯里声明的取值写回杠杆自己的档位表，保证"声明值"和"可执行值"是同一张表。
      * 两轴路径一直这么做（阶梯由杠杆档位表反推）；自定义阶梯以前只装表、不动杠杆，所以声明
      * 45 / 0.8 的档位会被接受、然后按 30 / 0.7 执行。
      *
-     * 只同步阶梯真正会走到的杠杆：某个字段只有一个取值（只有 base）时保留杠杆默认表，
-     * 避免"纯业务档位"的阶梯悄悄改掉另一根杠杆。
+     * 某个字段有多个取值时整表替换；字段只出现在 base（纯业务阶梯：每一档都只有 `onApply`，
+     * 数值靠继承）时改为"并进现有表"——整表替换会把杠杆自己的档位（30fps、0.85）删掉。旧实现
+     * 遇到这种字段直接不同步，导致 20fps / 0.8 这种合法 base 走不到，落到地板 15fps / 0.7。
      */
     private _syncLeverTiers (ladder: ThermalTier[]): void {
         const collect = (field: ThermalTierField): number[] => {
@@ -438,14 +451,33 @@ export class ThermalController {
             }
             return values;
         };
-        const frameRateTiers = collect('frameRate');
-        if (frameRateTiers.length > 1) {
-            (this._frameRateAction as LeverWithTiers).setTiers?.(frameRateTiers, this._config.minFrameRate, true);
-        }
-        const scaleTiers = collect('scale');
-        if (scaleTiers.length > 1 && this._scaleAction) {
-            (this._scaleAction as LeverWithTiers).setTiers?.(scaleTiers, this._config.minScale, true);
-        }
+        const sync = (action: IThermalAction | undefined, field: ThermalTierField, floor: number | undefined): void => {
+            if (!action) {
+                return;
+            }
+            const values = collect(field);
+            if (values.length === 0) {
+                return;
+            }
+            const lever = action as LeverWithTiers;
+            if (values.length > 1) {
+                lever.setTiers?.(values, floor, true);
+                return;
+            }
+            // 只有 base 一个取值：已经可达就什么都不做；否则并进现有档位表，不整表替换。
+            const only = values[0];
+            const levels = lever.getLevels?.() ?? [];
+            if (levels.some((level) => Math.abs(level - only) <= 1e-6)) {
+                return;
+            }
+            const current = lever.getTiers?.() ?? [];
+            if (current.length === 0) {
+                return;   // 测试替身没有档位表：保持旧行为
+            }
+            lever.setTiers?.(current.concat(only), floor, true);
+        };
+        sync(this._frameRateAction, 'frameRate', this._config.minFrameRate);
+        sync(this._scaleAction, 'scale', this._config.minScale);
     }
 
     /**
