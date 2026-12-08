@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { JSB } from 'internal:constants';
 import { AudioPlayer, OneShotAudio } from 'pal/audio';
 import { ccclass, help, menu, tooltip, type, range, serializable } from 'cc.decorator';
 import { AudioPCMDataView, AudioState } from '../../pal/audio/type';
@@ -299,12 +300,20 @@ export class AudioSource extends Component {
                 resolve(undefined);
                 return;
             }
+            const read = (): void => {
+                const player = this._player;
+                if (player && JSB && jsb.AudioEngine.getPCMBufferAsync) {
+                    jsb.AudioEngine.getPCMBufferAsync(player.src, channelIndex, (buffer) => {
+                        resolve(buffer ? new AudioPCMDataView(buffer, Int16Array, 1 / 32767) : undefined);
+                    });
+                } else {
+                    resolve(player?.getPCMData(channelIndex));
+                }
+            };
             if (this._player) {
-                resolve(this._player.getPCMData(channelIndex));
+                read();
             } else {
-                this.node?.once(_LOADED_EVENT, () => {
-                    resolve(this._player?.getPCMData(channelIndex));
-                });
+                this.node?.once(_LOADED_EVENT, read);
             }
         });
     }
@@ -322,12 +331,15 @@ export class AudioSource extends Component {
      */
     public getSampleRate (): Promise<number> {
         return new Promise((resolve) => {
+            const read = (): void => {
+                resolve(JSB && jsb.AudioEngine.getPCMOutputSampleRate
+                    ? jsb.AudioEngine.getPCMOutputSampleRate()
+                    : this._player!.sampleRate);
+            };
             if (this._player) {
-                resolve(this._player.sampleRate);
+                read();
             } else {
-                this.node?.once(_LOADED_EVENT, () => {
-                    resolve(this._player!.sampleRate);
-                });
+                this.node?.once(_LOADED_EVENT, read);
             }
         });
     }

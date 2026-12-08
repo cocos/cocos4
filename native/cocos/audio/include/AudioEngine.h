@@ -332,6 +332,12 @@ public:
      */
     static ccstd::vector<uint8_t> getOriginalPCMBuffer(const char *url, uint32_t channelID);
 
+#if CC_PLATFORM == CC_PLATFORM_ANDROID || CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    using PCMBufferCallback = std::function<void(const ccstd::vector<uint8_t> &)>;
+    static void getPCMBufferAsync(const ccstd::string &path, uint32_t channel, const PCMBufferCallback &callback);
+    static int getPCMOutputSampleRate();
+#endif
+
 protected:
     static void addTask(const std::function<void()> &task);
     static void remove(int audioID);
