@@ -925,6 +925,10 @@ module.exports = link(mixin({
                 label: 'Network',
                 description: 'Network Module.',
             },
+            performance: {
+                label: 'Performance / Thermal',
+                description: 'Optional features related to visual quality and power consumption.',
+            },
         },
         core: {
             label: "Core",
@@ -1041,6 +1045,14 @@ module.exports = link(mixin({
         particle_2d: {
             label: "2D Particle System",
             description: "Particle system that applied to 2D application.",
+        },
+        thermal: {
+            label: 'Thermal Control',
+            description: 'Frame-time driven quality scaling: lowers frame rate and shading scale along a tier ladder when the frame-time budget is exceeded, with FSR compensation. Optional; not included in the build when disabled.',
+        },
+        thermal_auto: {
+            label: 'Thermal Control - Auto Policy',
+            description: 'Adds the automatic downgrade / probe-upgrade state machine on top of Thermal Control. Requires Thermal Control.',
         },
         terrain: {
             label: "Terrain",

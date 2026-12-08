@@ -190,6 +190,18 @@
             "modules": ["terrain"],
             "dependentAssets": ["1d08ef62-a503-4ce2-8b9a-46c90873f7d3"]
         },
+        "thermal": {
+            "modules": [
+                "thermal"
+            ]
+        },
+        "thermal-auto": {
+            "modules": [
+                "thermal",
+                "thermal-auto"
+            ],
+            "dependentAssets": []
+        },
         "webview": {
             "modules": ["webview"]
         },
