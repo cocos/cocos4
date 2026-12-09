@@ -330,7 +330,7 @@ void RenderAdditiveLightQueue::updateUBOs(const scene::Camera *camera, gfx::Comm
                 _lightBufferData[offset + UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::SPHERE);
                 _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
                 _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
-                    shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && getPointShadowInfo(light).allocated ? 1.F : 0.F;
+                    shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && getOmniLightShadowInfo(light).allocated ? 1.F : 0.F;
                 break;
             case scene::LightType::SPOT: {
                 const auto *spotLight = static_cast<const scene::SpotLight *>(light);
@@ -361,7 +361,7 @@ void RenderAdditiveLightQueue::updateUBOs(const scene::Camera *camera, gfx::Comm
                 _lightBufferData[offset + UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::POINT);
                 _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
                 _lightBufferData[offset + UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
-                    shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && getPointShadowInfo(light).allocated ? 1.F : 0.F;
+                    shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && getOmniLightShadowInfo(light).allocated ? 1.F : 0.F;
                 break;
             case scene::LightType::RANGED_DIRECTIONAL: {
                 _lightBufferData[offset + UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::RANGED_DIRECTIONAL);
@@ -494,10 +494,10 @@ void RenderAdditiveLightQueue::updateLightDescriptorSet(const scene::Camera *cam
                 break;
         }
 
-        if (isPointShadowLight(light) && getPointShadowInfo(light).allocated) {
+        if (isOmniLight(light) && getOmniLightShadowInfo(light).allocated) {
             PipelineUBO::updateShadowUBOLightView(_pipeline, &_shadowUBO, light, 0);
             const auto &maps = sceneData->getShadowFramebufferMap();
-            if (maps.count(light)) descriptorSet->bindTexture(POINTSHADOWMAP::BINDING, maps.at(light)->getColorTextures()[0]);
+            if (maps.count(light)) descriptorSet->bindTexture(OMNILIGHTSHADOWMAP::BINDING, maps.at(light)->getColorTextures()[0]);
         }
 
         memcpy(_shadowUBO.data() + UBOShadow::SHADOW_COLOR_OFFSET, shadowInfo->getShadowColor4f().data(), sizeof(float) * 4);

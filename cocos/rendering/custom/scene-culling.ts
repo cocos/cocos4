@@ -1,5 +1,5 @@
 import { DEBUG } from 'internal:constants';
-import { isPointsLight } from '../shadow/dual-paraboloid';
+import { isOmniLight } from '../shadow/dual-paraboloid';
 import { Vec3, RecyclePool, assert, cclegacy } from '../../core';
 import { Frustum, intersect, AABB } from '../../core/geometry';
 import { CommandBuffer, Device, Buffer, BufferInfo, BufferViewInfo, MemoryUsageBit, BufferUsageBit, deviceManager } from '../../gfx';
@@ -548,7 +548,7 @@ export class SceneCulling {
                             sceneCulling(scene, camera!, camera!.frustum, false, null, models);
                             break;
                         }
-                        if (!isPointsLight(light)) break;
+                        if (!isOmniLight(light)) break;
                         for (const model of scene.models) {
                             if (!model.enabled || !model.node || !model.castShadow
                                 || !isVisible(model, light.visibility) || scene.isCulledByLod(camera!, model)) continue;

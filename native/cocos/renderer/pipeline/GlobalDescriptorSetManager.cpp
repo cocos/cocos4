@@ -188,8 +188,8 @@ void GlobalDSManager::setDescriptorSetLayout() {
     globalDescriptorSetLayout.bindings[ENVIRONMENT::BINDING] = ENVIRONMENT::DESCRIPTOR;
     globalDescriptorSetLayout.samplers[SPOTSHADOWMAP::NAME] = SPOTSHADOWMAP::LAYOUT;
     globalDescriptorSetLayout.bindings[SPOTSHADOWMAP::BINDING] = SPOTSHADOWMAP::DESCRIPTOR;
-    globalDescriptorSetLayout.samplers[POINTSHADOWMAP::NAME] = POINTSHADOWMAP::LAYOUT;
-    globalDescriptorSetLayout.bindings[POINTSHADOWMAP::BINDING] = POINTSHADOWMAP::DESCRIPTOR;
+    globalDescriptorSetLayout.samplers[OMNILIGHTSHADOWMAP::NAME] = OMNILIGHTSHADOWMAP::LAYOUT;
+    globalDescriptorSetLayout.bindings[OMNILIGHTSHADOWMAP::BINDING] = OMNILIGHTSHADOWMAP::DESCRIPTOR;
     globalDescriptorSetLayout.samplers[DIFFUSEMAP::NAME] = DIFFUSEMAP::LAYOUT;
     globalDescriptorSetLayout.bindings[DIFFUSEMAP::BINDING] = DIFFUSEMAP::DESCRIPTOR;
 

@@ -489,8 +489,8 @@ void setShadowUBOLightView(
         }
         case scene::LightType::SPHERE:
         case scene::LightType::POINT: {
-            const auto info = pipeline::getPointShadowInfo(&light);
-            const auto view = pipeline::getPointShadowView(info);
+            const auto info = pipeline::getOmniLightShadowInfo(&light);
+            const auto view = pipeline::getOmniLightShadowView(info);
             setMat4Impl(data, layoutGraph, "cc_matLightView", view);
             setMat4Impl(data, layoutGraph, "cc_matLightViewProj", view);
             setVec4Impl(data, layoutGraph, "cc_shadowNFLSInfo", Vec4{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F});
@@ -565,8 +565,8 @@ void setPunctualLightShadowUBO(
             // noop
             break;
         case scene::LightType::SPHERE: {
-            const auto info = pipeline::getPointShadowInfo(&light);
-            const auto view = pipeline::getPointShadowView(info);
+            const auto info = pipeline::getOmniLightShadowInfo(&light);
+            const auto view = pipeline::getOmniLightShadowView(info);
             setMat4Impl(data, layoutGraph, "cc_matLightView", view);
             setMat4Impl(data, layoutGraph, "cc_matLightViewProj", view);
             setVec4Impl(data, layoutGraph, "cc_shadowNFLSInfo", Vec4{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F});
@@ -603,8 +603,8 @@ void setPunctualLightShadowUBO(
                 Vec4{matShadowProj.m[00], matShadowProj.m[05], 1.0F / matShadowProj.m[00], 1.0F / matShadowProj.m[05]});
         } break;
         case scene::LightType::POINT: {
-            const auto info = pipeline::getPointShadowInfo(&light);
-            const auto view = pipeline::getPointShadowView(info);
+            const auto info = pipeline::getOmniLightShadowInfo(&light);
+            const auto view = pipeline::getOmniLightShadowView(info);
             setMat4Impl(data, layoutGraph, "cc_matLightView", view);
             setMat4Impl(data, layoutGraph, "cc_matLightViewProj", view);
             setVec4Impl(data, layoutGraph, "cc_shadowNFLSInfo", Vec4{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F});
@@ -661,8 +661,8 @@ void setLegacyTextureUBOView(
     setSamplerImpl(data, layoutGraph, "cc_shadowMap", pointSampler);
     // setTextureImpl(data, layoutGraph, "cc_shadowMap", BuiltinResMgr::getInstance()->get<Texture2D>("default-texture")->getGFXTexture());
     setSamplerImpl(data, layoutGraph, "cc_spotShadowMap", pointSampler);
-    if (layoutGraph.attributeIndex.count("cc_pointShadowMap")) {
-        setSamplerImpl(data, layoutGraph, "cc_pointShadowMap", pointSampler);
+    if (layoutGraph.attributeIndex.count("cc_omniLightShadowMap")) {
+        setSamplerImpl(data, layoutGraph, "cc_omniLightShadowMap", pointSampler);
     }
     // setTextureImpl(data, layoutGraph, "cc_spotShadowMap", BuiltinResMgr::getInstance()->get<Texture2D>("default-texture")->getGFXTexture());
 }
@@ -758,7 +758,7 @@ void setLightUBO(
                 static_cast<float>(scene::LightType::SPHERE);
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
-                shadowInfo && shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && pipeline::getPointShadowInfo(light).allocated ? 1.F : 0.F;
+                shadowInfo && shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && pipeline::getOmniLightShadowInfo(light).allocated ? 1.F : 0.F;
             break;
         case scene::LightType::SPOT: {
             const auto *spotLight = static_cast<const scene::SpotLight *>(light);
@@ -790,7 +790,7 @@ void setLightUBO(
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::POINT);
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
-                shadowInfo && shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && pipeline::getPointShadowInfo(light).allocated ? 1.F : 0.F;
+                shadowInfo && shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && pipeline::getOmniLightShadowInfo(light).allocated ? 1.F : 0.F;
             break;
         case scene::LightType::RANGED_DIRECTIONAL: {
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::RANGED_DIRECTIONAL);

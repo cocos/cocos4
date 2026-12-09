@@ -325,8 +325,8 @@ void PipelineUBO::updateShadowUBOLightView(const RenderPipeline *pipeline, ccstd
     switch (light->getType()) {
         case scene::LightType::SPHERE:
         case scene::LightType::POINT: {
-            const auto info = getPointShadowInfo(light);
-            const auto view = getPointShadowView(info);
+            const auto info = getOmniLightShadowInfo(light);
+            const auto view = getOmniLightShadowView(info);
             memcpy(shadowUBO.data() + UBOShadow::MAT_LIGHT_VIEW_OFFSET, view.m, sizeof(view.m));
             memcpy(shadowUBO.data() + UBOShadow::MAT_LIGHT_VIEW_PROJ_OFFSET, view.m, sizeof(view.m));
             const Vec4 nfls{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F};

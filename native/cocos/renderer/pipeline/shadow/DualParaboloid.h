@@ -6,11 +6,11 @@
 namespace cc {
 namespace pipeline {
 
-inline bool isPointShadowLight(const scene::Light *light) {
+inline bool isOmniLight(const scene::Light *light) {
     return light->getType() == scene::LightType::SPHERE || light->getType() == scene::LightType::POINT;
 }
 
-struct PointShadowInfo {
+struct OmniLightShadowInfo {
     Vec3 position;
     float range;
     float pcf;
@@ -21,18 +21,18 @@ struct PointShadowInfo {
 };
 
 template <class T>
-inline PointShadowInfo makePointShadowInfo(const T *light) {
+inline OmniLightShadowInfo makeOmniLightShadowInfo(const T *light) {
     return {light->getPosition(), light->getRange(), light->getShadowPcf(), light->getShadowBias(),
             light->getShadowNormalBias(), light->isShadowEnabled(), light->isShadowMapEnabled()};
 }
 
-inline PointShadowInfo getPointShadowInfo(const scene::Light *light) {
+inline OmniLightShadowInfo getOmniLightShadowInfo(const scene::Light *light) {
     return light->getType() == scene::LightType::SPHERE
-        ? makePointShadowInfo(static_cast<const scene::SphereLight *>(light))
-        : makePointShadowInfo(static_cast<const scene::PointLight *>(light));
+        ? makeOmniLightShadowInfo(static_cast<const scene::SphereLight *>(light))
+        : makeOmniLightShadowInfo(static_cast<const scene::PointLight *>(light));
 }
 
-inline void setPointShadowAllocated(const scene::Light *light, bool value) {
+inline void setOmniLightShadowAllocated(const scene::Light *light, bool value) {
     if (light->getType() == scene::LightType::SPHERE) {
         static_cast<const scene::SphereLight *>(light)->setShadowMapEnabled(value);
     } else {
@@ -40,7 +40,7 @@ inline void setPointShadowAllocated(const scene::Light *light, bool value) {
     }
 }
 
-inline Mat4 getPointShadowView(const PointShadowInfo &info) {
+inline Mat4 getOmniLightShadowView(const OmniLightShadowInfo &info) {
     Mat4 view;
     view.m[12] = -info.position.x;
     view.m[13] = -info.position.y;

@@ -424,18 +424,18 @@ const gfx::UniformSamplerTexture SPOTSHADOWMAP::LAYOUT = {
     gfx::Type::SAMPLER2D,
     1,
 };
-const ccstd::string POINTSHADOWMAP::NAME = "cc_pointShadowMap";
-const gfx::DescriptorSetLayoutBinding POINTSHADOWMAP::DESCRIPTOR = {
-    POINTSHADOWMAP::BINDING,
+const ccstd::string OMNILIGHTSHADOWMAP::NAME = "cc_omniLightShadowMap";
+const gfx::DescriptorSetLayoutBinding OMNILIGHTSHADOWMAP::DESCRIPTOR = {
+    OMNILIGHTSHADOWMAP::BINDING,
     gfx::DescriptorType::SAMPLER_TEXTURE,
     1,
     gfx::ShaderStageFlagBit::FRAGMENT,
     {},
 };
-const gfx::UniformSamplerTexture POINTSHADOWMAP::LAYOUT = {
+const gfx::UniformSamplerTexture OMNILIGHTSHADOWMAP::LAYOUT = {
     globalSet,
-    POINTSHADOWMAP::BINDING,
-    POINTSHADOWMAP::NAME,
+    OMNILIGHTSHADOWMAP::BINDING,
+    OMNILIGHTSHADOWMAP::NAME,
     gfx::Type::SAMPLER2D,
     1,
 };

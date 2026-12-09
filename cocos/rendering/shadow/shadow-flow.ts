@@ -23,7 +23,7 @@
 */
 
 import { ccclass } from 'cc.decorator';
-import { isPointsLight } from './dual-paraboloid';
+import { isOmniLight } from './dual-paraboloid';
 import { PIPELINE_FLOW_SHADOW, supportsR32FloatTexture, UBOCameraEnum, UBOCSMEnum, UBOGlobalEnum, UBOShadowEnum } from '../define';
 import { IRenderFlowInfo, RenderFlow } from '../render-flow';
 import { ForwardFlowPriority } from '../enum';
@@ -118,9 +118,9 @@ export class ShadowFlow extends RenderFlow {
 
         _validLights.length = 0;
         for (const light of validPunctualLights) {
-            if (isPointsLight(light)) light.shadowMapEnabled = false;
+            if (isOmniLight(light)) light.shadowMapEnabled = false;
         }
-        const pointShadowFits = shadowInfo.size.x * 2 <= pipeline.device.capabilities.maxTextureSize;
+        const omniLightShadowFits = shadowInfo.size.x * 2 <= pipeline.device.capabilities.maxTextureSize;
         let n = 0;
         let m = 0;
         for (;n < shadowInfo.maxReceived && m < validPunctualLights.length;) {
@@ -132,7 +132,7 @@ export class ShadowFlow extends RenderFlow {
                     n++;
                 }
             }
-            if (pointShadowFits && isPointsLight(light) && light.shadowEnabled && light.range > 0.0001) {
+            if (omniLightShadowFits && isOmniLight(light) && light.shadowEnabled && light.range > 0.0001) {
                 light.shadowMapEnabled = true;
                 _validLights.push(light);
                 n++;
@@ -142,7 +142,7 @@ export class ShadowFlow extends RenderFlow {
 
         if (shadowInfo.shadowMapDirty) { this.resizeShadowMap(); }
 
-        if (castShadowObjects.length === 0 && !_validLights.some(isPointsLight)) {
+        if (castShadowObjects.length === 0 && !_validLights.some(isOmniLight)) {
             this.clearShadowMap(_validLights, camera);
             _validLights.length = 0;
             return;
@@ -176,7 +176,7 @@ export class ShadowFlow extends RenderFlow {
 
             const shadowFrameBuffer = shadowFrameBufferMap.get(light);
             this._renderStage(camera, light, shadowFrameBuffer!, ds);
-            if (isPointsLight(light)) this._renderStage(camera, light, shadowFrameBuffer!, ds, 1);
+            if (isOmniLight(light)) this._renderStage(camera, light, shadowFrameBuffer!, ds, 1);
         }
 
         _validLights.length = 0;
@@ -246,7 +246,7 @@ export class ShadowFlow extends RenderFlow {
             TextureType.TEX2D,
             TextureUsageBit.COLOR_ATTACHMENT | TextureUsageBit.SAMPLED,
             format,
-            shadowMapSize.x * (isPointsLight(light) ? 2 : 1),
+            shadowMapSize.x * (isOmniLight(light) ? 2 : 1),
             shadowMapSize.y,
         )));
 
@@ -254,7 +254,7 @@ export class ShadowFlow extends RenderFlow {
             TextureType.TEX2D,
             TextureUsageBit.DEPTH_STENCIL_ATTACHMENT,
             Format.DEPTH_STENCIL,
-            shadowMapSize.x * (isPointsLight(light) ? 2 : 1),
+            shadowMapSize.x * (isOmniLight(light) ? 2 : 1),
             shadowMapSize.y,
         ));
 
@@ -325,7 +325,7 @@ export class ShadowFlow extends RenderFlow {
                 continue;
             }
 
-            const width = shadowMapSize.x * (isPointsLight(key) ? 2 : 1);
+            const width = shadowMapSize.x * (isOmniLight(key) ? 2 : 1);
             if (width > device.capabilities.maxTextureSize) continue;
 
             const renderTargets: Texture[] = [];

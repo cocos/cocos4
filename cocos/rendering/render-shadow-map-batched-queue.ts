@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { isPointsLight } from './shadow/dual-paraboloid';
+import { isOmniLight } from './shadow/dual-paraboloid';
 import { SubModel } from '../render-scene/scene/submodel';
 import { isEnableEffect, SetIndex } from './define';
 import { Device, RenderPass, Shader, CommandBuffer } from '../gfx';
@@ -116,7 +116,7 @@ export class RenderShadowMapBatchedQueue {
                 break;
             case LightType.SPHERE:
             case LightType.POINT: {
-                if (!isPointsLight(light) || !light.shadowEnabled) break;
+                if (!isOmniLight(light) || !light.shadowEnabled) break;
                 for (const model of camera.scene!.models) {
                     if (!model.enabled || !model.castShadow || !model.node
                         || (light.visibility & model.node.layer) !== model.node.layer) continue;

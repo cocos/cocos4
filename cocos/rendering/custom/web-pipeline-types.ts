@@ -1,5 +1,5 @@
 import { USE_PARTICLE_BATCH } from 'internal:constants';
-import { isPointsLight, updatePointShadowUBO } from '../shadow/dual-paraboloid';
+import { isOmniLight, updateOmniLightShadowUBO } from '../shadow/dual-paraboloid';
 import { UBOShadowEnum, SetIndex, supportsR32FloatTexture } from '../define';
 import { Mat4, RecyclePool, IVec4Like, IMat4Like, IVec2Like,
     Color as CoreColor, assert, cclegacy, Quat, Vec4, Vec2, Vec3, toRadian } from '../../core';
@@ -65,11 +65,11 @@ export function setTextureUBOView (setter: WebSetter, cfg: Readonly<PipelineScen
     if (!setter.hasTexture('cc_spotShadowMap')) {
         setter.setTexture('cc_spotShadowMap', pipeline.defaultShadowTexture as Texture);
     }
-    if (!setter.hasSampler('cc_pointShadowMap')) {
-        setter.setSampler('cc_pointShadowMap', pipeline.defaultSampler as Sampler);
+    if (!setter.hasSampler('cc_omniLightShadowMap')) {
+        setter.setSampler('cc_omniLightShadowMap', pipeline.defaultSampler as Sampler);
     }
-    if (!setter.hasTexture('cc_pointShadowMap')) {
-        setter.setTexture('cc_pointShadowMap', pipeline.defaultShadowTexture as Texture);
+    if (!setter.hasTexture('cc_omniLightShadowMap')) {
+        setter.setTexture('cc_omniLightShadowMap', pipeline.defaultShadowTexture as Texture);
     }
 }
 
@@ -404,9 +404,9 @@ export function setShadowUBOLightView (
     }
     case LightType.SPHERE:
     case LightType.POINT: {
-        if (!isPointsLight(light)) break;
+        if (!isOmniLight(light)) break;
         const data = new Float32Array(UBOShadowEnum.COUNT);
-        updatePointShadowUBO(data, light, csmLevel, shadowInfo.size.x, shadowInfo.size.y, device);
+        updateOmniLightShadowUBO(data, light, csmLevel, shadowInfo.size.x, shadowInfo.size.y, device);
         Mat4.fromArray(_matView, data, UBOShadowEnum.MAT_LIGHT_VIEW_OFFSET);
         setter.setMat4('cc_matLightView', _matView);
         setter.setMat4('cc_matLightViewProj', _matView);

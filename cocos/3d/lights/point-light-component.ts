@@ -169,6 +169,7 @@ export class PointLight extends Light {
     private _shadowNormalBias = 0.0;
 
     /**
+     * @en Whether to enable shadows?
      * @zh 是否启用阴影？
      */
     @tooltip('i18n:lights.shadowEnabled')
@@ -187,6 +188,7 @@ export class PointLight extends Light {
     }
 
     /**
+     * @en Get or set the shadow pcf level.
      * @zh 获取或者设置阴影 pcf 等级。
      */
     @tooltip('i18n:lights.shadowPcf')
@@ -205,7 +207,8 @@ export class PointLight extends Light {
     }
 
     /**
-     * @zh 阴影的深度偏移, 可以减弱跨像素导致的条纹状失真
+     * @en The depth bias of the shadow, which can reduce the stripe distortion caused by cross-pixels.
+     * @zh 阴影的深度偏移, 可以减弱跨像素导致的条纹状失真。
      */
     @tooltip('i18n:lights.shadowBias')
     @visible(() => getPipelineSceneData().shadows.type === ShadowType.ShadowMap)
@@ -223,6 +226,7 @@ export class PointLight extends Light {
     }
 
     /**
+     * @en Set or get the normal offset.
      * @zh 设置或者获取法线偏移。
      */
     @tooltip('i18n:lights.shadowNormalBias')

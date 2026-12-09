@@ -1,4 +1,4 @@
-import { isPointsLight } from '../../shadow/dual-paraboloid';
+import { isOmniLight } from '../../shadow/dual-paraboloid';
 import { Vec4 } from '../../../core';
 
 import { ClearFlagBit, Format, LoadOp, StoreOp, Viewport } from '../../../gfx';
@@ -59,7 +59,7 @@ export class ForwardPass extends BasePass {
 
         const pass = passContext.pass!;
         const shadowPass = passContext.shadowPass as ShadowPass;
-        const isolateLocalShadows = shadowPass?.shadowLights.some(isPointsLight) ?? false;
+        const isolateLocalShadows = shadowPass?.shadowLights.some(isOmniLight) ?? false;
         if (shadowPass) {
             for (const dirShadowName of shadowPass.mainLightShadows) {
                 if (ppl.containsResource(dirShadowName)) {
