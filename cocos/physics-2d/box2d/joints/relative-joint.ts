@@ -31,6 +31,15 @@ import { toRadian } from '../../../core';
 
 /** @mangle */
 export class b2RelativeJoint extends b2Joint implements IRelativeJoint {
+    override _init (): void {
+        const previousJoint = this._b2joint;
+        super._init();
+        if (!previousJoint && this._b2joint) {
+            // The JS port does not copy angularOffset from the motor joint definition.
+            this.setAngularOffset((this._jointComp as RelativeJoint2D).angularOffset);
+        }
+    }
+
     setMaxForce (v: number): void {
         if (this._b2joint) {
             (this._b2joint as b2.MotorJoint).SetMaxForce(v);

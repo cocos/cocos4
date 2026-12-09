@@ -32,7 +32,12 @@ import { Vec2 } from '../../../core';
 /** @mangle */
 export class B2CircleShape extends B2Shape2D implements ICircleShape {
     get worldRadius (): number {
-        return B2.CircleShapeGetRadius(this._shapes[0]) * PHYSICS_2D_PTM_RATIO;
+        const shape = this._shapes[0];
+        if (shape) {
+            return B2.ShapeGetRadius(shape) * PHYSICS_2D_PTM_RATIO;
+        }
+        const collider = this.collider as CircleCollider2D;
+        return collider.radius * Math.abs(collider.node.worldScale.x);
     }
 
     _worldPosition = new Vec2();

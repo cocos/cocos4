@@ -389,6 +389,16 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         }
     }
 
+    _updateBodyType (body: b2RigidBody2D): void {
+        if (body.rigidBody.type !== ERigidBody2DType.Animated) {
+            js.array.remove(this._animatedBodies, body);
+        } else if (!this._animatedBodies.includes(body)) {
+            body.syncPositionToPhysics(true);
+            body.syncRotationToPhysics(true);
+            this._animatedBodies.push(body);
+        }
+    }
+
     registerContactFixture (fixture: b2jsb.Fixture): void {
         this._contactListener.registerContactFixture(fixture);
     }

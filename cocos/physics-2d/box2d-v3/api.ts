@@ -103,6 +103,7 @@ export interface Box2D3Api extends WebAssembly.Exports {
         kind: number, bodyA: number, bodyB: number, ax: number, ay: number,
         bx: number, by: number, angleA: number, angleB: number, collideConnected: number, params: number,
     ): number;
+    b2v3_jointSetCollideConnected (joint: number, collide: number): void;
     b2v3_jointDestroy (joint: number): void;
 }
 

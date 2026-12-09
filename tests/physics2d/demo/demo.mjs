@@ -1,5 +1,9 @@
+import { createScenario, drawScenario } from './scenarios.mjs';
+import { predictTrajectory } from './trajectory.mjs';
+
 const status = document.getElementById('status');
 const backendSelect = document.getElementById('backend');
+const scenarioSelect = document.getElementById('scenario');
 const shapeSelect = document.getElementById('shape');
 const castButton = document.getElementById('cast');
 const dropButton = document.getElementById('drop');
@@ -19,6 +23,19 @@ const probes = {
 const actorStart = { x: 536, y: 245 };
 const actorRadius = 18;
 const actorHeight = 72;
+const trajectoryBoxes = [
+    { x: 320, y: 30, width: 596, height: 22, restitution: 0.6 },
+    { x: 382, y: 102, width: 132, height: 18, angle: -14, restitution: 0.6 },
+    { x: 550, y: 107, width: 22, height: 132, restitution: 0.7 },
+];
+
+function readNumber (id) {
+    const input = document.getElementById(id);
+    const value = Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : Number(input.defaultValue);
+    const normalized = Math.min(Number(input.max), Math.max(Number(input.min), value));
+    input.value = String(normalized);
+    return normalized;
+}
 
 function renderShape (name, x, y, color, opacity) {
     const positionY = view.height - y;
@@ -52,9 +69,24 @@ async function start () {
     if (cc.selector.id !== expected) throw new Error(`Expected ${expected}, got ${cc.selector.id}`);
 
     const physics = cc.PhysicsSystem2D.instance;
-    const scene = new cc.Scene('Physics 2D Demo');
-    cc.director.runSceneImmediate(scene);
-    physics.gravity = new cc.Vec2(0, -320);
+    let scene;
+    let obstacle;
+    let floor;
+    let model;
+    let prediction;
+    let pool;
+    let generation = 0;
+
+    function openScene (name) {
+        scene = new cc.Scene(name);
+        cc.director.runSceneImmediate(scene);
+        physics.resetAccumulator();
+        physics.gravity = new cc.Vec2(0, -320);
+        physics.collisionMatrix[1] = -1;
+        if (physics.supportsSolverOption('restitutionThreshold')) {
+            physics.configureSolver({ restitutionThreshold: 1, solverSubStepCount: 4 });
+        }
+    }
 
     const addBox = (name, x, y, width, height) => {
         const node = new cc.Node(name);
@@ -65,10 +97,6 @@ async function start () {
         shape.apply();
         return shape;
     };
-    const obstacle = addBox('偏离中心线的障碍', 270, 124, 80, 36);
-    const floor = addBox('地面', 320, 35, 580, 28);
-    cc.director.tick(1 / 60);
-
     let actor;
     let dropFrame = 0;
     let sweep;
@@ -89,6 +117,29 @@ async function start () {
             ctx.moveTo(0, y);
             ctx.lineTo(view.width, y);
             ctx.stroke();
+        }
+        if (model) {
+            drawScenario(ctx, view, model);
+            return;
+        }
+        if (scenarioSelect.value === 'worker') {
+            for (const box of trajectoryBoxes) {
+                ctx.save();
+                ctx.translate(box.x, view.height - box.y);
+                ctx.rotate(-(box.angle ?? 0) * Math.PI / 180);
+                ctx.fillStyle = '#526e89';
+                ctx.fillRect(-box.width / 2, -box.height / 2, box.width, box.height);
+                ctx.restore();
+            }
+            if (prediction) {
+                ctx.strokeStyle = '#88f0d7';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.moveTo(prediction[0], view.height - prediction[1]);
+                for (let i = 2; i < prediction.length; i += 2) ctx.lineTo(prediction[i], view.height - prediction[i + 1]);
+                ctx.stroke();
+            }
+            return;
         }
         for (const [collider, color] of [[obstacle, '#c77951'], [floor, '#516e89']]) {
             const bounds = collider.worldAABB;
@@ -157,6 +208,123 @@ async function start () {
         render();
     }
 
+    function readScenarioOptions () {
+        return {
+            restitution: readNumber('restitution'),
+            friction: readNumber('friction'),
+            threshold: readNumber('threshold'),
+            substeps: Math.round(readNumber('substeps')),
+            frequency: readNumber('frequency'),
+            direction: Number(document.getElementById('motor-direction').value),
+            blocked: document.getElementById('gate-mask').checked,
+            sensor: document.getElementById('sensor-mode').checked,
+        };
+    }
+
+    function selectScenario () {
+        generation++;
+        clearActor();
+        prediction = undefined;
+        sweep = undefined;
+        model = undefined;
+        for (const key of Object.keys(status.dataset)) {
+            if (key !== 'backend') delete status.dataset[key];
+        }
+        document.getElementById('worker-run').disabled = false;
+        const key = scenarioSelect.value;
+        for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== `${key}-panel`;
+        openScene(key);
+        if (key === 'query') {
+            obstacle = addBox('偏离中心线的障碍', 270, 124, 80, 36);
+            floor = addBox('地面', 320, 35, 580, 28);
+            cc.director.tick(1 / 60);
+            reset();
+        } else {
+            if (key !== 'worker') model = createScenario(cc, scene, key, readScenarioOptions());
+            status.textContent = key === 'worker' ? '调整发射参数，对比同一份快照在主线程和实际 Worker 中的结果。' : '调整参数后运行实验。';
+            render();
+        }
+        status.dataset.scenario = key;
+    }
+
+    function runScenario () {
+        selectScenario();
+        let frame = 0;
+        function step () {
+            cc.director.tick(1 / 60);
+            const { text, ...values } = model.update();
+            Object.assign(status.dataset, values);
+            status.textContent = text;
+            render();
+            if (++frame < model.steps) dropFrame = requestAnimationFrame(step);
+            else status.dataset.finished = 'true';
+        }
+        dropFrame = requestAnimationFrame(step);
+    }
+
+    async function runWorkerComparison () {
+        selectScenario();
+        const request = generation;
+        const button = document.getElementById('worker-run');
+        button.disabled = true;
+        status.textContent = '正在对比主线程和 Worker 的预测…';
+        const angle = readNumber('launch-angle') * Math.PI / 180;
+        const speed = readNumber('launch-speed');
+        const snapshot = {
+            gravity: { x: 0, y: -320 },
+            body: { x: 62, y: 94, vx: speed * Math.cos(angle), vy: speed * Math.sin(angle), radius: 11, restitution: 0.65 },
+            boxes: trajectoryBoxes,
+            steps: 240,
+            sampleEvery: 4,
+            repetitions: 64,
+        };
+        let workerFrames = 0;
+        let workerFrame = 0;
+        const countWorkerFrame = () => {
+            workerFrames++;
+            workerFrame = requestAnimationFrame(countWorkerFrame);
+        };
+        try {
+            pool ??= new cc.WorkerPool(new URL('./trajectory-worker.mjs', import.meta.url).href, {
+                maxWorkers: 1,
+                idleReleaseAfter: 0,
+                timeout: 10000,
+            });
+            const started = performance.now();
+            workerFrame = requestAnimationFrame(countWorkerFrame);
+            const worker = await pool.run([snapshot]);
+            const roundTrip = performance.now() - started;
+            cancelAnimationFrame(workerFrame);
+            if (request !== generation) return;
+            const main = await predictTrajectory(snapshot);
+            if (request !== generation) return;
+            const equal = main.firstContactStep === worker.firstContactStep && main.points.length === worker.points.length
+                && main.points.every((point, index) => point === worker.points[index]);
+            prediction = worker.points;
+            Object.assign(status.dataset, {
+                workerBackend: pool.backend,
+                equal: String(equal),
+                firstContactStep: String(worker.firstContactStep),
+                mainCompute: main.computeMs.toFixed(2),
+                workerCompute: worker.computeMs.toFixed(2),
+                roundTrip: roundTrip.toFixed(2),
+                workerFrames: String(workerFrames),
+                finished: 'true',
+            });
+            status.textContent = `轨迹 ${equal ? '一致' : '不同'} · 首次接触第 ${worker.firstContactStep ?? '—'} 步 · ${snapshot.repetitions} 次预测。`
+                + ` 主线程计算 ${main.computeMs.toFixed(1)} ms · Worker 计算 ${worker.computeMs.toFixed(1)} ms · 往返 ${roundTrip.toFixed(1)} ms`
+                + ` · 等待 Worker 时页面执行 ${workerFrames} 次动画帧回调`;
+            render();
+        } catch (error) {
+            if (request !== generation) return;
+            status.dataset.error = 'true';
+            status.textContent = `Worker 对比失败：${error.message}`;
+        } finally {
+            cancelAnimationFrame(workerFrame);
+            if (request === generation) button.disabled = false;
+        }
+    }
+
     castButton.onclick = () => {
         clearActor();
         const shape = shapeSelect.value;
@@ -203,8 +371,12 @@ async function start () {
         dropFrame = requestAnimationFrame(step);
     };
 
-    resetButton.onclick = reset;
+    resetButton.onclick = selectScenario;
     shapeSelect.onchange = reset;
+    scenarioSelect.onchange = selectScenario;
+    for (const key of ['materials', 'joints', 'filters']) document.getElementById(`${key}-run`).onclick = runScenario;
+    document.getElementById('worker-run').onclick = runWorkerComparison;
+    addEventListener('pagehide', () => pool?.terminate(), { once: true });
     backendSelect.value = backend;
     backendSelect.onchange = () => {
         url.searchParams.set('backend', backendSelect.value);
@@ -212,10 +384,15 @@ async function start () {
     };
     for (const option of shapeSelect.options) option.disabled = option.value !== 'ray' && !physics.supportsShapeCast;
     if (!physics.supportsShapeCast) shapeSelect.value = 'ray';
-    if (backend === 'v2') dropButton.textContent = '落下箱形';
-    for (const control of [backendSelect, shapeSelect, castButton, dropButton, resetButton]) control.disabled = false;
+    document.getElementById('threshold').disabled = !physics.supportsSolverOption('restitutionThreshold');
+    document.getElementById('substeps').disabled = !physics.supportsSolverOption('solverSubStepCount');
+    if (backend === 'v2') {
+        dropButton.textContent = '落下箱形';
+        scenarioSelect.querySelector('[value="worker"]').disabled = true;
+    }
+    for (const control of [backendSelect, scenarioSelect, shapeSelect, castButton, dropButton, resetButton]) control.disabled = false;
     status.dataset.backend = expected;
-    reset();
+    selectScenario();
 }
 
 start().catch((error) => {

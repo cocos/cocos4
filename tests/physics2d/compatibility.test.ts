@@ -7,7 +7,7 @@ import '../../exports/physics-2d-box2d';
 import '../../exports/physics-2d-box2d-wasm';
 import {
     BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, ERaycast2DType, ERigidBody2DType,
-    FixedJoint2D, HingeJoint2D, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D, RigidBody2D, selector, SliderJoint2D, SpringJoint2D, WheelJoint2D,
+    FixedJoint2D, HingeJoint2D, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D, PolygonCollider2D, RigidBody2D, selector, SliderJoint2D, SpringJoint2D, WheelJoint2D,
 } from '../../exports/physics-2d-framework';
 
 const dt = 1 / 60;
@@ -37,6 +37,42 @@ beforeAll(async () => {
     game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
     await Promise.all([waitForBox2dWasmInstantiation(), waitForBox2D3()]);
     PhysicsSystem2D.constructAndRegister();
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s iteration controls affect velocity and position constraints independently', (backend) => {
+    function solveContact (
+        velocityIterations: number,
+        positionIterations: number,
+        y: number,
+        supportType = ERigidBody2DType.Static,
+    ): RigidBody2D {
+        scene = new Scene(backend);
+        director.runSceneImmediate(scene);
+        selector.switchTo(backend);
+        const system = PhysicsSystem2D.instance;
+        system.gravity = new Vec2(0, -320);
+        system.configureSolver({ velocityIterations, positionIterations });
+        const support = addBody(0, 0, supportType);
+        support.gravityScale = 0;
+        addBox(support, 128, 16);
+        const body = addBody(0, y);
+        const circle = body.node.addComponent(CircleCollider2D);
+        circle.radius = 8;
+        circle.apply();
+        system.step(dt);
+        return body;
+    }
+
+    try {
+        expect(solveContact(0, 0, 16).linearVelocity.y).toBeLessThan(-0.1);
+        expect(solveContact(8, 0, 16).linearVelocity.y).toBeCloseTo(0, 4);
+        // Two ordinary dynamic bodies keep the continuous solver out of this comparison.
+        const unresolvedY = solveContact(8, 0, 12, ERigidBody2DType.Dynamic).getWorldCenter(new Vec2()).y;
+        const resolvedY = solveContact(8, 8, 12, ERigidBody2DType.Dynamic).getWorldCenter(new Vec2()).y;
+        expect(resolvedY).toBeGreaterThan(unresolvedY + 1);
+    } finally {
+        PhysicsSystem2D.instance.configureSolver({ velocityIterations: 10, positionIterations: 10 });
+    }
 });
 
 describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s shared physics API', (backend) => {
@@ -150,6 +186,36 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s shared physics API', (bac
         near.node.destroy();
         advance(2);
         expect(system.testPoint(new Vec2(40, 32))).toHaveLength(0);
+    });
+
+    test('returns distinct fixtures for a concave shape and its nearest hit in AllClosest', () => {
+        const polygon = addBody(64, 0, ERigidBody2DType.Static).node.addComponent(PolygonCollider2D);
+        polygon.points = [
+            new Vec2(-24, -20), new Vec2(24, -20), new Vec2(24, 24), new Vec2(8, 24),
+            new Vec2(8, -4), new Vec2(-8, -4), new Vec2(-8, 24), new Vec2(-24, 24),
+        ];
+        polygon.apply();
+        const box = addBox(addBody(64, 16, ERigidBody2DType.Static), 8);
+        const start = new Vec2(0, 16);
+        const end = new Vec2(128, 16);
+        const system = PhysicsSystem2D.instance;
+        const hits = system.raycast(start, end, ERaycast2DType.All).sort((a, b) => a.fraction - b.fraction);
+        expect(hits.map((hit) => hit.collider)).toEqual([polygon, box, polygon]);
+        expect(hits[1].fixtureIndex).toBe(0);
+        expect(new Set([hits[0].fixtureIndex, hits[2].fixtureIndex]).size).toBe(2);
+        for (const [index, hit] of hits.entries()) {
+            const x = [40, 60, 72][index];
+            expect(Number.isInteger(hit.fixtureIndex)).toBe(true);
+            expect(hit.fixtureIndex).toBeGreaterThanOrEqual(0);
+            expect(hit.point.x).toBeCloseTo(x, 3);
+            expect(hit.point.y).toBeCloseTo(16, 3);
+            expect(hit.normal.x).toBeCloseTo(-1, 5);
+            expect(hit.normal.y).toBeCloseTo(0, 5);
+            expect(hit.fraction).toBeCloseTo(x / 128, 5);
+        }
+
+        const nearest = system.raycast(start, end, ERaycast2DType.AllClosest).sort((a, b) => a.fraction - b.fraction);
+        expect(nearest).toEqual(hits.slice(0, 2));
     });
 
     test('sends actual solid-contact events with stable self and other arguments', () => {

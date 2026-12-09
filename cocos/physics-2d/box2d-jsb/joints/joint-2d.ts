@@ -60,9 +60,26 @@ export class b2Joint implements IJoint2D {
     }
 
     apply (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this._destroy);
-        if (this.comp!.enabledInHierarchy) {
-            PhysicsSystem2D.instance._callAfterStep(this, this._init);
+        PhysicsSystem2D.instance._callAfterStep(this, this._rebuild);
+    }
+
+    private _rebuild (): void {
+        const comp = this.comp!;
+        const joint = this._b2joint;
+        const body = comp.body?.impl?.impl as b2jsb.Body | null;
+        const connectedBody = comp.connectedBody?.impl?.impl as b2jsb.Body | null;
+        const refilter = comp.enabledInHierarchy && comp.collideConnected && joint && body && connectedBody
+            && !joint.GetCollideConnected() && joint.GetBodyA() === body && joint.GetBodyB() === connectedBody;
+
+        this._destroy();
+        if (comp.enabledInHierarchy) {
+            this._init();
+        }
+        if (refilter && this._b2joint) {
+            // Recheck fixtures that were filtered out while the joint prevented collision.
+            for (let fixture = body.GetFixtureList(); fixture; fixture = fixture.GetNext()) {
+                fixture.Refilter();
+            }
         }
     }
 

@@ -3,7 +3,7 @@ import { director, game, Game } from '../../cocos/game';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import {
-    BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, ERaycast2DType, ERigidBody2DType, PhysicsSystem2D,
+    BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, EPhysics2DDrawFlags, ERaycast2DType, ERigidBody2DType, PhysicsSystem2D,
     PolygonCollider2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
 import '../../exports/physics-2d-box2d-v3';
@@ -119,6 +119,118 @@ test('exposes the Box2D v3 per-body sleep speed', () => {
     const body = addBody('Sleeper', 96, ERigidBody2DType.Dynamic);
     body.setSleepThreshold(0.125);
     expect(body.getSleepThreshold()).toBeCloseTo(0.125, 5);
+});
+
+test('debug draw submits active collider geometry and native AABBs in scene coordinates', () => {
+    const body = addBody('Debug circle', 32, ERigidBody2DType.Static);
+    const circle = body.node.addComponent(CircleCollider2D);
+    circle.radius = 8;
+    circle.offset.set(6, 4);
+    circle.apply();
+    const system = PhysicsSystem2D.instance;
+    const graphics = { isValid: true, clear: jest.fn(), circle: jest.fn(), rect: jest.fn(), stroke: jest.fn() };
+    const world = system.physicsWorld as unknown as { _debugGraphics: typeof graphics | null; drawDebug(): void };
+    world._debugGraphics = graphics;
+    try {
+        system.debugDrawFlags = EPhysics2DDrawFlags.Shape | EPhysics2DDrawFlags.Aabb;
+        world.drawDebug();
+        const { x, y, width, height } = circle.worldAABB;
+        expect(graphics.circle).toHaveBeenCalledWith(6, 36, 8);
+        expect(graphics.rect).toHaveBeenCalledWith(x, y, width, height);
+        expect(graphics.stroke).toHaveBeenCalledTimes(1);
+
+        circle.enabled = false;
+        system.debugDrawFlags = EPhysics2DDrawFlags.Aabb;
+        world.drawDebug();
+        expect(graphics.circle).toHaveBeenCalledTimes(1);
+        expect(graphics.rect).toHaveBeenCalledTimes(1);
+        system.debugDrawFlags = EPhysics2DDrawFlags.None;
+        expect(graphics.clear).toHaveBeenCalledTimes(3);
+    } finally {
+        world._debugGraphics = null;
+        system.debugDrawFlags = EPhysics2DDrawFlags.None;
+    }
+});
+
+test.each([true, false])('world continuous collision enabled=%s controls tunneling against static walls', (continuousCollision) => {
+    const system = PhysicsSystem2D.instance;
+    system.configureSolver({ continuousCollision, maximumLinearSpeed: 300 });
+    const wall = addBody('Thin wall', 0, ERigidBody2DType.Static);
+    wall.node.setPosition(48, 0, 0);
+    const box = wall.node.addComponent(BoxCollider2D);
+    box.size.set(2, 128);
+    box.apply();
+    const mover = addBody('Fast ordinary body', 0, ERigidBody2DType.Dynamic);
+    mover.gravityScale = 0;
+    const circle = mover.node.addComponent(CircleCollider2D);
+    circle.radius = 4;
+    circle.apply();
+    mover.linearVelocity = new Vec2(200, 0);
+    director.tick(dt * 2);
+    const x = mover.node.worldPosition.x;
+    if (continuousCollision) {
+        expect(x).toBeGreaterThan(35);
+        expect(x).toBeLessThan(48);
+    } else {
+        expect(x).toBeGreaterThan(90);
+    }
+});
+
+test('warm starting preserves contact support in a short stack with one solver substep', () => {
+    function stackHeight (warmStarting: boolean): number {
+        scene = new Scene('Contact stack');
+        director.runSceneImmediate(scene);
+        selector.switchTo('box2d-v3');
+        const system = PhysicsSystem2D.instance;
+        system.gravity = new Vec2(0, -320);
+        system.allowSleep = false;
+        system.resetAccumulator();
+        system.configureSolver({ warmStarting, solverSubStepCount: 1 });
+        const floor = addBody('Stack floor', 0, ERigidBody2DType.Static).node.addComponent(BoxCollider2D);
+        floor.size.set(256, 16);
+        floor.apply();
+        const bodies = Array.from({ length: 10 }, (_, index) => {
+            const body = addBody('Stack box', 24 + index * 32, ERigidBody2DType.Dynamic);
+            const collider = body.node.addComponent(BoxCollider2D);
+            collider.size.set(32, 32);
+            collider.apply();
+            return body;
+        });
+        for (let frame = 0; frame < 60; frame++) director.tick(dt);
+        return bodies[bodies.length - 1].node.worldPosition.y;
+    }
+
+    const coldHeight = stackHeight(false);
+    const warmHeight = stackHeight(true);
+    expect(warmHeight).toBeGreaterThan(coldHeight + 1);
+    expect(warmHeight).toBeGreaterThan(290);
+});
+
+test('solver substeps, contact hertz and damping independently change penetration recovery', () => {
+    function penetrationRecovery (substeps: number, hertz: number, dampingRatio: number): number {
+        scene = new Scene('Tuning penetration');
+        director.runSceneImmediate(scene);
+        selector.switchTo('box2d-v3');
+        const system = PhysicsSystem2D.instance;
+        system.resetAccumulator();
+        system.gravity = new Vec2();
+        system.configureSolver({ solverSubStepCount: substeps, contactTuning: { hertz, dampingRatio, pushSpeed: 10 } });
+        const floor = addBody('Floor', 0, ERigidBody2DType.Static).node.addComponent(BoxCollider2D);
+        floor.size.set(160, 16);
+        floor.apply();
+        const body = addBody('Penetrating circle', 8, ERigidBody2DType.Dynamic);
+        const collider = body.node.addComponent(CircleCollider2D);
+        collider.radius = 8;
+        collider.apply();
+        director.tick(dt * 2);
+        return body.node.worldPosition.y - 8;
+    }
+
+    const baseline = penetrationRecovery(4, 20, 1);
+    expect(baseline).toBeGreaterThan(0);
+    expect(penetrationRecovery(4, 2, 1)).toBeLessThan(baseline - 0.1);
+    expect(penetrationRecovery(4, 20, 4)).toBeLessThan(baseline - 0.1);
+    expect(Math.abs(penetrationRecovery(1, 20, 1) - baseline)).toBeGreaterThan(0.1);
 });
 
 test('preserves authored angles near the wrap point on physics writeback', () => {

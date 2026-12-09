@@ -44,6 +44,7 @@ export class Box2D3RigidBody implements IRigidBody2D {
     private _component!: RigidBody2D;
     private _world!: Box2D3World;
     private _enabled = false;
+    private _hasEnabled = false;
     private readonly _shapes = new Set<Box2D3Shape>();
     private readonly _joints = new Set<{ detach(): void }>();
     private readonly _position = new Vec2();
@@ -96,8 +97,7 @@ export class Box2D3RigidBody implements IRigidBody2D {
         const initialVelocity = component as unknown as { _linearVelocity: Vec2; _angularVelocity: number };
         this.setLinearVelocity(initialVelocity._linearVelocity);
         this.setAngularVelocity(initialVelocity._angularVelocity);
-        this._set(BodyProperty.Awake, Number(component.awakeOnLoad));
-        this._set(BodyProperty.Enabled, Number(this._enabled));
+        this._updateEnabled();
     }
 
     onEnable (): void {
@@ -237,7 +237,13 @@ export class Box2D3RigidBody implements IRigidBody2D {
     }
 
     private _updateEnabled (): void {
+        if (!this._id) return;
         this._set(BodyProperty.Enabled, Number(this._enabled));
+        if (this._enabled && !this._hasEnabled) {
+            // Box2D wakes a body on enable. Apply the authored awake state after that first enable.
+            this._hasEnabled = true;
+            this._set(BodyProperty.Awake, Number(this._component.awakeOnLoad));
+        }
     }
 
     getLinearVelocity<Out extends IVec2Like> (out: Out): Out {

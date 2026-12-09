@@ -11,11 +11,14 @@ header, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .7
 header { justify-content: space-between; margin-bottom: 1.25rem; }
 h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 2rem); }
 label { display: flex; gap: .45rem; align-items: center; }
-select, button { font: inherit; color: inherit; background: #21354d; border: 1px solid #52677e; border-radius: .35rem; padding: .35rem .65rem; }
+.panel { margin-top: .75rem; }
+.panel[hidden] { display: none; }
+select, button, input[type=number] { font: inherit; color: inherit; background: #21354d; border: 1px solid #52677e; border-radius: .35rem; padding: .35rem .65rem; }
+input[type=number] { width: 4.3em; }
 button { cursor: pointer; }
-button:disabled, select:disabled { opacity: .6; cursor: default; }
+button:disabled, select:disabled, input:disabled { opacity: .6; cursor: default; }
 button:focus-visible, select:focus-visible { outline: 2px solid #88f0d7; outline-offset: 3px; }
-#cast { background: #196058; }
+#cast, #materials-run, #joints-run, #filters-run, #worker-run { background: #196058; }
 #view { display: block; width: 100%; height: auto; border: 1px solid #405871; border-radius: .6rem; margin-top: 1rem; }
 #status { min-height: 3em; margin: .85rem 0 0; color: #b8cce1; }
 #GameDiv, #Cocos3dGameContainer {

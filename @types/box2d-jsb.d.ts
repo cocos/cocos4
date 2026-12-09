@@ -445,7 +445,7 @@ declare namespace b2jsb {
         GetFilterData(): Filter;
         Refilter(): void;
         GetBody(): Body;
-        GetNext(): Fixture;
+        GetNext(): Fixture | null;
         TestPoint(p: Vec2): boolean;
         RayCast(output: RayCastOutput, input: RayCastInput, childIndex: number): boolean;
         GetMassData(massData: MassData): void;
@@ -538,7 +538,7 @@ declare namespace b2jsb {
         IsEnabled(): boolean;
         SetFixedRotation(flag: boolean): void;
         IsFixedRotation(): boolean;
-        GetFixtureList(): number;
+        GetFixtureList(): Fixture | null;
         GetJointList(): number;
         GetWorld(): World;
         Dump(): void;

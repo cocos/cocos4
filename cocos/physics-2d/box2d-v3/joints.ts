@@ -94,6 +94,12 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
     protected abstract getParameters (): number[];
 
     private _rebuild (): void {
+        const joint = this._component;
+        if (this._id && joint.enabledInHierarchy && joint.collideConnected && joint.connectedBody
+            && joint.body?.impl === this._bodyA && joint.connectedBody.impl === this._bodyB) {
+            // Ask Box2D to recheck stationary overlaps before replacing the joint.
+            this._world.api.b2v3_jointSetCollideConnected(this._id, 1);
+        }
         this.detach();
         this._create();
     }

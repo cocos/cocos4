@@ -18,6 +18,18 @@
             </label>
         </header>
         <div class="controls">
+            <label>实验
+                <select id="scenario" disabled>
+                    <option value="query">射线、扫掠与胶囊</option>
+                    <option value="materials">摩擦、弹性与求解设置</option>
+                    <option value="joints">六种关节</option>
+                    <option value="filters">Sensor 与碰撞分组</option>
+                    <option value="worker">Worker 轨迹预测</option>
+                </select>
+            </label>
+            <button type="button" id="reset" disabled>重置</button>
+        </div>
+        <div class="controls panel" id="query-panel">
             <label>投射形状
                 <select id="shape" disabled>
                     <option value="ray">射线</option>
@@ -28,9 +40,30 @@
             </label>
             <button type="button" id="cast" disabled>沿路径投射</button>
             <button type="button" id="drop" disabled>落下胶囊</button>
-            <button type="button" id="reset" disabled>重置</button>
         </div>
-        <canvas id="view" width="640" height="300" aria-label="物理测试场景"></canvas>
+        <div class="controls panel" id="materials-panel" hidden>
+            <label>右侧弹性 <input id="restitution" type="number" min="0" max="1" step="0.05" value="0.85"></label>
+            <label>右侧摩擦 <input id="friction" type="number" min="0" max="1" step="0.05" value="0.85"></label>
+            <label>反弹阈值 (m/s) <input id="threshold" type="number" min="0" max="15" step="1" value="1"></label>
+            <label>求解子步 <input id="substeps" type="number" min="1" max="12" step="1" value="4"></label>
+            <button type="button" id="materials-run">对比下落和滑动</button>
+        </div>
+        <div class="controls panel" id="joints-panel" hidden>
+            <label>弹簧频率 (Hz) <input id="frequency" type="number" min="1" max="12" step="1" value="4"></label>
+            <label>马达方向 <select id="motor-direction"><option value="1">正向</option><option value="-1">反向</option></select></label>
+            <button type="button" id="joints-run">驱动关节</button>
+        </div>
+        <div class="controls panel" id="filters-panel" hidden>
+            <label><input id="gate-mask" type="checkbox" checked>闸门分组与刚体碰撞</label>
+            <label><input id="sensor-mode" type="checkbox" checked>检测区为 Sensor</label>
+            <button type="button" id="filters-run">发射刚体</button>
+        </div>
+        <div class="controls panel" id="worker-panel" hidden>
+            <label>发射角度 <input id="launch-angle" type="number" min="5" max="75" step="5" value="42"></label>
+            <label>发射速度 <input id="launch-speed" type="number" min="75" max="380" step="10" value="275"></label>
+            <button type="button" id="worker-run">对比主线程和 Worker</button>
+        </div>
+        <canvas id="view" width="640" height="360" aria-label="物理测试场景"></canvas>
         <p id="status" role="status">正在加载物理后端…</p>
     </main>
     <div id="GameDiv" aria-hidden="true"><div id="Cocos3dGameContainer"><canvas id="GameCanvas" width="2" height="2"></canvas></div></div>

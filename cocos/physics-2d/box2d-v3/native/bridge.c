@@ -989,6 +989,15 @@ EXPORT Handle b2v3_jointCreate(int kind, Handle bodyA, Handle bodyB, float ax, f
     return trackJoint(world, id);
 }
 
+EXPORT void b2v3_jointSetCollideConnected(Handle handle, int collideConnected)
+{
+    Joint* joint = getObject(handle, JOINT_HANDLE);
+    if (joint && b2Joint_IsValid(joint->id))
+    {
+        b2Joint_SetCollideConnected(joint->id, collideConnected != 0);
+    }
+}
+
 EXPORT void b2v3_jointDestroy(Handle handle)
 {
     Joint* joint = getObject(handle, JOINT_HANDLE);

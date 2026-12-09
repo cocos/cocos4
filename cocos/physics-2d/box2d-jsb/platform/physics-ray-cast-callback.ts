@@ -51,7 +51,7 @@ export class PhysicsRayCastCallback extends b2jsb.RayCastCallback {
 
     ReportFixture (fixture: b2jsb.Fixture, point, normal, fraction): any {
         if ((fixture.GetFilterData().categoryBits & this._mask) === 0) {
-            return 0;
+            return -1;
         }
 
         if (this._type === ERaycast2DType.Closest) {

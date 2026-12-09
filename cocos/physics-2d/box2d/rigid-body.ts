@@ -350,7 +350,7 @@ export class b2RigidBody2D implements IRigidBody2D {
 
     applyLinearImpulseToCenter (impulse: IVec2Like, wake: boolean): void {
         if (this._body) {
-            this._body.ApplyLinearImpulse(impulse as b2.Vec2, this._body.GetPosition(), wake);
+            this._body.ApplyLinearImpulseToCenter(impulse, wake);
         }
     }
 
