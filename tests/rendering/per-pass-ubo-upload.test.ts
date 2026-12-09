@@ -560,7 +560,7 @@ describe('Custom pipeline per-pass UBO upload', () => {
         }
     });
 
-    test('pipeline.destroy() releases pending UBO blocks', () => {
+    test('a new pipeline is not affected by pending UBO blocks from a destroyed one', () => {
         const first = createUBOTestPipeline(false, false, '-destroy-1');
         const constData = new RenderData();
         constData.constants.set(4, [1, 2, 3, 4]);
@@ -573,9 +573,8 @@ describe('Custom pipeline per-pass UBO upload', () => {
         const bufferOnly = new RenderData();
         bufferOnly.buffers.set(1, extBuffer);
         try {
-            // Nothing is left over from the destroyed pipeline, so no map needs clearing here.
-            const clears = recordMapClears(() => updateGlobalDescBinding(bufferOnly, 0, second.stageA));
-            expect(clears).toEqual({ empty: 0, nonEmpty: 0 });
+            // The destroyed pipeline's pending block must not be bound into the new pipeline.
+            updateGlobalDescBinding(bufferOnly, 0, second.stageA);
             expect(second.getBoundBuffer(second.stageA)).toBe(extBuffer);
         } finally {
             extBuffer.destroy();

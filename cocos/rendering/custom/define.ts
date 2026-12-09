@@ -528,9 +528,6 @@ export function destroyUBOCache (webPip: WebPipeline): void {
         manager.destroy();
     }
     pipelineCaches.delete(webPip);
-    if (pendingBlocks.size !== 0) {
-        pendingBlocks.clear();
-    }
 }
 
 function getLayoutUBOCache (layoutName: string): LayoutUBOCache | undefined {
