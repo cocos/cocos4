@@ -42,6 +42,7 @@ const worldSolverOptions = {
     continuousCollision: 'setContinuousCollision',
     warmStarting: 'setWarmStarting',
     restitutionThreshold: 'setRestitutionThreshold',
+    hitEventThreshold: 'setHitEventThreshold',
     maximumLinearSpeed: 'setMaximumLinearSpeed',
     solverSubStepCount: 'setSolverSubStepCount',
     contactTuning: 'setContactTuning',
@@ -169,6 +170,22 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 
     /**
+     * @en Whether the backend reports opt-in collider hit events.
+     * @zh 当前后端是否支持碰撞体主动启用的撞击事件。
+     */
+    get supportsHitEvents (): boolean {
+        return this.supportsSolverOption('hitEventThreshold');
+    }
+
+    /**
+     * @en Whether the backend supports force and torque thresholds for joint breaking.
+     * @zh 当前后端是否支持按力和扭矩阈值断开关节。
+     */
+    get supportsJointBreakEvents (): boolean {
+        return this.physicsWorld.supportsJointBreakEvents === true;
+    }
+
+    /**
      * @en Applies solver options to the current physics world. Call outside the physics step.
      * Startup defaults can also be supplied as `physics.physics2D` in the game settings.
      * @zh 将求解选项应用于当前物理世界。请在物理步进之外调用。
@@ -190,7 +207,7 @@ export class PhysicsSystem2D extends Eventify(System) {
         }
 
         const {
-            continuousCollision, warmStarting, restitutionThreshold, maximumLinearSpeed,
+            continuousCollision, warmStarting, restitutionThreshold, hitEventThreshold, maximumLinearSpeed,
             solverSubStepCount, contactTuning, velocityIterations, positionIterations,
         } = options;
 
@@ -213,6 +230,7 @@ export class PhysicsSystem2D extends Eventify(System) {
         }
         for (const [option, value] of [
             ['restitutionThreshold', restitutionThreshold],
+            ['hitEventThreshold', hitEventThreshold],
             ['maximumLinearSpeed', maximumLinearSpeed],
             ['contactTuning.hertz', contactTuning?.hertz],
             ['contactTuning.dampingRatio', contactTuning?.dampingRatio],
@@ -230,6 +248,7 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (continuousCollision !== undefined) world.setContinuousCollision!(continuousCollision);
         if (warmStarting !== undefined) world.setWarmStarting!(warmStarting);
         if (restitutionThreshold !== undefined) world.setRestitutionThreshold!(restitutionThreshold);
+        if (hitEventThreshold !== undefined) world.setHitEventThreshold!(hitEventThreshold);
         if (maximumLinearSpeed !== undefined) world.setMaximumLinearSpeed!(maximumLinearSpeed);
         if (solverSubStepCount !== undefined) world.setSolverSubStepCount!(solverSubStepCount);
         if (contactTuning) world.setContactTuning!(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
@@ -394,12 +413,7 @@ export class PhysicsSystem2D extends Eventify(System) {
             this._accumulator -= fixedTimeStep;
         }
 
-        const events = this._delayEvents;
-        for (let i = 0, l = events.length; i < l; i++) {
-            const event = events[i];
-            event.func.call(event.target);
-        }
-        events.length = 0;
+        this._flushAfterStep();
 
         this.physicsWorld.syncPhysicsToScene();
 
@@ -423,6 +437,15 @@ export class PhysicsSystem2D extends Eventify(System) {
         }
     }
 
+    private _flushAfterStep (): void {
+        const events = this._delayEvents;
+        try {
+            for (const event of events) event.func.call(event.target);
+        } finally {
+            events.length = 0;
+        }
+    }
+
     /**
      * @en
      * Reset the accumulator of time to given value.
@@ -441,7 +464,14 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @param fixedTimeStep
      */
     step (fixedTimeStep: number): void {
-        this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
+        const wasStepping = this._steping;
+        this._steping = true;
+        try {
+            this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
+            if (!wasStepping) this._flushAfterStep();
+        } finally {
+            this._steping = wasStepping;
+        }
     }
 
     /**
@@ -467,6 +497,22 @@ export class PhysicsSystem2D extends Eventify(System) {
      */
     get supportsShapeCast (): boolean {
         return typeof this.physicsWorld.shapeCast === 'function';
+    }
+
+    /**
+     * @en Whether the backend supports rolling resistance, conveyor speed, and custom material combine modes.
+     * @zh 当前后端是否支持滚动阻力、传送带切向速度与自定义材质合并方式。
+     */
+    get supportsSurfaceMaterial (): boolean {
+        return this.physicsWorld.supportsSurfaceMaterial ?? false;
+    }
+
+    /**
+     * @en Whether the current backend supports independent rigid-body translation locks.
+     * @zh 当前后端是否支持分别锁定刚体在世界 X、Y 轴上的平移。
+     */
+    get supportsMotionLocks (): boolean {
+        return this.physicsWorld.supportsMotionLocks === true;
     }
 
     /**

@@ -92,6 +92,9 @@ export class Box2D3RigidBody implements IRigidBody2D {
         this.setGravityScale(component.gravityScale);
         this.setAllowSleep(component.allowSleep);
         this.setFixedRotation(component.fixedRotation);
+        if (component.lockPositionX || component.lockPositionY) {
+            this.setTranslationLocks(component.lockPositionX, component.lockPositionY);
+        }
         this._set(BodyProperty.Bullet, Number(component.bullet));
         // The public velocity accessors already delegate to this body at this point.
         const initialVelocity = component as unknown as { _linearVelocity: Vec2; _angularVelocity: number };
@@ -147,7 +150,7 @@ export class Box2D3RigidBody implements IRigidBody2D {
         if (!dirty) return;
         if (dirty & Node.TransformBit.SCALE) {
             for (const shape of Array.from(this._shapes)) {
-                shape.apply();
+                if (shape.collider.node === node) shape.apply();
             }
         }
         if (!(dirty & (Node.TransformBit.POSITION | Node.TransformBit.ROTATION))) return;
@@ -212,6 +215,11 @@ export class Box2D3RigidBody implements IRigidBody2D {
     setAngularDamping (value: number): void { this._set(BodyProperty.AngularDamping, value); }
     setGravityScale (value: number): void { this._set(BodyProperty.GravityScale, value); }
     setFixedRotation (value: boolean): void { this._set(BodyProperty.FixedRotation, Number(value)); }
+    setTranslationLocks (lockX: boolean, lockY: boolean): void {
+        if (this._id) {
+            this._world.api.b2v3_bodySetTranslationLocks(this._id, Number(lockX), Number(lockY));
+        }
+    }
     setAllowSleep (value: boolean): void { this._set(BodyProperty.AllowSleep, Number(value)); }
     setSleepThreshold (speed: number): void { this._set(BodyProperty.SleepThreshold, speed); }
     getSleepThreshold (): number { return this._get(BodyProperty.SleepThreshold); }

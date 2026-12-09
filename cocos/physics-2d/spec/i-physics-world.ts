@@ -28,12 +28,16 @@ import type { ShapeCastGeometry2D } from '../framework/physics-types';
 
 export interface IPhysicsWorld {
     readonly impl: any;
+    readonly supportsSurfaceMaterial?: boolean;
+    readonly supportsMotionLocks?: boolean;
     debugDrawFlags: number;
     setGravity: (v: IVec2Like) => void;
     setAllowSleep: (v: boolean) => void;
     setContinuousCollision? (enabled: boolean): void;
     setWarmStarting? (enabled: boolean): void;
     setRestitutionThreshold? (speed: number): void;
+    setHitEventThreshold? (speed: number): void;
+    readonly supportsJointBreakEvents?: boolean;
     setMaximumLinearSpeed? (speed: number): void;
     setSolverSubStepCount? (count: number): void;
     setContactTuning? (hertz: number, dampingRatio: number, pushSpeed: number): void;

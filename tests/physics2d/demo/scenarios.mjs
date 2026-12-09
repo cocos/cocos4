@@ -103,6 +103,116 @@ export function createScenario (cc, scene, experiment, options) {
             hingeAngle: rigs[3].body.node.getAngle2D().toFixed(2),
             slideX: (rigs[4].body.node.worldPosition.x - rigs[4].x).toFixed(2),
         });
+    } else if (experiment === 'compound') {
+        const a = addBody(150, 128, true);
+        const b = addBody(400, 128, true);
+        for (const body of [a, b]) {
+            body.gravityScale = 0;
+            body.fixedRotation = true;
+            addBox(body, 36, 20, surfaceColor);
+        }
+        const wing = new cc.Node('翼板');
+        wing.setPosition(0, 29);
+        a.node.addChild(wing);
+        const wingShape = wing.addComponent(cc.BoxCollider2D);
+        wingShape.size.set(100, 14);
+        wingShape.attachedRigidBody = a;
+        model.objects.push({ collider: wingShape, color: controlColor });
+        const wheel = new cc.Node('圆形部件');
+        wheel.setPosition(212, 153);
+        scene.addChild(wheel);
+        const wheelShape = wheel.addComponent(cc.CircleCollider2D);
+        wheelShape.radius = 18;
+        wheelShape.attachedRigidBody = a;
+        model.objects.push({ collider: wheelShape, color: sampleColor });
+        model.boundCircle = wheelShape;
+        if (physics.supportsMotionLocks) {
+            a.lockPositionX = options.axisLock === 'x';
+            a.lockPositionY = options.axisLock === 'y';
+        }
+        a.linearVelocity = new cc.Vec2(2.2, 1.5);
+        b.linearVelocity = new cc.Vec2(0.8, 0);
+        model.labels.push({ x: 150, y: 58, text: '刚体 A · 翼板绑定在子节点' });
+        model.labels.push({ x: 402, y: 58, text: '刚体 B · 可接收独立圆形' });
+        model.steps = 126;
+        model.advance = (frame) => {
+            if (frame !== 40 || !options.transferShape) return;
+            const center = wheelShape.worldPosition;
+            wheel.setWorldPosition(center.x, center.y, 0);
+            wheelShape.attachedRigidBody = b;
+        };
+        model.update = () => {
+            const owner = wheelShape.body === a ? 'A' : 'B';
+            const dx = a.node.worldPosition.x - 150;
+            const dy = a.node.worldPosition.y - 128;
+            const massA = a.getMass();
+            const massB = b.getMass();
+            return {
+                text: `圆形部件归属 ${owner} · A 位移 (${dx.toFixed(1)}, ${dy.toFixed(1)}) · A/B 质量 ${massA.toFixed(2)} / ${massB.toFixed(2)} kg`,
+                owner,
+                dx: dx.toFixed(2),
+                dy: dy.toFixed(2),
+                massA: massA.toFixed(2),
+                massB: massB.toFixed(2),
+            };
+        };
+    } else if (experiment === 'surface') {
+        physics.configureSolver({ hitEventThreshold: options.hitThreshold });
+        addBox(addBody(320, 95), 566, 18, surfaceColor, {
+            friction: 0.3,
+            tangentSpeed: options.beltSpeed,
+            frictionCombine: cc.EPhysicsMaterialCombine2D[options.frictionMix],
+        });
+        const body = addBody(320, 238, true);
+        body.fixedRotation = true;
+        const box = addBox(body, 30, 30, sampleColor, { friction: 1, enableHitEvents: true });
+        let hits = 0;
+        let hitSpeed = 0;
+        box.on(cc.Contact2DType.HIT, (_self, _other, hit) => {
+            hits++;
+            hitSpeed = Math.max(hitSpeed, hit.approachSpeed);
+        });
+        model.labels.push({ x: 320, y: 64, text: `传送带 ${options.beltSpeed} m/s` });
+        model.steps = 145;
+        model.update = () => {
+            const beltTravel = body.node.worldPosition.x - 320;
+            return {
+                text: `水平位移 ${beltTravel.toFixed(1)} · 撞击 ${hits} 次 · 最大接近速度 ${hitSpeed.toFixed(2)} m/s`,
+                beltTravel: beltTravel.toFixed(2),
+                hits: String(hits),
+                hitSpeed: hitSpeed.toFixed(2),
+            };
+        };
+    } else if (experiment === 'break') {
+        addBox(addBody(320, 38), 540, 16);
+        const suspended = [180, 460].map((x, i) => {
+            const anchor = addBody(x, 268);
+            const body = addBody(x, 210, true);
+            addBox(body, 36, 36, i === 0 ? sampleColor : controlColor);
+            const joint = body.node.addComponent(cc.DistanceJoint2D);
+            joint.connectedBody = anchor;
+            joint.autoCalcDistance = false;
+            joint.maxLength = 58;
+            joint.breakForce = i === 0 ? options.breakForce : 80;
+            joint.apply();
+            const load = { body, joint, breaks: 0 };
+            joint.on(cc.Joint2D.EventType.BREAK, () => { load.breaks++; });
+            model.labels.push({ x, y: 306, text: joint.breakForce ? `断裂阈值 ${joint.breakForce} N` : '断裂阈值关闭' });
+            model.anchors.push({ anchor, body, joint });
+            return load;
+        });
+        model.steps = 126;
+        model.update = () => {
+            const [weak, strong] = suspended;
+            return {
+                text: `断裂事件 ${weak.breaks} / ${strong.breaks} · 负载高度 ${weak.body.node.worldPosition.y.toFixed(1)} / ${strong.body.node.worldPosition.y.toFixed(1)}（左 / 右）`,
+                breakEvents: String(weak.breaks),
+                controlBreaks: String(strong.breaks),
+                weakEnabled: String(weak.joint.enabled),
+                strongEnabled: String(strong.joint.enabled),
+                weakY: weak.body.node.worldPosition.y.toFixed(2),
+            };
+        };
     } else {
         const blocked = options.blocked;
         const detector = options.sensor;
@@ -137,19 +247,50 @@ export function createScenario (cc, scene, experiment, options) {
 }
 
 export function drawScenario (ctx, view, model) {
+    const owner = model.boundCircle?.body;
+    if (owner) {
+        const from = owner.node.worldPosition;
+        const to = model.boundCircle.worldPosition;
+        ctx.save();
+        ctx.strokeStyle = sampleColor;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.moveTo(from.x, view.height - from.y);
+        ctx.lineTo(to.x, view.height - to.y);
+        ctx.stroke();
+        ctx.restore();
+    }
     for (const entry of model.anchors) {
         const a = entry.anchor.node.worldPosition;
         const b = entry.body.node.worldPosition;
-        ctx.strokeStyle = '#7296b4';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(a.x, view.height - a.y);
-        ctx.lineTo(b.x, view.height - b.y);
-        ctx.stroke();
+        if (entry.joint?.enabled !== false) {
+            ctx.strokeStyle = '#7296b4';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(a.x, view.height - a.y);
+            ctx.lineTo(b.x, view.height - b.y);
+            ctx.stroke();
+        }
         ctx.fillStyle = '#c9dcee';
         ctx.fillRect(a.x - 3, view.height - a.y - 3, 6, 6);
     }
-    for (const { body, color, width, height, radius } of model.objects) {
+    for (const { body, color, width, height, radius, collider } of model.objects) {
+        if (collider) {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            if (collider.worldPoints) {
+                const [first, ...rest] = collider.worldPoints;
+                ctx.moveTo(first.x, view.height - first.y);
+                for (const point of rest) ctx.lineTo(point.x, view.height - point.y);
+                ctx.closePath();
+            } else {
+                const center = collider.worldPosition;
+                ctx.arc(center.x, view.height - center.y, collider.worldRadius, 0, Math.PI * 2);
+            }
+            ctx.fill();
+            continue;
+        }
         const { x, y } = body.node.worldPosition;
         ctx.save();
         ctx.translate(x, view.height - y);

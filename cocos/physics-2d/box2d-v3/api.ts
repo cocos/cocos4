@@ -44,6 +44,7 @@ export const enum WorldProperty {
     MaximumLinearSpeed,
     ContinuousCollision,
     WarmStarting,
+    HitEventThreshold,
 }
 
 /** Internal ABI for the single-threaded Box2D v3 WASM build. Handles are scoped to this module. */
@@ -60,6 +61,10 @@ export interface Box2D3Api extends WebAssembly.Exports {
     b2v3_worldContactTuning (world: number, hertz: number, damping: number, pushSpeed: number): void;
     b2v3_worldEventCount (world: number): number;
     b2v3_worldEvent (world: number, index: number, out: number): void;
+    b2v3_worldContactHitCount (world: number): number;
+    b2v3_worldReadContactHit (world: number, index: number, out: number): number;
+    b2v3_worldJointEventCount (world: number): number;
+    b2v3_worldJointEvent (world: number, index: number): number;
     b2v3_worldReadManifold (world: number, eventIndex: number, out: number): number;
     b2v3_worldRay (world: number, x: number, y: number, dx: number, dy: number, mask: number): void;
     b2v3_worldShapeCast (
@@ -75,6 +80,7 @@ export interface Box2D3Api extends WebAssembly.Exports {
     b2v3_bodySetVelocity (body: number, x: number, y: number): void;
     b2v3_bodyReadVelocity (body: number, out: number): void;
     b2v3_bodySetFloat (body: number, key: BodyProperty, value: number): void;
+    b2v3_bodySetTranslationLocks (body: number, lockX: number, lockY: number): void;
     b2v3_bodyGetFloat (body: number, key: BodyProperty): number;
     b2v3_bodyVector (body: number, op: number, x: number, y: number, px: number, py: number, wake: number): void;
     b2v3_bodyTorque (body: number, op: number, value: number, wake: number): void;
@@ -95,8 +101,11 @@ export interface Box2D3Api extends WebAssembly.Exports {
         body: number, vertices: number, count: number,
         density: number, friction: number, restitution: number, sensor: number, category: number, mask: number,
     ): number;
+    b2v3_shapeSetMaterial (shape: number, rollingResistance: number, tangentSpeed: number, frictionCombine: number, restitutionCombine: number): void;
+    b2v3_shapeReadPairMaterial (shapeA: number, shapeB: number, out: number): void;
     b2v3_shapeDestroy (shape: number): void;
     b2v3_shapeSetFilter (shape: number, category: number, mask: number): void;
+    b2v3_shapeEnableHitEvents (shape: number, enabled: number): void;
     b2v3_shapeReadAABB (shape: number, out: number): void;
     b2v3_shapeTestPoint (shape: number, x: number, y: number): number;
     b2v3_jointCreate (
@@ -104,6 +113,7 @@ export interface Box2D3Api extends WebAssembly.Exports {
         bx: number, by: number, angleA: number, angleB: number, collideConnected: number, params: number,
     ): number;
     b2v3_jointSetCollideConnected (joint: number, collide: number): void;
+    b2v3_jointSetBreakThresholds (joint: number, force: number, torque: number): void;
     b2v3_jointDestroy (joint: number): void;
 }
 

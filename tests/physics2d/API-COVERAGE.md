@@ -30,6 +30,7 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 | `velocityIterations / positionIterations` | v2 JS 启动值回读，JS/WASM v2 对照速度迭代数对碰撞响应及位置迭代数对重叠分离的独立影响。v3 用独立求解子步。[求解选项测试](solver-options.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `continuousCollision / warmStarting` | v2 JS 断言底层世界开关值，v2 WASM 断言不支持。v3 对照开启和关闭连续碰撞时高速物体能否穿过静态墙，并对照热启动对短时间堆叠支撑的影响。刚体 `bullet` 另有动态薄体碰撞测试。[求解选项测试](solver-options.test.ts) · [v3 测试](box2d-v3.test.ts) · [组件测试](component-api.test.ts) |
 | `restitutionThreshold / maximumLinearSpeed` | v3 分别断言阈值改变反弹、限速控制实际速度，单位为 m/s。[v3 测试](box2d-v3.test.ts) |
+| `hitEventThreshold / supportsHitEvents` | v3 以相同的入射速度对照两个撞击阈值，验证仅超过阈值的物体产生撞击事件。v2 JS 显式拒绝该选项。阈值单位为 m/s。[撞击与断裂测试](impact-api.test.ts) |
 | `solverSubStepCount` | v3 对照不同子步数对接触穿透恢复的影响。v2 JS 断言显式传入该选项会报错。[v3 测试](box2d-v3.test.ts) · [求解选项测试](solver-options.test.ts) |
 | `contactTuning / IPhysics2DContactTuning.hertz / dampingRatio / pushSpeed` | v3 用实际相互穿透的形状，分别对照频率、阻尼比及推离速度对接触分离的影响。[v3 测试](box2d-v3.test.ts) · [系统和接触测试](contact-api.test.ts) |
 
@@ -40,9 +41,12 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 | `RigidBody2D.type / group / enabledContactListener / bullet / impl / ERigidBody2DType` | 三种 Box2D 后端测试四种刚体模式切换、碰撞体组覆盖刚体组、传感器事件的接收开关和高速刚体命中薄动态夹具。检查 `impl` 存在。活跃夹具上运行时切换 `bullet` 或接触监听的差值待测。[组件测试](component-api.test.ts) |
 | `allowSleep / awakeOnLoad / isAwake() / sleep() / wakeUp() / getSleepThreshold() / setSleepThreshold()` | 初始化连夹具一起休眠、手动睡眠与唤醒、自动休眠均有实际状态断言。睡眠阈值断言 v3 影响低速刚体的唤醒状态，v2 JS/WASM 拒绝此选项。[组件测试](component-api.test.ts) · [v3 测试](box2d-v3.test.ts) |
 | `gravityScale / linearDamping / angularDamping / fixedRotation / linearVelocity / angularVelocity / getMass() / getInertia()` | 三种 Box2D 后端校验实际速度、角度、质量和转动惯量。v3 还校验角度环绕、无夹具时施力，以及重建夹具后质量更新。[组件测试](component-api.test.ts) · [共用兼容测试](compatibility.test.ts) · [v3 测试](box2d-v3.test.ts) |
+| `PhysicsSystem2D.supportsMotionLocks / RigidBody2D.lockPositionX / lockPositionY` | v3 验证初始化、运行中修改和解除锁定，旋转过的刚体仍沿世界轴锁定，且轴锁与 `fixedRotation` 独立。旧后端拒绝启用。[v3 测试](box2d-v3.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `getLocalVector() / getWorldVector() / getLocalPoint() / getWorldPoint() / getLocalCenter() / getWorldCenter() / getLinearVelocityFromWorldPoint()` | 带平移、旋转和偏心碰撞体的刚体实际数值断言。结合力学用例检查场景坐标与求解单位的换算 `PHYSICS_2D_PTM_RATIO`。[组件测试](component-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `applyForce() / applyForceToCenter() / applyTorque() / applyLinearImpulse() / applyLinearImpulseToCenter() / applyAngularImpulse()` | 断言实际线速度和角速度。`applyLinearImpulseToCenter()` 回归断言质心偏离节点原点时不产生旋转。[组件测试](component-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
-| `Collider2D.tag / group / density / sensor / friction / restitution / offset / body / impl / apply() / worldAABB / TYPE / editing` | 标签传到事件，组影响命中，密度改变质量，传感器触发但不拦截，摩擦和恢复系数影响运动。断言形状偏移、AABB、同节点刚体与重建。圆和多边形 `TYPE` 有明确断言。`editing` 为属性回读，编辑器操作待验。碰撞体挂载到其他节点刚体的公开 API 尚未提供。[组件测试](component-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
+| `Collider2D.tag / group / density / sensor / friction / restitution / offset / body / impl / apply() / worldAABB / TYPE / editing` | 标签传到事件，组影响命中，密度改变质量，传感器触发但不拦截，摩擦和恢复系数影响运动。断言形状偏移、AABB、同节点刚体与重建。圆和多边形 `TYPE` 有明确断言。`editing` 为属性回读，编辑器操作待验。[组件测试](component-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
+| `Collider2D.attachedRigidBody` | 验证子节点和独立节点的盒、圆、多边形合用刚体，v3 另测胶囊。比较旋转、缩放、实际几何、查询、质量、运行中换绑与目标启停、销毁和重建。换绑保留旧夹具的起止事件，回调中再次换绑只留下最终目标上的夹具。Prefab 实例化后引用其克隆刚体。Builtin 拒绝显式绑定。[复合碰撞体验证](compound-collider.test.ts) |
+| `PhysicsSystem2D.supportsSurfaceMaterial / Collider2D.rollingResistance / tangentSpeed / frictionCombine / restitutionCombine / EPhysicsMaterialCombine2D` | v3 独立对照滚动衰减、传送带方向和接触面速度叠加、摩擦与反弹混合。接触快照报告实际系数，运行中可应用到现有接触。验证旧场景默认值以及旧后端拒绝应用高级参数。[表面材质测试](surface-material.test.ts) |
 | `BoxCollider2D.size / worldPoints`、`CircleCollider2D.radius / worldPosition / worldRadius`、`PolygonCollider2D.points / worldPoints / threshold`、`ECollider2DType` | 断言盒顶点、旋转多边形顶点、圆世界中心与半径，并用查询确认边界。v2 WASM 还断言禁用圆时可读取半径。v3 测试凹多边形分解面积。`threshold` 为回读覆盖，编辑器轮廓简化待验。[组件测试](component-api.test.ts) · [v3 测试](box2d-v3.test.ts) |
 | `CapsuleCollider2D.radius / height / direction`、`ECapsuleDirection2D` | v3 测默认值和序列化、横竖方向、旋转、轴向与径向缩放、偏移、点与 AABB 查询、射线、禁用/重启、质量和退化为圆。v2 JS 直接断言构造胶囊形状时报错。其他旧后端走同一缺能力分支，独立运行待验。[胶囊测试](capsule.test.ts) · [选择器](../../cocos/physics-2d/framework/physics-selector.ts) |
 
@@ -51,6 +55,7 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 | 公开 API | 测试证据与边界 |
 | --- | --- |
 | `Joint2D.anchor / connectedAnchor / connectedBody / body / impl / TYPE / collideConnected / apply()`、`EJoint2DType` | 三种 Box2D 后端验证实际局部锚点、连接世界、禁用/启用和重建。用普通接触与静止重叠检查 `collideConnected`，重复应用时无重复 BEGIN/END。基础类型以 Hinge 为代表直接断言。[关节测试](joint-api.test.ts) |
+| `Joint2D.breakForce / breakTorque / EventType.BREAK / supportsJointBreakEvents` | v3 分别用实际力和扭矩超过阈值，验证关节先解除约束并禁用，再由关节与物理系统派发一次事件。检测同一物理步内多关节断裂和重新启用后的恢复。力使用牛顿，扭矩使用牛顿米，设为 0 关闭该条件。[撞击与断裂测试](impact-api.test.ts) |
 | `DistanceJoint2D.maxLength / autoCalcDistance`、`SpringJoint2D.frequency / dampingRatio / distance / autoCalcDistance` | 检查自动长度、最大长度、松弛区、弹簧平衡长度及运行时目标变化。对照弹簧频率对响应速度、阻尼对过冲幅度的独立影响。[关节测试](joint-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `FixedJoint2D.frequency / dampingRatio`、`WheelJoint2D.angle / enableMotor / maxMotorTorque / motorSpeed / frequency / dampingRatio` | 验证固定约束，单独对照其频率和阻尼对受冲量后转角的影响。验证轮悬挂回弹、马达扭矩限制、反转和禁用。车轮频率与阻尼各自的差值待测。[关节测试](joint-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `HingeJoint2D.enableLimit / lowerAngle / upperAngle / enableMotor / maxMotorTorque / motorSpeed` | 断言马达转动至角度限制、扭矩为零与非零的差值、禁用后保持角度。[关节测试](joint-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
@@ -63,6 +68,7 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 | 公开 API | 测试证据与边界 |
 | --- | --- |
 | `Contact2DType.BEGIN_CONTACT / END_CONTACT / PRE_SOLVE / POST_SOLVE`、`IPhysics2DContact.colliderA / colliderB / isTouching()` | 断言刚体真实碰撞与传感器接触的双端对象。v2 JS/WASM 触发 PRE/POST，v3 提供接触开始和结束通知。`Contact2DType.None` 是事件标记，没有独立发射用例。[系统和接触测试](contact-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
+| `Collider2D.enableHitEvents / Contact2DType.HIT / IPhysics2DHitEvent` | v3 验证碰撞体按需订阅，两端回调各自获得从 self 指向 other 的世界法线，系统每次撞击派发一次。断言世界命中点、以 m/s 表示的入射速度、Sensor 过滤、运行时退出，以及事件回调禁用或销毁碰撞体后停止剩余通知。[撞击与断裂测试](impact-api.test.ts) |
 | `IPhysics2DContact.getWorldManifold() / getManifold() / getImpulse()`、`IPhysics2DWorldManifold / IPhysics2DManifold / IPhysics2DManifoldPoint / Physics2DManifoldType / IPhysics2DImpulse` | v2 JS/WASM 验证真实世界接触点、法线、局部流形和求解产生的冲量。流形各类型、每个字段及切向冲量的精确值待测。v3 BEGIN 提供世界流形，局部流形调用抛错，`getImpulse()` 返回 null。[系统和接触测试](contact-api.test.ts) |
 | `disabled / disabledOnce / setFriction() / getFriction() / setRestitution() / getRestitution() / setTangentSpeed() / getTangentSpeed()` | v2 JS/WASM 验证接触能被禁用、单次禁用后可恢复求解、材质写入回读以及传送带切向运动。v3 读接触材质快照，停用和写入操作抛错。[系统和接触测试](contact-api.test.ts) |
 | `Physics2DUtils.PolygonPartition.ConvexPartition()`、`Physics2DUtils.PolygonSeparator.ConvexPartition() / ForceCounterClockWise() / IsCounterClockWise()` | 精确检查前者的分解顶点坐标。后者断言顺逆时针、线段边界、纠正顺序与幂等、凸输入保持形状、凹输入分解的凸性及面积。[工具测试](utilis.ts) |
@@ -71,5 +77,5 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 ## 平台与 Demo
 
 - Builtin 提供查询和重叠通知。原回归会切换到 Builtin，刚体动力学、Box2D 关节、求解调参和 v3 独有接口的覆盖以上述 Box2D 后端为准。[Builtin 基线](physics2d.test.ts)
-- 原生 v2 JSB 单独构建 macOS Arm64 应用，JS 使用保留原生类继承的构建目标。临时运行器复用刚体、碰撞体、查询、关节、接触及求解器测试，在真实 `b2jsb.World` 上通过 50 项。场景仅启用物理验证所需的生命周期。编辑器、实际原生渲染以及 Android/iOS 设备运行待验。[JSB 世界封装](../../cocos/physics-2d/box2d-jsb/physics-world.ts)
+- 原生 v2 JSB 单独构建 macOS Arm64 应用，JS 使用保留原生类继承的构建目标。临时运行器复用刚体、碰撞体、查询、关节、接触及求解器测试，在真实 `b2jsb.World` 上通过 59 项，包含跨节点复合碰撞体、Prefab 引用、接触回调换绑及高级功能能力检查。场景仅启用物理验证所需的生命周期。编辑器、实际原生渲染以及 Android/iOS 设备运行待验。[JSB 世界封装](../../cocos/physics-2d/box2d-jsb/physics-world.ts)
 - Worker 轨迹测试从同一份快照创建独立的 Box2D v3 WASM 世界。Node 断言实际轨迹、接触、输入边界、可复现结果及 Worker 消息往返。Chrome 试玩确认两个发射角度均走 Cocos WorkerPool 的实际 Worker 后端，首次接触步和全部坐标与主线程一致，任务等待期间页面持续收到动画帧回调。小游戏及设备平台性能待验。[Worker 测试](demo/trajectory.test.mjs) · [Demo](demo/README.md)

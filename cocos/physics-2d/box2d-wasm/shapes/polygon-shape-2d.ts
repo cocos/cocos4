@@ -30,6 +30,8 @@ import { PHYSICS_2D_PTM_RATIO } from '../../framework/physics-types';
 import { IPolygonShape } from '../../spec/i-physics-shape';
 import { Vec2, warn } from '../../../core';
 
+const bodyPoint = new Vec2();
+
 /** @mangle */
 export class B2PolygonShape extends B2Shape2D implements IPolygonShape {
     _worldPoints: Vec2[] = [];
@@ -38,11 +40,16 @@ export class B2PolygonShape extends B2Shape2D implements IPolygonShape {
         const points = comp.points;
         const worldPoints = this._worldPoints;
         const m = comp.node.worldMatrix;
+        const pose = this._attachedPose;
         for (let i = 0; i < points.length; i++) {
             if (!worldPoints[i]) {
                 worldPoints[i] = new Vec2();
             }
-            Vec2.transformMat4(worldPoints[i], points[i], m);
+            if (pose) {
+                pose.toWorldPoint(worldPoints[i], points[i].x + comp.offset.x, points[i].y + comp.offset.y);
+            } else {
+                Vec2.transformMat4(worldPoints[i], points[i], m);
+            }
         }
         worldPoints.length = points.length;
 
@@ -80,8 +87,12 @@ export class B2PolygonShape extends B2Shape2D implements IPolygonShape {
                     shape = B2.PolygonShapeNew() as number;
                 }
                 const p = poly[j];
-                const x = (relativePositionX + (p.x + offset.x) * scaleX) / PHYSICS_2D_PTM_RATIO;
-                const y = (relativePositionY + (p.y + offset.y) * scaleY) / PHYSICS_2D_PTM_RATIO;
+                const pose = this._attachedPose;
+                const point = pose
+                    ? pose.toBodyPoint(bodyPoint, p.x + offset.x, p.y + offset.y)
+                    : bodyPoint.set(relativePositionX + (p.x + offset.x) * scaleX, relativePositionY + (p.y + offset.y) * scaleY);
+                const x = point.x / PHYSICS_2D_PTM_RATIO;
+                const y = point.y / PHYSICS_2D_PTM_RATIO;
                 const v = { x, y };
                 B2.Vec2VectorPush(vertices, x, y);
 

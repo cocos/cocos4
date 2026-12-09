@@ -121,6 +121,44 @@ test('exposes the Box2D v3 per-body sleep speed', () => {
     expect(body.getSleepThreshold()).toBeCloseTo(0.125, 5);
 });
 
+test('locks world translation on either axis and preserves the existing rotation lock', () => {
+    const system = PhysicsSystem2D.instance;
+    expect(system.supportsMotionLocks).toBe(true);
+    system.gravity = new Vec2();
+    const node = new Node('Motion locks');
+    node.setPosition(16, 24);
+    node.angle = 45;
+    const body = node.addComponent(RigidBody2D);
+    body.lockPositionX = true;
+    const shape = node.addComponent(BoxCollider2D);
+    shape.size.set(32, 32);
+    scene.addChild(node);
+    body.linearVelocity = new Vec2(3, 5);
+
+    director.tick(dt * 2);
+    expect(node.worldPosition.x).toBeCloseTo(16, 4);
+    expect(node.worldPosition.y).toBeGreaterThan(25);
+    expect(body.linearVelocity.x).toBeCloseTo(0, 4);
+
+    body.lockPositionX = false;
+    body.lockPositionY = true;
+    body.fixedRotation = true;
+    const lockedY = node.worldPosition.y;
+    body.linearVelocity = new Vec2(3, 5);
+    body.applyAngularImpulse(2, true);
+    director.tick(dt);
+    expect(node.worldPosition.x).toBeGreaterThan(17);
+    expect(node.worldPosition.y).toBeCloseTo(lockedY, 4);
+    expect(body.linearVelocity.y).toBeCloseTo(0, 4);
+    expect(node.getAngle2D()).toBeCloseTo(45, 3);
+
+    body.lockPositionY = false;
+    body.linearVelocity = new Vec2(0, 5);
+    director.tick(dt);
+    expect(node.worldPosition.y).toBeGreaterThan(lockedY + 1);
+    expect(node.getAngle2D()).toBeCloseTo(45, 3);
+});
+
 test('debug draw submits active collider geometry and native AABBs in scene coordinates', () => {
     const body = addBody('Debug circle', 32, ERigidBody2DType.Static);
     const circle = body.node.addComponent(CircleCollider2D);

@@ -218,6 +218,12 @@ async function start () {
             direction: Number(document.getElementById('motor-direction').value),
             blocked: document.getElementById('gate-mask').checked,
             sensor: document.getElementById('sensor-mode').checked,
+            axisLock: document.getElementById('axis-lock').value,
+            transferShape: document.getElementById('transfer-shape').checked,
+            beltSpeed: readNumber('belt-speed'),
+            frictionMix: document.getElementById('friction-mix').value,
+            hitThreshold: readNumber('hit-threshold'),
+            breakForce: readNumber('break-force'),
         };
     }
 
@@ -252,6 +258,7 @@ async function start () {
         let frame = 0;
         function step () {
             cc.director.tick(1 / 60);
+            model.advance?.(frame);
             const { text, ...values } = model.update();
             Object.assign(status.dataset, values);
             status.textContent = text;
@@ -374,7 +381,9 @@ async function start () {
     resetButton.onclick = selectScenario;
     shapeSelect.onchange = reset;
     scenarioSelect.onchange = selectScenario;
-    for (const key of ['materials', 'joints', 'filters']) document.getElementById(`${key}-run`).onclick = runScenario;
+    for (const key of ['materials', 'joints', 'filters', 'compound', 'surface', 'break']) {
+        document.getElementById(`${key}-run`).onclick = runScenario;
+    }
     document.getElementById('worker-run').onclick = runWorkerComparison;
     addEventListener('pagehide', () => pool?.terminate(), { once: true });
     backendSelect.value = backend;
@@ -386,6 +395,9 @@ async function start () {
     if (!physics.supportsShapeCast) shapeSelect.value = 'ray';
     document.getElementById('threshold').disabled = !physics.supportsSolverOption('restitutionThreshold');
     document.getElementById('substeps').disabled = !physics.supportsSolverOption('solverSubStepCount');
+    document.getElementById('axis-lock').disabled = !physics.supportsMotionLocks;
+    scenarioSelect.querySelector('[value="surface"]').disabled = !physics.supportsSurfaceMaterial || !physics.supportsHitEvents;
+    scenarioSelect.querySelector('[value="break"]').disabled = !physics.supportsJointBreakEvents;
     if (backend === 'v2') {
         dropButton.textContent = '落下箱形';
         scenarioSelect.querySelector('[value="worker"]').disabled = true;

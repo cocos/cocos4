@@ -115,6 +115,20 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s shared physics API', (bac
         expect(body.getWorldCenter(new Vec2()).x).toBeCloseTo(3 * sceneUnitsPerTick, 4);
     });
 
+    test('reports whether translation locks are supported without changing legacy bodies', () => {
+        const body = addBody(0, 0);
+        const supports = PhysicsSystem2D.instance.supportsMotionLocks;
+        expect(supports).toBe(backend === 'box2d-v3');
+        expect(body.lockPositionX).toBe(false);
+        expect(body.lockPositionY).toBe(false);
+        if (!supports) {
+            expect(() => { body.lockPositionX = true; }).toThrow('Box2D v3');
+            expect(() => { body.lockPositionY = true; }).toThrow('Box2D v3');
+            expect(body.lockPositionX).toBe(false);
+            expect(body.lockPositionY).toBe(false);
+        }
+    });
+
     test('applies forces and impulses with scene-space points and solver-space units', () => {
         const body = addBody(32, 96);
         body.gravityScale = 0;

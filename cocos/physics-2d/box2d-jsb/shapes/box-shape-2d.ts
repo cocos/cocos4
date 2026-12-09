@@ -28,6 +28,7 @@ import { IBoxShape } from '../../spec/i-physics-shape';
 import { Vec2, Rect } from '../../../core';
 
 const tempAabb = new Rect();
+const bodyCenter = new Vec2();
 
 export class b2BoxShape extends b2Shape2D implements IBoxShape {
     _worldPoints: Vec2[] = [new Vec2(), new Vec2(), new Vec2(), new Vec2()];
@@ -47,7 +48,11 @@ export class b2BoxShape extends b2Shape2D implements IBoxShape {
         const wp0 = wps[0]; const wp1 = wps[1];
         const wp2 = wps[2]; const wp3 = wps[3];
 
-        aabb.transformMat4ToPoints(collider.node.worldMatrix, wp0, wp1, wp2, wp3);
+        if (this._attachedPose) {
+            this._attachedPose.toWorldBoxPoints(aabb, wps);
+        } else {
+            aabb.transformMat4ToPoints(collider.node.worldMatrix, wp0, wp1, wp2, wp3);
+        }
 
         return wps;
     }
@@ -60,11 +65,15 @@ export class b2BoxShape extends b2Shape2D implements IBoxShape {
 
         const width = comp.size.width / 2 / PHYSICS_2D_PTM_RATIO * scaleX;
         const height = comp.size.height / 2 / PHYSICS_2D_PTM_RATIO * scaleY;
-        const offsetX = (relativePositionX + comp.offset.x * scaleX) / PHYSICS_2D_PTM_RATIO;
-        const offsetY = (relativePositionY + comp.offset.y * scaleY) / PHYSICS_2D_PTM_RATIO;
+        const pose = this._attachedPose;
+        const center = pose
+            ? pose.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y)
+            : bodyCenter.set(relativePositionX + comp.offset.x * scaleX, relativePositionY + comp.offset.y * scaleY);
+        const offsetX = center.x / PHYSICS_2D_PTM_RATIO;
+        const offsetY = center.y / PHYSICS_2D_PTM_RATIO;
 
         const shape = new b2jsb.PolygonShape();
-        shape.SetAsBox(width, height, new b2jsb.Vec2(offsetX, offsetY), 0);
+        shape.SetAsBox(width, height, new b2jsb.Vec2(offsetX, offsetY), pose?.angle ?? 0);
 
         return [shape];
     }

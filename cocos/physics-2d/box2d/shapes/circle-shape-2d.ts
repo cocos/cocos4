@@ -29,16 +29,24 @@ import { PHYSICS_2D_PTM_RATIO } from '../../framework/physics-types';
 import { ICircleShape } from '../../spec/i-physics-shape';
 import { Vec2 } from '../../../core';
 
+const bodyCenter = new Vec2();
+
 /** @mangle */
 export class b2CircleShape extends b2Shape2D implements ICircleShape {
     get worldRadius (): number {
-        return (this._shapes[0] as b2.CircleShape).m_radius * PHYSICS_2D_PTM_RATIO;
+        const shape = this._shapes[0] as b2.CircleShape | undefined;
+        if (shape) return shape.m_radius * PHYSICS_2D_PTM_RATIO;
+        const collider = this.collider as CircleCollider2D;
+        return collider.radius * Math.abs(collider.node.worldScale.x);
     }
 
     _worldPosition = new Vec2();
     get worldPosition (): Vec2 {
         const comp = this.collider as CircleCollider2D;
-        return Vec2.transformMat4(this._worldPosition, comp.offset, comp.node.worldMatrix);
+        const pose = this._attachedPose;
+        return pose
+            ? pose.toWorldPoint(this._worldPosition, comp.offset.x, comp.offset.y)
+            : Vec2.transformMat4(this._worldPosition, comp.offset, comp.node.worldMatrix);
     }
 
     _createShapes (scaleX: number, scaleY: number, relativePositionX: number, relativePositionY: number): any[] {
@@ -47,8 +55,12 @@ export class b2CircleShape extends b2Shape2D implements ICircleShape {
 
         const comp = this.collider as CircleCollider2D;
 
-        const offsetX = (relativePositionX + comp.offset.x * scaleX) / PHYSICS_2D_PTM_RATIO;
-        const offsetY = (relativePositionY + comp.offset.y * scaleY) / PHYSICS_2D_PTM_RATIO;
+        const pose = this._attachedPose;
+        const center = pose
+            ? pose.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y)
+            : bodyCenter.set(relativePositionX + comp.offset.x * scaleX, relativePositionY + comp.offset.y * scaleY);
+        const offsetX = center.x / PHYSICS_2D_PTM_RATIO;
+        const offsetY = center.y / PHYSICS_2D_PTM_RATIO;
 
         const shape = new b2.CircleShape();
         shape.m_radius = comp.radius / PHYSICS_2D_PTM_RATIO * scaleX;

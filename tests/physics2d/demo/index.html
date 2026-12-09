@@ -24,6 +24,9 @@
                     <option value="materials">摩擦、弹性与求解设置</option>
                     <option value="joints">六种关节</option>
                     <option value="filters">Sensor 与碰撞分组</option>
+                    <option value="compound">复合碰撞体与轴锁</option>
+                    <option value="surface">表面材质与撞击</option>
+                    <option value="break">可断裂关节</option>
                     <option value="worker">Worker 轨迹预测</option>
                 </select>
             </label>
@@ -57,6 +60,25 @@
             <label><input id="gate-mask" type="checkbox" checked>闸门分组与刚体碰撞</label>
             <label><input id="sensor-mode" type="checkbox" checked>检测区为 Sensor</label>
             <button type="button" id="filters-run">发射刚体</button>
+        </div>
+        <div class="controls panel" id="compound-panel" hidden>
+            <label>刚体 A 的平移锁
+                <select id="axis-lock"><option value="">无</option><option value="x">世界 X</option><option value="y">世界 Y</option></select>
+            </label>
+            <label><input id="transfer-shape" type="checkbox" checked>运行中把圆形换绑到刚体 B</label>
+            <button type="button" id="compound-run">推动复合刚体</button>
+        </div>
+        <div class="controls panel" id="surface-panel" hidden>
+            <label>传送带速度 (m/s) <input id="belt-speed" type="number" min="-4" max="4" step="0.5" value="2"></label>
+            <label>摩擦混合
+                <select id="friction-mix"><option value="Default">默认</option><option value="Minimum">最小</option><option value="Maximum">最大</option></select>
+            </label>
+            <label>撞击阈值 (m/s) <input id="hit-threshold" type="number" min="0" max="20" value="2"></label>
+            <button type="button" id="surface-run">落到传送带上</button>
+        </div>
+        <div class="controls panel" id="break-panel" hidden>
+            <label>左侧断裂拉力 (N) <input id="break-force" type="number" min="0" max="40" value="4"></label>
+            <button type="button" id="break-run">测试悬挂负载</button>
         </div>
         <div class="controls panel" id="worker-panel" hidden>
             <label>发射角度 <input id="launch-angle" type="number" min="5" max="75" step="5" value="42"></label>

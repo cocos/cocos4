@@ -2,6 +2,7 @@
 #include <box2d/constants.h>
 #include <emscripten/emscripten.h>
 
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -329,6 +330,58 @@ EXPORT void b2v3_worldEvent(Handle handle, int index, uint32_t* out)
     }
 }
 
+EXPORT int b2v3_worldContactHitCount(Handle handle)
+{
+    World* world = getObject(handle, WORLD_HANDLE);
+    return world ? b2World_GetContactEvents(world->id).hitCount : 0;
+}
+
+EXPORT int b2v3_worldReadContactHit(Handle handle, int index, uint32_t* out)
+{
+    World* world = getObject(handle, WORLD_HANDLE);
+    if (!world)
+    {
+        return 0;
+    }
+    b2ContactEvents events = b2World_GetContactEvents(world->id);
+    if (index < 0 || index >= events.hitCount)
+    {
+        return 0;
+    }
+    const b2ContactHitEvent* event = events.hitEvents + index;
+    out[0] = shapeHandle(event->shapeIdA);
+    out[1] = shapeHandle(event->shapeIdB);
+    if (!out[0] || !out[1])
+    {
+        return 0;
+    }
+    // Keep the handle and float payload layouts distinct, as with query hits.
+    const float fields[] = {event->point.x, event->point.y, event->normal.x, event->normal.y, event->approachSpeed};
+    memcpy(out + 2, fields, sizeof(fields));
+    return 1;
+}
+
+EXPORT int b2v3_worldJointEventCount(Handle handle)
+{
+    World* world = getObject(handle, WORLD_HANDLE);
+    return world ? b2World_GetJointEvents(world->id).count : 0;
+}
+
+EXPORT Handle b2v3_worldJointEvent(Handle handle, int index)
+{
+    World* world = getObject(handle, WORLD_HANDLE);
+    if (!world)
+    {
+        return 0;
+    }
+    b2JointEvents events = b2World_GetJointEvents(world->id);
+    if (index < 0 || index >= events.count)
+    {
+        return 0;
+    }
+    return (Handle)(uintptr_t)events.jointEvents[index].userData;
+}
+
 EXPORT int b2v3_worldReadManifold(Handle handle, int index, float* out)
 {
     World* world = getObject(handle, WORLD_HANDLE);
@@ -384,6 +437,7 @@ EXPORT void b2v3_worldTune(Handle handle, int key, float value)
         case 2: b2World_SetMaxLinearSpeed(id, value); break;
         case 3: b2World_EnableContinuous(id, value != 0); break;
         case 4: b2World_EnableWarmStarting(id, value != 0); break;
+        case 5: b2World_SetHitEventThreshold(id, value); break;
     }
 }
 
@@ -652,6 +706,19 @@ EXPORT void b2v3_bodySetFloat(Handle handle, int key, float value)
     }
 }
 
+EXPORT void b2v3_bodySetTranslationLocks(Handle handle, int lockX, int lockY)
+{
+    Body* body = getObject(handle, BODY_HANDLE);
+    if (body)
+    {
+        b2MotionLocks locks = b2Body_GetMotionLocks(body->id);
+        locks.linearX = lockX != 0;
+        locks.linearY = lockY != 0;
+        b2Body_SetMotionLocks(body->id, locks);
+        preserveDynamicMass(body->id);
+    }
+}
+
 EXPORT float b2v3_bodyGetFloat(Handle handle, int key)
 {
     Body* body = getObject(handle, BODY_HANDLE);
@@ -722,6 +789,88 @@ EXPORT void b2v3_bodyReadCenter(Handle handle, int isLocal, float* out)
     {
         writeVec(out, isLocal ? b2Body_GetLocalCenter(body->id) : b2Body_GetWorldCenter(body->id));
     }
+}
+
+// Matches EPhysicsMaterialCombine2D. Encoded material IDs let Box2D compute
+// pairs using only the two immutable values passed to its native callbacks.
+enum
+{
+    MATERIAL_COMBINE_DEFAULT,
+    MATERIAL_COMBINE_AVERAGE,
+    MATERIAL_COMBINE_MINIMUM,
+    MATERIAL_COMBINE_MULTIPLY,
+    MATERIAL_COMBINE_MAXIMUM,
+    MATERIAL_COMBINE_BITS = 3,
+    MATERIAL_COMBINE_MASK = (1 << MATERIAL_COMBINE_BITS) - 1
+};
+
+static float combineSurfaceCoefficients(float a, float b, uint64_t mode, bool friction)
+{
+    switch (mode)
+    {
+        case MATERIAL_COMBINE_AVERAGE: return 0.5f * a + 0.5f * b;
+        case MATERIAL_COMBINE_MINIMUM: return fminf(a, b);
+        case MATERIAL_COMBINE_MULTIPLY: return a * b;
+        case MATERIAL_COMBINE_MAXIMUM: return fmaxf(a, b);
+        default: return friction ? sqrtf(a * b) : fmaxf(a, b);
+    }
+}
+
+static uint64_t selectMaterialMode(uint64_t a, uint64_t b, int shift)
+{
+    uint64_t modeA = (a >> shift) & MATERIAL_COMBINE_MASK;
+    uint64_t modeB = (b >> shift) & MATERIAL_COMBINE_MASK;
+    return modeA > modeB ? modeA : modeB;
+}
+
+static float mixSurfaceFriction(float a, uint64_t materialA, float b, uint64_t materialB)
+{
+    return combineSurfaceCoefficients(a, b, selectMaterialMode(materialA, materialB, 0), true);
+}
+
+static float mixSurfaceRestitution(float a, uint64_t materialA, float b, uint64_t materialB)
+{
+    return combineSurfaceCoefficients(a, b, selectMaterialMode(materialA, materialB, MATERIAL_COMBINE_BITS), false);
+}
+
+EXPORT void b2v3_shapeSetMaterial(Handle handle, float rollingResistance, float tangentSpeed,
+    int frictionCombine, int restitutionCombine)
+{
+    Shape* shape = getObject(handle, SHAPE_HANDLE);
+    if (!shape)
+    {
+        return;
+    }
+    b2SurfaceMaterial material = b2Shape_GetSurfaceMaterial(shape->id);
+    material.rollingResistance = rollingResistance;
+    material.tangentSpeed = tangentSpeed;
+    material.userMaterialId = (uint64_t)frictionCombine | ((uint64_t)restitutionCombine << MATERIAL_COMBINE_BITS);
+    b2Shape_SetSurfaceMaterial(shape->id, &material);
+
+    b2WorldId world = b2Shape_GetWorld(shape->id);
+    if (frictionCombine != MATERIAL_COMBINE_DEFAULT)
+    {
+        b2World_SetFrictionCallback(world, mixSurfaceFriction);
+    }
+    if (restitutionCombine != MATERIAL_COMBINE_DEFAULT)
+    {
+        b2World_SetRestitutionCallback(world, mixSurfaceRestitution);
+    }
+}
+
+EXPORT void b2v3_shapeReadPairMaterial(Handle a, Handle b, float* out)
+{
+    Shape* shapeA = getObject(a, SHAPE_HANDLE);
+    Shape* shapeB = getObject(b, SHAPE_HANDLE);
+    if (!shapeA || !shapeB)
+    {
+        return;
+    }
+    b2SurfaceMaterial materialA = b2Shape_GetSurfaceMaterial(shapeA->id);
+    b2SurfaceMaterial materialB = b2Shape_GetSurfaceMaterial(shapeB->id);
+    out[0] = mixSurfaceFriction(materialA.friction, materialA.userMaterialId, materialB.friction, materialB.userMaterialId);
+    out[1] = mixSurfaceRestitution(materialA.restitution, materialA.userMaterialId, materialB.restitution, materialB.userMaterialId);
+    out[2] = materialA.tangentSpeed + materialB.tangentSpeed;
 }
 
 static b2ShapeDef makeShapeDef(float density, float friction, float restitution, int sensor,
@@ -852,6 +1001,15 @@ EXPORT void b2v3_shapeSetFilter(Handle handle, uint32_t category, uint32_t mask)
     }
 }
 
+EXPORT void b2v3_shapeEnableHitEvents(Handle handle, int enabled)
+{
+    Shape* shape = getObject(handle, SHAPE_HANDLE);
+    if (shape)
+    {
+        b2Shape_EnableHitEvents(shape->id, enabled != 0);
+    }
+}
+
 EXPORT void b2v3_shapeReadAABB(Handle handle, float* out)
 {
     Shape* shape = getObject(handle, SHAPE_HANDLE);
@@ -883,6 +1041,7 @@ static Handle trackJoint(World* world, b2JointId id)
     }
     world->firstJoint = joint;
     joint->handle = allocateHandle(joint, JOINT_HANDLE);
+    b2Joint_SetUserData(id, (void*)(uintptr_t)joint->handle);
     return joint->handle;
 }
 
@@ -995,6 +1154,16 @@ EXPORT void b2v3_jointSetCollideConnected(Handle handle, int collideConnected)
     if (joint && b2Joint_IsValid(joint->id))
     {
         b2Joint_SetCollideConnected(joint->id, collideConnected != 0);
+    }
+}
+
+EXPORT void b2v3_jointSetBreakThresholds(Handle handle, float force, float torque)
+{
+    Joint* joint = getObject(handle, JOINT_HANDLE);
+    if (joint && b2Joint_IsValid(joint->id))
+    {
+        b2Joint_SetForceThreshold(joint->id, force > 0 ? force : FLT_MAX);
+        b2Joint_SetTorqueThreshold(joint->id, torque > 0 ? torque : FLT_MAX);
     }
 }
 

@@ -179,7 +179,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     raycast (p1: IVec2Like, p2: IVec2Like, type: ERaycast2DType, mask: number): RaycastResult2D[] {
-        if (Vec2.equals(p1, p2)) {
+        if (this._world.GetProxyCount() === 0 || Vec2.equals(p1, p2)) {
             return [];
         }
 
@@ -366,6 +366,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testPoint (point: Vec2): readonly Collider2D[] {
+        if (this._world.GetProxyCount() === 0) return [];
         const x = tempVec2_1.x = point.x / PHYSICS_2D_PTM_RATIO;
         const y = tempVec2_1.y = point.y / PHYSICS_2D_PTM_RATIO;
 
@@ -391,6 +392,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testAABB (rect: Rect): readonly Collider2D[] {
+        if (this._world.GetProxyCount() === 0) return [];
         tempB2AABB.lowerBound.x = rect.xMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.lowerBound.y = rect.yMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.upperBound.x = rect.xMax / PHYSICS_2D_PTM_RATIO;

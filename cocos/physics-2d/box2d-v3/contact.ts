@@ -25,6 +25,12 @@
 import { Collider2D } from '../framework';
 import type { IPhysics2DContact, IPhysics2DWorldManifold } from '../spec/i-physics-contact';
 
+export interface Box2D3ContactMaterial {
+    readonly friction: number;
+    readonly restitution: number;
+    readonly tangentSpeed: number;
+}
+
 /** Box2D v3 contact events report snapshots after the solver has finished. */
 export class Box2D3Contact implements IPhysics2DContact {
     constructor (
@@ -32,6 +38,7 @@ export class Box2D3Contact implements IPhysics2DContact {
         readonly colliderB: Collider2D,
         private readonly _touching: boolean,
         private readonly _worldManifold: IPhysics2DWorldManifold,
+        private readonly _material: Box2D3ContactMaterial,
     ) {}
 
     get disabled (): boolean { return false; }
@@ -46,9 +53,9 @@ export class Box2D3Contact implements IPhysics2DContact {
     }
 
     getImpulse (): null { return null; }
-    getFriction (): number { return Math.sqrt(this.colliderA.friction * this.colliderB.friction); }
-    getRestitution (): number { return Math.max(this.colliderA.restitution, this.colliderB.restitution); }
-    getTangentSpeed (): number { return 0; }
+    getFriction (): number { return this._material.friction; }
+    getRestitution (): number { return this._material.restitution; }
+    getTangentSpeed (): number { return this._material.tangentSpeed; }
     setTangentSpeed (): never { return this._unsupported(); }
     setFriction (): never { return this._unsupported(); }
     setRestitution (): never { return this._unsupported(); }

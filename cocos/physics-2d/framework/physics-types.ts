@@ -27,6 +27,25 @@ import type { ISizeLike } from '../../core';
 import { Collider2D } from './components/colliders/collider-2d';
 
 /**
+ * @en How Box2D v3 combines a pair of friction or restitution coefficients. When two
+ * surfaces use different modes, the mode with the larger value takes precedence.
+ * @zh Box2D v3 合并两个表面的摩擦或反弹系数的方式。两个表面选择不同时，枚举值较大的方式优先。
+ */
+export enum EPhysicsMaterialCombine2D {
+    /** @en Geometric mean for friction and maximum for restitution. @zh 摩擦取几何平均值，反弹取最大值。 */
+    Default = 0,
+    /** @en Arithmetic mean. @zh 算术平均值。 */
+    Average = 1,
+    /** @en Smaller coefficient. @zh 较小的系数。 */
+    Minimum = 2,
+    /** @en Product of the two coefficients. @zh 两个系数的乘积。 */
+    Multiply = 3,
+    /** @en Larger coefficient. @zh 较大的系数。 */
+    Maximum = 4,
+}
+Enum(EPhysicsMaterialCombine2D);
+
+/**
  * @en Contact solver parameters for Box2D v3.
  * @zh Box2D v3 的接触求解参数。
  */
@@ -83,6 +102,11 @@ export interface IPhysics2DSolverOptions {
      * @zh 产生反弹所需的最小接触法线接近速度，单位为米每秒。Box2D v3 支持此选项。
      */
     restitutionThreshold?: number;
+    /**
+     * @en Minimum approach speed for hit events, in meters per second. Supported by Box2D v3.
+     * @zh 产生撞击事件所需的最小接近速度，单位为米每秒。Box2D v3 支持此选项。
+     */
+    hitEventThreshold?: number;
     /**
      * @en Maximum linear velocity in meters per second. Supported by Box2D v3.
      * @zh 最大线速度，单位为米每秒。Box2D v3 支持此选项。
@@ -218,7 +242,23 @@ export const Contact2DType = {
     END_CONTACT: 'end-contact',
     PRE_SOLVE: 'pre-solve',
     POST_SOLVE: 'post-solve',
+    HIT: 'hit',
 };
+
+/**
+ * @en A hit snapshot reported by Box2D v3 as `(self, other, hit)` after a physics tick.
+ * The normal points from the first collider to the second.
+ * @zh Box2D v3 在物理步结束后派发的撞击数据，回调参数为 `(self, other, hit)`。
+ * 法线从第一个碰撞体指向第二个碰撞体。
+ */
+export interface IPhysics2DHitEvent {
+    /** @en World point in scene units. @zh 以场景单位表示的世界坐标命中点。 */
+    readonly point: Readonly<Vec2>;
+    /** @en World unit normal. @zh 世界空间单位法线。 */
+    readonly normal: Readonly<Vec2>;
+    /** @en Incoming speed along the normal in meters per second. @zh 沿法线的接近速度，单位为米每秒。 */
+    readonly approachSpeed: number;
+}
 
 export interface RaycastResult2D {
     collider: Collider2D,

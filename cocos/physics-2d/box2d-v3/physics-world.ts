@@ -24,16 +24,18 @@
 
 import { Canvas } from '../../2d/framework';
 import type { Graphics } from '../../2d/components/graphics';
-import { CCObjectFlags, Rect, Vec2, Vec3 } from '../../core';
+import { CCObjectFlags, isValid, Rect, Vec2, Vec3 } from '../../core';
 import type { IVec2Like } from '../../core';
 import { director } from '../../game';
 import { find, Layers, Node } from '../../scene-graph';
-import { Contact2DType, EPhysics2DDrawFlags, ERaycast2DType, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D } from '../framework';
-import type { Collider2D, RaycastResult2D, ShapeCastGeometry2D } from '../framework';
+import { Contact2DType, EPhysics2DDrawFlags, ERaycast2DType, Joint2D, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D } from '../framework';
+import type { Collider2D, IPhysics2DHitEvent, RaycastResult2D, RigidBody2D, ShapeCastGeometry2D } from '../framework';
 import type { IPhysics2DWorldManifold } from '../spec/i-physics-contact';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
 import { getBox2D3Api, WorldProperty } from './api';
 import { Box2D3Contact } from './contact';
+import type { Box2D3ContactMaterial } from './contact';
+import type { Box2D3Joint } from './joints';
 import type { Box2D3RigidBody } from './rigid-body';
 import type { Box2D3Shape } from './shapes';
 
@@ -41,11 +43,13 @@ const PTM = PHYSICS_2D_PTM_RATIO;
 const ALL_GROUPS = 0xffffffff;
 const SCRATCH_WORDS = 16;
 
-interface ContactPair {
+interface ContactPair extends Box2D3ContactMaterial {
     shapeA: number;
     shapeB: number;
     colliderA: Collider2D;
     colliderB: Collider2D;
+    bodyA: RigidBody2D | null;
+    bodyB: RigidBody2D | null;
 }
 
 interface ContactEvent {
@@ -54,15 +58,27 @@ interface ContactEvent {
     manifold: IPhysics2DWorldManifold;
 }
 
+interface HitEvent extends IPhysics2DHitEvent {
+    shapeA: number;
+    shapeB: number;
+    colliderA: Collider2D;
+    colliderB: Collider2D;
+    notifyA: boolean;
+    notifyB: boolean;
+}
+
 function emptyManifold (): IPhysics2DWorldManifold {
     return { points: [], separations: [], normal: new Vec2() };
 }
 
 export class Box2D3World implements IPhysicsWorld {
+    readonly supportsSurfaceMaterial = true;
+    readonly supportsMotionLocks = true;
     readonly api = getBox2D3Api();
     readonly bodies = new Set<Box2D3RigidBody>();
     readonly staticShapes = new Set<Box2D3Shape>();
     readonly scratch: number;
+    readonly supportsJointBreakEvents = true;
 
     private _worldId: number;
     private _groundBody = 0;
@@ -70,6 +86,7 @@ export class Box2D3World implements IPhysicsWorld {
     private _flags = EPhysics2DDrawFlags.None;
     private _debugGraphics: Graphics | null = null;
     private readonly _shapes = new Map<number, Box2D3Shape>();
+    private readonly _joints = new Map<number, Box2D3Joint>();
     private readonly _contacts = new Map<string, ContactPair>();
     private readonly _pendingEnds: ContactPair[] = [];
     private _floats!: Float32Array;
@@ -136,11 +153,13 @@ export class Box2D3World implements IPhysicsWorld {
         this.bodies.clear();
         this.staticShapes.clear();
         this._shapes.clear();
+        this._joints.clear();
     }
 
     setGravity (v: IVec2Like): void { this.api.b2v3_worldGravity(this._worldId, v.x, v.y); }
     setAllowSleep (v: boolean): void { this._tune(WorldProperty.AllowSleep, Number(v)); }
     setRestitutionThreshold (speed: number): void { this._tune(WorldProperty.RestitutionThreshold, speed); }
+    setHitEventThreshold (speed: number): void { this._tune(WorldProperty.HitEventThreshold, speed); }
     setMaximumLinearSpeed (speed: number): void { this._tune(WorldProperty.MaximumLinearSpeed, speed); }
     setContinuousCollision (v: boolean): void { this._tune(WorldProperty.ContinuousCollision, Number(v)); }
     setWarmStarting (v: boolean): void { this._tune(WorldProperty.WarmStarting, Number(v)); }
@@ -158,7 +177,14 @@ export class Box2D3World implements IPhysicsWorld {
         for (const body of this.bodies) body.animate(dt);
         this.api.b2v3_worldStep(this._worldId, dt, this._subSteps);
         const events = this._readContactEvents();
+        const hits = this._readHitEvents();
+        const breaks = this._breakJoints();
         for (const event of events) this._emitContact(event);
+        for (const hit of hits) this._emitHit(hit);
+        for (const joint of breaks) {
+            if (isValid(joint, true) && isValid(joint.node, true)) joint.emit(Joint2D.EventType.BREAK, joint);
+            if (isValid(joint, true) && isValid(joint.node, true)) PhysicsSystem2D.instance.emit(Joint2D.EventType.BREAK, joint);
+        }
     }
 
     syncSceneToPhysics (): void {
@@ -173,6 +199,14 @@ export class Box2D3World implements IPhysicsWorld {
 
     addShape (id: number, shape: Box2D3Shape): void {
         this._shapes.set(id, shape);
+    }
+
+    addJoint (id: number, joint: Box2D3Joint): void {
+        this._joints.set(id, joint);
+    }
+
+    removeJoint (id: number): void {
+        this._joints.delete(id);
     }
 
     removeShape (id: number): void {
@@ -200,10 +234,22 @@ export class Box2D3World implements IPhysicsWorld {
             const [kind, shapeA, shapeB] = this.uints;
             const key = shapeA < shapeB ? `${shapeA}:${shapeB}` : `${shapeB}:${shapeA}`;
             if (kind === 0) {
-                const colliderA = this._shapes.get(shapeA)?.collider;
-                const colliderB = this._shapes.get(shapeB)?.collider;
-                if (!colliderA || !colliderB || this._contacts.has(key)) continue;
-                const pair = { shapeA, shapeB, colliderA, colliderB };
+                const first = this._shapes.get(shapeA);
+                const second = this._shapes.get(shapeB);
+                if (!first || !second || this._contacts.has(key)) continue;
+                this.api.b2v3_shapeReadPairMaterial(shapeA, shapeB, this.scratch);
+                const [friction, restitution, tangentSpeed] = this.floats;
+                const pair = {
+                    shapeA,
+                    shapeB,
+                    colliderA: first.collider,
+                    colliderB: second.collider,
+                    bodyA: first.rigidBody,
+                    bodyB: second.rigidBody,
+                    friction,
+                    restitution,
+                    tangentSpeed,
+                };
                 this._contacts.set(key, pair);
                 events.push({ pair, touching: true, manifold: this._readManifold(i) });
             } else if (kind === 1) {
@@ -231,13 +277,66 @@ export class Box2D3World implements IPhysicsWorld {
         return manifold;
     }
 
+    private _readHitEvents (): HitEvent[] {
+        const hits: HitEvent[] = [];
+        const count = this.api.b2v3_worldContactHitCount(this._worldId);
+        for (let i = 0; i < count; ++i) {
+            if (!this.api.b2v3_worldReadContactHit(this._worldId, i, this.scratch)) continue;
+            const [shapeA, shapeB] = this.uints;
+            const colliderA = this._shapes.get(shapeA)?.collider;
+            const colliderB = this._shapes.get(shapeB)?.collider;
+            if (!colliderA || !colliderB || (!colliderA.enableHitEvents && !colliderB.enableHitEvents)) continue;
+            const values = this.floats;
+            hits.push({
+                shapeA,
+                shapeB,
+                colliderA,
+                colliderB,
+                notifyA: colliderA.enableHitEvents,
+                notifyB: colliderB.enableHitEvents,
+                point: new Vec2(values[2] * PTM, values[3] * PTM),
+                normal: new Vec2(values[4], values[5]),
+                approachSpeed: values[6],
+            });
+        }
+        return hits;
+    }
+
+    private _emitHit ({ shapeA, shapeB, colliderA, colliderB, notifyA, notifyB, point, normal, approachSpeed }: HitEvent): void {
+        const collidersValid = (): boolean => isValid(colliderA, true) && isValid(colliderB, true)
+            && isValid(colliderA.node, true) && isValid(colliderB.node, true)
+            && colliderA.enabledInHierarchy && colliderB.enabledInHierarchy
+            && this._shapes.get(shapeA)?.isActive === true && this._shapes.get(shapeB)?.isActive === true;
+        const type = Contact2DType.HIT;
+        if (notifyA && collidersValid()) {
+            colliderA.emit(type, colliderA, colliderB, { point: new Vec2(point), normal: new Vec2(normal), approachSpeed });
+        }
+        if (notifyB && collidersValid()) {
+            colliderB.emit(type, colliderB, colliderA, { point: new Vec2(point), normal: new Vec2(-normal.x, -normal.y), approachSpeed });
+        }
+        if (collidersValid()) PhysicsSystem2D.instance.emit(type, colliderA, colliderB, { point, normal, approachSpeed });
+    }
+
+    private _breakJoints (): Joint2D[] {
+        // Box2D invalidates its joint event data when joints are destroyed.
+        const count = this.api.b2v3_worldJointEventCount(this._worldId);
+        const handles: number[] = [];
+        for (let i = 0; i < count; ++i) handles.push(this.api.b2v3_worldJointEvent(this._worldId, i));
+        const breaks: Joint2D[] = [];
+        for (const handle of handles) {
+            const broken = this._joints.get(handle)?.breakByThreshold(handle);
+            if (broken) breaks.push(broken);
+        }
+        return breaks;
+    }
+
     private _emitContact ({ pair, touching, manifold }: ContactEvent): void {
-        const { colliderA, colliderB } = pair;
-        const hasListenerA = colliderA.isValid && colliderA.body?.enabledContactListener;
-        const hasListenerB = colliderB.isValid && colliderB.body?.enabledContactListener;
+        const { colliderA, colliderB, bodyA, bodyB } = pair;
+        const hasListenerA = colliderA.isValid && bodyA?.enabledContactListener;
+        const hasListenerB = colliderB.isValid && bodyB?.enabledContactListener;
         if (!hasListenerA && !hasListenerB) return;
         const type = touching ? Contact2DType.BEGIN_CONTACT : Contact2DType.END_CONTACT;
-        const contact = new Box2D3Contact(colliderA, colliderB, touching, manifold);
+        const contact = new Box2D3Contact(colliderA, colliderB, touching, manifold, pair);
         if (hasListenerA) colliderA.emit(type, colliderA, colliderB, contact);
         if (hasListenerB) colliderB.emit(type, colliderB, colliderA, contact);
         PhysicsSystem2D.instance.emit(type, colliderA, colliderB, contact);

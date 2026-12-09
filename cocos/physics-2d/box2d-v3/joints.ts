@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { toRadian } from '../../core';
+import { isValid, toRadian } from '../../core';
 import { PHYSICS_2D_PTM_RATIO, PhysicsSystem2D } from '../framework';
 import type { DistanceJoint2D, FixedJoint2D, HingeJoint2D, Joint2D, SliderJoint2D, SpringJoint2D, WheelJoint2D } from '../framework';
 import type { IDistanceJoint, IFixedJoint, IHingeJoint, IJoint2D, ISliderJoint, ISpringJoint, IWheelJoint } from '../spec/i-physics-joint';
@@ -76,10 +76,33 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
         PhysicsSystem2D.instance._callAfterStep(this, this._rebuild);
     }
 
+    setBreakThresholds (): void {
+        PhysicsSystem2D.instance._callAfterStep(this, this._applyBreakThresholds);
+    }
+
+    private _applyBreakThresholds (): void {
+        if (this._id) {
+            this._world.api.b2v3_jointSetBreakThresholds(this._id, this._component.breakForce, this._component.breakTorque);
+        }
+    }
+
+    breakByThreshold (id: number): Joint2D | null {
+        const joint = this._component;
+        if (this._id !== id || !isValid(joint, true) || !isValid(joint.node, true) || !joint.enabledInHierarchy) return null;
+        if (this._bodyB) {
+            // Restore collision candidates between bodies that were already overlapping.
+            this._world.api.b2v3_jointSetCollideConnected(this._id, 1);
+        }
+        this.detach();
+        joint.enabled = false;
+        return joint;
+    }
+
     detach (): void {
         if (!this._id) {
             return;
         }
+        this._world.removeJoint(this._id);
         this._world.api.b2v3_jointDestroy(this._id);
         this._id = 0;
         this._bodyA?.removeJoint(this);
@@ -144,6 +167,8 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
         }
         this._bodyA = bodyA;
         this._bodyB = bodyB ?? null;
+        world.addJoint(this._id, this);
+        if (joint.breakForce || joint.breakTorque) this._applyBreakThresholds();
         bodyA.addJoint(this);
         bodyB?.addJoint(this);
     }
