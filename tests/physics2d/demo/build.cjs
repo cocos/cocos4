@@ -19,7 +19,10 @@ async function build () {
             mangleProperties: false,
         });
     }
-    await Promise.all(['index.html', 'demo.mjs', 'scenarios.mjs', 'trajectory.mjs', 'trajectory-worker.mjs', 'style.css']
+    await Promise.all([
+        'index.html', 'demo.mjs', 'scenarios.mjs', 'cargo-course.mjs', 'probe-course.mjs',
+        'compare.html', 'compare.mjs', 'trajectory.mjs', 'trajectory-worker.mjs', 'style.css',
+    ]
         .map((file) => fs.copyFile(path.join(__dirname, file), path.join(output, file))));
     await fs.copyFile(path.join(engine, 'cocos/physics-2d/box2d-v3/lib/box2d-v3.wasm'), path.join(output, 'trajectory.wasm'));
     console.log(`2D physics demo: ${output}`);

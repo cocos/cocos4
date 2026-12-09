@@ -3,31 +3,44 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Cocos 2D 物理演示</title>
+    <title>Cocos 2D 物理试验场</title>
     <link rel="stylesheet" href="./style.css">
 </head>
 <body>
     <main>
-        <header>
-            <h1>2D 物理演示</h1>
-            <label>物理后端
-                <select id="backend" disabled>
-                    <option value="v3">Box2D v3 WASM</option>
-                    <option value="v2">Box2D v2 WASM</option>
-                </select>
-            </label>
+        <header class="masthead">
+            <h1>2D 物理试验场</h1>
+            <div class="controls">
+                <a class="subtle-link" href="./compare.html" id="compare-link">并排对照 v2 / v3</a>
+                <label>物理后端
+                    <select id="backend" disabled>
+                        <option value="v3">Box2D v3 WASM</option>
+                        <option value="v2">Box2D v2 WASM</option>
+                    </select>
+                </label>
+            </div>
         </header>
-        <div class="controls">
-            <label>实验
+        <div class="controls scenario-toolbar">
+            <div class="course-picker" role="group" aria-label="可玩关卡">
+                <button type="button" class="course-tab" data-course="cargo" disabled>货运站</button>
+                <button type="button" class="course-tab" data-course="probe" disabled>狭道救援</button>
+            </div>
+            <label>关卡与专项实验
                 <select id="scenario" disabled>
-                    <option value="query">射线、扫掠与胶囊</option>
-                    <option value="materials">摩擦、弹性与求解设置</option>
-                    <option value="joints">六种关节</option>
-                    <option value="filters">Sensor 与碰撞分组</option>
-                    <option value="compound">复合碰撞体与轴锁</option>
-                    <option value="surface">表面材质与撞击</option>
-                    <option value="break">可断裂关节</option>
-                    <option value="worker">Worker 轨迹预测</option>
+                    <optgroup label="可玩关卡">
+                        <option value="cargo">货运站</option>
+                        <option value="probe">狭道救援</option>
+                    </optgroup>
+                    <optgroup label="专项实验">
+                        <option value="query">射线、扫掠与胶囊</option>
+                        <option value="materials">摩擦、弹性与求解设置</option>
+                        <option value="joints">六种关节</option>
+                        <option value="filters">Sensor 与碰撞分组</option>
+                        <option value="compound">复合碰撞体与轴锁</option>
+                        <option value="surface">表面材质与撞击</option>
+                        <option value="break">可断裂关节</option>
+                        <option value="worker">Worker 轨迹预测</option>
+                    </optgroup>
                 </select>
             </label>
             <button type="button" id="reset" disabled>重置</button>
@@ -85,8 +98,51 @@
             <label>发射速度 <input id="launch-speed" type="number" min="75" max="380" step="10" value="275"></label>
             <button type="button" id="worker-run">对比主线程和 Worker</button>
         </div>
-        <canvas id="view" width="640" height="360" aria-label="物理测试场景"></canvas>
-        <p id="status" role="status">正在加载物理后端…</p>
+        <div class="simulation" id="simulation">
+            <section class="stage" aria-label="物理预览">
+                <div class="stage-header" id="stage-header" hidden>
+                    <h2 id="course-title"></h2>
+                    <span id="course-backend"></span>
+                </div>
+                <canvas id="view" width="640" height="360" aria-label="物理测试场景" tabindex="0"></canvas>
+                <p id="status" role="status">正在加载物理后端…</p>
+            </section>
+            <aside class="play-controls" id="play-controls" hidden>
+                <p id="mission"></p>
+                <div class="panel course-panel" id="cargo-panel" hidden>
+                    <label>发车力度 <input id="cargo-power" type="number" min="1" max="5" step="0.5" value="3"></label>
+                    <div class="action-row">
+                        <button type="button" id="cargo-launch">发车 / 补推</button>
+                        <button type="button" id="cargo-release">手动开闸</button>
+                    </div>
+                    <div class="advanced-settings" id="cargo-advanced">
+                        <label>带速 (m/s) <input id="cargo-belt" type="number" min="-4" max="5" step="0.5" value="2.5"></label>
+                        <label>闸门断裂力 (N) <input id="cargo-break" type="number" min="0" max="100" step="1" value="16"></label>
+                        <label>滚动阻力 <input id="cargo-rolling" type="number" min="0" max="1" step="0.05" value="0.1"></label>
+                        <label><input id="cargo-guide" type="checkbox">传送段锁定世界 Y</label>
+                    </div>
+                </div>
+                <div class="panel course-panel" id="probe-panel" hidden>
+                    <div class="action-row">
+                        <button type="button" id="probe-scan">扫描路线</button>
+                        <button type="button" id="probe-move">驶向目标</button>
+                    </div>
+                    <label>探头形状
+                        <select id="probe-shape">
+                            <option value="capsule">胶囊</option>
+                            <option value="circle">圆形</option>
+                            <option value="box">盒形</option>
+                        </select>
+                    </label>
+                    <label><input id="probe-assist" type="checkbox" checked>形状扫掠辅助停车</label>
+                </div>
+                <div class="capabilities">
+                    <p id="course-shared"></p>
+                    <p id="course-special"></p>
+                </div>
+                <p class="keyboard-hint" id="course-keys"></p>
+            </aside>
+        </div>
     </main>
     <div id="GameDiv" aria-hidden="true"><div id="Cocos3dGameContainer"><canvas id="GameCanvas" width="2" height="2"></canvas></div></div>
     <script type="module" src="./demo.mjs"></script>

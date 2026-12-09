@@ -1,5 +1,7 @@
 import { createScenario, drawScenario } from './scenarios.mjs';
 import { predictTrajectory } from './trajectory.mjs';
+import { createCargoCourse } from './cargo-course.mjs';
+import { createProbeCourse } from './probe-course.mjs';
 
 const status = document.getElementById('status');
 const backendSelect = document.getElementById('backend');
@@ -10,9 +12,31 @@ const dropButton = document.getElementById('drop');
 const resetButton = document.getElementById('reset');
 const view = document.getElementById('view');
 const ctx = view.getContext('2d');
+const simulation = document.getElementById('simulation');
+const courseTabs = document.querySelectorAll('.course-tab');
 
 const url = new URL(location.href);
 const backend = url.searchParams.get('backend') === 'v2' ? 'v2' : 'v3';
+const embedded = url.searchParams.get('embed') === '1' && window.parent !== window;
+document.body.classList.toggle('embedded', embedded);
+const courseDescriptions = {
+    cargo: {
+        title: '货运站',
+        mission: '发车，让货物越过闸门并进入黄色收货区。可以补推，也可以手动开闸。',
+        shared: '两版共有 · 复合碰撞体、重力、冲量、铰链、Sensor 收货',
+        advanced: 'v3 · 接触传送带、滚动阻力、撞击速度、受力断闸、平移轴锁',
+        legacy: 'v2 · 货物靠初速和重力推进，闸门由手动解除。',
+        keys: '空格发车或补推，G 开闸，R 重置。',
+    },
+    probe: {
+        title: '狭道救援',
+        mission: '点击地图选择目标，分段穿过障碍，先接上救援标记，再进入停靠区。',
+        shared: '两版共有 · 射线、实体碰撞、刚体运动、Sensor 救援与停靠',
+        advanced: 'v3 · 胶囊碰撞体，按胶囊、圆形或盒形的体积预测通行并停车',
+        legacy: 'v2 · 用射线查看中心路线，遇到障碍由箱形碰撞体实际拦截。',
+        keys: '点击画布设目标，空格驶向目标，R 重置。',
+    },
+};
 const pathStart = { x: 70, y: 92 };
 const pathEnd = { x: 490, y: 92 };
 const probes = {
@@ -73,6 +97,7 @@ async function start () {
     let obstacle;
     let floor;
     let model;
+    let course;
     let prediction;
     let pool;
     let generation = 0;
@@ -117,6 +142,10 @@ async function start () {
             ctx.moveTo(0, y);
             ctx.lineTo(view.width, y);
             ctx.stroke();
+        }
+        if (course) {
+            course.draw(ctx, view);
+            return;
         }
         if (model) {
             drawScenario(ctx, view, model);
@@ -227,20 +256,89 @@ async function start () {
         };
     }
 
+    function openCourse (key) {
+        if (key === 'cargo') {
+            course = createCargoCourse(cc, scene, {
+                beltSpeed: readNumber('cargo-belt'),
+                breakForce: readNumber('cargo-break'),
+                rollingResistance: readNumber('cargo-rolling'),
+                guided: document.getElementById('cargo-guide').checked,
+            });
+        } else {
+            course = createProbeCourse(cc, scene, {
+                shape: document.getElementById('probe-shape').value,
+                assist: document.getElementById('probe-assist').checked,
+            });
+        }
+        const fixedStep = 1 / 60;
+        let lastFrame;
+        let elapsed = fixedStep;
+        function frame (now) {
+            if (lastFrame !== undefined) elapsed += Math.min((now - lastFrame) / 1000, 0.1);
+            lastFrame = now;
+            while (elapsed >= fixedStep) {
+                cc.director.tick(fixedStep);
+                course.tick?.();
+                elapsed -= fixedStep;
+            }
+            const { text, ...values } = key === 'cargo' ? course.update() : course.snapshot();
+            Object.assign(status.dataset, values);
+            if (status.textContent !== text) status.textContent = text;
+            render();
+            dropFrame = requestAnimationFrame(frame);
+        }
+        dropFrame = requestAnimationFrame(frame);
+    }
+
+    function courseAction (action, value) {
+        if (action === 'reset') {
+            selectScenario();
+        } else if (course && scenarioSelect.value === 'cargo') {
+            if (action === 'launch') course.launch(value ?? readNumber('cargo-power'));
+            if (action === 'release') course.releaseGate();
+        } else if (course && scenarioSelect.value === 'probe') {
+            if (action === 'shape' && physics.supportsShapeCast) document.getElementById('probe-shape').value = value;
+            course.action(action, value);
+        }
+    }
+
+    function updateCourseUI (key) {
+        const description = courseDescriptions[key];
+        simulation.classList.toggle('is-course', Boolean(description));
+        simulation.dataset.course = description ? key : '';
+        document.getElementById('stage-header').hidden = !description;
+        document.getElementById('play-controls').hidden = !description;
+        for (const tab of courseTabs) tab.setAttribute('aria-pressed', String(tab.dataset.course === key));
+        document.getElementById('compare-link').href = `./compare.html?scenario=${description ? key : 'cargo'}`;
+        if (!description) return;
+        document.getElementById('course-title').textContent = description.title;
+        document.getElementById('course-backend').textContent = `Box2D ${backend} WASM`;
+        document.getElementById('mission').textContent = description.mission;
+        document.getElementById('course-shared').textContent = description.shared;
+        document.getElementById('course-special').textContent = backend === 'v3' ? description.advanced : description.legacy;
+        document.getElementById('course-keys').textContent = description.keys;
+    }
+
     function selectScenario () {
         generation++;
         clearActor();
         prediction = undefined;
         sweep = undefined;
         model = undefined;
+        course = undefined;
         for (const key of Object.keys(status.dataset)) {
             if (key !== 'backend') delete status.dataset[key];
         }
         document.getElementById('worker-run').disabled = false;
         const key = scenarioSelect.value;
         for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== `${key}-panel`;
+        updateCourseUI(key);
+        status.dataset.scenario = key;
         openScene(key);
-        if (key === 'query') {
+        if (Object.hasOwn(courseDescriptions, key)) {
+            status.textContent = '正在准备关卡…';
+            openCourse(key);
+        } else if (key === 'query') {
             obstacle = addBox('偏离中心线的障碍', 270, 124, 80, 36);
             floor = addBox('地面', 320, 35, 580, 28);
             cc.director.tick(1 / 60);
@@ -250,7 +348,7 @@ async function start () {
             status.textContent = key === 'worker' ? '调整发射参数，对比同一份快照在主线程和实际 Worker 中的结果。' : '调整参数后运行实验。';
             render();
         }
-        status.dataset.scenario = key;
+        status.dataset.ready = 'true';
     }
 
     function runScenario () {
@@ -381,6 +479,53 @@ async function start () {
     resetButton.onclick = selectScenario;
     shapeSelect.onchange = reset;
     scenarioSelect.onchange = selectScenario;
+    for (const tab of courseTabs) {
+        tab.onclick = () => {
+            if (scenarioSelect.value === tab.dataset.course) return;
+            scenarioSelect.value = tab.dataset.course;
+            selectScenario();
+        };
+        tab.disabled = false;
+    }
+    document.getElementById('cargo-launch').onclick = () => courseAction('launch');
+    document.getElementById('cargo-release').onclick = () => courseAction('release');
+    for (const id of ['cargo-belt', 'cargo-break', 'cargo-rolling', 'cargo-guide']) {
+        document.getElementById(id).onchange = selectScenario;
+    }
+    document.getElementById('probe-move').onclick = () => courseAction('move');
+    document.getElementById('probe-scan').onclick = () => courseAction('scan');
+    document.getElementById('probe-shape').onchange = ({ target }) => courseAction('shape', target.value);
+    document.getElementById('probe-assist').onchange = ({ target }) => courseAction('assist', target.checked);
+    view.onclick = ({ clientX, clientY }) => {
+        if (!course || scenarioSelect.value !== 'probe') return;
+        const rect = view.getBoundingClientRect();
+        const value = { x: (clientX - rect.left) / rect.width * view.width, y: (1 - (clientY - rect.top) / rect.height) * view.height };
+        if (embedded) window.parent.postMessage({ type: 'physics-course-aim', value }, location.origin);
+        else courseAction('aim', value);
+    };
+    if (embedded) {
+        window.addEventListener('message', (event) => {
+            if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'physics-course-action') return;
+            const { action, value } = event.data;
+            if (['reset', 'launch', 'release', 'aim', 'move', 'scan', 'shape'].includes(action)) courseAction(action, value);
+        });
+    } else {
+        window.addEventListener('keydown', (event) => {
+            if (!course || event.repeat || event.defaultPrevented || event.altKey || event.metaKey || event.ctrlKey) return;
+            const target = event.target instanceof HTMLElement ? event.target : null;
+            if (target?.closest('input,select,textarea,[contenteditable=true]')) return;
+            const key = event.key.toLowerCase();
+            if (key === ' ') {
+                if (target?.closest('button,a')) return;
+                event.preventDefault();
+                courseAction(scenarioSelect.value === 'cargo' ? 'launch' : 'move');
+            } else if (key === 'r') {
+                courseAction('reset');
+            } else if (key === 'g' && scenarioSelect.value === 'cargo') {
+                courseAction('release');
+            }
+        });
+    }
     for (const key of ['materials', 'joints', 'filters', 'compound', 'surface', 'break']) {
         document.getElementById(`${key}-run`).onclick = runScenario;
     }
@@ -389,6 +534,7 @@ async function start () {
     backendSelect.value = backend;
     backendSelect.onchange = () => {
         url.searchParams.set('backend', backendSelect.value);
+        url.searchParams.set('scenario', scenarioSelect.value);
         location.href = url;
     };
     for (const option of shapeSelect.options) option.disabled = option.value !== 'ray' && !physics.supportsShapeCast;
@@ -398,13 +544,24 @@ async function start () {
     document.getElementById('axis-lock').disabled = !physics.supportsMotionLocks;
     scenarioSelect.querySelector('[value="surface"]').disabled = !physics.supportsSurfaceMaterial || !physics.supportsHitEvents;
     scenarioSelect.querySelector('[value="break"]').disabled = !physics.supportsJointBreakEvents;
+    document.getElementById('cargo-advanced').hidden = !physics.supportsSurfaceMaterial;
+    for (const control of document.querySelectorAll('#cargo-advanced input')) control.disabled = !physics.supportsSurfaceMaterial;
+    const probeShape = document.getElementById('probe-shape');
+    probeShape.disabled = !physics.supportsShapeCast;
+    document.getElementById('probe-assist').disabled = !physics.supportsShapeCast;
+    if (probeShape.disabled) probeShape.value = 'box';
     if (backend === 'v2') {
         dropButton.textContent = '落下箱形';
         scenarioSelect.querySelector('[value="worker"]').disabled = true;
     }
     for (const control of [backendSelect, scenarioSelect, shapeSelect, castButton, dropButton, resetButton]) control.disabled = false;
     status.dataset.backend = expected;
+    const requested = Array.from(scenarioSelect.options).find((option) => option.value === url.searchParams.get('scenario') && !option.disabled);
+    scenarioSelect.value = requested?.value ?? 'cargo';
     selectScenario();
+    if (embedded) {
+        window.parent.postMessage({ type: 'physics-course-ready', scenario: scenarioSelect.value }, location.origin);
+    }
 }
 
 start().catch((error) => {

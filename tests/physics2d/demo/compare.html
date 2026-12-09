@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Box2D v2 / v3 对照</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <main>
+        <header>
+            <h1>Box2D v2 / v3 对照</h1>
+            <a class="subtle-link" href="./index.html" id="single-link">单独操作与调参</a>
+        </header>
+        <div class="controls comparison-controls">
+            <label>关卡
+                <select id="compare-scenario">
+                    <option value="cargo">货运站</option>
+                    <option value="probe">狭道救援</option>
+                </select>
+            </label>
+            <label id="compare-power-label">发车力度
+                <input id="compare-power" type="number" min="1" max="5" step="0.5" value="3">
+            </label>
+            <label id="compare-shape-label" hidden>v3 探头形状
+                <select id="compare-shape" disabled>
+                    <option value="capsule">胶囊</option>
+                    <option value="box">盒形（与 v2 同尺寸）</option>
+                    <option value="circle">圆形</option>
+                </select>
+            </label>
+            <button type="button" id="compare-primary" disabled>同时发车</button>
+            <button type="button" id="compare-secondary" disabled>手动开闸</button>
+            <button type="button" id="compare-reset" disabled>同时重置</button>
+        </div>
+        <p id="compare-instructions"></p>
+        <p id="compare-status" role="status">正在加载两套物理后端…</p>
+        <div class="comparison-grid">
+            <iframe id="compare-v2" title="Box2D v2 关卡"></iframe>
+            <iframe id="compare-v3" title="Box2D v3 关卡"></iframe>
+        </div>
+    </main>
+    <script type="module" src="./compare.mjs"></script>
+</body>
+</html>

@@ -6,21 +6,54 @@
 }
 
 body { margin: 0; }
-main { max-width: 880px; padding: 2rem 1.15rem; margin: auto; }
+[hidden] { display: none !important; }
+main { max-width: 1160px; padding: 2rem 1.15rem; margin: auto; }
 header, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
 header { justify-content: space-between; margin-bottom: 1.25rem; }
 h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 2rem); }
 label { display: flex; gap: .45rem; align-items: center; }
 .panel { margin-top: .75rem; }
-.panel[hidden] { display: none; }
 select, button, input[type=number] { font: inherit; color: inherit; background: #21354d; border: 1px solid #52677e; border-radius: .35rem; padding: .35rem .65rem; }
 input[type=number] { width: 4.3em; }
 button { cursor: pointer; }
 button:disabled, select:disabled, input:disabled { opacity: .6; cursor: default; }
-button:focus-visible, select:focus-visible { outline: 2px solid #88f0d7; outline-offset: 3px; }
+button:focus-visible, select:focus-visible, #view:focus-visible, a:focus-visible { outline: 2px solid #88f0d7; outline-offset: 3px; }
 #cast, .panel button { background: #196058; }
 #view { display: block; width: 100%; height: auto; border: 1px solid #405871; border-radius: .6rem; margin-top: 1rem; }
 #status { min-height: 3em; margin: .85rem 0 0; color: #b8cce1; }
+.subtle-link { color: #a7e8d9; text-underline-offset: .25em; }
+.course-picker, .action-row { display: flex; gap: .5rem; flex-wrap: wrap; }
+.course-tab[aria-pressed=true] { border-color: #69d6c1; background: #164a46; color: #c1fbec; }
+.scenario-toolbar { padding-bottom: .65rem; border-bottom: 1px solid #2b3f53; }
+.stage { min-width: 0; }
+.simulation.is-course { display: grid; grid-template-columns: minmax(0, 1fr) minmax(14rem, 17rem); gap: 1rem; margin-top: 1rem; }
+.stage-header, .play-controls { border: 1px solid #33495f; background: #172436; }
+.stage-header { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .6rem .8rem; border-radius: .5rem .5rem 0 0; }
+.stage-header h2 { margin: 0; font-size: 1.05rem; }
+#course-backend { font-size: .82rem; color: #a7e8d9; }
+.stage-header + #view { box-sizing: border-box; }
+.stage-header:not([hidden]) + #view { margin-top: 0; border-top: 0; border-radius: 0 0 .5rem .5rem; }
+.play-controls { border-radius: .5rem; padding: .75rem .85rem; align-self: start; }
+.play-controls p { margin: 0; }
+.course-panel, .advanced-settings { display: grid; gap: .6rem; }
+.advanced-settings, .capabilities { border-top: 1px solid #33495f; padding-top: .65rem; margin-top: .15rem; }
+.capabilities { margin-top: .8rem; color: #b9cee1; font-size: .87rem; }
+.capabilities p + p { margin-top: .45rem; }
+#course-special { color: #a7e8d9; }
+p.keyboard-hint { color: #a2b3c5; font-size: .8rem; margin-top: .65rem; }
+.is-course[data-course=probe] #view { cursor: crosshair; }
+.comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
+.comparison-grid iframe { display: block; width: 100%; height: 28rem; border: 0; }
+.comparison-controls { margin-bottom: .75rem; }
+#compare-status { margin: .8rem 0 .25rem; min-height: 1.4em; color: #b8cce1; }
+.embedded main { padding: .25rem 0; }
+.embedded .masthead, .embedded .scenario-toolbar, .embedded .play-controls { display: none !important; }
+.embedded .simulation.is-course { display: block; margin-top: 0; }
+@media (max-width: 720px) {
+    main { padding: 1.15rem .8rem; }
+    .simulation.is-course, .comparison-grid { grid-template-columns: 1fr; }
+    .comparison-grid iframe { height: min(33rem, calc(56vw + 7rem)); }
+}
 #GameDiv, #Cocos3dGameContainer {
     position: fixed !important;
     inset: -10px auto auto -10px !important;
