@@ -30,12 +30,22 @@ import { DelayEvent } from './physics-internal-types';
 import { ICollisionMatrix } from '../../physics/framework/physics-config';
 import { CollisionMatrix } from '../../physics/framework/collision-matrix';
 import { ERaycast2DType, RaycastResult2D, PHYSICS_2D_PTM_RATIO, PhysicsGroup2D } from './physics-types';
+import type { IPhysics2DSolverOptions } from './physics-types';
 import { Collider2D } from './components/colliders/collider-2d';
 import { director, DirectorEvent } from '../../game';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
 
 let instance: PhysicsSystem2D | null = null;
 cclegacy.internal.PhysicsGroup2D = PhysicsGroup2D;
+
+const worldSolverOptions = {
+    continuousCollision: 'setContinuousCollision',
+    warmStarting: 'setWarmStarting',
+    restitutionThreshold: 'setRestitutionThreshold',
+    maximumLinearSpeed: 'setMaximumLinearSpeed',
+    solverSubStepCount: 'setSolverSubStepCount',
+    contactTuning: 'setContactTuning',
+} as const;
 
 export class PhysicsSystem2D extends Eventify(System) {
     /**
@@ -85,9 +95,9 @@ export class PhysicsSystem2D extends Eventify(System) {
 
     /**
      * @en
-     * Gets or sets the maximum number of simulated substeps per frame.
+     * Gets or sets how many fixed physics ticks can be simulated in one frame.
      * @zh
-     * 获取或设置每帧模拟的最大子步数。
+     * 获取或设置一帧内最多模拟多少个固定物理步。
      */
     get maxSubSteps (): number {
         return this._maxSubSteps;
@@ -148,6 +158,86 @@ export class PhysicsSystem2D extends Eventify(System) {
     public positionIterations = 10;
 
     /**
+     * @en Returns whether the current backend supports a solver option.
+     * @zh 查询当前后端是否支持指定的求解选项。
+     */
+    public supportsSolverOption (option: keyof IPhysics2DSolverOptions): boolean {
+        if (option === 'velocityIterations' || option === 'positionIterations') {
+            return selector.id === 'box2d' || selector.id === 'box2d-wasm' || selector.id === 'box2d-jsb';
+        }
+        return typeof this.physicsWorld[worldSolverOptions[option]] === 'function';
+    }
+
+    /**
+     * @en Applies solver options to the current physics world. Call outside the physics step.
+     * Startup defaults can also be supplied as `physics.physics2D` in the game settings.
+     * @zh 将求解选项应用于当前物理世界。请在物理步进之外调用。
+     * 游戏设置中的 `physics.physics2D` 也可以提供启动配置。
+     * @throws If an explicit option is unsupported by the selected backend or has an invalid value.
+     */
+    public configureSolver (options: IPhysics2DSolverOptions): void {
+        if (!options || typeof options !== 'object' || Array.isArray(options)) {
+            throw new TypeError('Expected an object for 2D physics solver options.');
+        }
+        if (this.stepping) {
+            throw new Error('Configure the 2D physics solver outside the physics step.');
+        }
+        for (const option of Object.keys(options) as Array<keyof IPhysics2DSolverOptions>) {
+            const value = options[option];
+            if (value !== undefined && !this.supportsSolverOption(option)) {
+                throw new Error(`The 2D physics backend "${selector.id}" does not support "${option}".`);
+            }
+        }
+
+        const {
+            continuousCollision, warmStarting, restitutionThreshold, maximumLinearSpeed,
+            solverSubStepCount, contactTuning, velocityIterations, positionIterations,
+        } = options;
+
+        for (const [option, value, min] of [
+            ['velocityIterations', velocityIterations, 0],
+            ['positionIterations', positionIterations, 0],
+            ['solverSubStepCount', solverSubStepCount, 1],
+        ] as const) {
+            if (value !== undefined && (!Number.isInteger(value) || value < min || value > 0x7fffffff)) {
+                throw new RangeError(`"${option}" must be an integer between ${min} and 2147483647.`);
+            }
+        }
+        if ((continuousCollision !== undefined && typeof continuousCollision !== 'boolean')
+            || (warmStarting !== undefined && typeof warmStarting !== 'boolean')) {
+            throw new TypeError('"continuousCollision" and "warmStarting" must be boolean.');
+        }
+        if (contactTuning !== undefined && (!contactTuning || typeof contactTuning !== 'object'
+            || contactTuning.hertz === undefined || contactTuning.dampingRatio === undefined || contactTuning.pushSpeed === undefined)) {
+            throw new TypeError('"contactTuning" requires "hertz", "dampingRatio" and "pushSpeed".');
+        }
+        for (const [option, value] of [
+            ['restitutionThreshold', restitutionThreshold],
+            ['maximumLinearSpeed', maximumLinearSpeed],
+            ['contactTuning.hertz', contactTuning?.hertz],
+            ['contactTuning.dampingRatio', contactTuning?.dampingRatio],
+            ['contactTuning.pushSpeed', contactTuning?.pushSpeed],
+        ] as const) {
+            if (value !== undefined && (!Number.isFinite(value) || value < 0 || !Number.isFinite(Math.fround(value)))) {
+                throw new RangeError(`"${option}" must be a non-negative finite number.`);
+            }
+        }
+        if (maximumLinearSpeed !== undefined && Math.fround(maximumLinearSpeed) === 0) {
+            throw new RangeError('"maximumLinearSpeed" must be greater than zero.');
+        }
+
+        const world = this.physicsWorld;
+        if (continuousCollision !== undefined) world.setContinuousCollision!(continuousCollision);
+        if (warmStarting !== undefined) world.setWarmStarting!(warmStarting);
+        if (restitutionThreshold !== undefined) world.setRestitutionThreshold!(restitutionThreshold);
+        if (maximumLinearSpeed !== undefined) world.setMaximumLinearSpeed!(maximumLinearSpeed);
+        if (solverSubStepCount !== undefined) world.setSolverSubStepCount!(solverSubStepCount);
+        if (contactTuning) world.setContactTuning!(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
+        this.velocityIterations = velocityIterations ?? this.velocityIterations;
+        this.positionIterations = positionIterations ?? this.positionIterations;
+    }
+
+    /**
      * @en
      * Gets the wrappered object of the physical world through which you can access the actual underlying object.
      * @zh
@@ -179,6 +269,10 @@ export class PhysicsSystem2D extends Eventify(System) {
 
     static get PHYSICS_BOX2D_WASM (): boolean {
         return selector.id === 'box2d-wasm';
+    }
+
+    static get PHYSICS_BOX2D_V3 (): boolean {
+        return selector.id === 'box2d-v3';
     }
 
     /**
@@ -262,6 +356,10 @@ export class PhysicsSystem2D extends Eventify(System) {
 
         this.gravity = this._gravity;
         this.allowSleep = this._allowSleep;
+        const solverOptions = settings.querySettings<IPhysics2DSolverOptions>(SettingsCategory.PHYSICS, 'physics2D');
+        if (solverOptions != null) {
+            this.configureSolver(solverOptions);
+        }
     }
 
     /**
@@ -386,7 +484,13 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 }
 
-if (!BUILD || !LOAD_BOX2D_MANUALLY) {
-    director.once(DirectorEvent.INIT, (): void => { PhysicsSystem2D.constructAndRegister(); });
-    director.once(DirectorEvent.RESET, (): void => { PhysicsSystem2D.instance.clearContacts(); });
-}
+director.once(DirectorEvent.INIT, (): void => {
+    if (!BUILD || !LOAD_BOX2D_MANUALLY || PhysicsSystem2D.PHYSICS_BOX2D_V3) {
+        PhysicsSystem2D.constructAndRegister();
+    }
+});
+director.once(DirectorEvent.RESET, (): void => {
+    if (!BUILD || !LOAD_BOX2D_MANUALLY || PhysicsSystem2D.PHYSICS_BOX2D_V3) {
+        PhysicsSystem2D.instance.clearContacts();
+    }
+});

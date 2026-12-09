@@ -1,0 +1,191 @@
+import { Rect, Vec2 } from '../../cocos/core';
+import { director, game, Game } from '../../cocos/game';
+import { Node, Scene } from '../../cocos/scene-graph';
+import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
+import {
+    BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, ERigidBody2DType, PhysicsSystem2D, PolygonCollider2D, RigidBody2D, selector,
+} from '../../exports/physics-2d-framework';
+import '../../exports/physics-2d-box2d-v3';
+
+const dt = 1 / 60;
+let scene: Scene;
+
+beforeAll(async () => {
+    game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
+    await waitForBox2D3();
+    expect(selector.id).toBe('box2d-v3');
+    PhysicsSystem2D.constructAndRegister();
+});
+
+beforeEach(() => {
+    scene = new Scene('Box2D v3');
+    director.runSceneImmediate(scene);
+    selector.switchTo('box2d-v3');
+    const system = PhysicsSystem2D.instance;
+    system.gravity = new Vec2(0, -320);
+    system.allowSleep = true;
+    system.fixedTimeStep = dt;
+    system.resetAccumulator();
+});
+
+function addBody (name: string, y: number, type: ERigidBody2DType): RigidBody2D {
+    const node = new Node(name);
+    node.setPosition(0, y, 0);
+    scene.addChild(node);
+    const body = node.addComponent(RigidBody2D);
+    body.type = type;
+    return body;
+}
+
+test('solves a falling body and reports the contacted shape', () => {
+    const ground = addBody('Ground', 0, ERigidBody2DType.Static).node.addComponent(BoxCollider2D);
+    ground.size.set(160, 16);
+    ground.apply();
+
+    const body = addBody('Dynamic', 96, ERigidBody2DType.Dynamic);
+    body.enabledContactListener = true;
+    const circle = body.node.addComponent(CircleCollider2D);
+    circle.radius = 8;
+    circle.apply();
+    const onBegin = jest.fn();
+    circle.on(Contact2DType.BEGIN_CONTACT, onBegin);
+
+    for (let frame = 0; frame < 150; frame++) director.tick(dt);
+
+    expect(body.node.worldPosition.y).toBeCloseTo(16, 0);
+    expect(onBegin).toHaveBeenCalledTimes(1);
+    expect(onBegin.mock.calls[0].slice(0, 2)).toEqual([circle, ground]);
+
+    const system = PhysicsSystem2D.instance;
+    expect(system.testPoint(new Vec2(0, 0))).toContain(ground);
+    expect(system.testAABB(new Rect(-10, -10, 20, 40))).toEqual(expect.arrayContaining([ground, circle]));
+    expect(system.raycast(new Vec2(0, 120), new Vec2(0, -10))[0]?.collider).toBe(circle);
+});
+
+test('returns sensor enter and exit without applying a collision response', () => {
+    const sensor = addBody('Sensor', 0, ERigidBody2DType.Static).node.addComponent(BoxCollider2D);
+    sensor.size.set(160, 16);
+    sensor.sensor = true;
+    sensor.apply();
+
+    const body = addBody('Visitor', 48, ERigidBody2DType.Dynamic);
+    body.enabledContactListener = true;
+    const circle = body.node.addComponent(CircleCollider2D);
+    circle.radius = 8;
+    circle.apply();
+    const begin = jest.fn();
+    const end = jest.fn();
+    circle.on(Contact2DType.BEGIN_CONTACT, begin);
+    circle.on(Contact2DType.END_CONTACT, end);
+    for (let frame = 0; frame < 60; frame++) director.tick(dt);
+
+    expect(body.node.worldPosition.y).toBeLessThan(-16);
+    expect(begin.mock.calls[0].slice(0, 2)).toEqual([circle, sensor]);
+    expect(end.mock.calls[0].slice(0, 2)).toEqual([circle, sensor]);
+});
+
+test('enforces the configured linear speed limit in metres per second', () => {
+    const system = PhysicsSystem2D.instance;
+    system.configureSolver({ solverSubStepCount: 4, maximumLinearSpeed: 2 });
+    const body = addBody('Speed limited', 96, ERigidBody2DType.Dynamic);
+    body.gravityScale = 0;
+    body.node.addComponent(BoxCollider2D);
+    body.linearVelocity = new Vec2(20, 0);
+    for (let frame = 0; frame < 12; frame++) director.tick(dt);
+
+    expect(body.linearVelocity.x).toBeCloseTo(2, 3);
+});
+
+test.each([0.1, 10])('uses restitution threshold %s in the contact solver', (threshold) => {
+    PhysicsSystem2D.instance.configureSolver({ restitutionThreshold: threshold });
+    const ground = addBody('Ground', 0, ERigidBody2DType.Static).node.addComponent(BoxCollider2D);
+    ground.size.set(160, 16);
+    ground.apply();
+    const body = addBody('Slow impact', 24, ERigidBody2DType.Dynamic);
+    body.gravityScale = 0;
+    const circle = body.node.addComponent(CircleCollider2D);
+    circle.radius = 8;
+    circle.restitution = 1;
+    circle.apply();
+    body.linearVelocity = new Vec2(0, -1);
+
+    for (let frame = 0; frame < 36; frame++) director.tick(dt);
+
+    expect(body.linearVelocity.y).toBeCloseTo(threshold < 1 ? 1 : 0, 1);
+});
+
+test('exposes the Box2D v3 per-body sleep speed', () => {
+    const body = addBody('Sleeper', 96, ERigidBody2DType.Dynamic);
+    body.setSleepThreshold(0.125);
+    expect(body.getSleepThreshold()).toBeCloseTo(0.125, 5);
+});
+
+test('preserves authored angles near the wrap point on physics writeback', () => {
+    const body = addBody('Rotating', 96, ERigidBody2DType.Dynamic);
+    body.gravityScale = 0;
+    body.node.addComponent(BoxCollider2D);
+    for (const angle of [-179, 179]) {
+        body.node.angle = angle;
+        director.tick(dt);
+        expect(body.node.getAngle2D()).toBeCloseTo(angle, 3);
+    }
+});
+
+test('preserves fixtureless force, then uses the actual collider mass', () => {
+    const body = addBody('Changing mass', 96, ERigidBody2DType.Dynamic);
+    body.gravityScale = 0;
+    const system = PhysicsSystem2D.instance;
+    expect(body.getMass()).toBe(1);
+
+    body.applyForceToCenter(new Vec2(60, 0), true);
+    system.step(dt);
+    expect(body.linearVelocity.x).toBeCloseTo(1, 4);
+
+    const collider = body.node.addComponent(BoxCollider2D);
+    collider.size.set(64, 64);
+    collider.density = 2;
+    collider.apply();
+    expect(body.getMass()).toBeCloseTo(8, 4);
+
+    body.linearVelocity = new Vec2();
+    body.applyForceToCenter(new Vec2(60, 0), true);
+    system.step(dt);
+    expect(body.linearVelocity.x).toBeCloseTo(0.125, 4);
+
+    collider.enabled = false;
+    expect(body.getMass()).toBe(1);
+});
+
+test('preserves the concave area when decomposing a polygon into shapes', () => {
+    const node = new Node('Concave shape');
+    scene.addChild(node);
+    const polygon = node.addComponent(PolygonCollider2D);
+    polygon.points = [
+        new Vec2(-24, -24), new Vec2(24, -24), new Vec2(24, -8),
+        new Vec2(0, -8), new Vec2(0, 24), new Vec2(-24, 24),
+    ];
+    polygon.apply();
+
+    const system = PhysicsSystem2D.instance;
+    expect(system.testPoint(new Vec2(-12, 12))).toContain(polygon);
+    expect(system.testPoint(new Vec2(12, -16))).toContain(polygon);
+    expect(system.testPoint(new Vec2(12, 12))).not.toContain(polygon);
+});
+
+test('distance joint leaves slack and then enforces the maximum length', () => {
+    const anchor = addBody('Anchor', 96, ERigidBody2DType.Static);
+    const body = addBody('Suspended', 80, ERigidBody2DType.Dynamic);
+    body.node.addComponent(BoxCollider2D);
+    const joint = body.node.addComponent(DistanceJoint2D);
+    joint.connectedBody = anchor;
+    joint.autoCalcDistance = false;
+    joint.maxLength = 64;
+    joint.apply();
+
+    for (let frame = 0; frame < 10; frame++) director.tick(dt);
+    expect(body.node.worldPosition.y).toBeGreaterThan(64);
+    expect(body.node.worldPosition.y).toBeLessThan(80);
+    for (let frame = 0; frame < 180; frame++) director.tick(dt);
+
+    expect(body.node.worldPosition.y).toBeCloseTo(32, 0);
+});

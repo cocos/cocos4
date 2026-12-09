@@ -25,6 +25,75 @@
 import { Enum, Vec2 } from '../../core';
 import { Collider2D } from './components/colliders/collider-2d';
 
+/**
+ * @en Contact solver parameters for Box2D v3.
+ * @zh Box2D v3 的接触求解参数。
+ */
+export interface IPhysics2DContactTuning {
+    /**
+     * @en Contact stiffness frequency in hertz.
+     * @zh 接触约束刚度频率，单位为赫兹。
+     */
+    hertz: number;
+    /**
+     * @en Dimensionless damping ratio. A value of 1 is critical damping.
+     * @zh 无量纲的接触阻尼比，1 表示临界阻尼。
+     */
+    dampingRatio: number;
+    /**
+     * @en Maximum separation speed used to resolve penetration, in meters per second.
+     * @zh 修正穿透时的最大分离速度，单位为米每秒。
+     */
+    pushSpeed: number;
+}
+
+/**
+ * @en Solver options for the current 2D physics backend. Omitted options retain their current values.
+ * @zh 当前 2D 物理后端的求解选项。省略的选项沿用当前值。
+ */
+export interface IPhysics2DSolverOptions {
+    /**
+     * @en Box2D v2 velocity solver iterations.
+     * @zh Box2D v2 速度求解迭代次数。
+     */
+    velocityIterations?: number;
+    /**
+     * @en Box2D v2 position solver iterations.
+     * @zh Box2D v2 位置求解迭代次数。
+     */
+    positionIterations?: number;
+    /**
+     * @en Solver substeps within a single fixed physics tick. Supported by Box2D v3.
+     * @zh 每次固定物理步内的求解子步数。Box2D v3 支持此选项。
+     */
+    solverSubStepCount?: number;
+    /**
+     * @en Enable continuous collision detection for fast-moving bodies when supported.
+     * @zh 在后端支持时启用高速运动刚体的连续碰撞检测。
+     */
+    continuousCollision?: boolean;
+    /**
+     * @en Reuse impulses from the previous step as initial values for the solver when supported.
+     * @zh 在后端支持时复用前一步的冲量作为求解初值。
+     */
+    warmStarting?: boolean;
+    /**
+     * @en Minimum approach speed along the contact normal for restitution, in meters per second. Supported by Box2D v3.
+     * @zh 产生反弹所需的最小接触法线接近速度，单位为米每秒。Box2D v3 支持此选项。
+     */
+    restitutionThreshold?: number;
+    /**
+     * @en Maximum linear velocity in meters per second. Supported by Box2D v3.
+     * @zh 最大线速度，单位为米每秒。Box2D v3 支持此选项。
+     */
+    maximumLinearSpeed?: number;
+    /**
+     * @en Contact solver tuning for Box2D v3.
+     * @zh Box2D v3 接触求解调节参数。
+     */
+    contactTuning?: IPhysics2DContactTuning;
+}
+
 export enum ERigidBody2DType {
     /**
      * @en

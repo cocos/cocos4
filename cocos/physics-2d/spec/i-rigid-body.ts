@@ -42,6 +42,8 @@ export interface IRigidBody2D extends ILifecycle {
     setGravityScale: (v: number) => void;
     setFixedRotation: (v: boolean) => void;
     setAllowSleep: (v: boolean) => void;
+    getSleepThreshold? (): number;
+    setSleepThreshold? (speed: number): void;
 
     isActive: () => boolean;
     setActive: (v: boolean) => void;

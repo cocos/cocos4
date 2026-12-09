@@ -102,6 +102,9 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     protected _aabbQueryCallback: PhysicsAABBQueryCallback;
     protected _raycastQueryCallback: PhysicsRayCastCallback;
 
+    readonly setContinuousCollision?: (enabled: boolean) => void;
+    readonly setWarmStarting?: (enabled: boolean) => void;
+
     get impl (): b2jsb.World {
         return this._world;
     }
@@ -112,6 +115,8 @@ export class b2PhysicsWorld implements IPhysicsWorld {
 
     constructor () {
         this._world = new b2jsb.World(new b2jsb.Vec2(0, -10));
+        this.setContinuousCollision = this._world.SetContinuousPhysics?.bind(this._world);
+        this.setWarmStarting = this._world.SetWarmStarting?.bind(this._world);
         const tempBodyDef = new b2jsb.BodyDef();
         //tempBodyDef.position.Set(480 / PHYSICS_2D_PTM_RATIO, 320 / PHYSICS_2D_PTM_RATIO);//temporary
         this._physicsGroundBody = this._world.CreateBody(tempBodyDef);

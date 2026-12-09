@@ -33,7 +33,7 @@ import { IJoint2D, IDistanceJoint, ISpringJoint, IFixedJoint, IMouseJoint,
     IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint } from '../spec/i-physics-joint';
 
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
-export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm'| string;
+export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm' | 'box2d-v3' | string;
 
 interface IPhysicsWrapperObject {
     PhysicsWorld: any,
@@ -90,10 +90,10 @@ export interface IPhysicsSelector {
 
     /**
      * @en
-     * To register the backend, the system will use the last backend registered before initialization,
-     * and the registration after that needs to be switched manually.
+     * The last legacy backend registered before initialization takes precedence when multiple backends are bundled.
+     * Box2D v3 is selected at startup when it is the only backend included.
      * @zh
-     * 注册后端，系统将使用在初始化前注册的最后一个后端，此后注册的需要手动切换。
+     * 若同时打包多个后端，优先使用初始化前最后注册的旧版后端。仅打包 Box2D v3 时启动使用 v3。
      */
     register: (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject) => void,
 
@@ -112,7 +112,8 @@ export interface IPhysicsSelector {
 function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
     if (!EDITOR && !TEST) debug(`[PHYSICS2D]: register ${id}.`);
     selector.backend[id] = wrapper;
-    if (!selector.physicsWorld || selector.id === id) {
+    const selectableAtStartup = !selector.physicsWorld && (id !== 'box2d-v3' || !selector.id);
+    if (selectableAtStartup || selector.id === id) {
         const mutableSelector = selector as Mutable<IPhysicsSelector>;
         mutableSelector.id = id;
         mutableSelector.wrapper = wrapper;
@@ -122,8 +123,8 @@ function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
 function switchTo (id: IPhysicsEngineId): void {
     //if (!selector.runInEditor) return;
     const mutableSelector = selector as Mutable<IPhysicsSelector>;
+    selector.physicsWorld?.destroy?.();
     if (selector.physicsWorld && id !== selector.id && selector.backend[id] != null) {
-        //selector.physicsWorld.destroy();//todo
         if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
         mutableSelector.id = id;
         mutableSelector.wrapper = selector.backend[id];

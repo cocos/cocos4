@@ -162,6 +162,14 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         this._world.SetAllowSleeping(v);
     }
 
+    setContinuousCollision (enabled: boolean): void {
+        this._world.SetContinuousPhysics(enabled);
+    }
+
+    setWarmStarting (enabled: boolean): void {
+        this._world.SetWarmStarting(enabled);
+    }
+
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
         const animatedBodies = this._animatedBodies;
         for (let i = 0, l = animatedBodies.length; i < l; i++) {

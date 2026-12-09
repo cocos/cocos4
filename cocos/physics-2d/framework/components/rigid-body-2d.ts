@@ -116,6 +116,33 @@ export class RigidBody2D extends Component {
     }
 
     /**
+     * @en Returns the Box2D v3 sleep speed threshold in meters per second.
+     * @zh 获取 Box2D v3 的休眠速度阈值，单位为米每秒。
+     * @throws If the rigid body has not been initialized with a backend that supports sleep thresholds.
+     */
+    getSleepThreshold (): number {
+        if (!this._body?.impl || !this._body.getSleepThreshold) {
+            throw new Error('Sleep threshold requires an initialized Box2D v3 rigid body.');
+        }
+        return this._body.getSleepThreshold();
+    }
+
+    /**
+     * @en Sets the Box2D v3 sleep speed threshold in meters per second.
+     * @zh 设置 Box2D v3 的休眠速度阈值，单位为米每秒。
+     * @throws If the rigid body has not been initialized with a backend that supports sleep thresholds, or the speed is invalid.
+     */
+    setSleepThreshold (speed: number): void {
+        if (!this._body?.impl || !this._body.setSleepThreshold) {
+            throw new Error('Sleep threshold requires an initialized Box2D v3 rigid body.');
+        }
+        if (!Number.isFinite(speed) || speed < 0 || !Number.isFinite(Math.fround(speed))) {
+            throw new RangeError('Sleep threshold must be a non-negative finite speed.');
+        }
+        this._body.setSleepThreshold(speed);
+    }
+
+    /**
      * @en
      * Scale the gravity applied to this body.
      * @zh

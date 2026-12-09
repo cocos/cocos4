@@ -30,6 +30,12 @@ export interface IPhysicsWorld {
     debugDrawFlags: number;
     setGravity: (v: IVec2Like) => void;
     setAllowSleep: (v: boolean) => void;
+    setContinuousCollision? (enabled: boolean): void;
+    setWarmStarting? (enabled: boolean): void;
+    setRestitutionThreshold? (speed: number): void;
+    setMaximumLinearSpeed? (speed: number): void;
+    setSolverSubStepCount? (count: number): void;
+    setContactTuning? (hertz: number, dampingRatio: number, pushSpeed: number): void;
     // setDefaultMaterial: (v: PhysicMaterial) => void;
     step (deltaTime: number, velocityIterations?: number, positionIterations?: number): void;
     syncPhysicsToScene (): void;
@@ -39,4 +45,5 @@ export interface IPhysicsWorld {
     testAABB (rect: Rect): readonly Collider2D[];
     drawDebug (): void;
     clearContacts (): void;
+    destroy? (): void;
 }

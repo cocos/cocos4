@@ -1,0 +1,346 @@
+/*
+ Copyright (c) 2022-2023 Xiamen Yaji Software Co., Ltd.
+
+ https://www.cocos.com/
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights to
+ use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+ of the Software, and to permit persons to whom the Software is furnished to do so,
+ subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ THE SOFTWARE.
+*/
+
+import { Canvas } from '../../2d/framework';
+import type { Graphics } from '../../2d/components/graphics';
+import { CCObjectFlags, Rect, Vec2, Vec3 } from '../../core';
+import type { IVec2Like } from '../../core';
+import { director } from '../../game';
+import { find, Layers, Node } from '../../scene-graph';
+import { Contact2DType, EPhysics2DDrawFlags, ERaycast2DType, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D } from '../framework';
+import type { Collider2D, RaycastResult2D } from '../framework';
+import type { IPhysics2DWorldManifold } from '../spec/i-physics-contact';
+import type { IPhysicsWorld } from '../spec/i-physics-world';
+import { getBox2D3Api, WorldProperty } from './api';
+import { Box2D3Contact } from './contact';
+import type { Box2D3RigidBody } from './rigid-body';
+import type { Box2D3Shape } from './shapes';
+
+const PTM = PHYSICS_2D_PTM_RATIO;
+const ALL_GROUPS = 0xffffffff;
+const SCRATCH_WORDS = 16;
+
+interface ContactPair {
+    shapeA: number;
+    shapeB: number;
+    colliderA: Collider2D;
+    colliderB: Collider2D;
+}
+
+interface ContactEvent {
+    pair: ContactPair;
+    touching: boolean;
+    manifold: IPhysics2DWorldManifold;
+}
+
+function emptyManifold (): IPhysics2DWorldManifold {
+    return { points: [], separations: [], normal: new Vec2() };
+}
+
+export class Box2D3World implements IPhysicsWorld {
+    readonly api = getBox2D3Api();
+    readonly bodies = new Set<Box2D3RigidBody>();
+    readonly staticShapes = new Set<Box2D3Shape>();
+    readonly scratch: number;
+
+    private _worldId: number;
+    private _groundBody = 0;
+    private _subSteps = 4;
+    private _flags = EPhysics2DDrawFlags.None;
+    private _debugGraphics: Graphics | null = null;
+    private readonly _shapes = new Map<number, Box2D3Shape>();
+    private readonly _contacts = new Map<string, ContactPair>();
+    private readonly _pendingEnds: ContactPair[] = [];
+    private _floats!: Float32Array;
+    private _uints!: Uint32Array;
+
+    constructor () {
+        this._worldId = this.api.b2v3_worldCreate(0, -10, 1);
+        if (!this._worldId) {
+            throw new Error('Box2D v3 failed to allocate a physics world.');
+        }
+        this.scratch = this.api.b2v3_alloc(SCRATCH_WORDS * Float32Array.BYTES_PER_ELEMENT);
+        if (!this.scratch) {
+            this.api.b2v3_worldDestroy(this._worldId);
+            throw new Error('Box2D v3 failed to allocate temporary WASM storage.');
+        }
+        this._refreshViews();
+    }
+
+    get impl (): number { return this._worldId; }
+
+    get groundBody (): number {
+        if (!this._groundBody) {
+            this._groundBody = this.api.b2v3_bodyCreate(this._worldId, 0, 0, 0, 0);
+            if (!this._groundBody) throw new Error('Box2D v3 failed to allocate the world ground body.');
+        }
+        return this._groundBody;
+    }
+
+    private _refreshViews (): void {
+        const buffer = this.api.memory.buffer;
+        if (!this._floats || this._floats.buffer !== buffer) {
+            this._floats = new Float32Array(buffer, this.scratch, SCRATCH_WORDS);
+            this._uints = new Uint32Array(buffer, this.scratch, SCRATCH_WORDS);
+        }
+    }
+
+    get floats (): Float32Array {
+        this._refreshViews();
+        return this._floats;
+    }
+
+    get uints (): Uint32Array {
+        this._refreshViews();
+        return this._uints;
+    }
+
+    get debugDrawFlags (): number { return this._flags; }
+    set debugDrawFlags (value: number) {
+        this._flags = value;
+        if (!value) this._debugGraphics?.clear();
+    }
+
+    destroy (): void {
+        if (!this._worldId) return;
+        this._debugGraphics?.node.destroy();
+        this._debugGraphics = null;
+        this.clearContacts();
+        for (const body of this.bodies) body.detach();
+        for (const shape of this.staticShapes) shape.detach();
+        this.api.b2v3_worldDestroy(this._worldId);
+        this.api.b2v3_free(this.scratch);
+        this._worldId = 0;
+        this._groundBody = 0;
+        this.bodies.clear();
+        this.staticShapes.clear();
+        this._shapes.clear();
+    }
+
+    setGravity (v: IVec2Like): void { this.api.b2v3_worldGravity(this._worldId, v.x, v.y); }
+    setAllowSleep (v: boolean): void { this._tune(WorldProperty.AllowSleep, Number(v)); }
+    setRestitutionThreshold (speed: number): void { this._tune(WorldProperty.RestitutionThreshold, speed); }
+    setMaximumLinearSpeed (speed: number): void { this._tune(WorldProperty.MaximumLinearSpeed, speed); }
+    setContinuousCollision (v: boolean): void { this._tune(WorldProperty.ContinuousCollision, Number(v)); }
+    setWarmStarting (v: boolean): void { this._tune(WorldProperty.WarmStarting, Number(v)); }
+    setSolverSubStepCount (count: number): void { this._subSteps = count; }
+    setContactTuning (hertz: number, dampingRatio: number, pushSpeed: number): void {
+        this.api.b2v3_worldContactTuning(this._worldId, hertz, dampingRatio, pushSpeed);
+    }
+
+    private _tune (key: WorldProperty, value: number): void {
+        this.api.b2v3_worldTune(this._worldId, key, value);
+    }
+
+    step (dt: number): void {
+        if (dt <= 0) return;
+        for (const body of this.bodies) body.animate(dt);
+        this.api.b2v3_worldStep(this._worldId, dt, this._subSteps);
+        const events = this._readContactEvents();
+        for (const event of events) this._emitContact(event);
+    }
+
+    syncSceneToPhysics (): void {
+        for (const body of this.bodies) body.syncSceneToPhysics();
+        // A shape can remove and reinsert itself while rebuilding its geometry.
+        for (const shape of Array.from(this.staticShapes)) shape.syncSceneToPhysics();
+    }
+
+    syncPhysicsToScene (): void {
+        for (const body of this.bodies) body.syncPhysicsToScene();
+    }
+
+    addShape (id: number, shape: Box2D3Shape): void {
+        this._shapes.set(id, shape);
+    }
+
+    removeShape (id: number): void {
+        this._shapes.delete(id);
+        for (const [key, pair] of this._contacts) {
+            if (pair.shapeA === id || pair.shapeB === id) {
+                this._contacts.delete(key);
+                this._pendingEnds.push(pair);
+            }
+        }
+    }
+
+    clearContacts (): void {
+        this._contacts.clear();
+        this._pendingEnds.length = 0;
+    }
+
+    private _readContactEvents (): ContactEvent[] {
+        const events = this._pendingEnds.map((pair): ContactEvent => ({ pair, touching: false, manifold: emptyManifold() }));
+        this._pendingEnds.length = 0;
+        // Step overwrites the upstream event buffers. Snapshot the entire tick before invoking user callbacks.
+        const eventCount = this.api.b2v3_worldEventCount(this._worldId);
+        for (let i = 0; i < eventCount; ++i) {
+            this.api.b2v3_worldEvent(this._worldId, i, this.scratch);
+            const [kind, shapeA, shapeB] = this.uints;
+            const key = shapeA < shapeB ? `${shapeA}:${shapeB}` : `${shapeB}:${shapeA}`;
+            if (kind === 0) {
+                const colliderA = this._shapes.get(shapeA)?.collider;
+                const colliderB = this._shapes.get(shapeB)?.collider;
+                if (!colliderA || !colliderB || this._contacts.has(key)) continue;
+                const pair = { shapeA, shapeB, colliderA, colliderB };
+                this._contacts.set(key, pair);
+                events.push({ pair, touching: true, manifold: this._readManifold(i) });
+            } else if (kind === 1) {
+                const pair = this._contacts.get(key);
+                if (!pair) continue;
+                this._contacts.delete(key);
+                events.push({ pair, touching: false, manifold: emptyManifold() });
+            }
+        }
+        return events;
+    }
+
+    private _readManifold (eventIndex: number): IPhysics2DWorldManifold {
+        const count = this.api.b2v3_worldReadManifold(this._worldId, eventIndex, this.scratch);
+        const manifold = emptyManifold();
+        if (count) {
+            const values = this.floats;
+            manifold.normal.set(values[0], values[1]);
+            for (let i = 0; i < count; ++i) {
+                const offset = 2 + i * 5;
+                manifold.points.push(new Vec2(values[offset] * PTM, values[offset + 1] * PTM));
+                manifold.separations.push(values[offset + 2] * PTM);
+            }
+        }
+        return manifold;
+    }
+
+    private _emitContact ({ pair, touching, manifold }: ContactEvent): void {
+        const { colliderA, colliderB } = pair;
+        const hasListenerA = colliderA.isValid && colliderA.body?.enabledContactListener;
+        const hasListenerB = colliderB.isValid && colliderB.body?.enabledContactListener;
+        if (!hasListenerA && !hasListenerB) return;
+        const type = touching ? Contact2DType.BEGIN_CONTACT : Contact2DType.END_CONTACT;
+        const contact = new Box2D3Contact(colliderA, colliderB, touching, manifold);
+        if (hasListenerA) colliderA.emit(type, colliderA, colliderB, contact);
+        if (hasListenerB) colliderB.emit(type, colliderB, colliderA, contact);
+        PhysicsSystem2D.instance.emit(type, colliderA, colliderB, contact);
+    }
+
+    raycast (p1: Vec2, p2: Vec2, type = ERaycast2DType.Closest, mask = ALL_GROUPS): RaycastResult2D[] {
+        if (p1.equals(p2)) return [];
+        this.api.b2v3_worldRay(this._worldId, p1.x / PTM, p1.y / PTM, (p2.x - p1.x) / PTM, (p2.y - p1.y) / PTM, mask);
+        const results: RaycastResult2D[] = [];
+        const count = this.api.b2v3_worldHitCount(this._worldId);
+        for (let i = 0; i < count; ++i) {
+            this.api.b2v3_worldHit(this._worldId, i, this.scratch);
+            const id = this.uints[0];
+            const shape = this._shapes.get(id);
+            if (!shape) continue;
+            const values = this.floats;
+            results.push({
+                collider: shape.collider,
+                fixtureIndex: shape.impl.indexOf(id),
+                point: new Vec2(values[1] * PTM, values[2] * PTM),
+                normal: new Vec2(values[3], values[4]),
+                fraction: values[5],
+            });
+            if (type === ERaycast2DType.Any) return results;
+        }
+        if (type === ERaycast2DType.Closest) {
+            let closest = results[0];
+            for (let i = 1; i < results.length; ++i) {
+                if (results[i].fraction < closest.fraction) closest = results[i];
+            }
+            return closest ? [closest] : [];
+        }
+        if (type === ERaycast2DType.AllClosest) {
+            const closest = new Map<Collider2D, RaycastResult2D>();
+            for (const hit of results) {
+                const previous = closest.get(hit.collider);
+                if (!previous || hit.fraction < previous.fraction) closest.set(hit.collider, hit);
+            }
+            return Array.from(closest.values());
+        }
+        return results;
+    }
+
+    testPoint (point: Vec2): readonly Collider2D[] {
+        const delta = 0.2 / PTM;
+        const x = point.x / PTM;
+        const y = point.y / PTM;
+        this.api.b2v3_worldOverlap(this._worldId, x - delta, y - delta, x + delta, y + delta, ALL_GROUPS);
+        return this._collectOverlaps(point);
+    }
+
+    testAABB (rect: Rect): readonly Collider2D[] {
+        this.api.b2v3_worldOverlap(this._worldId, rect.xMin / PTM, rect.yMin / PTM, rect.xMax / PTM, rect.yMax / PTM, ALL_GROUPS);
+        return this._collectOverlaps();
+    }
+
+    private _collectOverlaps (point?: Vec2): readonly Collider2D[] {
+        const overlaps = new Set<Collider2D>();
+        const count = this.api.b2v3_worldHitCount(this._worldId);
+        for (let i = 0; i < count; ++i) {
+            this.api.b2v3_worldHit(this._worldId, i, this.scratch);
+            const id = this.uints[0];
+            const shape = this._shapes.get(id);
+            if (shape && (!point || this.api.b2v3_shapeTestPoint(id, point.x / PTM, point.y / PTM))) {
+                overlaps.add(shape.collider);
+            }
+        }
+        return Array.from(overlaps);
+    }
+
+    drawDebug (): void {
+        if (!(this._flags & (EPhysics2DDrawFlags.Shape | EPhysics2DDrawFlags.Aabb))) return;
+        const graphics = this._getDebugGraphics();
+        if (!graphics) return;
+        graphics.clear();
+        for (const shape of new Set(this._shapes.values())) {
+            if (!shape.isActive) continue;
+            if (this._flags & EPhysics2DDrawFlags.Shape) shape.drawDebug(graphics);
+            if (this._flags & EPhysics2DDrawFlags.Aabb) {
+                const rect = shape.worldAABB;
+                graphics.rect(rect.x, rect.y, rect.width, rect.height);
+            }
+        }
+        graphics.stroke();
+    }
+
+    private _getDebugGraphics (): Graphics | null {
+        if (this._debugGraphics?.isValid) return this._debugGraphics;
+        const scene = director.getScene();
+        if (!scene) return null;
+        let canvas = find('Canvas');
+        if (!canvas) {
+            canvas = new Node('Canvas');
+            canvas.addComponent(Canvas);
+            canvas.parent = scene;
+        }
+        const node = new Node('PHYSICS_2D_DEBUG_DRAW');
+        node.hideFlags |= CCObjectFlags.DontSave;
+        node.parent = canvas;
+        node.worldPosition = Vec3.ZERO;
+        node.layer = Layers.Enum.UI_2D;
+        this._debugGraphics = node.addComponent('cc.Graphics') as Graphics;
+        if (this._debugGraphics) this._debugGraphics.lineWidth = 3;
+        return this._debugGraphics;
+    }
+}

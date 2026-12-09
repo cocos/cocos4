@@ -143,6 +143,9 @@
         "physics-2d-box2d-wasm": {
             "modules": ["physics-2d-box2d-wasm", "physics-2d-framework"]
         },
+        "physics-2d-box2d-v3": {
+            "modules": ["physics-2d-box2d-v3", "physics-2d-framework"]
+        },
         "intersection-2d": {
             "modules": ["intersection-2d"]
         },

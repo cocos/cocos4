@@ -1012,6 +1012,10 @@ module.exports = link(mixin({
             label: "基于 Box2D-wasm 的 2D 物理系统",
             description: "基于 Box2D-wasm 的 2D 物理系统支持。",
         },
+        physics_2d_box2d_v3: {
+            label: "基于 Box2D v3 的 2D 物理系统（实验性）",
+            description: "通过 WebAssembly 在 Web 平台运行 Box2D v3。已有项目切换后需验证模拟结果与碰撞事件。",
+        },
         physics_2d_box2d_jsb: {
             label: "基于 Box2D JSB 的 2D 物理系统",
             description: "基于 Box2D JSB 的 2D 物理系统支持。",

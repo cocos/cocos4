@@ -1034,6 +1034,10 @@ module.exports = link(mixin({
             label: "Box2D-wasm Based 2D Physics System",
             description: "2D Physics system that based on Box2D-wasm.",
         },
+        physics_2d_box2d_v3: {
+            label: "Box2D v3 2D Physics System (Experimental)",
+            description: "Box2D v3 with WebAssembly on Web. Existing physics projects should verify their simulation and contact behavior before switching.",
+        },
         physics_2d_box2d_jsb: {
             label: "Box2D-JSB Based 2D Physics System",
             description: "2D Physics system that based on Box2D-JSB.",
