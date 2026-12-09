@@ -212,6 +212,12 @@ describe.each(backends)('%s public rigid body and collider APIs', (backend) => {
         advance(3);
         expectXY(body.getWorldPoint(Vec2.ZERO, new Vec2()), 48, 96);
         expectXY(body.getWorldVector({ x: 16, y: 0 }, new Vec2()), 16 * Math.cos(35 * Math.PI / 180), 16 * Math.sin(35 * Math.PI / 180));
+
+        body.type = ERigidBody2DType.Dynamic;
+        body.gravityScale = 0;
+        body.linearVelocity = new Vec2(3, 0);
+        advance(3);
+        expectXY(body.getWorldPoint(Vec2.ZERO, new Vec2()), 52.8, 96);
     });
 
     test('uses the authored body group unless a collider overrides it', () => {
