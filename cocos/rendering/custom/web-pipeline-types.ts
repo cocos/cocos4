@@ -1060,6 +1060,9 @@ export function recordCommand (
 }
 
 export class RenderQueue {
+    frustumCullingID = 0xFFFFFFFF;
+    lightBoundsCullingID = 0xFFFFFFFF;
+    phaseLayoutID = 0xFFFFFFFF;
     probeQueue: ProbeHelperQueue = new ProbeHelperQueue();
     opaqueQueue: RenderDrawQueue = new RenderDrawQueue();
     transparentQueue: RenderDrawQueue = new RenderDrawQueue();
@@ -1076,6 +1079,9 @@ export class RenderQueue {
     }
 
     update (): void {
+        this.frustumCullingID = 0xFFFFFFFF;
+        this.lightBoundsCullingID = 0xFFFFFFFF;
+        this.phaseLayoutID = 0xFFFFFFFF;
         this.probeQueue.clear();
         this.opaqueQueue.clear();
         this.transparentQueue.clear();

@@ -113,11 +113,6 @@ function makeRenderQueueKey (
     return `${frustumCulledResultID}-${lightBoundsCulledResultID}-${queueLayoutID}`;
 }
 
-function extractRenderQueueKey (key: string): number[] {
-    const keys = key.split('-');
-    return [parseInt(keys[0]), parseInt(keys[1]), parseInt(keys[2])];
-}
-
 let pSceneData: PipelineSceneData;
 
 class FrustumCulling {
@@ -409,7 +404,14 @@ export class SceneCulling {
         return frustumCulledResultID;
     }
 
-    private getOrCreateRenderQueue (renderQueueKey: string, sceneFlags: SceneFlags, camera: Camera | null): number {
+    private getOrCreateRenderQueue (
+        frustumID: FrustumCullingID,
+        lightBoundsID: LightBoundsCullingID,
+        phaseID: number,
+        sceneFlags: SceneFlags,
+        camera: Camera | null,
+    ): number {
+        const renderQueueKey = makeRenderQueueKey(frustumID, lightBoundsID, phaseID);
         const renderQueueID = this.renderQueueIndex.get(renderQueueKey);
         if (renderQueueID !== undefined) {
             const rq = this.renderQueues[renderQueueID];
@@ -443,6 +445,9 @@ export class SceneCulling {
             assert(camera !== null);
             assert(this.renderQueueIndex.size === this.numRenderQueues);
         }
+        rq.frustumCullingID = frustumID;
+        rq.lightBoundsCullingID = lightBoundsID;
+        rq.phaseLayoutID = phaseID;
         rq.camera = camera;
         rq.sceneFlags = sceneFlags & this.kAllMask;
 
@@ -470,16 +475,15 @@ export class SceneCulling {
             const renderQueue = rg.j<RenderQueue0>(queueID);
             const phaseLayoutID = renderQueue.phaseID;
 
-            // Make render queue key
-            const renderQueueKey = makeRenderQueueKey(
+            // Get or create render queue
+            const renderCamera = sceneData.light.probe ? sceneData.light.probe.camera : sceneData.camera;
+            const renderQueueID = this.getOrCreateRenderQueue(
                 frustumCulledResultID,
                 lightBoundsCullingID,
                 phaseLayoutID,
+                sceneData.flags,
+                renderCamera,
             );
-
-            // Get or create render queue
-            const renderCamera = sceneData.light.probe ? sceneData.light.probe.camera : sceneData.camera;
-            const renderQueueID = this.getOrCreateRenderQueue(renderQueueKey, sceneData.flags, renderCamera);
 
             // add render queue query
             const renderQueueQuery = this.cullingPools.renderQueueQueryRecycle.add();
@@ -678,15 +682,13 @@ export class SceneCulling {
     }
 
     private fillRenderQueues (): void {
-        for (const [key, targetID] of this.renderQueueIndex) {
+        for (let targetID = 0; targetID < this.numRenderQueues; ++targetID) {
             // render queue target
             const renderQueue = this.renderQueues[targetID];
             if (DEBUG) {
                 assert(targetID < this.renderQueues.length);
                 assert(renderQueue.empty());
             }
-
-            const [frustomCulledResultID, lightBoundsCullingID, phaseLayoutID] = extractRenderQueueKey(key);
 
             // check scene flags
             const isDrawBlend: boolean = bool(renderQueue.sceneFlags & SceneFlags.BLEND);
@@ -700,7 +702,7 @@ export class SceneCulling {
             }
 
             // culling source
-            const sourceModels = this._getModelsByCullingResults(lightBoundsCullingID, frustomCulledResultID);
+            const sourceModels = this._getModelsByCullingResults(renderQueue.lightBoundsCullingID, renderQueue.frustumCullingID);
 
             // skybox
             const camera = renderQueue.camera!;
@@ -708,7 +710,7 @@ export class SceneCulling {
             // fill render queue
             for (const model of sourceModels) {
                 addRenderObject(
-                    phaseLayoutID,
+                    renderQueue.phaseLayoutID,
                     isDrawOpaqueOrMask,
                     isDrawBlend,
                     isDrawProbe,
