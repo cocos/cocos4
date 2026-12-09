@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/ban-ts-comment */
 
-import { isPointsLight } from '../shadow/dual-paraboloid';
+import { isOmniLight } from '../shadow/dual-paraboloid';
 /*
  Copyright (c) 2022-2023 Xiamen Yaji Software Co., Ltd.
 
@@ -320,9 +320,9 @@ export function buildShadowPasses (cameraName: string, camera: Camera, ppl: Basi
     if (!shadow.enabled || shadow.type !== ShadowType.ShadowMap) { return shadowInfo; }
     shadowInfo.shadowEnabled = true;
     for (const light of validPunctualLights) {
-        if (isPointsLight(light)) light.shadowMapEnabled = false;
+        if (isOmniLight(light)) light.shadowMapEnabled = false;
     }
-    const pointShadowFits = shadows.size.x * 2 <= ppl.device.capabilities.maxTextureSize;
+    const omniLightShadowFits = shadows.size.x * 2 <= ppl.device.capabilities.maxTextureSize;
     let n = 0;
     let m = 0;
     for (;n < shadow.maxReceived && m < validPunctualLights.length;) {
@@ -334,7 +334,7 @@ export function buildShadowPasses (cameraName: string, camera: Camera, ppl: Basi
                 n++;
             }
         }
-        if (pointShadowFits && isPointsLight(light) && light.shadowEnabled && light.range > 0.0001) {
+        if (omniLightShadowFits && isOmniLight(light) && light.shadowEnabled && light.range > 0.0001) {
             light.shadowMapEnabled = true;
             shadowInfo.validLights.push(light);
             n++;
@@ -379,9 +379,9 @@ export function buildShadowPasses (cameraName: string, camera: Camera, ppl: Basi
         const light = shadowInfo.validLights[l];
         const passName = `SpotLightShadow${l.toString()}${cameraName}`;
         shadowInfo.spotLightShadowNames[l] = passName;
-        const width = isPointsLight(light) ? mapWidth * 2 : mapWidth;
+        const width = isOmniLight(light) ? mapWidth * 2 : mapWidth;
         buildShadowPass(passName, ppl, camera, light, 0, width, mapHeight);
-        if (isPointsLight(light)) buildShadowPass(passName, ppl, camera, light, 1, width, mapHeight);
+        if (isOmniLight(light)) buildShadowPass(passName, ppl, camera, light, 1, width, mapHeight);
     }
     return shadowInfo;
 }

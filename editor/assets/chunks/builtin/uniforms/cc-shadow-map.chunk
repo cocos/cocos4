@@ -5,4 +5,4 @@ layout(set = 0, binding = 4) uniform highp sampler2D cc_shadowMap;
 layout(set = 0, binding = 6) uniform highp sampler2D cc_spotShadowMap;
 
 #pragma builtin(global)
-layout(set = 0, binding = 8) uniform highp sampler2D cc_pointShadowMap;
+layout(set = 0, binding = 8) uniform highp sampler2D cc_omniLightShadowMap;

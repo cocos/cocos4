@@ -101,7 +101,7 @@ void ShadowMapBatchedQueue::gatherLightPasses(const scene::Camera *camera, const
             } break;
             case scene::LightType::SPHERE:
             case scene::LightType::POINT: {
-                const auto info = getPointShadowInfo(light);
+                const auto info = getOmniLightShadowInfo(light);
                 if (!info.enabled) break;
                 for (const auto &entry : camera->getScene()->getModels()) {
                     const auto *model = entry.get();

@@ -3,7 +3,7 @@
 #include <surfaces/module-functions/common-vs>
 
 out highp vec2 v_clip_depth;
-out highp vec3 v_pointWorldPos;
+out highp vec3 v_omniLightWorldPos;
 
 void main()
 {
@@ -20,8 +20,8 @@ void main()
   In.worldPos = SurfacesVertexModifyWorldPos(In);
 
   // Clip Space
-  In.clipPos = CCIsPointShadow() ? CCGetPointShadowPosition(In.worldPos) : cc_matLightViewProj * vec4(In.worldPos, 1.0);
-  v_pointWorldPos = In.worldPos;
+  In.clipPos = CCIsOmniLightShadow() ? CCGetOmniLightShadowPosition(In.worldPos) : cc_matLightViewProj * vec4(In.worldPos, 1.0);
+  v_omniLightWorldPos = In.worldPos;
   In.clipPos = SurfacesVertexModifyClipPos(In);
 
   // Other Surfaces Function

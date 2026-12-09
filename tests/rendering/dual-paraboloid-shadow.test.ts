@@ -3,15 +3,15 @@ import { API, Format, FormatFeatureBit, LoadOp, StoreOp } from '../../cocos/gfx'
 import { LightType, PointLight, SphereLight, ShadowType, PCFType } from '../../cocos/render-scene/scene';
 import { buildShadowPasses } from '../../cocos/rendering/custom/define';
 import { UBOShadowEnum, supportsR32FloatTexture } from '../../cocos/rendering/define';
-import { updatePointShadowUBO } from '../../cocos/rendering/shadow/dual-paraboloid';
+import { updateOmniLightShadowUBO } from '../../cocos/rendering/shadow/dual-paraboloid';
 import { RenderShadowMapBatchedQueue } from '../../cocos/rendering/render-shadow-map-batched-queue';
 import { RenderAdditiveLightQueue } from '../../cocos/rendering/render-additive-light-queue';
 import { SceneCulling } from '../../cocos/rendering/custom/scene-culling';
 
-describe('双抛物面阴影', () => {
+describe('Double Parabolic Shadow', () => {
     afterEach(() => jest.restoreAllMocks());
 
-    test.each([Format.R32F, Format.RGBA8])('单张拼接附件与两半球调度：格式 %s', (format) => {
+    test.each([Format.R32F, Format.RGBA8])('Single Render Target with Two Hemispheres: Format %s', (format) => {
         const light = new PointLight();
         light.shadowEnabled = true;
         const queues: any[] = [];
@@ -41,9 +41,9 @@ describe('双抛物面阴影', () => {
             viewport: { x: 0, y: 0, width: 1, height: 1 }, clearColor: { w: 1 }, clearDepth: 1, clearStencil: 0,
         };
         jest.spyOn(geometry.intersect, 'sphereFrustum').mockReturnValue(1);
-        // 第二次查询时资源已经由第一半球建立。
+        // By the time of the second query, the resource had already been created by the first hemisphere.
         ppl.containsResource.mockReturnValueOnce(false).mockReturnValue(true);
-        buildShadowPasses('测试', camera as any, ppl as any);
+        buildShadowPasses('Test', camera as any, ppl as any);
         expect(ppl.addRenderTarget).toHaveBeenCalledTimes(1);
         expect(ppl.addDepthStencil).toHaveBeenCalledTimes(1);
         expect(ppl.addRenderTarget.mock.calls[0][1]).toBe(format);
@@ -59,18 +59,18 @@ describe('双抛物面阴影', () => {
         expect(light.shadowMapEnabled).toBe(true);
         shadows.size.x = 513;
         ppl.updateRenderTarget.mockClear();
-        buildShadowPasses('测试', camera as any, ppl as any);
+        buildShadowPasses('Test', camera as any, ppl as any);
         expect(light.shadowMapEnabled).toBe(false);
         expect(ppl.updateRenderTarget).not.toHaveBeenCalled();
         expect(ppl.addRenderPass).toHaveBeenCalledTimes(1);
 
         shadows.size.x = 512;
         shadows.maxReceived = 0;
-        buildShadowPasses('测试', camera as any, ppl as any);
+        buildShadowPasses('Test', camera as any, ppl as any);
         expect(light.shadowMapEnabled).toBe(false);
     });
 
-    test.each([PointLight, SphereLight])('光源平移、半球和径向深度参数一致：%p', (LightClass) => {
+    test.each([PointLight, SphereLight])('Light Position, Hemisphere, and Radial Depth Parameters are Consistent: %p', (LightClass) => {
         const light = new LightClass();
         (light.position as Vec3).set(3, 5, 7);
         light.range = 20;
@@ -78,7 +78,7 @@ describe('双抛物面阴影', () => {
         light.shadowBias = 0.002;
         light.shadowNormalBias = 0.1;
         const data = new Float32Array(UBOShadowEnum.COUNT);
-        updatePointShadowUBO(data, light, 1, 256, 256, cclegacy.director.root.device);
+        updateOmniLightShadowUBO(data, light, 1, 256, 256, cclegacy.director.root.device);
         expect(data[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 1]).toBe(supportsR32FloatTexture(cclegacy.director.root.device) ? 0 : 1);
         const view = UBOShadowEnum.MAT_LIGHT_VIEW_OFFSET;
         expect(Array.from(data.slice(view + 12, view + 15))).toEqual([-3, -5, -7]);
@@ -88,7 +88,7 @@ describe('双抛物面阴影', () => {
             UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 3))).toEqual([512, 256, PCFType.SOFT_2X]);
     });
 
-    test('投射物不依赖主摄像机可见列表，跨半球物体进入两轮，范围外物体被剔除', () => {
+    test('Casters do not depend on the main cameras visibility list, objects crossing hemispheres enter twice, and out-of-range objects are culled', () => {
         const light = new PointLight();
         light.shadowEnabled = true;
         light.range = 10;
@@ -110,7 +110,7 @@ describe('双抛物面阴影', () => {
         expect(add.mock.calls.map((call) => call[0])).toEqual([back, seam]);
     });
 
-    test('混合 point/sphere/spot 时，每盏灯绑定自己的阴影纹理', () => {
+    test('When blending point, sphere, and spot lights, each light is bound to its own shadow texture.', () => {
         const point = new PointLight();
         const sphere = new SphereLight();
         point.shadowMapEnabled = sphere.shadowMapEnabled = true;
@@ -139,7 +139,7 @@ describe('双抛物面阴影', () => {
         sets.forEach((set, i) => expect(set.bindTexture).toHaveBeenCalledWith(i === 2 ? 6 : 8, textures[i]));
     });
 
-    test('custom 接收光照剔除不复用投射半球，也不要求接收物 castShadow', () => {
+    test('custom: When receiving light, exclude non-reused projection hemispheres and do not require the receiver to cast a shadow.', () => {
         const light = new PointLight();
         const front = { enabled: true, castShadow: true, node: { layer: 1 }, worldBounds: new geometry.AABB(0, 0, 4, 1, 1, 1) };
         const back = { enabled: true, castShadow: false, node: { layer: 1 }, worldBounds: new geometry.AABB(0, 0, -4, 1, 1, 1) };
@@ -154,8 +154,8 @@ describe('双抛物面阴影', () => {
         jest.spyOn(culling as any, 'fillRenderQueues').mockImplementation(() => {});
         jest.spyOn(geometry.intersect, 'aabbFrustum').mockReturnValue(1);
         culling.frustumCullings.set(scene as any, {
-            resultIndex: new Map([['接收', 0]]),
-            resultKeyIndex: new Map([['接收', { sceneData, castShadows: false }]]),
+            resultIndex: new Map([['Receive', 0]]),
+            resultKeyIndex: new Map([['Receive', { sceneData, castShadows: false }]]),
         } as any);
         culling.frustumCullingResults.push([]);
         culling.buildRenderQueues({} as any, {} as any, {

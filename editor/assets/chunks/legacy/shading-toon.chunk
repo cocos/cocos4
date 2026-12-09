@@ -81,7 +81,7 @@ struct ToonSurface {
       float shadow = 1.0;
       #if CC_RECEIVE_SHADOW && CC_SHADOW_TYPE == CC_SHADOW_MAP
         if ((IS_SPHERE_LIGHT(cc_lightPos[i].w) || IS_POINT_LIGHT(cc_lightPos[i].w)) && cc_lightSizeRangeAngle[i].w > 0.0) {
-          shadow = CCPointShadowFactor(position, N, s.shadowBias);
+          shadow = CCOmniLightShadowFactor(position, N, s.shadowBias);
         }
       #endif
       finalColor += shadow * SNL * cc_lightColor[i].rgb * cc_lightColor[i].a * illum * att * s.baseStep * (diffuse + specular);

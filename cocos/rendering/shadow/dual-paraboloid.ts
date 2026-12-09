@@ -5,18 +5,28 @@ import { SphereLight } from '../../render-scene/scene/sphere-light';
 import { PointLight } from '../../render-scene/scene/point-light';
 import { UBOShadowEnum, supportsR32FloatTexture } from '../define';
 
-export type PointsLight = SphereLight | PointLight;
+export type OmniLight = SphereLight | PointLight;
 
-export function isPointsLight (light: Light): light is PointsLight {
+export function isOmniLight (light: Light): light is OmniLight {
     return light.type === LightType.SPHERE || light.type === LightType.POINT;
 }
 
 const view = new Mat4();
 
 /** 左右半球共用一张 2W×H 纹理；w 分量保存当前投射半球编号。 */
-export function updatePointShadowUBO (
+/**
+ * @en Update the omni light shadow UBO data.
+ * @zh 更新全向光阴影 UBO 数据。
+ * @param data The UBO data array to be filled.
+ * @param light The omni light (sphere or point light) to update.
+ * @param hemisphere The hemisphere index (0 for front, 1 for back) currently being rendered.
+ * @param width The width of the single-hemisphere shadow map.
+ * @param height The height of the shadow map.
+ * @param device The GFX device used to query texture format support.
+ */
+export function updateOmniLightShadowUBO (
     data: Float32Array,
-    light: PointsLight,
+    light: OmniLight,
     hemisphere: number,
     width: number,
     height: number,

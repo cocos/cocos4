@@ -18,12 +18,12 @@
 #pragma define CC_SHADOW_PLANAR 1
 #pragma define CC_SHADOW_MAP 2
 
-// 两个半球按世界 Z 轴划分，反转 X 以保持两侧一致的正面绕序。
-bool CCIsPointShadow () {
+// The two hemispheres are divided along the global Z-axis, and the X-axis is reversed to maintain consistent forward helical orientation on both sides.
+bool CCIsOmniLightShadow () {
   return IS_SPHERE_LIGHT(cc_shadowLPNNInfo.x) || IS_POINT_LIGHT(cc_shadowLPNNInfo.x);
 }
 
-vec4 CCGetPointShadowPosition (vec3 worldPos) {
+vec4 CCGetOmniLightShadowPosition (vec3 worldPos) {
   vec3 p = (cc_matLightView * vec4(worldPos, 1.0)).xyz;
   float hemisphere = cc_shadowLPNNInfo.w < 0.5 ? 1.0 : -1.0;
   float w = max(length(p) + hemisphere * p.z, 0.00001);
@@ -48,8 +48,8 @@ float CCGetLinearDepth(vec3 worldPos) {
   #include <common/shadow/native-pcf>
 
 
-  // 在方向空间偏移后重新选半球，过滤核不会串入图集的另一侧。
-  vec2 CCPointShadowUV (vec3 direction) {
+  // By reselecting the hemisphere after the directional space shift, the filtering kernel will not bleed into the other side of the atlas.
+  vec2 CCOmniLightShadowUV (vec3 direction) {
     float hemisphere = direction.z >= 0.0 ? 1.0 : -1.0;
     vec2 uv = vec2(-hemisphere * direction.x, direction.y * cc_shadowProjInfo.x)
       / max(length(direction) + abs(direction.z), 0.00001) * 0.5 + 0.5;
@@ -60,19 +60,19 @@ float CCGetLinearDepth(vec3 worldPos) {
     return uv;
   }
 
-  // 与颜色附件格式保持一致：R32F 直接读取，RGBA8 解包深度。
-  float CCSamplePointShadowDepth (vec2 uv) {
-    return SampleShadowMap(vec3(uv, 0.0), cc_pointShadowMap);
+  // Consistent with the color attachment format: R32F for direct reading, RGBA8 for unpacking depth.
+  float CCSampleOmniLightShadowDepth (vec2 uv) {
+    return SampleShadowMap(vec3(uv, 0.0), cc_omniLightShadowMap);
   }
 
-  float CCPointShadowFactor (vec3 worldPos, vec3 normal, vec2 bias) {
+  float CCOmniLightShadowFactor (vec3 worldPos, vec3 normal, vec2 bias) {
     vec3 p = (cc_matLightView * vec4(worldPos + normal * bias.y, 1.0)).xyz;
     float distanceToLight = length(p);
     if (distanceToLight <= cc_shadowNFLSInfo.x || distanceToLight >= cc_shadowNFLSInfo.y) return 1.0;
     float depth = distanceToLight / cc_shadowNFLSInfo.y - bias.x;
     vec3 direction = p / distanceToLight;
     if (cc_shadowWHPBInfo.z < 0.5) {
-      return step(depth, CCSamplePointShadowDepth(CCPointShadowUV(direction)));
+      return step(depth, CCSampleOmniLightShadowDepth(CCOmniLightShadowUV(direction)));
     }
     vec3 axis = abs(direction.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
     vec3 tangent = normalize(cross(axis, direction));
@@ -88,7 +88,7 @@ float CCGetLinearDepth(vec3 worldPos) {
         vec2 offset = vec2(float(x), float(y));
         if (cc_shadowWHPBInfo.z < 1.5) offset -= vec2(0.5);
         vec3 tap = direction + tangent * offset.x * texel.x + bitangent * offset.y * texel.y;
-        sum += step(depth, CCSamplePointShadowDepth(CCPointShadowUV(tap)));
+        sum += step(depth, CCSampleOmniLightShadowDepth(CCOmniLightShadowUV(tap)));
         count += 1.0;
       }
     }

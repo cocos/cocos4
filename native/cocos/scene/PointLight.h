@@ -39,7 +39,6 @@ public:
     PointLight();
     ~PointLight() override = default;
 
-    // 双抛物面阴影参数，与脚本组件及绑定保持一致。
     bool isShadowEnabled() const { return _shadowEnabled; }
     void setShadowEnabled(bool value) { _shadowEnabled = value; }
     bool isShadowMapEnabled() const { return _shadowMapEnabled; }

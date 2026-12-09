@@ -173,7 +173,7 @@ void ShadowStage::clearFramebuffer(const scene::Camera *camera) {
     _renderArea.width = static_cast<uint32_t>(viewport.z * shadowMapSize.x * sceneData->getShadingScale());
     _renderArea.height = static_cast<uint32_t>(viewport.w * shadowMapSize.y * sceneData->getShadingScale());
 
-    if (isPointShadowLight(_light)) {
+    if (isOmniLight(_light)) {
         _renderArea.x = _renderArea.y = 0;
         _renderArea.width = static_cast<uint32_t>(shadowMapSize.x) * 2U;
         _renderArea.height = static_cast<uint32_t>(shadowMapSize.y);

@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { isPointsLight } from './shadow/dual-paraboloid';
+import { isOmniLight } from './shadow/dual-paraboloid';
 import { BatchingSchemes, Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { PipelineStateManager } from './pipeline-state-manager';
@@ -38,7 +38,7 @@ import { SubModel } from '../render-scene/scene/submodel';
 import { getPhaseID } from './pass-phase';
 import { Light, LightType } from '../render-scene/scene/light';
 import { SetIndex, UBOShadow, UNIFORM_SHADOWMAP_BINDING,
-    UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
+    UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
     UBOShadowEnum,
     UBOForwardLightEnum,
     UBOForwardLight } from './define';
@@ -472,10 +472,10 @@ export class RenderAdditiveLightQueue {
             }
             default:
             }
-            if (isPointsLight(light) && light.shadowMapEnabled) {
+            if (isOmniLight(light) && light.shadowMapEnabled) {
                 PipelineUBO.updateShadowUBOLightView(this._pipeline, this._shadowUBO, light, 0);
                 const texture = shadowFrameBufferMap.get(light)?.colorTextures[0];
-                if (texture) descriptorSet.bindTexture(UNIFORM_POINT_SHADOW_MAP_TEXTURE_BINDING, texture);
+                if (texture) descriptorSet.bindTexture(UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, texture);
             }
             Color.toArray(this._shadowUBO, shadowInfo.shadowColor, UBOShadowEnum.SHADOW_COLOR_OFFSET);
 

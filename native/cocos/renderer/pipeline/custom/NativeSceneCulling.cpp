@@ -398,7 +398,7 @@ void SceneCulling::batchFrustumCulling(const NativePipeline& ppl) {
                             sceneCulling(skyboxModel, *scene, camera, camera.getFrustum(), false, bProbePass, nullptr, models);
                             break;
                         }
-                        const auto info = pipeline::getPointShadowInfo(light);
+                        const auto info = pipeline::getOmniLightShadowInfo(light);
                         for (const auto &entry : scene->getModels()) {
                             const auto *model = entry.get();
                             if (!model->isEnabled() || !model->getNode() || !model->isCastShadow()

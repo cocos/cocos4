@@ -119,14 +119,10 @@ export class PointLight extends Light {
     private _pos: Vec3 = v3();
     private _aabb: AABB = AABB.create();
 
-    /** 双抛物面阴影，默认关闭以兼容旧场景。 */
     public shadowEnabled = false;
-    /** 当前相机已分配阴影资源，内部使用。 */
     public shadowMapEnabled = false;
     public shadowPcf = PCFType.HARD;
-    /** 归一化径向深度偏移。 */
     public shadowBias = 0.0001;
-    /** 接收面世界空间法线偏移。 */
     public shadowNormalBias = 0.0;
 
     constructor () {

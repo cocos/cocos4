@@ -23,7 +23,7 @@
 */
 
 import { ccclass } from 'cc.decorator';
-import { isPointsLight } from './dual-paraboloid';
+import { isOmniLight } from './dual-paraboloid';
 import { Color, Rect, Framebuffer, DescriptorSet } from '../../gfx';
 import { IRenderStageInfo, RenderStage } from '../render-stage';
 import { ForwardStagePriority } from '../enum';
@@ -102,7 +102,7 @@ export class ShadowStage extends RenderStage {
         this._renderArea.y = vp.y * shadowMapSize.y;
         this._renderArea.width =  vp.width * shadowMapSize.x * shadingScale;
         this._renderArea.height = vp.height * shadowMapSize.y * shadingScale;
-        if (isPointsLight(this._light)) {
+        if (isOmniLight(this._light)) {
             this._renderArea.x = this._renderArea.y = 0;
             this._renderArea.width = this._shadowFrameBuffer.width;
             this._renderArea.height = this._shadowFrameBuffer.height;
