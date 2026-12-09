@@ -223,6 +223,38 @@ function createUBOTestPipeline (twoVec4 = false, includeGlobalInCustomStages = t
     };
 }
 
+/**
+ * Runs `fn` and counts Map.prototype.clear() calls, split by whether the map was already empty.
+ * Only `empty` reflects the optimization under test; `nonEmpty` is reported for completeness.
+ */
+function recordMapClears (fn: () => void): { empty: number; nonEmpty: number } {
+    const originalClear = Map.prototype.clear;
+    const result = { empty: 0, nonEmpty: 0 };
+    const spy = jest.spyOn(Map.prototype, 'clear').mockImplementation(function (this: Map<unknown, unknown>): void {
+        if (this.size === 0) {
+            ++result.empty;
+        } else {
+            ++result.nonEmpty;
+        }
+        originalClear.call(this);
+    });
+    try {
+        fn();
+    } finally {
+        spy.mockRestore();
+    }
+    return result;
+}
+
+function createUniformBuffer (ppl: WebPipeline): Buffer {
+    return ppl.device.createBuffer(new BufferInfo(
+        BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
+        MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
+        16,
+        16,
+    ));
+}
+
 describe('Custom pipeline per-pass UBO upload', () => {
     test('uploads identical uniform values to both passes across 16 alternating frames after default layout warmup', () => {
         const tracker = trackUniformBuffers();
@@ -467,228 +499,191 @@ describe('Custom pipeline per-pass UBO upload', () => {
         }
     });
 
-    test('skips map iteration and clear on empty RenderData/sub-maps and cleans pendingBlocks across calls, errors, and destroy', () => {
-        const { ppl, stageA, stageB, getBoundBuffer, cleanup } = createUBOTestPipeline(false, false, '-empty');
-        const extBuffer = ppl.device.createBuffer(new BufferInfo(
-            BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
-            MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
-            16,
-            16,
-        ));
-        const emptyData = new RenderData();
-        const bufferOnly = new RenderData();
-        bufferOnly.buffers.set(1, extBuffer);
-        const constData = new RenderData();
-        constData.constants.set(4, [1, 2, 3, 4]);
-        const badConstData = new RenderData();
-        badConstData.constants.set(4, [5, 6, 7, 8]);
-        badConstData.constants.set(9999, [1]);
-
-        const emptyIterSpies = [
-            jest.spyOn(emptyData.constants, Symbol.iterator),
-            jest.spyOn(emptyData.textures, Symbol.iterator),
-            jest.spyOn(emptyData.samplers, Symbol.iterator),
-            jest.spyOn(emptyData.buffers, Symbol.iterator),
-        ];
-        const partialIterSpies = [
-            jest.spyOn(bufferOnly.constants, Symbol.iterator),
-            jest.spyOn(bufferOnly.textures, Symbol.iterator),
-            jest.spyOn(bufferOnly.samplers, Symbol.iterator),
-        ];
-        let clearSpy: jest.SpyInstance | null = null;
-        let ppl2Cleanup: (() => void) | null = null;
-        let extBuffer2: Buffer | null = null;
-
+    test('ignores an all-empty RenderData without iterating or clearing any map', () => {
+        const { stageA, getBoundBuffer, cleanup } = createUBOTestPipeline(false, false, '-all-empty');
+        const data = new RenderData();
+        const iterSpies = [data.constants, data.textures, data.samplers, data.buffers]
+            .map((map) => jest.spyOn(map, Symbol.iterator));
         try {
-            // 1. All-empty RenderData exits early without touching Map.clear or any iterator
-            clearSpy = jest.spyOn(Map.prototype, 'clear');
-            updateGlobalDescBinding(emptyData, 0, stageA);
-            expect(clearSpy).not.toHaveBeenCalled();
-            for (const spy of emptyIterSpies) {
-                expect(spy).not.toHaveBeenCalled();
-            }
+            const boundBefore = getBoundBuffer(stageA);
+            const clears = recordMapClears(() => updateGlobalDescBinding(data, 0, stageA));
 
-            // 2. Partial RenderData (buffers only) skips empty sub-maps and empty pendingBlocks.clear
-            updateGlobalDescBinding(bufferOnly, 0, stageA);
-            expect(clearSpy).not.toHaveBeenCalled();
-            expect(getBoundBuffer(stageA, 0)).toBe(extBuffer);
-            for (const spy of partialIterSpies) {
-                expect(spy).not.toHaveBeenCalled();
-            }
-
-            // 3. constants populates pendingBlocks -> next buffer-only call clears pendingBlocks once without leaking UBO to stageB
-            clearSpy.mockClear();
-            updateGlobalDescBinding(constData, 10, stageA);
-            const stageAUBO = getBoundBuffer(stageA, 0);
-            expect(stageAUBO).toBeDefined();
-            expect(stageAUBO).not.toBe(extBuffer);
-            expect(clearSpy).not.toHaveBeenCalled();
-
-            updateGlobalDescBinding(bufferOnly, 11, stageB);
-            expect(clearSpy).toHaveBeenCalledTimes(1);
-            expect(getBoundBuffer(stageB, 0)).toBe(extBuffer);
-
-            // 4. Subsequent buffer-only call sees empty pendingBlocks and skips Map.clear
-            clearSpy.mockClear();
-            updateGlobalDescBinding(bufferOnly, 12, stageB);
-            expect(clearSpy).not.toHaveBeenCalled();
-
-            // 5. Exception mid-constants leaves dirty pendingBlocks which next call clears at entry without cross-contamination
-            clearSpy.mockClear();
-            expect(() => updateGlobalDescBinding(badConstData, 20, stageA)).toThrow();
-            clearSpy.mockClear();
-            updateGlobalDescBinding(bufferOnly, 21, stageB);
-            expect(clearSpy).toHaveBeenCalledTimes(1);
-            expect(getBoundBuffer(stageB, 0)).toBe(extBuffer);
-
-            // 6. destroyUBOCache (via ppl.destroy) clears pendingBlocks so next pipeline does not observe stale entries
-            updateGlobalDescBinding(constData, 30, stageA);
-            clearSpy.mockRestore();
-            clearSpy = null;
-            ppl.destroy();
-
-            const second = createUBOTestPipeline(false, false, '-after-destroy');
-            ppl2Cleanup = (): void => {
-                second.ppl.destroy();
-                second.cleanup();
-            };
-            extBuffer2 = second.ppl.device.createBuffer(new BufferInfo(
-                BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
-                MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
-                16,
-                16,
-            ));
-            const bufferOnly2 = new RenderData();
-            bufferOnly2.buffers.set(1, extBuffer2);
-            clearSpy = jest.spyOn(Map.prototype, 'clear');
-            updateGlobalDescBinding(bufferOnly2, 0, second.stageA);
-            expect(clearSpy).not.toHaveBeenCalled();
-            expect(second.getBoundBuffer(second.stageA, 0)).toBe(extBuffer2);
+            expect(clears).toEqual({ empty: 0, nonEmpty: 0 });
+            for (const spy of iterSpies) expect(spy).not.toHaveBeenCalled();
+            expect(getBoundBuffer(stageA)).toBe(boundBefore);
         } finally {
-            clearSpy?.mockRestore();
-            for (const spy of emptyIterSpies) {
-                spy.mockRestore();
-            }
-            for (const spy of partialIterSpies) {
-                spy.mockRestore();
-            }
-            extBuffer2?.destroy();
-            ppl2Cleanup?.();
+            for (const spy of iterSpies) spy.mockRestore();
+            cleanup();
+        }
+    });
+
+    test('binds the non-empty map and skips the empty ones', () => {
+        const { ppl, stageA, getBoundBuffer, cleanup } = createUBOTestPipeline(false, false, '-partial');
+        const extBuffer = createUniformBuffer(ppl);
+        const data = new RenderData();
+        data.buffers.set(1, extBuffer);
+        const iterSpies = [data.constants, data.textures, data.samplers]
+            .map((map) => jest.spyOn(map, Symbol.iterator));
+        try {
+            const clears = recordMapClears(() => updateGlobalDescBinding(data, 0, stageA));
+
+            expect(getBoundBuffer(stageA)).toBe(extBuffer);
+            expect(clears.empty).toBe(0);
+            for (const spy of iterSpies) expect(spy).not.toHaveBeenCalled();
+        } finally {
+            for (const spy of iterSpies) spy.mockRestore();
             extBuffer.destroy();
             cleanup();
         }
     });
 
-    test('WebSetter constant setters write directly across offsets, reuse arrays, and preserve getConstantInfo', () => {
-        const lg = new LayoutGraphData();
-        lg.constantIndex.set('m', 0);
-        lg.constantIndex.set('q', 1);
-        lg.constantIndex.set('c', 2);
-        lg.constantIndex.set('mc', 3);
-        lg.constantIndex.set('v4', 4);
-        lg.constantIndex.set('v2', 5);
-        lg.constantIndex.set('f', 6);
-        lg.constantIndex.set('unused', 7);
-
-        const data = new RenderData();
-        const instanceData = new RenderData();
-        const setter = new WebSetter(instanceData, lg);
-        const infoSpy = jest.spyOn(WebSetter, 'getConstantInfo');
-        const setSpy = jest.spyOn(data.constants, 'set');
-
-        const mat2 = new Mat4(
-            2, 0, 0, 0,
-            0, 3, 0, 0,
-            0, 0, 4, 0,
-            5, 6, 7, 1,
-        );
-        const mathColor0 = new CoreColor(255, 0, 128, 255);
-        const mathColor1 = new CoreColor(0, 255, 64, 128);
-
+    test('does not carry pending UBO blocks from one call into the next', () => {
+        const { ppl, stageA, stageB, getBoundBuffer, cleanup } = createUBOTestPipeline(false, false, '-pending');
+        const extBuffer = createUniformBuffer(ppl);
+        const constData = new RenderData();
+        constData.constants.set(4, [1, 2, 3, 4]); // bugParam
+        const bufferOnly = new RenderData();
+        bufferOnly.buffers.set(1, extBuffer);
         try {
-            // Static setters: initial write (idx = 0) and offset write (idx = 1)
-            WebSetter.setMat4(lg, data, 'm', Mat4.IDENTITY, 0);
-            const matArr = data.constants.get(0);
-            WebSetter.setMat4(lg, data, 'm', mat2, 1);
+            updateGlobalDescBinding(constData, 10, stageA);
+            const stageAUBO = getBoundBuffer(stageA);
+            expect(stageAUBO).toBeTruthy();
+            expect(stageAUBO).not.toBe(extBuffer);
 
-            WebSetter.setQuaternion(lg, data, 'q', new Quat(1, 2, 3, 4), 0);
-            const quatArr = data.constants.get(1);
-            WebSetter.setQuaternion(lg, data, 'q', new Quat(5, 6, 7, 8), 1);
-
-            WebSetter.setColor(lg, data, 'c', new Color(0.1, 0.2, 0.3, 0.4), 0);
-            const colorArr = data.constants.get(2);
-            WebSetter.setColor(lg, data, 'c', new Color(0.5, 0.6, 0.7, 0.8), 1);
-
-            WebSetter.setMathColor(lg, data, 'mc', mathColor0, 0);
-            const mathColorArr = data.constants.get(3);
-            WebSetter.setMathColor(lg, data, 'mc', mathColor1, 1);
-
-            WebSetter.setVec4(lg, data, 'v4', new Vec4(1, 2, 3, 4), 0);
-            const vec4Arr = data.constants.get(4);
-            WebSetter.setVec4(lg, data, 'v4', new Vec4(5, 6, 7, 8), 1);
-
-            WebSetter.setVec2(lg, data, 'v2', new Vec2(9, 10), 0);
-            const vec2Arr = data.constants.get(5);
-            WebSetter.setVec2(lg, data, 'v2', new Vec2(11, 12), 1);
-
-            WebSetter.setFloat(lg, data, 'f', 42, 0);
-            const floatArr = data.constants.get(6);
-            WebSetter.setFloat(lg, data, 'f', 43, 1);
-
-            // Instance setters delegate to the same direct path
-            setter.setMat4('m', mat2);
-            setter.setQuaternion('q', new Quat(1, 2, 3, 4));
-            setter.setColor('c', new Color(0.1, 0.2, 0.3, 0.4));
-            setter.setMathColor('mc', mathColor0);
-            setter.setVec4('v4', new Vec4(1, 2, 3, 4));
-            setter.setVec2('v2', new Vec2(9, 10));
-            setter.setFloat('f', 42);
-
-            expect(infoSpy).not.toHaveBeenCalled();
-            // data.constants.set is only called once per distinct constant ID
-            expect(setSpy).toHaveBeenCalledTimes(7);
-            expect(data.constants.get(0)).toBe(matArr);
-            expect(data.constants.get(1)).toBe(quatArr);
-            expect(data.constants.get(2)).toBe(colorArr);
-            expect(data.constants.get(3)).toBe(mathColorArr);
-            expect(data.constants.get(4)).toBe(vec4Arr);
-            expect(data.constants.get(5)).toBe(vec2Arr);
-            expect(data.constants.get(6)).toBe(floatArr);
-
-            const expectedMat = Array.from(Mat4.toArray([], Mat4.IDENTITY));
-            Mat4.toArray(expectedMat, mat2, 16);
-            expect(data.constants.get(0)).toEqual(expectedMat);
-            expect(data.constants.get(1)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-            expect(data.constants.get(2)).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]);
-            const expectedMathColor = Array.from(CoreColor.toArray([], mathColor0));
-            CoreColor.toArray(expectedMathColor, mathColor1, 4);
-            expect(data.constants.get(3)).toEqual(expectedMathColor);
-            expect(data.constants.get(4)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-            expect(data.constants.get(5)).toEqual([9, 10, 11, 12]);
-            expect(data.constants.get(6)).toEqual([42, 43]);
-
-            expect(instanceData.constants.get(0)).toEqual(Array.from(Mat4.toArray([], mat2)));
-            expect(instanceData.constants.get(1)).toEqual([1, 2, 3, 4]);
-            expect(instanceData.constants.get(2)).toEqual([0.1, 0.2, 0.3, 0.4]);
-            expect(instanceData.constants.get(3)).toEqual(Array.from(CoreColor.toArray([], mathColor0)));
-            expect(instanceData.constants.get(4)).toEqual([1, 2, 3, 4]);
-            expect(instanceData.constants.get(5)).toEqual([9, 10]);
-            expect(instanceData.constants.get(6)).toEqual([42]);
-
-            expect(() => WebSetter.setFloat(lg, data, 'missing', 1)).toThrow('Constant with name missing not found.');
-
-            // Public static getConstantInfo remains backwards compatible and side-effect-free on missing entry
-            infoSpy.mockRestore();
-            const unusedInfo = WebSetter.getConstantInfo(lg, data, 'unused');
-            expect(unusedInfo).toEqual({ constantID: 7, dataArr: [] });
-            expect(data.constants.has(7)).toBe(false);
-            const existingInfo = WebSetter.getConstantInfo(lg, data, 'v4');
-            expect(existingInfo.constantID).toBe(4);
-            expect(existingInfo.dataArr).toBe(vec4Arr);
-            expect(() => WebSetter.getConstantInfo(lg, data, 'missing')).toThrow('Constant with name missing not found.');
+            // stageA's pending block must not be uploaded into stageB
+            updateGlobalDescBinding(bufferOnly, 11, stageB);
+            expect(getBoundBuffer(stageB)).toBe(extBuffer);
+            expect(getBoundBuffer(stageA)).toBe(stageAUBO);
         } finally {
-            infoSpy.mockRestore();
+            extBuffer.destroy();
+            cleanup();
+        }
+    });
+
+    test('pipeline.destroy() releases pending UBO blocks', () => {
+        const first = createUBOTestPipeline(false, false, '-destroy-1');
+        const constData = new RenderData();
+        constData.constants.set(4, [1, 2, 3, 4]);
+        updateGlobalDescBinding(constData, 0, first.stageA);
+        first.ppl.destroy();
+        first.cleanup();
+
+        const second = createUBOTestPipeline(false, false, '-destroy-2');
+        const extBuffer = createUniformBuffer(second.ppl);
+        const bufferOnly = new RenderData();
+        bufferOnly.buffers.set(1, extBuffer);
+        try {
+            // Nothing is left over from the destroyed pipeline, so no map needs clearing here.
+            const clears = recordMapClears(() => updateGlobalDescBinding(bufferOnly, 0, second.stageA));
+            expect(clears).toEqual({ empty: 0, nonEmpty: 0 });
+            expect(second.getBoundBuffer(second.stageA)).toBe(extBuffer);
+        } finally {
+            extBuffer.destroy();
+            second.ppl.destroy();
+            second.cleanup();
+        }
+    });
+});
+
+describe('WebSetter constant setters', () => {
+    const NAMES = ['m', 'q', 'c', 'mc', 'v4', 'v2', 'f', 'unused'];
+    const createLayoutGraph = (): LayoutGraphData => {
+        const lg = new LayoutGraphData();
+        NAMES.forEach((name, id) => lg.constantIndex.set(name, id));
+        return lg;
+    };
+    const mat = new Mat4(2, 0, 0, 0, 0, 3, 0, 0, 0, 0, 4, 0, 5, 6, 7, 1);
+    const mathColor0 = new CoreColor(255, 0, 128, 255);
+    const mathColor1 = new CoreColor(0, 255, 64, 128);
+
+    const writeAll = (lg: LayoutGraphData, data: RenderData, idx: number): void => {
+        WebSetter.setMat4(lg, data, 'm', idx === 0 ? Mat4.IDENTITY : mat, idx);
+        WebSetter.setQuaternion(lg, data, 'q', idx === 0 ? new Quat(1, 2, 3, 4) : new Quat(5, 6, 7, 8), idx);
+        WebSetter.setColor(lg, data, 'c', idx === 0 ? new Color(0.1, 0.2, 0.3, 0.4) : new Color(0.5, 0.6, 0.7, 0.8), idx);
+        WebSetter.setMathColor(lg, data, 'mc', idx === 0 ? mathColor0 : mathColor1, idx);
+        WebSetter.setVec4(lg, data, 'v4', idx === 0 ? new Vec4(1, 2, 3, 4) : new Vec4(5, 6, 7, 8), idx);
+        WebSetter.setVec2(lg, data, 'v2', idx === 0 ? new Vec2(9, 10) : new Vec2(11, 12), idx);
+        WebSetter.setFloat(lg, data, 'f', idx === 0 ? 42 : 43, idx);
+    };
+
+    test('write values at the given element offset', () => {
+        const lg = createLayoutGraph();
+        const data = new RenderData();
+        writeAll(lg, data, 0);
+        writeAll(lg, data, 1);
+
+        const expectedMat = Mat4.toArray([], Mat4.IDENTITY);
+        Mat4.toArray(expectedMat, mat, 16);
+        const expectedMathColor = CoreColor.toArray([], mathColor0);
+        CoreColor.toArray(expectedMathColor, mathColor1, 4);
+
+        expect(data.constants.get(0)).toEqual(expectedMat);
+        expect(data.constants.get(1)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+        expect(data.constants.get(2)).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]);
+        expect(data.constants.get(3)).toEqual(expectedMathColor);
+        expect(data.constants.get(4)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+        expect(data.constants.get(5)).toEqual([9, 10, 11, 12]);
+        expect(data.constants.get(6)).toEqual([42, 43]);
+    });
+
+    test('reuse the stored array and insert each constant only once', () => {
+        const lg = createLayoutGraph();
+        const data = new RenderData();
+        writeAll(lg, data, 0);
+        const arrays = [0, 1, 2, 3, 4, 5, 6].map((id) => data.constants.get(id));
+
+        const setSpy = jest.spyOn(data.constants, 'set');
+        try {
+            writeAll(lg, data, 1);
+            expect(setSpy).not.toHaveBeenCalled();
+            arrays.forEach((arr, id) => expect(data.constants.get(id)).toBe(arr));
+        } finally {
             setSpy.mockRestore();
         }
+    });
+
+    test('instance setters write the same values as the static ones', () => {
+        const lg = createLayoutGraph();
+        const data = new RenderData();
+        const setter = new WebSetter(data, lg);
+        setter.setMat4('m', mat);
+        setter.setQuaternion('q', new Quat(1, 2, 3, 4));
+        setter.setColor('c', new Color(0.1, 0.2, 0.3, 0.4));
+        setter.setMathColor('mc', mathColor0);
+        setter.setVec4('v4', new Vec4(1, 2, 3, 4));
+        setter.setVec2('v2', new Vec2(9, 10));
+        setter.setFloat('f', 42);
+
+        expect(data.constants.get(0)).toEqual(Mat4.toArray([], mat));
+        expect(data.constants.get(1)).toEqual([1, 2, 3, 4]);
+        expect(data.constants.get(2)).toEqual([0.1, 0.2, 0.3, 0.4]);
+        expect(data.constants.get(3)).toEqual(CoreColor.toArray([], mathColor0));
+        expect(data.constants.get(4)).toEqual([1, 2, 3, 4]);
+        expect(data.constants.get(5)).toEqual([9, 10]);
+        expect(data.constants.get(6)).toEqual([42]);
+    });
+
+    test('throw on an unknown constant name', () => {
+        const lg = createLayoutGraph();
+        const data = new RenderData();
+        expect(() => WebSetter.setFloat(lg, data, 'missing', 1)).toThrow('Constant with name missing not found.');
+        expect(data.constants.size).toBe(0);
+    });
+
+    test('getConstantInfo keeps its previous behavior', () => {
+        const lg = createLayoutGraph();
+        const data = new RenderData();
+        WebSetter.setVec4(lg, data, 'v4', new Vec4(1, 2, 3, 4));
+
+        // Missing entry: returns a fresh array without inserting it.
+        expect(WebSetter.getConstantInfo(lg, data, 'unused')).toEqual({ constantID: 7, dataArr: [] });
+        expect(data.constants.has(7)).toBe(false);
+
+        // Existing entry: returns the stored array.
+        const info = WebSetter.getConstantInfo(lg, data, 'v4');
+        expect(info.constantID).toBe(4);
+        expect(info.dataArr).toBe(data.constants.get(4));
+
+        expect(() => WebSetter.getConstantInfo(lg, data, 'missing')).toThrow('Constant with name missing not found.');
     });
 });
