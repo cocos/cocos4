@@ -30,7 +30,7 @@ import { DelayEvent } from './physics-internal-types';
 import { ICollisionMatrix } from '../../physics/framework/physics-config';
 import { CollisionMatrix } from '../../physics/framework/collision-matrix';
 import { ERaycast2DType, RaycastResult2D, PHYSICS_2D_PTM_RATIO, PhysicsGroup2D } from './physics-types';
-import type { IPhysics2DSolverOptions } from './physics-types';
+import type { IPhysics2DSolverOptions, ShapeCastGeometry2D } from './physics-types';
 import { Collider2D } from './components/colliders/collider-2d';
 import { director, DirectorEvent } from '../../game';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
@@ -459,6 +459,36 @@ export class PhysicsSystem2D extends Eventify(System) {
      */
     raycast (p1: IVec2Like, p2: IVec2Like, type: ERaycast2DType = ERaycast2DType.Closest, mask = 0xffffffff): readonly Readonly<RaycastResult2D>[] {
         return this.physicsWorld.raycast(p1, p2, type, mask);
+    }
+
+    /**
+     * @en Whether the current backend supports shape casts against the physics world.
+     * @zh 当前后端是否支持在物理世界中做形状扫掠。
+     */
+    get supportsShapeCast (): boolean {
+        return typeof this.physicsWorld.shapeCast === 'function';
+    }
+
+    /**
+     * @en Sweeps a circle, box, or capsule by translation, keeping its orientation fixed.
+     * Start and end are world positions in scene units. Initial overlaps and zero-length casts
+     * are ignored. Hit position, normal, and fraction follow the raycast convention.
+     * @zh 在保持朝向的情况下平移圆形、盒形或胶囊。起点和终点是以场景单位表示的世界坐标。
+     * 忽略初始重叠和零长度扫掠。命中点、法线和位移比例与射线检测的约定一致。
+     * @throws If the selected backend does not support shape casts or the geometry is invalid.
+     */
+    shapeCast (
+        shape: ShapeCastGeometry2D,
+        start: IVec2Like,
+        end: IVec2Like,
+        type: ERaycast2DType = ERaycast2DType.Closest,
+        mask = 0xffffffff,
+    ): readonly Readonly<RaycastResult2D>[] {
+        const world = this.physicsWorld;
+        if (!world.shapeCast) {
+            throw new Error('PhysicsSystem2D.shapeCast is only supported by the Box2D v3 backend.');
+        }
+        return world.shapeCast(shape, start, end, type, mask);
     }
 
     /**

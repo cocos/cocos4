@@ -1,0 +1,29 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { buildEngine } = require('@cocos/ccbuild');
+
+const engine = path.resolve(__dirname, '../../..');
+const output = path.resolve(process.argv[2] || path.join(engine, 'bin/physics2d-demo'));
+
+async function build () {
+    await fs.mkdir(output, { recursive: true });
+    for (const [mode, backend] of [['v2', 'physics-2d-box2d-wasm'], ['v3', 'physics-2d-box2d-v3']]) {
+        await buildEngine({
+            engine,
+            out: path.join(output, mode),
+            mode: 'BUILD',
+            platform: 'HTML5',
+            moduleFormat: 'esm',
+            features: ['base', '2d', 'gfx-empty', 'legacy-pipeline', backend],
+            nativeCodeBundleMode: 'wasm',
+            mangleProperties: false,
+        });
+    }
+    await Promise.all(['index.html', 'demo.mjs', 'style.css'].map((file) => fs.copyFile(path.join(__dirname, file), path.join(output, file))));
+    console.log(`2D physics demo: ${output}`);
+}
+
+build().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

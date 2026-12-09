@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cocos 2D 物理演示</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <main>
+        <header>
+            <h1>2D 物理演示</h1>
+            <label>物理后端
+                <select id="backend" disabled>
+                    <option value="v3">Box2D v3 WASM</option>
+                    <option value="v2">Box2D v2 WASM</option>
+                </select>
+            </label>
+        </header>
+        <div class="controls">
+            <label>投射形状
+                <select id="shape" disabled>
+                    <option value="ray">射线</option>
+                    <option value="circle">圆形</option>
+                    <option value="box">盒形</option>
+                    <option value="capsule" selected>胶囊</option>
+                </select>
+            </label>
+            <button type="button" id="cast" disabled>沿路径投射</button>
+            <button type="button" id="drop" disabled>落下胶囊</button>
+            <button type="button" id="reset" disabled>重置</button>
+        </div>
+        <canvas id="view" width="640" height="300" aria-label="物理测试场景"></canvas>
+        <p id="status" role="status">正在加载物理后端…</p>
+    </main>
+    <div id="GameDiv" aria-hidden="true"><div id="Cocos3dGameContainer"><canvas id="GameCanvas" width="2" height="2"></canvas></div></div>
+    <script type="module" src="./demo.mjs"></script>
+</body>
+</html>

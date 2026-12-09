@@ -32,7 +32,7 @@ import type { Box2D3Api } from './api';
 import { createBox2D3Imports } from './lib/imports';
 import { Box2D3World } from './physics-world';
 import { Box2D3RigidBody } from './rigid-body';
-import { Box2D3BoxShape, Box2D3CircleShape, Box2D3PolygonShape } from './shapes';
+import { Box2D3BoxShape, Box2D3CapsuleShape, Box2D3CircleShape, Box2D3PolygonShape } from './shapes';
 import {
     Box2D3DistanceJoint,
     Box2D3FixedJoint,
@@ -72,6 +72,7 @@ game.once(Game.EVENT_PRE_SUBSYSTEM_INIT, () => {
         BoxShape: Box2D3BoxShape,
         CircleShape: Box2D3CircleShape,
         PolygonShape: Box2D3PolygonShape,
+        CapsuleShape: Box2D3CapsuleShape,
         DistanceJoint: Box2D3DistanceJoint,
         FixedJoint: Box2D3FixedJoint,
         SpringJoint: Box2D3SpringJoint,

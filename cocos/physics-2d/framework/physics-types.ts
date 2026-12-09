@@ -23,6 +23,7 @@
 */
 
 import { Enum, Vec2 } from '../../core';
+import type { ISizeLike } from '../../core';
 import { Collider2D } from './components/colliders/collider-2d';
 
 /**
@@ -131,8 +132,19 @@ export enum ECollider2DType {
     BOX,
     CIRCLE,
     POLYGON,
+    CAPSULE,
 }
 Enum(ECollider2DType);
+
+/**
+ * @en The axis of a 2D capsule in local space.
+ * @zh 2D 胶囊在本地空间中的轴向。
+ */
+export enum ECapsuleDirection2D {
+    HORIZONTAL,
+    VERTICAL,
+}
+Enum(ECapsuleDirection2D);
 
 export enum EJoint2DType {
     None,
@@ -215,6 +227,19 @@ export interface RaycastResult2D {
     normal: Vec2,
     fraction: number
 }
+
+/**
+ * @en Geometry for a 2D sweep, centered at its starting point. Dimensions are in scene units.
+ * Box and capsule angles are counterclockwise in degrees, with an upright capsule at zero.
+ * Capsule height includes both caps. When height is no greater than the diameter, the shape is a circle.
+ * @zh 2D 扫掠的形状，中心位于起点。尺寸使用场景单位。
+ * 盒形和胶囊的角度为逆时针角度，单位为度。胶囊角度为零时竖直。
+ * 胶囊高度含两端圆弧，高度小于或等于直径时使用圆形。
+ */
+export type ShapeCastGeometry2D =
+    | { readonly type: 'circle'; readonly radius: number }
+    | { readonly type: 'box'; readonly size: ISizeLike; readonly angle?: number }
+    | { readonly type: 'capsule'; readonly radius: number; readonly height: number; readonly angle?: number };
 
 export enum EPhysics2DDrawFlags {
     None = 0,

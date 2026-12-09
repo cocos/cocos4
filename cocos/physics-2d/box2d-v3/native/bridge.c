@@ -1,4 +1,5 @@
 #include <box2d/box2d.h>
+#include <box2d/constants.h>
 #include <emscripten/emscripten.h>
 
 #include <math.h>
@@ -409,8 +410,9 @@ static void addHit(World* world, Handle shape, b2Vec2 point, b2Vec2 normal, floa
     world->hits[world->hitCount++] = (QueryHit){shape, point, normal, fraction};
 }
 
-static float rayCallback(b2ShapeId id, b2Pos point, b2Vec2 normal, float fraction, void* context)
+static float castCallback(b2ShapeId id, b2Pos point, b2Vec2 normal, float fraction, void* context)
 {
+    // Both casts ignore initial overlaps, which Box2D can report at fraction zero.
     if (fraction > 0)
     {
         addHit(context, shapeHandle(id), point, normal, fraction);
@@ -427,7 +429,36 @@ EXPORT void b2v3_worldRay(Handle handle, float x, float y, float dx, float dy, u
     }
     world->hitCount = 0;
     const b2QueryFilter filter = {.categoryBits = queryCategory, .maskBits = mask};
-    b2World_CastRay(world->id, (b2Pos){x, y}, (b2Vec2){dx, dy}, filter, rayCallback, world);
+    b2World_CastRay(world->id, (b2Pos){x, y}, (b2Vec2){dx, dy}, filter, castCallback, world);
+}
+
+EXPORT void b2v3_worldShapeCast(Handle handle, const float* points, int pointCount, float radius,
+    float x, float y, float dx, float dy, uint32_t mask)
+{
+    World* world = getObject(handle, WORLD_HANDLE);
+    if (!world)
+    {
+        return;
+    }
+    world->hitCount = 0;
+    if (!points || pointCount < 1 || pointCount > B2_MAX_POLYGON_VERTICES || !isfinite(radius) || radius < 0 ||
+        !isfinite(x) || !isfinite(y) || !isfinite(dx) || !isfinite(dy) || (dx == 0 && dy == 0))
+    {
+        return;
+    }
+    b2Vec2 vertices[B2_MAX_POLYGON_VERTICES];
+    for (int i = 0; i < pointCount; i++)
+    {
+        b2Vec2 vertex = (b2Vec2){points[2 * i], points[2 * i + 1]};
+        if (!b2IsValidVec2(vertex))
+        {
+            return;
+        }
+        vertices[i] = vertex;
+    }
+    b2ShapeProxy proxy = b2MakeProxy(vertices, pointCount, radius);
+    const b2QueryFilter filter = {.categoryBits = queryCategory, .maskBits = mask};
+    b2World_CastShape(world->id, (b2Pos){x, y}, &proxy, (b2Vec2){dx, dy}, filter, castCallback, world);
 }
 
 typedef struct
@@ -752,6 +783,26 @@ EXPORT Handle b2v3_shapeCircle(Handle handle, float cx, float cy, float radius,
     b2ShapeDef def = makeShapeDef(density, friction, restitution, sensor, category, mask);
     b2Circle circle = {{cx, cy}, radius};
     return trackShape(body, b2CreateCircleShape(body->id, &def, &circle));
+}
+
+EXPORT Handle b2v3_shapeCapsule(Handle handle, float x1, float y1, float x2, float y2, float radius,
+    float density, float friction, float restitution, int sensor, uint32_t category, uint32_t mask)
+{
+    Body* body = getObject(handle, BODY_HANDLE);
+    b2Capsule capsule = {{x1, y1}, {x2, y2}, radius};
+    if (!body || !isfinite(radius) || radius <= 0 ||
+        !b2IsValidVec2(capsule.center1) || !b2IsValidVec2(capsule.center2))
+    {
+        return 0;
+    }
+    b2ShapeDef def = makeShapeDef(density, friction, restitution, sensor, category, mask);
+    if (b2DistanceSquared(capsule.center1, capsule.center2) <= B2_LINEAR_SLOP * B2_LINEAR_SLOP)
+    {
+        // Box2D rejects capsules with coincident or nearly coincident endpoints.
+        b2Circle circle = {b2Lerp(capsule.center1, capsule.center2, 0.5f), radius};
+        return trackShape(body, b2CreateCircleShape(body->id, &def, &circle));
+    }
+    return trackShape(body, b2CreateCapsuleShape(body->id, &def, &capsule));
 }
 
 EXPORT Handle b2v3_shapePolygon(Handle handle, const float* points, int pointCount,

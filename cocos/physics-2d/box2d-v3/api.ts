@@ -62,6 +62,9 @@ export interface Box2D3Api extends WebAssembly.Exports {
     b2v3_worldEvent (world: number, index: number, out: number): void;
     b2v3_worldReadManifold (world: number, eventIndex: number, out: number): number;
     b2v3_worldRay (world: number, x: number, y: number, dx: number, dy: number, mask: number): void;
+    b2v3_worldShapeCast (
+        world: number, points: number, count: number, radius: number, x: number, y: number, dx: number, dy: number, mask: number,
+    ): void;
     b2v3_worldOverlap (world: number, minX: number, minY: number, maxX: number, maxY: number, mask: number): void;
     b2v3_worldHitCount (world: number): number;
     b2v3_worldHit (world: number, index: number, out: number): void;
@@ -82,6 +85,10 @@ export interface Box2D3Api extends WebAssembly.Exports {
     ): number;
     b2v3_shapeCircle (
         body: number, cx: number, cy: number, radius: number,
+        density: number, friction: number, restitution: number, sensor: number, category: number, mask: number,
+    ): number;
+    b2v3_shapeCapsule (
+        body: number, x1: number, y1: number, x2: number, y2: number, radius: number,
         density: number, friction: number, restitution: number, sensor: number, category: number, mask: number,
     ): number;
     b2v3_shapePolygon (

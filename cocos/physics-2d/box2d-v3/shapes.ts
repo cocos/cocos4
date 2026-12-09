@@ -26,8 +26,8 @@ import type { Graphics } from '../../2d/components/graphics';
 import { Rect, Vec2, warn } from '../../core';
 import type { IVec2Like } from '../../core';
 import { Node } from '../../scene-graph';
-import { PhysicsGroup2D, PhysicsSystem2D, RigidBody2D, PHYSICS_2D_PTM_RATIO } from '../framework';
-import type { BoxCollider2D, CircleCollider2D, Collider2D, PolygonCollider2D } from '../framework';
+import { ECapsuleDirection2D, PhysicsGroup2D, PhysicsSystem2D, RigidBody2D, PHYSICS_2D_PTM_RATIO } from '../framework';
+import type { BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Collider2D, PolygonCollider2D } from '../framework';
 import { ConvexPartition } from '../framework/utils/polygon-partition';
 import type { IBaseShape, IBoxShape, ICircleShape, IPolygonShape } from '../spec/i-physics-shape';
 import type { Box2D3World } from './physics-world';
@@ -237,6 +237,58 @@ export class Box2D3CircleShape extends Box2D3Shape implements ICircleShape {
     drawDebug (graphics: Graphics): void {
         const center = this.worldPosition;
         graphics.circle(center.x, center.y, this.worldRadius);
+    }
+}
+
+export class Box2D3CapsuleShape extends Box2D3Shape {
+    private readonly _ends = [new Vec2(), new Vec2()];
+    private _radius = 0;
+
+    protected _createShapes (scaleX: number, scaleY: number, material: ShapeMaterial): void {
+        const { direction, height, offset, radius } = this.collider as CapsuleCollider2D;
+        const horizontal = direction === ECapsuleDirection2D.HORIZONTAL;
+        const scaledRadius = radius * Math.abs(horizontal ? scaleY : scaleX);
+        const halfSegment = Math.max(0, height / 2 - radius);
+        const x = offset.x * scaleX;
+        const y = offset.y * scaleY;
+        const dx = horizontal ? halfSegment * Math.abs(scaleX) : 0;
+        const dy = horizontal ? 0 : halfSegment * Math.abs(scaleY);
+        if (!(scaledRadius > 0) || ![x, y, dx, dy, scaledRadius].every(Number.isFinite)) return;
+
+        const [start, end] = this._ends;
+        start.set(x - dx, y - dy);
+        end.set(x + dx, y + dy);
+        this._radius = scaledRadius * PTM;
+        this._addShape(this._world.api.b2v3_shapeCapsule(this._body, start.x, start.y, end.x, end.y, scaledRadius, ...material));
+    }
+
+    drawDebug (graphics: Graphics): void {
+        if (!this.isActive) return;
+        this._world.api.b2v3_bodyReadTransform(this._body, this._world.scratch);
+        const pose = this._world.floats;
+        const cos = Math.cos(pose[2]);
+        const sin = Math.sin(pose[2]);
+        const [start, end] = this._ends;
+        if (start.equals(end)) {
+            graphics.circle((pose[0] + cos * start.x - sin * start.y) * PTM, (pose[1] + sin * start.x + cos * start.y) * PTM, this._radius);
+            return;
+        }
+
+        const arcStart = pose[2] + Math.atan2(end.y - start.y, end.x - start.x) + Math.PI / 2;
+        const divisions = 8;
+        for (let cap = 0; cap < this._ends.length; ++cap) {
+            const center = this._ends[cap];
+            const x = (pose[0] + cos * center.x - sin * center.y) * PTM;
+            const y = (pose[1] + sin * center.x + cos * center.y) * PTM;
+            for (let i = 0; i <= divisions; ++i) {
+                const angle = arcStart + (cap + i / divisions) * Math.PI;
+                const px = x + Math.cos(angle) * this._radius;
+                const py = y + Math.sin(angle) * this._radius;
+                if (cap === 0 && i === 0) graphics.moveTo(px, py);
+                else graphics.lineTo(px, py);
+            }
+        }
+        graphics.close();
     }
 }
 

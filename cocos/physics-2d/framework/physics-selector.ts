@@ -42,6 +42,7 @@ interface IPhysicsWrapperObject {
     BoxShape?: any,
     CircleShape?: any,
     PolygonShape?: any,
+    CapsuleShape?: any,
 
     DistanceJoint?: any,
     FixedJoint?: any,
@@ -288,6 +289,13 @@ function initColliderProxy (): void {
     CREATE_COLLIDER_PROXY[ECollider2DType.POLYGON] = function createPolygonShape (): IPolygonShape {
         if (DEBUG && checkPhysicsModule(selector.wrapper.PolygonShape)) { return ENTIRE_SHAPE; }
         return new selector.wrapper.PolygonShape();
+    };
+
+    CREATE_COLLIDER_PROXY[ECollider2DType.CAPSULE] = function createCapsuleShape (): IBaseShape {
+        if (!selector.wrapper.CapsuleShape) {
+            throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
+        }
+        return new selector.wrapper.CapsuleShape();
     };
 }
 

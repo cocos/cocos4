@@ -3,7 +3,8 @@ import { director, game, Game } from '../../cocos/game';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import {
-    BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, ERigidBody2DType, PhysicsSystem2D, PolygonCollider2D, RigidBody2D, selector,
+    BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, ERaycast2DType, ERigidBody2DType, PhysicsSystem2D,
+    PolygonCollider2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
 import '../../exports/physics-2d-box2d-v3';
 
@@ -188,4 +189,59 @@ test('distance joint leaves slack and then enforces the maximum length', () => {
     for (let frame = 0; frame < 180; frame++) director.tick(dt);
 
     expect(body.node.worldPosition.y).toBeCloseTo(32, 0);
+});
+
+test('shape cast detects an obstacle outside the center ray for circle, box and capsule', () => {
+    const node = new Node('Off-axis obstacle');
+    node.setPosition(70, 12, 0);
+    scene.addChild(node);
+    const obstacle = node.addComponent(BoxCollider2D);
+    obstacle.size.set(16, 8);
+    obstacle.apply();
+    const start = new Vec2(0, 0);
+    const end = new Vec2(140, 0);
+    const system = PhysicsSystem2D.instance;
+
+    expect(system.supportsShapeCast).toBe(true);
+    expect(system.raycast({ x: start.x, y: start.y }, { x: end.x, y: end.y })).toHaveLength(0);
+    const circle = system.shapeCast({ type: 'circle', radius: 10 }, start, end)[0];
+    expect(circle?.collider).toBe(obstacle);
+    expect(circle.fraction).toBeGreaterThan(0);
+    expect(circle.fraction).toBeLessThan(0.5);
+    expect(circle.normal.y).toBeLessThan(0);
+    expect(system.shapeCast({ type: 'box', size: { width: 4, height: 20 } }, start, end)[0]?.collider).toBe(obstacle);
+    expect(system.shapeCast({ type: 'capsule', radius: 4, height: 20 }, start, end)[0]?.collider).toBe(obstacle);
+    expect(system.shapeCast({ type: 'capsule', radius: 4, height: 20, angle: 90 }, start, end)).toHaveLength(0);
+    expect(system.shapeCast({ type: 'box', size: { width: 4, height: 20 }, angle: 90 }, start, end)).toHaveLength(0);
+});
+
+test('shape cast filters collision groups and ignores initial overlap', () => {
+    const nearer = addBody('Group 2', 0, ERigidBody2DType.Static).node;
+    nearer.setPosition(24, 0, 0);
+    const nearShape = nearer.addComponent(BoxCollider2D);
+    nearShape.size.set(8, 8);
+    nearShape.group = 2;
+    nearShape.apply();
+    const farther = addBody('Default group', 0, ERigidBody2DType.Static).node;
+    farther.setPosition(64, 0, 0);
+    const farShape = farther.addComponent(BoxCollider2D);
+    farShape.size.set(8, 8);
+    farShape.apply();
+    director.tick(dt * 2);
+
+    const system = PhysicsSystem2D.instance;
+    const start = new Vec2(0, 0);
+    const end = new Vec2(96, 0);
+    const shape = { type: 'circle', radius: 4 } as const;
+    expect(system.shapeCast(shape, start, end)[0]?.collider).toBe(nearShape);
+    expect(system.shapeCast(shape, start, end, ERaycast2DType.Closest, 1)[0]?.collider).toBe(farShape);
+    expect(system.shapeCast(shape, start, end, ERaycast2DType.Any)).toHaveLength(1);
+    for (const mode of [ERaycast2DType.All, ERaycast2DType.AllClosest]) {
+        const colliders = system.shapeCast(shape, start, end, mode).map(({ collider }) => collider);
+        expect(colliders).toHaveLength(2);
+        expect(colliders).toEqual(expect.arrayContaining([nearShape, farShape]));
+    }
+    expect(system.shapeCast(shape, new Vec2(24, 0), end)[0]?.collider).toBe(farShape);
+    expect(system.shapeCast(shape, start, start)).toHaveLength(0);
+    expect(() => system.shapeCast({ type: 'circle', radius: -1 }, start, end)).toThrow(RangeError);
 });

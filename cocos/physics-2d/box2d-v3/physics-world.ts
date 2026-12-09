@@ -29,7 +29,7 @@ import type { IVec2Like } from '../../core';
 import { director } from '../../game';
 import { find, Layers, Node } from '../../scene-graph';
 import { Contact2DType, EPhysics2DDrawFlags, ERaycast2DType, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D } from '../framework';
-import type { Collider2D, RaycastResult2D } from '../framework';
+import type { Collider2D, RaycastResult2D, ShapeCastGeometry2D } from '../framework';
 import type { IPhysics2DWorldManifold } from '../spec/i-physics-contact';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
 import { getBox2D3Api, WorldProperty } from './api';
@@ -243,9 +243,78 @@ export class Box2D3World implements IPhysicsWorld {
         PhysicsSystem2D.instance.emit(type, colliderA, colliderB, contact);
     }
 
-    raycast (p1: Vec2, p2: Vec2, type = ERaycast2DType.Closest, mask = ALL_GROUPS): RaycastResult2D[] {
-        if (p1.equals(p2)) return [];
+    raycast (p1: IVec2Like, p2: IVec2Like, type = ERaycast2DType.Closest, mask = ALL_GROUPS): RaycastResult2D[] {
+        if (Vec2.equals(p1, p2)) return [];
         this.api.b2v3_worldRay(this._worldId, p1.x / PTM, p1.y / PTM, (p2.x - p1.x) / PTM, (p2.y - p1.y) / PTM, mask);
+        return this._collectCastHits(type);
+    }
+
+    shapeCast (
+        shape: ShapeCastGeometry2D,
+        start: IVec2Like,
+        end: IVec2Like,
+        type = ERaycast2DType.Closest,
+        mask = ALL_GROUPS,
+    ): RaycastResult2D[] {
+        const x = start.x / PTM;
+        const y = start.y / PTM;
+        const dx = (end.x - start.x) / PTM;
+        const dy = (end.y - start.y) / PTM;
+        if (![x, y, dx, dy].every((value) => Number.isFinite(Math.fround(value)))) {
+            throw new RangeError('Shape cast points must be finite world positions.');
+        }
+        if (dx === 0 && dy === 0) return [];
+
+        let radius = 0;
+        let angle = 0;
+        let vertices: number[];
+        switch (shape.type) {
+        case 'box': {
+            const halfWidth = shape.size.width / (2 * PTM);
+            const halfHeight = shape.size.height / (2 * PTM);
+            if (![halfWidth, halfHeight].every((value) => value > 0 && Number.isFinite(Math.fround(value)))) {
+                throw new RangeError('Shape cast box dimensions must be finite and positive.');
+            }
+            angle = shape.angle ?? 0;
+            vertices = [-halfWidth, -halfHeight, halfWidth, -halfHeight, halfWidth, halfHeight, -halfWidth, halfHeight];
+            break;
+        }
+        case 'capsule': {
+            const height = shape.height / PTM;
+            if (!(height > 0) || !Number.isFinite(Math.fround(height))) {
+                throw new RangeError('Shape cast capsule height must be finite and positive.');
+            }
+            radius = shape.radius / PTM;
+            angle = shape.angle ?? 0;
+            const halfCenterline = height / 2 - radius;
+            vertices = halfCenterline > 0 ? [0, -halfCenterline, 0, halfCenterline] : [0, 0];
+            break;
+        }
+        case 'circle':
+            radius = shape.radius / PTM;
+            vertices = [0, 0];
+            break;
+        default:
+            throw new TypeError('Expected circle, box, or capsule shape cast geometry.');
+        }
+        if (shape.type !== 'box' && (!(radius > 0) || !Number.isFinite(Math.fround(radius)))) {
+            throw new RangeError('Shape cast radius must be finite and positive.');
+        }
+        if (!Number.isFinite(angle)) throw new RangeError('Shape cast angle must be finite.');
+
+        const radians = angle * (Math.PI / 180);
+        const sine = Math.sin(radians);
+        const cosine = Math.cos(radians);
+        const values = this.floats;
+        for (let i = 0; i < vertices.length; i += 2) {
+            values[i] = cosine * vertices[i] - sine * vertices[i + 1];
+            values[i + 1] = sine * vertices[i] + cosine * vertices[i + 1];
+        }
+        this.api.b2v3_worldShapeCast(this._worldId, this.scratch, vertices.length / 2, radius, x, y, dx, dy, mask);
+        return this._collectCastHits(type);
+    }
+
+    private _collectCastHits (type: ERaycast2DType): RaycastResult2D[] {
         const results: RaycastResult2D[] = [];
         const count = this.api.b2v3_worldHitCount(this._worldId);
         for (let i = 0; i < count; ++i) {
