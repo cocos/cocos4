@@ -16,7 +16,9 @@ import {
     Uniform,
     UniformBlock,
 } from '../../cocos/gfx';
+import { updateGlobalDescBinding } from '../../cocos/rendering/custom/define';
 import { Executor } from '../../cocos/rendering/custom/executor';
+import { RenderData } from '../../cocos/rendering/custom/render-graph';
 import {
     DescriptorBlockData,
     DescriptorData,
@@ -461,6 +463,118 @@ describe('Custom pipeline per-pass UBO upload', () => {
         } finally {
             cleanup();
             tracker.restore();
+        }
+    });
+
+    test('skips map iteration and clear on empty RenderData/sub-maps and cleans pendingBlocks across calls, errors, and destroy', () => {
+        const { ppl, stageA, stageB, getBoundBuffer, cleanup } = createUBOTestPipeline(false, false, '-empty');
+        const extBuffer = ppl.device.createBuffer(new BufferInfo(
+            BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
+            MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
+            16,
+            16,
+        ));
+        const emptyData = new RenderData();
+        const bufferOnly = new RenderData();
+        bufferOnly.buffers.set(1, extBuffer);
+        const constData = new RenderData();
+        constData.constants.set(4, [1, 2, 3, 4]);
+        const badConstData = new RenderData();
+        badConstData.constants.set(4, [5, 6, 7, 8]);
+        badConstData.constants.set(9999, [1]);
+
+        const emptyIterSpies = [
+            jest.spyOn(emptyData.constants, Symbol.iterator),
+            jest.spyOn(emptyData.textures, Symbol.iterator),
+            jest.spyOn(emptyData.samplers, Symbol.iterator),
+            jest.spyOn(emptyData.buffers, Symbol.iterator),
+        ];
+        const partialIterSpies = [
+            jest.spyOn(bufferOnly.constants, Symbol.iterator),
+            jest.spyOn(bufferOnly.textures, Symbol.iterator),
+            jest.spyOn(bufferOnly.samplers, Symbol.iterator),
+        ];
+        let clearSpy: jest.SpyInstance | null = null;
+        let ppl2Cleanup: (() => void) | null = null;
+        let extBuffer2: Buffer | null = null;
+
+        try {
+            // 1. All-empty RenderData exits early without touching Map.clear or any iterator
+            clearSpy = jest.spyOn(Map.prototype, 'clear');
+            updateGlobalDescBinding(emptyData, 0, stageA);
+            expect(clearSpy).not.toHaveBeenCalled();
+            for (const spy of emptyIterSpies) {
+                expect(spy).not.toHaveBeenCalled();
+            }
+
+            // 2. Partial RenderData (buffers only) skips empty sub-maps and empty pendingBlocks.clear
+            updateGlobalDescBinding(bufferOnly, 0, stageA);
+            expect(clearSpy).not.toHaveBeenCalled();
+            expect(getBoundBuffer(stageA, 0)).toBe(extBuffer);
+            for (const spy of partialIterSpies) {
+                expect(spy).not.toHaveBeenCalled();
+            }
+
+            // 3. constants populates pendingBlocks -> next buffer-only call clears pendingBlocks once without leaking UBO to stageB
+            clearSpy.mockClear();
+            updateGlobalDescBinding(constData, 10, stageA);
+            const stageAUBO = getBoundBuffer(stageA, 0);
+            expect(stageAUBO).toBeDefined();
+            expect(stageAUBO).not.toBe(extBuffer);
+            expect(clearSpy).not.toHaveBeenCalled();
+
+            updateGlobalDescBinding(bufferOnly, 11, stageB);
+            expect(clearSpy).toHaveBeenCalledTimes(1);
+            expect(getBoundBuffer(stageB, 0)).toBe(extBuffer);
+
+            // 4. Subsequent buffer-only call sees empty pendingBlocks and skips Map.clear
+            clearSpy.mockClear();
+            updateGlobalDescBinding(bufferOnly, 12, stageB);
+            expect(clearSpy).not.toHaveBeenCalled();
+
+            // 5. Exception mid-constants leaves dirty pendingBlocks which next call clears at entry without cross-contamination
+            clearSpy.mockClear();
+            expect(() => updateGlobalDescBinding(badConstData, 20, stageA)).toThrow();
+            clearSpy.mockClear();
+            updateGlobalDescBinding(bufferOnly, 21, stageB);
+            expect(clearSpy).toHaveBeenCalledTimes(1);
+            expect(getBoundBuffer(stageB, 0)).toBe(extBuffer);
+
+            // 6. destroyUBOCache (via ppl.destroy) clears pendingBlocks so next pipeline does not observe stale entries
+            updateGlobalDescBinding(constData, 30, stageA);
+            clearSpy.mockRestore();
+            clearSpy = null;
+            ppl.destroy();
+
+            const second = createUBOTestPipeline(false, false, '-after-destroy');
+            ppl2Cleanup = (): void => {
+                second.ppl.destroy();
+                second.cleanup();
+            };
+            extBuffer2 = second.ppl.device.createBuffer(new BufferInfo(
+                BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
+                MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
+                16,
+                16,
+            ));
+            const bufferOnly2 = new RenderData();
+            bufferOnly2.buffers.set(1, extBuffer2);
+            clearSpy = jest.spyOn(Map.prototype, 'clear');
+            updateGlobalDescBinding(bufferOnly2, 0, second.stageA);
+            expect(clearSpy).not.toHaveBeenCalled();
+            expect(second.getBoundBuffer(second.stageA, 0)).toBe(extBuffer2);
+        } finally {
+            clearSpy?.mockRestore();
+            for (const spy of emptyIterSpies) {
+                spy.mockRestore();
+            }
+            for (const spy of partialIterSpies) {
+                spy.mockRestore();
+            }
+            extBuffer2?.destroy();
+            ppl2Cleanup?.();
+            extBuffer.destroy();
+            cleanup();
         }
     });
 });
