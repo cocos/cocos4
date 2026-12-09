@@ -86,8 +86,8 @@ class LightBoundsCulling {
     resultKeyIndex: Map<string, LightBoundsCullingKey> = new Map<string, LightBoundsCullingKey>();
     resultIndex: Map<string, LightBoundsCullingID> = new Map<string, LightBoundsCullingID>();
     update (): void {
-        this.resultIndex.clear();
-        this.resultKeyIndex.clear();
+        if (this.resultIndex.size !== 0) this.resultIndex.clear();
+        if (this.resultKeyIndex.size !== 0) this.resultKeyIndex.clear();
     }
 }
 
@@ -120,8 +120,8 @@ class FrustumCulling {
     resultIndex: Map<string, FrustumCullingID> = new Map<string, FrustumCullingID>();
     resultKeyIndex: Map<string, FrustumCullingKey> = new Map<string, FrustumCullingKey>();
     update (): void {
-        this.resultIndex.clear();
-        this.resultKeyIndex.clear();
+        if (this.resultIndex.size !== 0) this.resultIndex.clear();
+        if (this.resultKeyIndex.size !== 0) this.resultKeyIndex.clear();
     }
 }
 
@@ -314,13 +314,13 @@ export class SceneCulling {
     }
     clear (): void {
         this.resetPool();
-        this.frustumCullings.clear();
+        if (this.frustumCullings.size !== 0) this.frustumCullings.clear();
         this.frustumCullingResults.length = 0;
-        this.lightBoundsCullings.clear();
+        if (this.lightBoundsCullings.size !== 0) this.lightBoundsCullings.clear();
         this.lightBoundsCullingResults.length = 0;
-        this.renderQueueIndex.clear();
+        if (this.renderQueueIndex.size !== 0) this.renderQueueIndex.clear();
         this.renderQueues.length = 0;
-        this.renderQueueQueryIndex.clear();
+        if (this.renderQueueQueryIndex.size !== 0) this.renderQueueQueryIndex.clear();
         this.numLightBoundsCulling = 0;
         this.numFrustumCulling = 0;
         this.numRenderQueues = 0;

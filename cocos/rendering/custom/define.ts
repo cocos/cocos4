@@ -899,8 +899,8 @@ export const rpMergeInfos: Map<RasterPass, RenderPassMergeInfo> = new Map();
 const rpMergeInfoPool = new RecyclePool<RenderPassMergeInfo>((): RenderPassMergeInfo => new RenderPassMergeInfo(), 16);
 export function resetPassMGState (): void {
     rpMergeInfoPool.reset();
-    rpMergeInfos.clear();
-    rpCombineMap.clear();
+    if (rpMergeInfos.size !== 0) rpMergeInfos.clear();
+    if (rpCombineMap.size !== 0) rpCombineMap.clear();
     passOrders.length = 0;
 }
 export function processPassMG (pass: RasterPass): void {

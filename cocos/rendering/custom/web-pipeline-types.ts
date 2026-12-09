@@ -936,7 +936,7 @@ export class RenderInstancingQueue {
     }
 
     clear (): void {
-        this.passInstances.clear();
+        if (this.passInstances.size !== 0) this.passInstances.clear();
         const instanceBuffers = this.instanceBuffers;
         instanceBuffers.forEach((instance) => {
             instance.clear();
