@@ -23,12 +23,18 @@
  THE SOFTWARE.
 */
 
+import { JSB } from 'internal:constants';
 import { AudioPlayer } from 'pal/audio';
 import { AudioClip, AudioMeta } from './audio-clip';
 import downloader from '../asset/asset-manager/downloader';
 import factory from '../asset/asset-manager/factory';
+import parser from '../asset/asset-manager/parser';
 
-export function loadAudioPlayer (url: string, options: Record<string, any>, onComplete: ((err: Error | null, data?: any | null) => void)): void {
+export function loadAudioPlayer (
+    url: string,
+    options: Record<string, any>,
+    onComplete: (err: Error | null, data?: AudioMeta | null) => void,
+): void {
     AudioPlayer.load(url, {
         audioLoadMode: options.audioLoadMode,
     }).then((player) => {
@@ -39,15 +45,32 @@ export function loadAudioPlayer (url: string, options: Record<string, any>, onCo
             type: player.type,
         };
         onComplete(null, audioMeta);
-    }).catch((err) => {
+    }).catch((err: Error) => {
         onComplete(err);
     });
 }
 
-function createAudioClip (id: string,
+// Reuse the native file cache on versions of the adapter that only register M4A.
+// An adapter with its own AAC downloader replaces this registration during startup.
+function downloadNativeAac (
+    url: string,
+    options: Record<string, any>,
+    onComplete: (err: Error | null, file?: string) => void,
+): void {
+    const downloadFile = downloader.handlers['.m4a'];
+    if (downloadFile === loadAudioPlayer) {
+        onComplete(null, url);
+    } else {
+        downloadFile(url, options, onComplete);
+    }
+}
+
+function createAudioClip (
+    id: string,
     data: AudioMeta,
     options: Record<string, any>,
-    onComplete: ((err: Error | null, data?: AudioClip | null) => void)): void {
+    onComplete: ((err: Error | null, data?: AudioClip | null) => void),
+): void {
     const out = new AudioClip();
     out._nativeUrl = id;
     out._nativeAsset = data;
@@ -60,7 +83,12 @@ downloader.register({
     '.ogg': loadAudioPlayer,
     '.wav': loadAudioPlayer,
     '.m4a': loadAudioPlayer,
+    '.aac': JSB ? downloadNativeAac : loadAudioPlayer,
 });
+
+if (JSB) {
+    parser.register('.aac', loadAudioPlayer);
+}
 
 factory.register({
     // Audio
@@ -68,4 +96,5 @@ factory.register({
     '.ogg': createAudioClip,
     '.wav': createAudioClip,
     '.m4a': createAudioClip,
+    '.aac': createAudioClip,
 });

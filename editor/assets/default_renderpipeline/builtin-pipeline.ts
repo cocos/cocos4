@@ -1814,10 +1814,31 @@ if (rendering) {
             cameraConfigs.enableProfiler = ppl.profiler && isGameView;
             cameraConfigs.remainingPasses = 0;
 
-            // Shading scale
-            cameraConfigs.shadingScale = cameraConfigs.settings.shadingScale;
-            cameraConfigs.enableShadingScale = cameraConfigs.settings.enableShadingScale
-                && cameraConfigs.shadingScale !== 1.0;
+            // Shading scale：运行时覆盖优先（pipelineSceneData.shadingScale 非 1.0 表示外部已设），
+            // 否则回落到 per-camera 编辑器设置（缺省）。shadingScale 与 enableShadingScale 两个字段都要覆盖。
+            // SCOPE: runtime shadingScale/FSR only applies to full 3D cameras. The Canvas/UI
+            // camera must stay at native resolution; its UI pass is not a DRS/FSR target.
+            const runtimeScale = ppl.shadingScale;
+            if (!cameraConfigs.enableFullPipeline) {
+                cameraConfigs.shadingScale = 1.0;
+                cameraConfigs.enableShadingScale = false;
+            } else if (runtimeScale !== 1.0) {
+                cameraConfigs.shadingScale = runtimeScale;
+                cameraConfigs.enableShadingScale = true;
+            } else {
+                cameraConfigs.shadingScale = cameraConfigs.settings.shadingScale;
+                cameraConfigs.enableShadingScale = cameraConfigs.settings.enableShadingScale
+                    && cameraConfigs.shadingScale !== 1.0;
+            }
+
+            // DRS 只在相机自己会清掉窗口颜色时可用。不要求清色的相机（只清深度 / 只清模板）是在已有
+            // 窗口内容上叠加——2D 背景、UI，或透明画布后面的页面——而 DRS 的收尾合成 pass 会以
+            // `LoadOp.CLEAR` 清整窗（见 addCopyToScreenPass），缩放它就会把之前画好的内容擦掉。
+            // 这里直接按原生分辨率渲染；温控侧的多相机守卫用同一判据拦截写入，所以上报的档位不会骗人。
+            if (cameraConfigs.enableShadingScale && !forwardNeedClearColor(camera)) {
+                cameraConfigs.shadingScale = 1.0;
+                cameraConfigs.enableShadingScale = false;
+            }
 
             cameraConfigs.nativeWidth = Math.max(Math.floor(window.width), 1);
             cameraConfigs.nativeHeight = Math.max(Math.floor(window.height), 1);

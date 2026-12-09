@@ -49,6 +49,7 @@ import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function
 import ParticleSystemRenderer from './renderer/particle-system-renderer-data';
 import TrailModule from './renderer/trail';
 import { ParticleSystemRendererBase } from './renderer/particle-system-renderer-base';
+import type { Particle } from './particle';
 import { PARTICLE_MODULE_PROPERTY } from './particle';
 import { TransformBit } from '../scene-graph/node-enum';
 import { Camera } from '../render-scene/scene';
@@ -1606,15 +1607,19 @@ export class ParticleSystem extends ModelRenderer {
         Vec3.copy(this._curWPos, this._oldWPos);
     }
 
+    /** Called for each live CPU particle impact with its world-space contact position. */
+    public onParticleCollision (particle: Particle, worldPosition: Vec3): void {
+        this.triggerSubEmitters(SubEmitterEvent.Collision, worldPosition, true);
+    }
     /** Dispatch an event at a position in this system's simulation space.
      * Custom collision handlers can dispatch SubEmitterEvent.Collision here.
      */
-    public triggerSubEmitters (event: SubEmitterEvent, position: Vec3): void {
+    public triggerSubEmitters (event: SubEmitterEvent, position: Vec3, worldSpace = false): void {
         if (!this.subEmitters.length || this._dispatchingSubEmitters || this.renderer.useGPU) return;
         this._dispatchingSubEmitters = true;
         try {
             const origin = this._eventOrigin;
-            if (this.simulationSpace === ParticleSpace.World) {
+            if (worldSpace || this.simulationSpace === ParticleSpace.World) {
                 origin.set(position);
             } else {
                 Vec3.transformMat4(origin, position, this.getParticleWorldMatrix(this._eventMatrix));

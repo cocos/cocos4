@@ -46,10 +46,9 @@
     #include "audio/android/PcmAudioService.h"
     #include "audio/android/UrlAudioPlayer.h"
 #elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    #include <unistd.h>
     #include "audio/openharmony/PcmAudioService.h"
     #include "audio/openharmony/UrlAudioPlayer.h"
-    #include "cocos/platform/FileUtils.h"
-    #include "cocos/platform/openharmony/FileUtils-OpenHarmony.h"
 #endif
 #include <algorithm> // for std::find_if
 #include <cstdlib>
@@ -216,28 +215,41 @@ void AudioPlayerProvider::preloadEffect(const ccstd::string &audioFilePath, cons
         return;
     }
 
-    _pcmCacheMutex.lock();
-    auto &&iter = _pcmCache.find(audioFilePath);
-    if (iter != _pcmCache.end()) {
-        ALOGV("preload return from cache: (%s)", audioFilePath.c_str());
-        _pcmCacheMutex.unlock();
-        callback(true, iter->second);
+    PcmData cached;
+    if (getPcmData(audioFilePath, cached)) {
+        callback(true, cached);
         return;
     }
-    _pcmCacheMutex.unlock();
 
     auto info = getFileInfo(audioFilePath);
     preloadEffect(
-        info, [this, callback, audioFilePath](bool succeed, const PcmData &data) {
-            _callerThreadUtils->performFunctionInCallerThread([this, succeed, data, callback]() {
+        info, [caller = _callerThreadUtils, callback](bool succeed, const PcmData &data) {
+            caller->performFunctionInCallerThread([succeed, data, callback]() {
                 callback(succeed, data);
             });
         },
         false);
 }
 
+// A cache hit (or an invalid file) may complete inline. Always run channel extraction on the worker.
+void AudioPlayerProvider::getPcmDataOnWorker(const ccstd::string &audioFilePath, const PreloadCallback &callback) {
+    auto onReady = [pool = _threadPool, caller = std::this_thread::get_id(), callback](bool ok, const PcmData &data) {
+        if (std::this_thread::get_id() == caller) {
+            pool->pushTask([callback, ok, data](int /*tid*/) { callback(ok, data); });
+        } else {
+            callback(ok, data);
+        }
+    };
+    PcmData cached;
+    if (getPcmData(audioFilePath, cached)) {
+        onReady(true, cached);
+    } else {
+        preloadEffect(getFileInfo(audioFilePath), onReady, false, true);
+    }
+}
+
 // Used internally
-void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const PreloadCallback &callback, bool isPreloadInPlay2d) {
+void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const PreloadCallback &callback, bool isPreloadInPlay2d, bool requirePcm) {
     PcmData pcmData;
 
     if (!info.isValid()) {
@@ -245,19 +257,14 @@ void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const Preload
         return;
     }
 
-    if (isSmallFile(info)) {
+    if (requirePcm || isSmallFile(info)) {
         ccstd::string audioFilePath = info.url;
 
         // 1. First time check, if it wasn't in the cache, goto 2 step
-        _pcmCacheMutex.lock();
-        auto &&iter = _pcmCache.find(audioFilePath);
-        if (iter != _pcmCache.end()) {
-            ALOGV("1. Return pcm data from cache, url: %s", info.url.c_str());
-            _pcmCacheMutex.unlock();
-            callback(true, iter->second);
+        if (getPcmData(audioFilePath, pcmData)) {
+            callback(true, pcmData);
             return;
         }
-        _pcmCacheMutex.unlock();
 
         {
             // 2. Check whether the audio file is being preloaded, if it has been removed from map just now,
@@ -276,15 +283,10 @@ void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const Preload
 
             // 3. Check it in cache again. If it has been removed from map just now, the file is in
             // the cache absolutely.
-            _pcmCacheMutex.lock();
-            auto &&iter = _pcmCache.find(audioFilePath);
-            if (iter != _pcmCache.end()) {
-                ALOGV("2. Return pcm data from cache, url: %s", info.url.c_str());
-                _pcmCacheMutex.unlock();
-                callback(true, iter->second);
+            if (getPcmData(audioFilePath, pcmData)) {
+                callback(true, pcmData);
                 return;
             }
-            _pcmCacheMutex.unlock();
 
             PreloadCallbackParam param;
             param.callback = callback;
@@ -298,7 +300,7 @@ void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const Preload
             ALOGV("AudioPlayerProvider::preloadEffect: (%s)", audioFilePath.c_str());
             PcmData d;
             AudioDecoder *decoder = AudioDecoderProvider::createAudioDecoder(_engineItf, audioFilePath, _bufferSizeInFrames, _deviceSampleRate, _fdGetterCallback);
-            bool ret = decoder != nullptr && decoder->start();
+            const bool ret = decoder != nullptr && decoder->start();
             if (ret) {
                 d = decoder->getResult();
                 std::lock_guard<std::mutex> lck(_pcmCacheMutex);
@@ -309,19 +311,20 @@ void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const Preload
 
             ALOGV("decode %s", (ret ? "succeed" : "failed"));
 
-            std::lock_guard<std::mutex> lck(_preloadCallbackMutex);
-            auto &&preloadIter = _preloadCallbackMap.find(audioFilePath);
-            if (preloadIter != _preloadCallbackMap.end()) {
-                auto &&params = preloadIter->second;
-                ALOGV("preload (%s) callback count: %d", audioFilePath.c_str(), (int)params.size());
-                PcmData result = decoder->getResult();
-                for (auto &&param : params) {
-                    param.callback(ret, result);
-                    if (param.isPreloadInPlay2d) {
-                        _preloadWaitCond.notify_one();
-                    }
+            ccstd::vector<PreloadCallbackParam> callbacks;
+            {
+                const std::lock_guard<std::mutex> lock(_preloadCallbackMutex);
+                auto it = _preloadCallbackMap.find(audioFilePath);
+                if (it != _preloadCallbackMap.end()) {
+                    callbacks = std::move(it->second);
+                    _preloadCallbackMap.erase(it);
                 }
-                _preloadCallbackMap.erase(preloadIter);
+            }
+            for (auto &param : callbacks) {
+                param.callback(ret, d);
+                if (param.isPreloadInPlay2d) {
+                    _preloadWaitCond.notify_one();
+                }
             }
 
             AudioDecoderProvider::destroyAudioDecoder(&decoder);
@@ -360,20 +363,12 @@ AudioPlayerProvider::AudioFileInfo AudioPlayerProvider::getFileInfo(
 
         fileSize = length;
 #elif CC_PLATFORM == CC_PLATFORM_OPENHARMONY
-        RawFileDescriptor64 descriptor;
-        FileUtilsOpenHarmony *fileUtils = static_cast<FileUtilsOpenHarmony *>(FileUtils::getInstance());
-        if (!fileUtils) {
-            return info;
-        }
-        FileUtils::Status status = fileUtils->getRawFileDescriptor(audioFilePath, descriptor);
-
-        if (status != FileUtils::Status::OK || descriptor.fd <= 0) {
+        assetFd = _fdGetterCallback(audioFilePath, &start, &length);
+        if (assetFd < 0) {
             ALOGE("Failed to open file descriptor for %s", audioFilePath.c_str());
             return info;
         }
-        assetFd = descriptor.fd;
-        start = descriptor.start;
-        fileSize = descriptor.length;
+        fileSize = length;
 #endif
     } else {
         FILE *fp = fopen(audioFilePath.c_str(), "rb");

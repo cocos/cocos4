@@ -1,6 +1,6 @@
 {
   "name": "cocos-creator",
-  "version": "4.0.0-beta.3",
+  "version": "4.0.0-beta.4",
   "description": "Cocos Creator is a cross-platform 2D & 3D game engine written in C++ and TypeScript, licensed under MIT.",
   "homepage": "http://www.cocos.com",
   "license": "MIT",
@@ -82,7 +82,7 @@
     "@babel/plugin-proposal-class-properties": "^7.18.6",
     "@cocos/box2d": "1.0.2",
     "@cocos/cannon": "1.2.8",
-    "@cocos/ccbuild": "^2.3.21",
+    "@cocos/ccbuild": "^2.3.24",
     "@cocos/dragonbones-js": "^1.0.1",
     "@cocos/engine-pal": "^1.0.6",
     "@cocos/engine-platforms": "^1.0.6",
