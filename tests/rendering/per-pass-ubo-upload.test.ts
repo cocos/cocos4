@@ -1,4 +1,4 @@
-import { cclegacy, Vec4 } from '../../cocos/core';
+import { cclegacy, Color as CoreColor, Mat4, Quat, Vec2, Vec4 } from '../../cocos/core';
 import {
     Buffer,
     BufferInfo,
@@ -33,6 +33,7 @@ import {
 } from '../../cocos/rendering/custom/layout-graph';
 import { QueueHint, ResourceResidency, UpdateFrequency } from '../../cocos/rendering/custom/types';
 import { WebPipeline } from '../../cocos/rendering/custom/web-pipeline';
+import { WebSetter } from '../../cocos/rendering/custom/web-pipeline-types';
 
 interface TrackedUBOStats {
     liveBytes: number;
@@ -575,6 +576,119 @@ describe('Custom pipeline per-pass UBO upload', () => {
             ppl2Cleanup?.();
             extBuffer.destroy();
             cleanup();
+        }
+    });
+
+    test('WebSetter constant setters write directly across offsets, reuse arrays, and preserve getConstantInfo', () => {
+        const lg = new LayoutGraphData();
+        lg.constantIndex.set('m', 0);
+        lg.constantIndex.set('q', 1);
+        lg.constantIndex.set('c', 2);
+        lg.constantIndex.set('mc', 3);
+        lg.constantIndex.set('v4', 4);
+        lg.constantIndex.set('v2', 5);
+        lg.constantIndex.set('f', 6);
+        lg.constantIndex.set('unused', 7);
+
+        const data = new RenderData();
+        const instanceData = new RenderData();
+        const setter = new WebSetter(instanceData, lg);
+        const infoSpy = jest.spyOn(WebSetter, 'getConstantInfo');
+        const setSpy = jest.spyOn(data.constants, 'set');
+
+        const mat2 = new Mat4(
+            2, 0, 0, 0,
+            0, 3, 0, 0,
+            0, 0, 4, 0,
+            5, 6, 7, 1,
+        );
+        const mathColor0 = new CoreColor(255, 0, 128, 255);
+        const mathColor1 = new CoreColor(0, 255, 64, 128);
+
+        try {
+            // Static setters: initial write (idx = 0) and offset write (idx = 1)
+            WebSetter.setMat4(lg, data, 'm', Mat4.IDENTITY, 0);
+            const matArr = data.constants.get(0);
+            WebSetter.setMat4(lg, data, 'm', mat2, 1);
+
+            WebSetter.setQuaternion(lg, data, 'q', new Quat(1, 2, 3, 4), 0);
+            const quatArr = data.constants.get(1);
+            WebSetter.setQuaternion(lg, data, 'q', new Quat(5, 6, 7, 8), 1);
+
+            WebSetter.setColor(lg, data, 'c', new Color(0.1, 0.2, 0.3, 0.4), 0);
+            const colorArr = data.constants.get(2);
+            WebSetter.setColor(lg, data, 'c', new Color(0.5, 0.6, 0.7, 0.8), 1);
+
+            WebSetter.setMathColor(lg, data, 'mc', mathColor0, 0);
+            const mathColorArr = data.constants.get(3);
+            WebSetter.setMathColor(lg, data, 'mc', mathColor1, 1);
+
+            WebSetter.setVec4(lg, data, 'v4', new Vec4(1, 2, 3, 4), 0);
+            const vec4Arr = data.constants.get(4);
+            WebSetter.setVec4(lg, data, 'v4', new Vec4(5, 6, 7, 8), 1);
+
+            WebSetter.setVec2(lg, data, 'v2', new Vec2(9, 10), 0);
+            const vec2Arr = data.constants.get(5);
+            WebSetter.setVec2(lg, data, 'v2', new Vec2(11, 12), 1);
+
+            WebSetter.setFloat(lg, data, 'f', 42, 0);
+            const floatArr = data.constants.get(6);
+            WebSetter.setFloat(lg, data, 'f', 43, 1);
+
+            // Instance setters delegate to the same direct path
+            setter.setMat4('m', mat2);
+            setter.setQuaternion('q', new Quat(1, 2, 3, 4));
+            setter.setColor('c', new Color(0.1, 0.2, 0.3, 0.4));
+            setter.setMathColor('mc', mathColor0);
+            setter.setVec4('v4', new Vec4(1, 2, 3, 4));
+            setter.setVec2('v2', new Vec2(9, 10));
+            setter.setFloat('f', 42);
+
+            expect(infoSpy).not.toHaveBeenCalled();
+            // data.constants.set is only called once per distinct constant ID
+            expect(setSpy).toHaveBeenCalledTimes(7);
+            expect(data.constants.get(0)).toBe(matArr);
+            expect(data.constants.get(1)).toBe(quatArr);
+            expect(data.constants.get(2)).toBe(colorArr);
+            expect(data.constants.get(3)).toBe(mathColorArr);
+            expect(data.constants.get(4)).toBe(vec4Arr);
+            expect(data.constants.get(5)).toBe(vec2Arr);
+            expect(data.constants.get(6)).toBe(floatArr);
+
+            const expectedMat = Array.from(Mat4.toArray([], Mat4.IDENTITY));
+            Mat4.toArray(expectedMat, mat2, 16);
+            expect(data.constants.get(0)).toEqual(expectedMat);
+            expect(data.constants.get(1)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+            expect(data.constants.get(2)).toEqual([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8]);
+            const expectedMathColor = Array.from(CoreColor.toArray([], mathColor0));
+            CoreColor.toArray(expectedMathColor, mathColor1, 4);
+            expect(data.constants.get(3)).toEqual(expectedMathColor);
+            expect(data.constants.get(4)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+            expect(data.constants.get(5)).toEqual([9, 10, 11, 12]);
+            expect(data.constants.get(6)).toEqual([42, 43]);
+
+            expect(instanceData.constants.get(0)).toEqual(Array.from(Mat4.toArray([], mat2)));
+            expect(instanceData.constants.get(1)).toEqual([1, 2, 3, 4]);
+            expect(instanceData.constants.get(2)).toEqual([0.1, 0.2, 0.3, 0.4]);
+            expect(instanceData.constants.get(3)).toEqual(Array.from(CoreColor.toArray([], mathColor0)));
+            expect(instanceData.constants.get(4)).toEqual([1, 2, 3, 4]);
+            expect(instanceData.constants.get(5)).toEqual([9, 10]);
+            expect(instanceData.constants.get(6)).toEqual([42]);
+
+            expect(() => WebSetter.setFloat(lg, data, 'missing', 1)).toThrow('Constant with name missing not found.');
+
+            // Public static getConstantInfo remains backwards compatible and side-effect-free on missing entry
+            infoSpy.mockRestore();
+            const unusedInfo = WebSetter.getConstantInfo(lg, data, 'unused');
+            expect(unusedInfo).toEqual({ constantID: 7, dataArr: [] });
+            expect(data.constants.has(7)).toBe(false);
+            const existingInfo = WebSetter.getConstantInfo(lg, data, 'v4');
+            expect(existingInfo.constantID).toBe(4);
+            expect(existingInfo.dataArr).toBe(vec4Arr);
+            expect(() => WebSetter.getConstantInfo(lg, data, 'missing')).toThrow('Constant with name missing not found.');
+        } finally {
+            infoSpy.mockRestore();
+            setSpy.mockRestore();
         }
     });
 });
