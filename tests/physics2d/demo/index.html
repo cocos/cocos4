@@ -115,10 +115,13 @@
                         <button type="button" id="cargo-launch">发车 / 补推</button>
                         <button type="button" id="cargo-release">手动开闸</button>
                     </div>
-                    <div class="advanced-settings" id="cargo-advanced">
+                    <div class="advanced-settings">
                         <label>带速 (m/s) <input id="cargo-belt" type="number" min="-4" max="5" step="0.5" value="2.5"></label>
-                        <label>闸门断裂力 (N) <input id="cargo-break" type="number" min="0" max="100" step="1" value="16"></label>
-                        <label>滚动阻力 <input id="cargo-rolling" type="number" min="0" max="1" step="0.05" value="0.1"></label>
+                        <label>开闸阈值 (N) <input id="cargo-break" type="number" min="0" max="1000" step="1" value="16"></label>
+                        <p class="keyboard-hint">阈值为 0 时关闭过载开闸。</p>
+                    </div>
+                    <div class="advanced-settings" id="cargo-advanced">
+                        <label>v3 滚动阻力 <input id="cargo-rolling" type="number" min="0" max="1" step="0.05" value="0"></label>
                         <label><input id="cargo-guide" type="checkbox">传送段锁定世界 Y</label>
                     </div>
                 </div>

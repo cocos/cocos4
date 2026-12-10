@@ -22,10 +22,10 @@ document.body.classList.toggle('embedded', embedded);
 const courseDescriptions = {
     cargo: {
         title: '货运站',
-        mission: '发车，让货物越过闸门并进入黄色收货区。可以补推，也可以手动开闸。',
-        shared: '两版共有 · 复合碰撞体、重力、冲量、铰链、Sensor 收货',
-        advanced: 'v3 · 接触传送带、滚动阻力、撞击速度、受力断闸、平移轴锁',
-        legacy: 'v2 · 货物靠初速和重力推进，闸门由手动解除。',
+        mission: '发车后由传送带运货。锁扣受力越过阈值时开闸，进收货区即完成。也可以补推或手动开闸。',
+        shared: '两版共用带速、开闸阈值、手动开闸和 Sensor 收货规则。',
+        advanced: 'v3 · 表面带速、关节过载事件和撞击测量由引擎提供。可另开滚动阻力及 Y 轴导向。',
+        legacy: 'v2 · 接触回调设置带速，脚本读锁扣反作用力开闸，并按接触速度估算撞击。',
         keys: '空格发车或补推，G 开闸，R 重置。',
     },
     probe: {
@@ -278,7 +278,7 @@ async function start () {
             lastFrame = now;
             while (elapsed >= fixedStep) {
                 cc.director.tick(fixedStep);
-                course.tick?.();
+                course.tick?.(fixedStep);
                 elapsed -= fixedStep;
             }
             const { text, ...values } = key === 'cargo' ? course.update() : course.snapshot();
@@ -292,6 +292,10 @@ async function start () {
 
     function courseAction (action, value) {
         if (action === 'reset') {
+            if (value && scenarioSelect.value === 'cargo') {
+                if (Number.isFinite(value.beltSpeed)) document.getElementById('cargo-belt').value = value.beltSpeed;
+                if (Number.isFinite(value.breakForce)) document.getElementById('cargo-break').value = value.breakForce;
+            }
             selectScenario();
         } else if (course && scenarioSelect.value === 'cargo') {
             if (action === 'launch') course.launch(value ?? readNumber('cargo-power'));

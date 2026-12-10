@@ -15,15 +15,19 @@ const receiver = { x: 525, y: 111, width: 89, height: 97 };
 const gateX = 455;
 const pivotY = 218;
 const guideEnd = 378;
+const hitThreshold = 0.7;
 
 export function createCargoCourse (cc, scene, options = {}) {
     const system = cc.PhysicsSystem2D.instance;
     const v3Belt = system.supportsSurfaceMaterial;
     const v3Break = system.supportsJointBreakEvents;
     const v3Hit = system.supportsHitEvents;
-    const beltSpeed = v3Belt ? (options.beltSpeed ?? 2.5) : 0;
-    const breakForce = v3Break ? (options.breakForce ?? 16) : 0;
-    const rollingResistance = v3Belt ? (options.rollingResistance ?? 0.1) : 0;
+    const beltSpeed = options.beltSpeed ?? 2.5;
+    const breakForce = options.breakForce ?? 16;
+    const rollingResistance = v3Belt ? (options.rollingResistance ?? 0) : 0;
+    const beltMode = v3Belt ? 'surface-material' : 'pre-solve';
+    const gateMode = v3Break ? 'joint-event' : 'reaction-force';
+    const impactMode = v3Hit ? 'hit-event' : 'pre-solve-estimate';
     const useGuide = system.supportsMotionLocks && Boolean(options.guided);
     const fixtures = [];
     const parts = [];
@@ -33,8 +37,12 @@ export function createCargoCourse (cc, scene, options = {}) {
     let guideUsed = false;
     let lost = false;
     let gateBreaks = 0;
+    let gateRelease = 'locked';
+    let breakStep = 0;
+    let peakLatchForce = 0;
     let contactCount = 0;
     let launchCount = 0;
+    let launchStep = 0;
     let stepCount = 0;
     let impactSpeed = 0;
     let impactPoint;
@@ -94,6 +102,11 @@ export function createCargoCourse (cc, scene, options = {}) {
         fixtures.push({ shape, color: colors.runner, circle: true });
         parts.push(shape);
     }
+    if (!v3Belt) {
+        belt.on(cc.Contact2DType.PRE_SOLVE, (_self, other, contact) => {
+            if (parts.includes(other)) contact.setTangentSpeed(beltSpeed);
+        });
+    }
 
     const wall = bodyAt('闸门', gateX, pivotY - 49, true);
     wall.angularDamping = 1.5;
@@ -118,23 +131,34 @@ export function createCargoCourse (cc, scene, options = {}) {
     if (v3Break) latch.breakForce = breakForce;
     latch.apply();
     if (v3Break) {
-        latch.on(cc.Joint2D.EventType.BREAK, () => {
-            gateBreaks++;
-            openGate();
-        });
+        latch.on(cc.Joint2D.EventType.BREAK, breakGate);
     }
 
     door.on(cc.Contact2DType.BEGIN_CONTACT, (_self, other) => {
         if (parts.includes(other)) contactCount++;
     });
     if (v3Hit) {
-        system.configureSolver({ hitEventThreshold: 0.7 });
+        system.configureSolver({ hitEventThreshold: hitThreshold });
         door.enableHitEvents = true;
         door.on(cc.Contact2DType.HIT, (_self, other, hit) => {
             if (!parts.includes(other)) return;
-            impactPoint = hit.point;
-            impactFrame = stepCount;
-            impactSpeed = Math.max(impactSpeed, hit.approachSpeed);
+            recordImpact(hit.point, hit.approachSpeed);
+        });
+    } else {
+        const cargoVelocity = new cc.Vec2();
+        const gateVelocity = new cc.Vec2();
+        door.on(cc.Contact2DType.PRE_SOLVE, (_self, other, contact) => {
+            if (!parts.includes(other)) return;
+            const { normal, points } = contact.getWorldManifold();
+            const sign = contact.colliderA === door ? 1 : -1;
+            for (const point of points) {
+                cargo.getLinearVelocityFromWorldPoint(point, cargoVelocity);
+                wall.getLinearVelocityFromWorldPoint(point, gateVelocity);
+                // Point velocities use scene units. Project their relative motion toward the gate.
+                const approachSpeed = sign * ((gateVelocity.x - cargoVelocity.x) * normal.x
+                    + (gateVelocity.y - cargoVelocity.y) * normal.y) / cc.PHYSICS_2D_PTM_RATIO;
+                if (approachSpeed >= hitThreshold) recordImpact(point, approachSpeed);
+            }
         });
     }
     belt.on(cc.Contact2DType.BEGIN_CONTACT, (_self, other) => {
@@ -162,6 +186,7 @@ export function createCargoCourse (cc, scene, options = {}) {
         launchCount++;
         if (!launched) {
             launched = true;
+            launchStep = stepCount;
             cargo.gravityScale = 1;
         }
         const impulseSpeed = Math.max(1, Math.min(5, power)) * 1.35;
@@ -170,6 +195,16 @@ export function createCargoCourse (cc, scene, options = {}) {
 
     function releaseGate () {
         if (!latch.enabled) return;
+        gateRelease = 'manual';
+        latch.enabled = false;
+        openGate();
+    }
+
+    function breakGate () {
+        if (gateRelease !== 'locked') return;
+        gateRelease = 'overload';
+        gateBreaks++;
+        breakStep = stepCount - launchStep + Number(v3Break);
         latch.enabled = false;
         openGate();
     }
@@ -179,11 +214,29 @@ export function createCargoCourse (cc, scene, options = {}) {
         wall.wakeUp();
     }
 
-    function update () {
+    function recordImpact (point, speed) {
+        // Contact manifolds from the legacy backend are reused between callbacks.
+        impactPoint = new cc.Vec2(point);
+        impactFrame = stepCount;
+        impactSpeed = Math.max(impactSpeed, speed);
+    }
+
+    function tick (dt = 1 / 60) {
         stepCount++;
+        if (!v3Break && breakForce > 0 && latch.enabled && latch.impl?.impl) {
+            const reaction = latch.impl.impl.GetReactionForce(1 / dt);
+            const force = Math.hypot(reaction.x, reaction.y);
+            reaction.delete?.();
+            peakLatchForce = Math.max(peakLatchForce, force);
+            if (force >= breakForce) breakGate();
+        }
         const position = cargo.node.worldPosition;
         lost ||= !delivered && position.y < 38;
         if (cargo.lockPositionY && position.x >= guideEnd) cargo.lockPositionY = false;
+    }
+
+    function update () {
+        const position = cargo.node.worldPosition;
         const velocity = cargo.linearVelocity;
         const speed = Math.hypot(velocity.x, velocity.y);
         let status = '货物待发';
@@ -191,16 +244,24 @@ export function createCargoCourse (cc, scene, options = {}) {
         else if (lost) status = '货物坠落，重置再试';
         else if (launched && !landed) status = '货物正在下落';
         else if (landed) status = speed < 0.13 ? '货物停住，可以补推' : '货物在运输线上';
-        const latchState = gateBreaks ? '应力断裂' : latch.enabled ? '锁扣连接' : '手动解锁';
+        const latchState = gateRelease === 'overload' ? '过载开闸' : gateRelease === 'manual' ? '手动开闸' : '锁扣连接';
         return {
             text: `${status} · ${latchState} · ${speed.toFixed(1)} m/s · 推进 ${launchCount} 次 · 闸门接触 ${contactCount} 次`
-                + (v3Hit ? ` · 峰值接近速度 ${impactSpeed.toFixed(1)} m/s` : ''),
+                + ` · ${v3Hit ? 'HIT 接近速度' : '接近速度估计'} ${impactSpeed.toFixed(1)} m/s`,
             launched: String(launched),
             delivered: String(delivered),
             lost: String(lost),
             landed: String(landed),
             gateReleased: String(!latch.enabled),
             gateBreaks: String(gateBreaks),
+            gateRelease,
+            breakStep: String(breakStep),
+            peakLatchForce: v3Break || !breakForce ? 'unavailable' : peakLatchForce.toFixed(2),
+            beltSpeed: beltSpeed.toFixed(2),
+            breakForce: String(breakForce),
+            beltMode,
+            gateMode,
+            impactMode,
             launchCount: String(launchCount),
             cargoX: position.x.toFixed(2),
             cargoY: position.y.toFixed(2),
@@ -295,8 +356,8 @@ export function createCargoCourse (cc, scene, options = {}) {
         ctx.font = '600 13px system-ui';
         for (const [x, worldY, title, color] of [
             [90, 254, `复合货件 ${cargo.getMass().toFixed(2)} kg`, colors.label],
-            [253, 76, v3Belt ? `传送带 ${beltSpeed.toFixed(1)} m/s` : '普通摩擦台', colors.belt],
-            [451, 257, gateBreaks ? '锁扣已断裂' : v3Break && breakForce ? `锁扣 ${breakForce} N` : '机械锁扣', colors.gate],
+            [253, 76, `传送带 ${beltSpeed.toFixed(1)} m/s · ${v3Belt ? '表面材质' : '接触回调'}`, colors.belt],
+            [451, 257, gateBreaks ? '锁扣已断裂' : breakForce ? `锁扣 ${breakForce} N` : '锁扣 · 禁用过载', colors.gate],
             [570, 234, delivered ? '已收货' : '收货感应区', colors.goal],
         ]) {
             ctx.fillStyle = color;
@@ -305,7 +366,7 @@ export function createCargoCourse (cc, scene, options = {}) {
         ctx.restore();
     }
 
-    return { launch, releaseGate, update, draw };
+    return { launch, releaseGate, tick, update, draw };
 }
 
 function drawBelt (ctx, view, speed, stepCount) {
