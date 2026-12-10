@@ -663,12 +663,12 @@ export class Game extends EventTarget {
      * @param once - After the first invocation, whether the callback should be unregistered.
      * @return - Just returns the incoming callback so you can save the anonymous function easier.
      */
-    public on (type: string, callback: () => void, target?: any, once?: boolean): any {
+    public on (type: string, callback: AnyFunction, target?: any, once?: boolean): any {
         // Make sure EVENT_ENGINE_INITED callbacks to be invoked
         if (this.canRegisterEvent(type)) {
             callback.call(target);
         }
-        return this.eventTargetOn(type, callback, target, once);
+        return this.eventTargetOn(type, callback as (...args: any[]) => void, target, once);
     }
 
     /**
@@ -683,12 +683,12 @@ export class Game extends EventTarget {
      *                              The callback is ignored if it is a duplicate (the callbacks are unique).
      * @param target - The target (this object) to invoke the callback, can be null
      */
-    public once (type: string, callback: () => void, target?: any): any {
+    public once (type: string, callback: AnyFunction, target?: any): any {
         // Make sure EVENT_ENGINE_INITED callbacks to be invoked
         if (this.canRegisterEvent(type)) {
             return callback.call(target);
         }
-        return this.eventTargetOnce(type, callback, target);
+        return this.eventTargetOnce(type, callback as (...args: any[]) => void, target);
     }
 
     private canRegisterEvent (type: string): boolean {
