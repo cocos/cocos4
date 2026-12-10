@@ -1,5 +1,5 @@
 import type { IWorker } from '../../../misc/worker';
-import type { ProbeLightKind, ProbePoint, ProbeSceneSnapshot } from './types';
+import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './types';
 import type { ProbeDepthVisibilityData } from './probe-visibility';
 import type { ProbeReceiverOccluders } from './exact-probe-visibility';
 
@@ -18,7 +18,14 @@ export interface ProbeGeometryStatistics {
     raysPerProbe: number;
     pathVertices: number;
     maximumBounces: number;
+    spotRays?: number;
     receiverVisibility?: 'triangles' | 'depth';
+}
+
+interface ProbeGeometryOptions {
+    placement?: ProbePlacement;
+    spotRays?: number;
+    maximumBounces?: number;
 }
 
 interface PendingRequest {
@@ -31,7 +38,7 @@ type ProbeGeometryInitialization = { statistics: ProbeGeometryStatistics }
     & ({ occluders: ProbeReceiverOccluders; visibility?: never } | { visibility: ProbeDepthVisibilityData; occluders?: never });
 
 type GuideReply =
-    | ({ type: 'geometry-guide-ready'; id: number } & ProbeGeometryInitialization)
+    | ({ type: 'geometry-guide-ready'; id: number; positions?: ProbePoint[] } & ProbeGeometryInitialization)
     | { type: 'geometry-guide-receivers-ready'; id: number; statistics: ProbeGeometryStatistics }
     | { type: 'geometry-guide-planar-ready'; id: number; siteCount: number; raysPerSite: number }
     | { type: 'geometry-guide-point-depth-result'; id: number; resolution: number; depth: Uint16Array }
@@ -61,16 +68,23 @@ export class ProbeGeometryGuideClient {
 
     public async prepare (
         snapshot: ProbeSceneSnapshot,
-        positions: readonly ProbePoint[],
+        positions: readonly ProbePoint[] | null,
         receiverDistance: number,
-    ): Promise<ProbeGeometryInitialization> {
-        const message = { type: 'geometry-guide-init', snapshot, positions, receiverDistance };
+        options?: ProbeGeometryOptions,
+    ): Promise<ProbeGeometryInitialization & { positions: readonly ProbePoint[] }> {
+        const message = { type: 'geometry-guide-init', snapshot, positions, receiverDistance, options };
         const transfer = [snapshot.positions.buffer, snapshot.albedos.buffer, snapshot.twoSided.buffer];
         const reply = await this.request(message, 30_000, transfer);
-        if (reply.type !== 'geometry-guide-ready' || reply.statistics?.probeCount !== positions.length || (!reply.occluders && !reply.visibility)) {
+        if (reply.type !== 'geometry-guide-ready' || (!reply.occluders && !reply.visibility)) {
             throw new Error('Invalid geometry-guided probe initialization reply.');
         }
-        return reply;
+        const layout = reply.positions ?? positions;
+        const count = positions?.length ?? options?.placement?.count;
+        if (!Array.isArray(layout) || layout.length !== count || reply.statistics?.probeCount !== count
+            || !layout.every((point) => point?.length === 3 && point.every(Number.isFinite))) {
+            throw new Error('Invalid geometry-guided probe layout reply.');
+        }
+        return { ...reply, positions: layout };
     }
 
     public async evaluate (poses: readonly ProbeGeometryPose[], coefficientCount: number): Promise<Float32Array[]> {

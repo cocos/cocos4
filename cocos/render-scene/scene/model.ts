@@ -54,7 +54,7 @@ import type { LightProbesData } from '../../gi/light-probe/light-probe';
 import type { RuntimeProbeWeights } from '../../gi/light-probe/neural/probe-visibility';
 import type { SH } from '../../gi/light-probe/sh';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
-import { getNeuralSurfacePlane, makeNeuralSurfaceSamples, NeuralSurfaceProbeSamples } from './neural-surface-sh';
+import { getNeuralSurfacePlane, makeNeuralSurfaceSamples, NeuralSurfaceProbeSamples, uploadRuntimeProbeSH } from './neural-surface-sh';
 import type { NeuralSurfacePlane } from './neural-surface-sh';
 import { getNeuralReceiverBox, makeNeuralBoxSamples } from './neural-box-sh';
 
@@ -839,7 +839,12 @@ export class Model {
         }
 
         if (hasNonInstancingPass && this._localSHBuffer) {
-            this._localSHBuffer.update(this._localSHData);
+            if (this._useNeuralProbe && this._device.gfxAPI === API.WEBGPU) {
+                const { buffer, byteLength } = this._localSHData;
+                uploadRuntimeProbeSH(this._device, this._localSHBuffer, buffer as ArrayBuffer, byteLength);
+            } else {
+                this._localSHBuffer.update(this._localSHData);
+            }
         }
     }
 
@@ -971,7 +976,10 @@ export class Model {
             surface.update(lightProbes?.reduceRinging ?? 0);
             // Masks stay fixed while lights move. Upload them with a new geometry sample set only.
             // WebGL2 uses the ArrayBuffer to view exactly the requested byte range.
-            this._localNeuralSurfaceSHBuffer?.update(surface.buffer, surfaceChanged ? surface.buffer.byteLength : surface.coefficientUploadSize);
+            if (this._localNeuralSurfaceSHBuffer) {
+                const byteLength = surfaceChanged ? surface.buffer.byteLength : surface.coefficientUploadSize;
+                uploadRuntimeProbeSH(this._device, this._localNeuralSurfaceSHBuffer, surface.buffer, byteLength);
+            }
         }
 
         const coefficients: Vec3[] = [];

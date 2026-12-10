@@ -26,8 +26,6 @@ import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
 import { Vec3, warn } from '../../../core';
-import { createWorker } from '../../../misc/worker';
-import type { IWorker } from '../../../misc/worker';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
 import type { NeuralSceneCapture } from '../neural-scene';
 import type { LightProbesData } from '../light-probe';
@@ -48,15 +46,15 @@ import type { ProbeLight } from './light-sources';
 import { accumulateProbeLighting, ProbeLocalReceivers } from './local-receivers';
 import type { LocalReceiverLight } from './local-receivers';
 import { deserializeProbeModels, readTrainingSourceKeys } from './model-asset';
-import { NeuralPointShadow } from './point-shadow';
-import type { NeuralPointShadowPose } from './point-shadow';
+import { createPointShadowSolver } from './point-shadow';
+import type { NeuralPointShadow } from './point-shadow';
 import { createProbeDepthVisibility } from './probe-visibility';
 import type { RuntimeProbeVisibility } from './probe-visibility';
+import { openProbeWorker, supportsGeometryProbeWorker } from './probe-worker';
 import { getSceneViewSubtleCrypto } from './scene-view-model-asset';
 import type {
     ProbeLightKind, ProbeLightTrainingPath, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeTrainingSampleCache,
 } from './types';
-import { neuralProbeWorkerSource } from './worker-source';
 
 type ProbeModelSource = 'asset' | 'cache' | 'trained';
 
@@ -105,7 +103,7 @@ export interface NeuralProbeController {
     getContributingLights(): readonly Light[];
     start(force?: boolean): Promise<void>;
     refineLightPath(poses: ProbeLightTrainingPath): Promise<boolean>;
-    refreshEditorTraining(isCurrent: () => boolean, confirmCurrent?: () => boolean): Promise<void>;
+    refreshEditorTraining(isCurrent: () => boolean, confirmCurrent?: () => boolean, force?: boolean): Promise<void>;
     cancelEditorTraining(): void;
     update(): void;
     dispose(): void;
@@ -176,23 +174,6 @@ function queueTraining (run: () => Promise<LoadedProbeModels | null>): Promise<L
     const training = trainingTail.then(run);
     trainingTail = training.then(() => undefined, () => undefined);
     return training;
-}
-
-function openTrainingWorker (path: string): IWorker {
-    if (packagedTrainingWorker) return createWorker(path);
-    const url = URL.createObjectURL(new Blob([neuralProbeWorkerSource], { type: 'text/javascript' }));
-    let worker: Worker;
-    try {
-        worker = new Worker(url);
-    } finally {
-        URL.revokeObjectURL(url);
-    }
-    return {
-        postMessage: (message, transfer = []): void => worker.postMessage(message, transfer),
-        onMessage: (listener): void => { worker.onmessage = ({ data }): void => listener(data); },
-        onError: (listener): void => { worker.onerror = listener; },
-        terminate: (): void => worker.terminate(),
-    };
 }
 
 function same (a: readonly number[], b: readonly number[]): boolean {
@@ -353,8 +334,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const item = field.models.get(lightKind(light));
             if (!item) continue;
             remaining.delete(light);
-            const next = sampleLight(light, item.model.lightDomain, volume.indirectIntensity * lightIndirectScale(light),
-                !!field.geometryGuide, volume.matchSceneExposure);
+            const intensity = volume.indirectIntensity * lightIndirectScale(light);
+            const next = sampleLight(light, item.model.lightDomain, intensity, !!field.geometryGuide, volume.matchSceneExposure);
             const existing = field.samples.get(light);
             if (!existing) {
                 if (next) field.samples.set(light, { current: next, epoch: 0 });
@@ -540,7 +521,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         },
     ): Promise<{ model: ProbeModel; sampleCache?: ProbeTrainingSampleCache }> {
         change({ phase: 'worker', progress: 0, trainingRuns: state.trainingRuns + 1 });
-        const worker = openTrainingWorker(volume.workerScriptPath);
+        const worker = openProbeWorker(volume.workerScriptPath);
         return new Promise((resolve, reject) => {
             let closed = false;
             let timer: ReturnType<typeof setTimeout> | undefined;
@@ -886,7 +867,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         status?: NeuralProbeRuntimeState['geometryGuidance'];
     }> {
         if (!volume.geometryGuidedIndirect) return {};
-        if (JSB || packagedTrainingWorker || typeof Worker !== 'function') {
+        if (!supportsGeometryProbeWorker()) {
             return { status: { status: 'fallback', reason: 'Geometry-guided indirect lighting requires a Web Worker.' } };
         }
         let client: ProbeGeometryGuideClient | undefined;
@@ -894,7 +875,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const { snapshot, diagnostics } = await volume.captureScene(() => !current());
             if (!current()) return {};
             if (!diagnostics.sourceTriangles) throw new Error('No static training geometry is available.');
-            client = new ProbeGeometryGuideClient(openTrainingWorker(volume.workerScriptPath));
+            client = new ProbeGeometryGuideClient(openProbeWorker(volume.workerScriptPath));
             pendingGuides.add(client);
             const { min, max } = volume.getWorldBounds();
             const receiverDistance = Vec3.distance(min, max) * 1.001;
@@ -932,7 +913,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         return new ProbeLocalReceivers({
             async prepareReceivers (positions, sites, raysPerSite): Promise<void> {
                 if (!client) {
-                    client = new ProbeGeometryGuideClient(openTrainingWorker(volume.workerScriptPath));
+                    client = new ProbeGeometryGuideClient(openProbeWorker(volume.workerScriptPath));
                     await client.prepareReceiverScene(snapshot);
                 }
                 if (planar) await client.preparePlanarReceivers(sites, raysPerSite);
@@ -941,20 +922,6 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             evaluateReceivers: (poses, coefficientCount) => (planar
                 ? client!.evaluatePlanarReceivers(poses, coefficientCount) : client!.evaluateReceivers(poses, coefficientCount)),
         }, Vec3.lerp(new Vec3(), min, max, 0.5), onUpdated, () => client?.destroy(), planar, (Vec3.distance(min, max) * 0.02) ** 2);
-    }
-
-    function createPointShadowSolver (
-        snapshot: ProbeSceneSnapshot,
-        onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
-    ): NeuralPointShadow {
-        let client: ProbeGeometryGuideClient | undefined;
-        return new NeuralPointShadow(async (position, range, resolution) => {
-            if (!client) {
-                client = new ProbeGeometryGuideClient(openTrainingWorker(volume.workerScriptPath));
-                await client.prepareReceiverScene(snapshot);
-            }
-            return client.evaluatePointDepth(position, range, resolution);
-        }, onUpdated, () => client?.destroy());
     }
 
     async function activate (
@@ -1076,7 +1043,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     if (disposed || active !== next) return;
                     change({ pointShadow: pose ? { position: pose.position, milliseconds } : undefined });
                     onScenePreviewUpdated?.();
-                });
+                }, volume.workerScriptPath);
             }
             destroyField(active);
             active = next;
@@ -1130,11 +1097,11 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         ++generation;
         preparing = editorTraining = false;
         cancelTraining?.();
-        change({ phase: 'ready', progress: 1 });
+        change({ phase: active ? 'ready' : 'idle', progress: active ? 1 : 0 });
     }
 
-    async function refreshEditorTraining (isCurrent: () => boolean, confirmCurrent = isCurrent): Promise<void> {
-        if (!scenePreview || JSB || disposed || !active || (preparing && !editorTraining) || !isCurrent()) return;
+    async function refreshEditorTraining (isCurrent: () => boolean, confirmCurrent = isCurrent, force = false): Promise<void> {
+        if (!scenePreview || JSB || disposed || (!active && !force) || (preparing && !editorTraining) || !isCurrent()) return;
         cancelEditorTraining();
         const id = ++generation;
         const started = performance.now();
@@ -1145,7 +1112,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         discovered = volume.node.scene?.getComponentsInChildren(Light) ?? [];
         requestedKinds = new Set(sources().map(lightKind));
         const kinds = (['omni', 'spot', 'directional'] as const).filter((kind) => requestedKinds.has(kind));
-        if (!kinds.length) return;
+        if (!kinds.length) {
+            if (force) change({ phase: active ? 'ready' : 'error', error: 'Select at least one supported light to train a probe model.' });
+            return;
+        }
         preparing = editorTraining = true;
         change({
             phase: 'worker-queue',
@@ -1162,7 +1132,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         try {
             const placement = volume.getProbePlacement();
             const recipes = volume.getTrainingRecipes();
-            const previousModels = active.models;
+            const previousModels = active?.models;
             const loaded = await queueTraining(async () => {
                 if (!current()) return null;
                 const scene = await measureCapture(current);
@@ -1175,7 +1145,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 }
                 if (!current()) return null;
                 // A gesture can return the geometry to its original state before the capture starts.
-                if (kinds.every((kind) => keys.has(kind) && previousModels.get(kind)?.model.sourceKey === keys.get(kind))) return null;
+                if (!force && kinds.every((kind) => keys.has(kind) && previousModels?.get(kind)?.model.sourceKey === keys.get(kind))) return null;
                 return loadTrainedModels(placement, kinds, recipes, false, current, { scene, keys });
             });
             if (loaded && current()) await activate(loaded, current, started, confirmCurrent);
@@ -1184,7 +1154,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         } finally {
             if (id === generation) {
                 preparing = editorTraining = false;
-                if (state.phase !== 'ready') change({ phase: 'ready', progress: 1, totalMs: performance.now() - started });
+                if (state.phase !== 'ready') {
+                    change({ phase: active ? 'ready' : 'error', progress: active ? 1 : state.progress, totalMs: performance.now() - started });
+                }
                 if (current()) onScenePreviewUpdated?.();
             }
         }

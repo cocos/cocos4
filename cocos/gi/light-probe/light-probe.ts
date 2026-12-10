@@ -351,12 +351,20 @@ export class LightProbesData {
         const runtime = this._runtimeCoefficients;
         if (!runtime || !sample || !sample.indices.length) return false;
 
+        const { indices, weights } = sample;
         const length = SH.getBasisCount();
         for (let i = 0; i < length; ++i) {
-            const result = coefficients[i] = new Vec3();
-            for (const [j, index] of sample.indices.entries()) {
-                Vec3.scaleAndAdd(result, result, runtime[index][i], sample.weights[j]);
+            let x = 0;
+            let y = 0;
+            let z = 0;
+            for (let j = 0; j < indices.length; ++j) {
+                const coefficient = runtime[indices[j]][i];
+                const weight = weights[j];
+                x += coefficient.x * weight;
+                y += coefficient.y * weight;
+                z += coefficient.z * weight;
             }
+            (coefficients[i] ??= new Vec3()).set(x, y, z);
         }
         return true;
     }

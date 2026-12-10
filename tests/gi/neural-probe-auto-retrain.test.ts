@@ -156,7 +156,7 @@ async function fixture () {
     return { volume, state, snapshot, sourceKeyFor, makeModel, capture, clear, apply, read, light, lightNode, cameraNode };
 }
 
-test('Scene View only runs a bound model, even if training and automatic replacement are enabled', async () => {
+test('Scene View automatic startup only runs a bound model', async () => {
     const { volume, capture, apply, read } = await fixture();
     volume.autoTrain = true;
     volume.autoRetrainOnEdit = true;
@@ -181,6 +181,37 @@ test('Scene View only runs a bound model, even if training and automatic replace
     expect(capture).not.toHaveBeenCalled();
     expect(read).not.toHaveBeenCalled();
     expect(saveProbeModelsInCreator).not.toHaveBeenCalled();
+});
+
+test('Scene View can explicitly train its first model and leave it in memory for scene save', async () => {
+    const { volume, snapshot, sourceKeyFor, makeModel, apply, light } = await fixture();
+    Object.defineProperty(light, 'enabledInHierarchy', { value: true });
+    jest.spyOn(light, 'luminousFlux', 'get').mockReturnValue(100);
+    volume.modelAsset = null;
+    const scenePreview = createNeuralProbeController(volume, jest.fn());
+    controller = scenePreview;
+    const workers = mockTrainingWorkers();
+    const artifact = makeModel(await sourceKeyFor(snapshot));
+    artifact.weights[artifact.weights.length - artifact.layers[3]] = 0.3;
+    jest.spyOn(cache, 'readTrainingSamples').mockResolvedValue(undefined);
+    const write = jest.spyOn(cache, 'writeModel').mockResolvedValue(undefined);
+    try {
+        const next = workers.next();
+        const train = scenePreview.refreshEditorTraining(() => true, () => true, true);
+        const worker = await Promise.race([next, train.then(() => { throw Error(scenePreview.state.error); })]);
+        expect(apply).not.toHaveBeenCalled();
+        worker.complete(artifact);
+        await train;
+
+        expect(scenePreview.state.modelSource).toBe('trained');
+        expect(scenePreview.state.trainingRuns).toBe(1);
+        expect(apply.mock.calls[0][1]?.[0]).toBeGreaterThan(0);
+        expect(volume.modelAsset).toBeNull();
+        expect(write).not.toHaveBeenCalled();
+        expect(saveProbeModelsInCreator).not.toHaveBeenCalled();
+    } finally {
+        workers.restore();
+    }
 });
 
 test('light path keeps new labels and only activates a candidate that passes held-out validation', async () => {

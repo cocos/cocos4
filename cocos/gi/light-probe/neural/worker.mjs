@@ -1,5 +1,5 @@
 import { buildTriangleProxy } from './geometry.mjs';
-import { constrainProbePrediction, createProbeGeometryGuide, createReceiverGeometryScene } from './geometry-guide.mjs';
+import { constrainProbePrediction, createProbeGeometryGuideFromProxy, createReceiverGeometryScene } from './geometry-guide.mjs';
 import { learnProbePlacement } from './placement.mjs';
 import { bakeProbeDepthVisibility } from './probe-visibility-bake.mjs';
 import { samplePilotField, trainSceneModel, workerNow } from './train.mjs';
@@ -65,13 +65,17 @@ function receive(data, postMessage) {
         || data?.type === 'geometry-guide-init-receiver-scene' || data?.type === 'geometry-guide-point-depth') {
         try {
             if (data.type === 'geometry-guide-init') {
-                geometryGuide = createProbeGeometryGuide(data.snapshot, data.positions);
+                const proxy = buildTriangleProxy(data.snapshot);
+                const { placement, spotRays, maximumBounces } = data.options ?? {};
+                if (!data.positions && !placement) throw new Error('Geometry probe positions or a placement volume are required.');
+                const positions = data.positions ?? learnProbePlacement(proxy, placement, samplePilotField).positions;
+                geometryGuide = createProbeGeometryGuideFromProxy(proxy, positions, { spotRays, maximumBounces });
                 initializeReceiverScene(geometryGuide);
                 const occluders = data.receiverDistance === undefined ? undefined : geometryGuide.receiverOccluders();
                 const visibility = occluders || data.receiverDistance === undefined ? undefined : geometryGuide.receiverVisibility(data.receiverDistance);
                 const transfer = occluders ? [occluders.bounds.buffer, occluders.links.buffer, occluders.triangles.buffer]
                     : visibility ? [visibility.depths.buffer] : [];
-                postMessage({ type: 'geometry-guide-ready', id: data.id, statistics: geometryGuide.statistics, visibility, occluders }, transfer);
+                postMessage({ type: 'geometry-guide-ready', id: data.id, positions, statistics: geometryGuide.statistics, visibility, occluders }, transfer);
             } else if (data.type === 'geometry-guide-init-receiver-scene') {
                 initializeReceiverScene(createReceiverGeometryScene(data.snapshot));
                 postMessage({ type: 'geometry-guide-receivers-ready', id: data.id, statistics: emptyReceiverStatistics });

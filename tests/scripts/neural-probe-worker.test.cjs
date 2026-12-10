@@ -453,6 +453,20 @@ test('browser geometry Worker reuses the scene for a light range change', async 
     receive({ data: { id: 3, type: 'geometry-guide-evaluate', poses: [{ ...pose, range: 0.2 }] } });
     assert.equal(result.id, 3);
     assert.ok(result.values[0].every(value => value === 0));
+
+    // The standalone geometry component generates its layout in the same Worker without fitting a model.
+    const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
+    receive({ data: { id: 4, type: 'geometry-guide-init', snapshot, positions: null, receiverDistance: 8,
+        options: { placement, spotRays: 48 } } });
+    assert.equal(result.type, 'geometry-guide-ready');
+    assert.equal(result.id, 4);
+    assert.equal(result.statistics.spotRays, 48);
+    assert.equal(result.positions.length, placement.count);
+    assert.ok(result.positions.every(point => point.every((x, i) => x >= placement.min[i] && x <= placement.max[i])));
+    receive({ data: { id: 5, type: 'geometry-guide-evaluate', poses: [pose] } });
+    assert.equal(result.type, 'geometry-guide-result');
+    assert.equal(result.values[0].length, placement.count * 27);
+    assert.ok(result.values[0].some(value => value !== 0));
 });
 
 test('browser Worker evaluates ordered physical receiver sites independently of model probes', async () => {

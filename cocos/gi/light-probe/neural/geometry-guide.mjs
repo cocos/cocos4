@@ -82,7 +82,10 @@ function spotFirstBounceWeights(patch, normal, probe, probeDensity, lightDensity
  * convolution in the controller. Finite paths approximate diffuse transport.
  */
 export function createProbeGeometryGuide(snapshot, positions, options = {}) {
-    const proxy = buildTriangleProxy(snapshot);
+    return createProbeGeometryGuideFromProxy(buildTriangleProxy(snapshot), positions, options);
+}
+
+export function createProbeGeometryGuideFromProxy(proxy, positions, options = {}) {
     const field = createGeometryGuide(proxy, positions, options);
     return {
         ...field,
@@ -405,11 +408,12 @@ function createPlanarGeometryGuide(proxy) {
 }
 
 function createGeometryGuide(proxy, positions, options) {
-    const { raysPerProbe = defaultRayCount, maximumBounces = 3 } = options;
+    const { raysPerProbe = defaultRayCount, maximumBounces = 3, spotRays } = options;
     if (!Array.isArray(positions) || !positions.length || positions.length > maxProbeCount
         || !positions.every(point => point?.length === 3 && Array.from(point).every(Number.isFinite))
         || !Number.isInteger(raysPerProbe) || raysPerProbe < 12 || raysPerProbe > maxRayCount
-        || !Number.isInteger(maximumBounces) || maximumBounces < 1 || maximumBounces > 3) {
+        || !Number.isInteger(maximumBounces) || maximumBounces < 1 || maximumBounces > 3
+        || (spotRays !== undefined && (!Number.isInteger(spotRays) || spotRays < 12 || spotRays > 256))) {
         throw new RangeError('Geometry guide probe layout or path budget is invalid.');
     }
 
@@ -456,7 +460,9 @@ function createGeometryGuide(proxy, positions, options) {
     // Keep the surface-normal bias even when source meshes are far from the world origin.
     const paths = Float64Array.from(vertices);
     const outputLength = positions.length * probeStride;
-    const statistics = { probeCount: positions.length, raysPerProbe, maximumBounces, pathVertices: paths.length / vertexStride };
+    const coneRayCount = spotRays ?? Math.min(256, Math.max(defaultRayCount, raysPerProbe));
+    const statistics = { probeCount: positions.length, raysPerProbe, maximumBounces, pathVertices: paths.length / vertexStride,
+        ...(spotRays === undefined ? {} : { spotRays }) };
 
     function evaluate(input, kind, range = Infinity, output = new Float32Array(outputLength)) {
         const directional = kind === 'directional';
@@ -478,15 +484,14 @@ function createGeometryGuide(proxy, positions, options) {
         const inverseRangeSquared = 1 / (range * range);
         const point = [0, 0, 0];
         const coneSolidAngle = twoPi * (1 - outer);
-        const spotRays = Math.min(256, Math.max(defaultRayCount, raysPerProbe));
-        const spotDensity = emitting && coneSolidAngle > 1e-8 ? spotRays / coneSolidAngle : 0;
+        const spotDensity = emitting && coneSolidAngle > 1e-8 ? coneRayCount / coneSolidAngle : 0;
         const probeDensity = raysPerProbe / fourPi;
 
         if (spotDensity) {
             // Sample small illuminated patches from the lamp as well as from the probes.
             // Combine the two estimates of the first bounce. Later bounces use the cached paths.
-            for (let ray = 0; ray < spotRays; ++ray) {
-                const axial = 1 - (1 - outer) * (ray + 0.5) / spotRays;
+            for (let ray = 0; ray < coneRayCount; ++ray) {
+                const axial = 1 - (1 - outer) * (ray + 0.5) / coneRayCount;
                 const beam = fromAxis(emitting, axial, Math.sqrt(1 - axial * axial), radicalInverse(ray + 1, 2));
                 const hit = proxy.firstSurfaceHit(origin, beam, range);
                 if (!hit?.albedo) continue;

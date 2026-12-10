@@ -41,16 +41,18 @@ import type { NeuralSceneCapture } from './neural-scene';
 import { getProbeTrainingRecipes, maxNeuralProbeTrainingPoses, NeuralProbeTrainingQuality, sceneModelKeys } from './neural/cache';
 import type { ProbeTrainingRecipes } from './neural/cache';
 import { createNeuralProbeController } from './neural/controller';
-import type { NeuralProbeRuntimeState } from './neural/controller';
+import type { NeuralProbeController, NeuralProbeRuntimeState } from './neural/controller';
 import { getProbeLightTint, isProbeLight, sampleTrainingLightPath } from './neural/light-sources';
 import { NeuralProbeSurfaceQuality } from './neural/local-receivers';
 import { deserializeProbeModels, serializeProbeModels } from './neural/model-asset';
 import { drawProbeDiagnostics, removeProbeDiagnostics } from './neural/preview-diagnostics';
+import { supportsGeometryProbeWorker } from './neural/probe-worker';
 import { bakeVisibilityInWorker, readProbeVisibility } from './neural/probe-visibility-asset';
 import type { NeuralProbeVisibilityAssetData } from './neural/probe-visibility-asset';
-import { deferSceneViewProbeSave, importSceneViewProbeAsset } from './neural/scene-view-model-asset';
+import { deferSceneViewProbeSave, getSceneViewSubtleCrypto, importSceneViewProbeAsset } from './neural/scene-view-model-asset';
 import type { SceneViewProbeBinding } from './neural/scene-view-model-asset';
 import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint } from './neural/types';
+import { createRuntimeProbeData } from './runtime-probe-field';
 
 const probeBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(65, 225, 209, 255) : null;
 const lightBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(255, 183, 74, 255) : null;
@@ -70,7 +72,7 @@ function isEditorSceneView (): boolean {
  * Uses the same tetrahedral probe interpolation as LightProbeGroup.
  */
 @ccclass('cc.NeuralProbeVolume')
-@menu('Rendering/NeuralProbeVolume')
+@menu('Rendering/Neural Probe Volume (Experimental)')
 @disallowMultiple
 @executeInEditMode
 export class NeuralProbeVolume extends Component {
@@ -85,6 +87,35 @@ export class NeuralProbeVolume extends Component {
     @type(Vec3)
     @displayName('Maximum Position')
     public maxPosition = new Vec3(5, 5, 5);
+
+    @editable
+    @type(Vec3)
+    @displayName('Center')
+    public get boundsCenter (): Vec3 {
+        return Vec3.add(new Vec3(), this.minPosition, this.maxPosition).multiplyScalar(0.5);
+    }
+
+    public set boundsCenter (center: Vec3) {
+        if (![center.x, center.y, center.z].every(Number.isFinite)) return;
+        const offset = Vec3.subtract(new Vec3(), center, this.boundsCenter);
+        this.minPosition.add(offset);
+        this.maxPosition.add(offset);
+    }
+
+    @editable
+    @type(Vec3)
+    @displayName('Size')
+    public get boundsSize (): Vec3 {
+        return Vec3.subtract(new Vec3(), this.maxPosition, this.minPosition);
+    }
+
+    public set boundsSize (size: Vec3) {
+        if (![size.x, size.y, size.z].every((value) => Number.isFinite(value) && value > 0)) return;
+        const center = this.boundsCenter;
+        const halfSize = Vec3.multiplyScalar(new Vec3(), size, 0.5);
+        Vec3.subtract(this.minPosition, center, halfSize);
+        Vec3.add(this.maxPosition, center, halfSize);
+    }
 
     @serializable
     @editable
@@ -185,7 +216,7 @@ export class NeuralProbeVolume extends Component {
     @serializable
     @editable
     @displayName('Match Scene Exposure')
-    @tooltip('Applies standard camera exposure to HDR neural lighting before it is uploaded. Turn on for scenes authored with matched direct and indirect exposure.')
+    @tooltip('Applies standard camera exposure to HDR neural lighting. Enable for matched direct and indirect exposure.')
     public matchSceneExposure = false;
 
     /** Uses captured static geometry to constrain the trained indirect lighting on Web. */
@@ -412,6 +443,39 @@ export class NeuralProbeVolume extends Component {
         else await this.getController().start(true);
     }
 
+    /** Train a model explicitly in Creator Scene View. A regular scene save persists the accepted result. */
+    public async trainModelInEditor (): Promise<boolean> {
+        if (!isEditorSceneView() || !supportsGeometryProbeWorker() || !this.enabledInHierarchy) return false;
+        const scene = this.node.scene;
+        const root = this.sourceRoot ?? scene;
+        if (!scene || !root || root.scene !== scene) return false;
+        const controller = this.getController();
+        const settings = this.getEditorPlacementRevision();
+        const revision = this.getEditorInputRevision(root, settings);
+        const asset = this.modelAsset;
+        const previousModels = controller.state.models;
+        this._editorPreviewAsset = asset;
+        this._editorPreviewModel = asset?.json ?? null;
+        this._editorPreviewSettings = settings;
+        this._editorTrainingRoot = root;
+        this._editorTrainingRevision = revision;
+        this._editorTrainingPendingAt = null;
+        this._cancelEditorModelSave?.();
+        this._cancelEditorModelSave = null;
+        this.editorPreview = 1;
+
+        const current = (): boolean => this._controller === controller && this.editorPreview === 1
+            && this.enabledInHierarchy && this.node.scene === scene && (this.sourceRoot ?? scene) === root && this.modelAsset === asset;
+        const confirm = (): boolean => current() && this.getEditorInputRevision(root) === revision;
+        await controller.refreshEditorTraining(current, confirm, true);
+        return this.stageEditorModelSave(controller, previousModels, asset, confirm);
+    }
+
+    /** @engineInternal Read-only status used by the built-in Creator Inspector. */
+    public getModelPreviewStatus (): { phase: string; error?: string; pendingSave: boolean } {
+        return { phase: this.runtimeState?.phase ?? 'idle', error: this.runtimeState?.error, pendingSave: !!this._cancelEditorModelSave };
+    }
+
     /**
      * Adds labels for a light trajectory, replays compatible cached labels, and
      * activates improved models in Web Preview. The path consists of scene
@@ -527,7 +591,7 @@ export class NeuralProbeVolume extends Component {
             return 'stale';
         }
         try {
-            return await this.checkTrainingSources(models, subtle, () => this.editorPreview === 1);
+            return await this.checkTrainingSources(models, subtle ?? getSceneViewSubtleCrypto(), () => this.editorPreview === 1);
         } catch {
             return 'unavailable';
         }
@@ -565,11 +629,7 @@ export class NeuralProbeVolume extends Component {
             throw new Error('Learned probes must match the configured count and lie inside the volume.');
         }
 
-        const data = new LightProbesData();
-        data.updateProbes(positions.map(({ x, y, z }) => new Vec3(x, y, z)));
-        data.updateTetrahedrons();
-        if (data.empty()) throw new Error('Probe positions do not form a tetrahedral volume.');
-        if (initialCoefficients !== undefined) data.setRuntimeCoefficients(initialCoefficients);
+        const data = createRuntimeProbeData(positions, initialCoefficients);
         this.applyProbeVisibility(data, sourceKeys);
         this._probeVisibilitySourceKeys = sourceKeys;
         const probeInfo = scene.globals.lightProbeInfo;
@@ -582,6 +642,8 @@ export class NeuralProbeVolume extends Component {
     }
 
     private applyProbeVisibility (data: LightProbesData, sourceKeys: readonly string[]): void {
+        // The native probe binding accepts runtime SH, while the visibility query is implemented in TypeScript.
+        if (typeof data.setRuntimeVisibility !== 'function') return;
         const { min, max } = this.getWorldBounds();
         const query = readProbeVisibility(
             this._probeVisibilityAsset?.json,
@@ -690,21 +752,46 @@ export class NeuralProbeVolume extends Component {
                 const previousModels = controller.state.models;
                 const previousAsset = this.modelAsset;
                 controller.refreshEditorTraining(current, confirm).then(() => {
-                    const models = controller.state.models;
-                    const scene = this.node.scene;
-                    if (!scene || !models?.length || models === previousModels || !confirm()) return;
-                    this._cancelEditorModelSave?.();
-                    this._cancelEditorModelSave = deferSceneViewProbeSave({
-                        scene,
-                        prepare: () => this.prepareEditorModelBinding(models, () => controller.state.models === models
-                            && this.modelAsset === previousAsset && confirm()),
-                    });
-                    if (!this._cancelEditorModelSave) warn('This Creator Scene View has no supported neural probe model save hook.');
+                    this.stageEditorModelSave(controller, previousModels, previousAsset, confirm);
                 }).catch(warn);
             }
         } finally {
             this.scheduleEditorTrainingCheck();
         }
+    }
+
+    private stageEditorModelSave (
+        controller: NeuralProbeController,
+        previous: readonly ProbeModel[] | undefined,
+        asset: JsonAsset | null,
+        current: () => boolean,
+    ): boolean {
+        const models = controller.state.models;
+        const scene = this.node.scene;
+        if (!scene || !models?.length || models === previous || !current()) return false;
+        this._cancelEditorModelSave?.();
+        this._cancelEditorModelSave = deferSceneViewProbeSave({
+            scene,
+            prepare: async (): Promise<SceneViewProbeBinding | null> => {
+                const binding = await this.prepareEditorModelBinding(models, () => controller.state.models === models
+                    && this.modelAsset === asset && current());
+                if (!binding) return null;
+                return {
+                    current: binding.current,
+                    bind: (): (() => void) => {
+                        const pending = this._cancelEditorModelSave;
+                        const rollback = binding.bind();
+                        this._cancelEditorModelSave = null;
+                        return (): void => {
+                            rollback();
+                            if (!this._cancelEditorModelSave && current()) this._cancelEditorModelSave = pending;
+                        };
+                    },
+                };
+            },
+        });
+        if (!this._cancelEditorModelSave) warn('This Creator Scene View has no supported neural probe model save hook.');
+        return !!this._cancelEditorModelSave;
     }
 
     private stopEditorTrainingChecks (): void {
@@ -799,7 +886,7 @@ export class NeuralProbeVolume extends Component {
         this._nextEditorPreviewUpdate = now + editorPreviewIntervalMs;
         const asset = this.modelAsset;
         const model = asset?.json ?? null;
-        if (!model && !this._editorPreviewModel) return;
+        if (!model && !this._editorPreviewModel && !this._controller) return;
         const settings = this.getEditorPlacementRevision();
         const field = this._runtimeProbeField;
         const priority = this.priority | 0;

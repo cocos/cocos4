@@ -2,7 +2,9 @@ import { warn } from '../../../core';
 import { BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../../gfx';
 import type { Buffer, Device } from '../../../gfx';
 import { UBONeuralPointShadow } from '../../../rendering/define';
-import type { ProbePoint } from './types';
+import { ProbeGeometryGuideClient } from './geometry-guide-client';
+import { openProbeWorker } from './probe-worker';
+import type { ProbePoint, ProbeSceneSnapshot } from './types';
 
 export interface NeuralPointShadowPose {
     id: string;
@@ -36,6 +38,8 @@ export class NeuralPointShadow {
         private readonly onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
         private readonly close: () => void,
     ) {}
+
+    public get available (): boolean { return !this.unavailable; }
 
     public getBuffer (device: Device): Buffer {
         if (this.device !== device || !this.buffer) {
@@ -113,4 +117,20 @@ export class NeuralPointShadow {
             this.schedule();
         }
     }
+}
+
+/** The Worker owns the static capture once the first shadow map is requested. */
+export function createPointShadowSolver (
+    snapshot: ProbeSceneSnapshot,
+    onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
+    workerScriptPath?: string,
+): NeuralPointShadow {
+    let client: ProbeGeometryGuideClient | undefined;
+    return new NeuralPointShadow(async (position, range, resolution) => {
+        if (!client) {
+            client = new ProbeGeometryGuideClient(openProbeWorker(workerScriptPath));
+            await client.prepareReceiverScene(snapshot);
+        }
+        return client.evaluatePointDepth(position, range, resolution);
+    }, onUpdated, () => client?.destroy());
 }

@@ -1,4 +1,8 @@
 import { geometry, Mat4, Vec3, Vec4 } from '../../core';
+import { API } from '../../gfx';
+import type { Buffer, Device } from '../../gfx';
+import type { WebGPUBuffer } from '../../gfx/webgpu/webgpu-buffer';
+import type { WebGPUDevice } from '../../gfx/webgpu/webgpu-device';
 import type { LightProbesData } from '../../gi/light-probe/light-probe';
 import type { LocalReceiverLighting } from '../../gi/light-probe/neural/local-receivers';
 import type { RuntimeProbeWeights } from '../../gi/light-probe/neural/probe-visibility';
@@ -150,6 +154,20 @@ export function makeNeuralSurfaceSamples (plane: NeuralSurfacePlane, matrix: Mat
     return { points, projection, edgeU, edgeV, normal };
 }
 
+/** Uploads a dedicated runtime probe UBO before scene draws are submitted. */
+export function uploadRuntimeProbeSH (device: Device, buffer: Buffer, source: ArrayBuffer, size = source.byteLength): void {
+    if (device.gfxAPI === API.WEBGPU) {
+        const queue = (device as WebGPUDevice).nativeDevice?.queue;
+        const target = (buffer as WebGPUBuffer).gpuBuffer;
+        if (queue && target?.gpuBuffer && target.gpuOffset === 0 && size <= buffer.size && size % 4 === 0) {
+            // Avoid a separate staging buffer and command submission for every receiver.
+            queue.writeBuffer(target.gpuBuffer, 0, source, 0, size);
+            return;
+        }
+    }
+    buffer.update(source, size);
+}
+
 /** The geometry queries are rebuilt independently from the coefficient updates. */
 export class NeuralSurfaceProbeSamples {
     public readonly buffer = new ArrayBuffer(UBONeuralSurfaceSH.SIZE);
@@ -234,7 +252,7 @@ export class NeuralSurfaceProbeSamples {
                 for (let basis = 0; basis < basisCount; ++basis) {
                     const offset = (index * basisCount + basis) * 3;
                     const probe = hasProbe ? coefficients[basis] : Vec3.ZERO;
-                    coefficients[basis] = new Vec3(
+                    (coefficients[basis] ??= new Vec3()).set(
                         probe.x * fallback + local.coefficients[offset] * local.weight,
                         probe.y * fallback + local.coefficients[offset + 1] * local.weight,
                         probe.z * fallback + local.coefficients[offset + 2] * local.weight,
