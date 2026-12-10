@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { ccclass, help, executeInEditMode, menu, tooltip, type, displayOrder,
+import { visible, ccclass, help, executeInEditMode, menu, tooltip, type, displayOrder,
     serializable, formerlySerializedAs, editable, slide, rangeMin, range } from 'cc.decorator';
 import { scene } from '../../render-scene';
 import { PCFType, ShadowType, Camera, LightType } from '../../render-scene/scene';
