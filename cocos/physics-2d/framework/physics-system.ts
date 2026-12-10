@@ -30,7 +30,7 @@ import { DelayEvent } from './physics-internal-types';
 import { ICollisionMatrix } from '../../physics/framework/physics-config';
 import { CollisionMatrix } from '../../physics/framework/collision-matrix';
 import { ERaycast2DType, RaycastResult2D, PHYSICS_2D_PTM_RATIO, PhysicsGroup2D } from './physics-types';
-import type { IPhysics2DSolverOptions, ShapeCastGeometry2D } from './physics-types';
+import type { IColliderIntersection2D, IPhysics2DSolverOptions, ShapeCastGeometry2D } from './physics-types';
 import { Collider2D } from './components/colliders/collider-2d';
 import { director, DirectorEvent } from '../../game';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
@@ -551,6 +551,30 @@ export class PhysicsSystem2D extends Eventify(System) {
      */
     testAABB (rect: Rect): readonly Collider2D[] {
         return this.physicsWorld.testAABB(rect);
+    }
+
+    /**
+     * @en Whether the current backend supports geometric intersections of collider pairs.
+     * @zh 当前后端是否支持查询两个碰撞体轮廓的几何相交信息。
+     */
+    get supportsColliderIntersections (): boolean {
+        return typeof this.physicsWorld.intersectColliders === 'function';
+    }
+
+    /**
+     * @en Intersects the current world boundaries of two initialized Builtin box, polygon, or circle colliders.
+     * The query is independent of collision groups and contact events, and uses the latest node transforms.
+     * Tangents follow the polygon's contour order or the circle's counterclockwise direction.
+     * @zh 查询两个已初始化的 Builtin 盒形、多边形或圆形碰撞体当前的世界轮廓交点。
+     * 查询使用最新节点变换，并独立于碰撞分组及接触事件。切线沿多边形点序或圆形的逆时针方向。
+     * @throws If the current backend is unsupported or either collider has no initialized Builtin shape.
+     */
+    intersectColliders (a: Collider2D, b: Collider2D): IColliderIntersection2D {
+        const world = this.physicsWorld;
+        if (!world.intersectColliders) {
+            throw new Error('PhysicsSystem2D.intersectColliders is only supported by the Builtin backend.');
+        }
+        return world.intersectColliders(a, b);
     }
     static constructAndRegister (): void {
         director.registerSystem(PhysicsSystem2D.ID, PhysicsSystem2D.instance, SystemPriority.LOW);

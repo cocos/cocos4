@@ -2,6 +2,7 @@ import { createScenario, drawScenario } from './scenarios.mjs';
 import { predictTrajectory } from './trajectory.mjs';
 import { createCargoCourse } from './cargo-course.mjs';
 import { createProbeCourse } from './probe-course.mjs';
+import { createBoxAngleLab, createIntersectionLab } from './geometry-lab.mjs';
 
 const status = document.getElementById('status');
 const backendSelect = document.getElementById('backend');
@@ -14,9 +15,13 @@ const view = document.getElementById('view');
 const ctx = view.getContext('2d');
 const simulation = document.getElementById('simulation');
 const courseTabs = document.querySelectorAll('.course-tab');
+const geometryReadout = document.getElementById('geometry-readout');
+const intersectionPreset = document.getElementById('intersection-preset');
 
 const url = new URL(location.href);
-const backend = url.searchParams.get('backend') === 'v2' ? 'v2' : 'v3';
+const requestedBackend = url.searchParams.get('backend');
+const backend = ['v2', 'builtin'].includes(requestedBackend) ? requestedBackend : 'v3';
+const backendIDs = { v2: 'box2d-wasm', v3: 'box2d-v3', builtin: 'builtin' };
 const embedded = url.searchParams.get('embed') === '1' && window.parent !== window;
 document.body.classList.toggle('embedded', embedded);
 const courseDescriptions = {
@@ -87,9 +92,9 @@ function renderShape (name, x, y, color, opacity) {
 }
 
 async function start () {
-    const cc = backend === 'v3' ? await import('./v3/cc.js') : await import('./v2/cc.js');
+    const cc = await import(`./${backend}/cc.js`);
     await cc.game.init({ debugMode: cc.DebugMode.WARN, overrideSettings: { rendering: { renderMode: 3 } } });
-    const expected = backend === 'v3' ? 'box2d-v3' : 'box2d-wasm';
+    const expected = backendIDs[backend];
     if (cc.selector.id !== expected) throw new Error(`Expected ${expected}, got ${cc.selector.id}`);
 
     const physics = cc.PhysicsSystem2D.instance;
@@ -98,6 +103,7 @@ async function start () {
     let floor;
     let model;
     let course;
+    let geometry;
     let prediction;
     let pool;
     let generation = 0;
@@ -142,6 +148,10 @@ async function start () {
             ctx.moveTo(0, y);
             ctx.lineTo(view.width, y);
             ctx.stroke();
+        }
+        if (geometry) {
+            geometry.draw(ctx, view);
+            return;
         }
         if (course) {
             course.draw(ctx, view);
@@ -323,6 +333,19 @@ async function start () {
         document.getElementById('course-keys').textContent = description.keys;
     }
 
+    function readAngles () {
+        return { angleA: readNumber('angle-a'), angleB: readNumber('angle-b'), nodeAngle: readNumber('angle-node') };
+    }
+
+    function refreshGeometry () {
+        const { text, readout, ...values } = geometry.snapshot();
+        Object.assign(status.dataset, values);
+        status.textContent = text;
+        geometryReadout.textContent = readout;
+        geometryReadout.hidden = !readout;
+        render();
+    }
+
     function selectScenario () {
         generation++;
         clearActor();
@@ -330,11 +353,14 @@ async function start () {
         sweep = undefined;
         model = undefined;
         course = undefined;
+        geometry = undefined;
+        geometryReadout.hidden = true;
         for (const key of Object.keys(status.dataset)) {
             if (key !== 'backend') delete status.dataset[key];
         }
         document.getElementById('worker-run').disabled = false;
         const key = scenarioSelect.value;
+        view.dataset.experiment = key;
         for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== `${key}-panel`;
         updateCourseUI(key);
         status.dataset.scenario = key;
@@ -342,6 +368,13 @@ async function start () {
         if (Object.hasOwn(courseDescriptions, key)) {
             status.textContent = '正在准备关卡…';
             openCourse(key);
+        } else if (key === 'intersections') {
+            geometry = createIntersectionLab(cc, scene, intersectionPreset.value);
+            refreshGeometry();
+        } else if (key === 'box-angles') {
+            geometry = createBoxAngleLab(cc, scene, readAngles());
+            cc.director.tick(1 / 30);
+            refreshGeometry();
         } else if (key === 'query') {
             obstacle = addBox('偏离中心线的障碍', 270, 124, 80, 36);
             floor = addBox('地面', 320, 35, 580, 28);
@@ -500,13 +533,40 @@ async function start () {
     document.getElementById('probe-scan').onclick = () => courseAction('scan');
     document.getElementById('probe-shape').onchange = ({ target }) => courseAction('shape', target.value);
     document.getElementById('probe-assist').onchange = ({ target }) => courseAction('assist', target.checked);
-    view.onclick = ({ clientX, clientY }) => {
-        if (!course || scenarioSelect.value !== 'probe') return;
+    function pointerToScene ({ clientX, clientY }) {
         const rect = view.getBoundingClientRect();
-        const value = { x: (clientX - rect.left) / rect.width * view.width, y: (1 - (clientY - rect.top) / rect.height) * view.height };
+        return { x: (clientX - rect.left) / rect.width * view.width, y: (1 - (clientY - rect.top) / rect.height) * view.height };
+    }
+
+    view.onclick = (event) => {
+        if (!course || scenarioSelect.value !== 'probe') return;
+        const value = pointerToScene(event);
         if (embedded) window.parent.postMessage({ type: 'physics-course-aim', value }, location.origin);
         else courseAction('aim', value);
     };
+    function dragOutline (event) {
+        const point = pointerToScene(event);
+        geometry.moveB(point.x, point.y);
+        refreshGeometry();
+    }
+
+    view.onpointerdown = (event) => {
+        if (!geometry?.moveB || event.button !== 0) return;
+        view.setPointerCapture(event.pointerId);
+        dragOutline(event);
+    };
+    view.onpointermove = (event) => {
+        if (geometry?.moveB && view.hasPointerCapture(event.pointerId)) dragOutline(event);
+    };
+    intersectionPreset.onchange = selectScenario;
+    for (const id of ['angle-a', 'angle-b', 'angle-node']) {
+        document.getElementById(id).onchange = () => {
+            if (!geometry?.setAngles) return;
+            geometry.setAngles(readAngles());
+            cc.director.tick(1 / 30);
+            refreshGeometry();
+        };
+    }
     if (embedded) {
         window.addEventListener('message', (event) => {
             if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'physics-course-action') return;
@@ -558,10 +618,15 @@ async function start () {
         dropButton.textContent = '落下箱形';
         scenarioSelect.querySelector('[value="worker"]').disabled = true;
     }
+    if (backend === 'builtin') {
+        for (const option of scenarioSelect.options) option.disabled = option.value !== 'intersections';
+        for (const tab of courseTabs) tab.disabled = true;
+    }
+    scenarioSelect.querySelector('[value="intersections"]').disabled = !physics.supportsColliderIntersections;
     for (const control of [backendSelect, scenarioSelect, shapeSelect, castButton, dropButton, resetButton]) control.disabled = false;
     status.dataset.backend = expected;
     const requested = Array.from(scenarioSelect.options).find((option) => option.value === url.searchParams.get('scenario') && !option.disabled);
-    scenarioSelect.value = requested?.value ?? 'cargo';
+    scenarioSelect.value = requested?.value ?? (backend === 'builtin' ? 'intersections' : 'cargo');
     selectScenario();
     if (embedded) {
         window.parent.postMessage({ type: 'physics-course-ready', scenario: scenarioSelect.value }, location.origin);

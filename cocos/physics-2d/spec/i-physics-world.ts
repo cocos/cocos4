@@ -24,7 +24,7 @@
 
 import { IVec2Like, Rect, Vec2 } from '../../core';
 import { ERaycast2DType, RaycastResult2D, Collider2D } from '../framework';
-import type { ShapeCastGeometry2D } from '../framework/physics-types';
+import type { IColliderIntersection2D, ShapeCastGeometry2D } from '../framework/physics-types';
 
 export interface IPhysicsWorld {
     readonly impl: any;
@@ -49,6 +49,7 @@ export interface IPhysicsWorld {
     shapeCast? (shape: ShapeCastGeometry2D, start: IVec2Like, end: IVec2Like, type: ERaycast2DType, mask: number): RaycastResult2D[];
     testPoint (p: Vec2): readonly Collider2D[];
     testAABB (rect: Rect): readonly Collider2D[];
+    intersectColliders? (a: Collider2D, b: Collider2D): IColliderIntersection2D;
     drawDebug (): void;
     clearContacts (): void;
     destroy? (): void;

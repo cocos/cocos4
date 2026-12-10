@@ -7,7 +7,7 @@ const output = path.resolve(process.argv[2] || path.join(engine, 'bin/physics2d-
 
 async function build () {
     await fs.mkdir(output, { recursive: true });
-    for (const [mode, backend] of [['v2', 'physics-2d-box2d-wasm'], ['v3', 'physics-2d-box2d-v3']]) {
+    for (const [mode, backend] of [['v2', 'physics-2d-box2d-wasm'], ['v3', 'physics-2d-box2d-v3'], ['builtin', 'physics-2d-builtin']]) {
         await buildEngine({
             engine,
             out: path.join(output, mode),
@@ -20,7 +20,7 @@ async function build () {
         });
     }
     await Promise.all([
-        'index.html', 'demo.mjs', 'scenarios.mjs', 'cargo-course.mjs', 'probe-course.mjs',
+        'index.html', 'demo.mjs', 'scenarios.mjs', 'cargo-course.mjs', 'probe-course.mjs', 'geometry-lab.mjs',
         'compare.html', 'compare.mjs', 'trajectory.mjs', 'trajectory-worker.mjs', 'style.css',
     ]
         .map((file) => fs.copyFile(path.join(__dirname, file), path.join(output, file))));

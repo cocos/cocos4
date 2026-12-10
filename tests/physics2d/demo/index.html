@@ -11,11 +11,13 @@
         <header class="masthead">
             <h1>2D 物理试验场</h1>
             <div class="controls">
+                <a class="subtle-link" href="./?backend=builtin&amp;scenario=intersections">Builtin 交点与切线</a>
                 <a class="subtle-link" href="./compare.html" id="compare-link">并排对照 v2 / v3</a>
                 <label>物理后端
                     <select id="backend" disabled>
                         <option value="v3">Box2D v3 WASM</option>
                         <option value="v2">Box2D v2 WASM</option>
+                        <option value="builtin">Builtin</option>
                     </select>
                 </label>
             </div>
@@ -40,6 +42,8 @@
                         <option value="surface">表面材质与撞击</option>
                         <option value="break">可断裂关节</option>
                         <option value="worker">Worker 轨迹预测</option>
+                        <option value="intersections">Builtin 交点与切线</option>
+                        <option value="box-angles">同节点双盒独立角度</option>
                     </optgroup>
                 </select>
             </label>
@@ -98,6 +102,25 @@
             <label>发射速度 <input id="launch-speed" type="number" min="75" max="380" step="10" value="275"></label>
             <button type="button" id="worker-run">对比主线程和 Worker</button>
         </div>
+        <div class="controls panel geometry-panel" id="intersections-panel" hidden>
+            <label>轮廓组合
+                <select id="intersection-preset">
+                    <option value="cross">交叉盒子</option>
+                    <option value="contained">完全包含</option>
+                    <option value="edge">两盒共边</option>
+                    <option value="tangent">圆与盒相切</option>
+                    <option value="coincident">两圆重合</option>
+                    <option value="polygon">凹多边形与圆</option>
+                </select>
+            </label>
+            <span>点击或拖动画布移动 <b class="geometry-b">B</b>。箭头表示 <b class="geometry-a">A</b>、<b class="geometry-b">B</b> 各自的切线。</span>
+        </div>
+        <div class="controls panel geometry-panel" id="box-angles-panel" hidden>
+            <label><b class="geometry-a">A 局部角度</b> <input id="angle-a" type="number" min="-90" max="90" value="-25"></label>
+            <label><b class="geometry-b">B 局部角度</b> <input id="angle-b" type="number" min="-90" max="90" value="35"></label>
+            <label>共用节点角度 <input id="angle-node" type="number" min="-45" max="45" value="0"></label>
+            <span>单位为度</span>
+        </div>
         <div class="simulation" id="simulation">
             <section class="stage" aria-label="物理预览">
                 <div class="stage-header" id="stage-header" hidden>
@@ -106,6 +129,7 @@
                 </div>
                 <canvas id="view" width="640" height="360" aria-label="物理测试场景" tabindex="0"></canvas>
                 <p id="status" role="status">正在加载物理后端…</p>
+                <pre id="geometry-readout" hidden></pre>
             </section>
             <aside class="play-controls" id="play-controls" hidden>
                 <p id="mission"></p>

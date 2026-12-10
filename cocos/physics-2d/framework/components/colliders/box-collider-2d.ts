@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { Vec2, Size, _decorator } from '../../../../core';
+import { CCFloat, Vec2, Size, _decorator } from '../../../../core';
 import { Collider2D } from './collider-2d';
 import { ECollider2DType } from '../../physics-types';
 import { IBoxShape } from '../../../spec/i-physics-shape';
@@ -36,6 +36,8 @@ const { ccclass, menu } = _decorator;
 export class BoxCollider2D extends Collider2D {
     @serializable
     private _size = new Size(1, 1);
+    @serializable
+    private _angle = 0;
 
     /**
      * @en Box size.
@@ -48,6 +50,22 @@ export class BoxCollider2D extends Collider2D {
     }
     set size (v) {
         this._size = v;
+    }
+
+    /**
+     * @en Local Z rotation of this box about its offset, in degrees. Rotation is applied to
+     * the scaled rectangle. Call `apply()` after changing the angle on a live Box2D collider.
+     * @zh 盒形绕自身偏移位置的局部 Z 轴旋转，单位为度。先缩放盒形尺寸，再旋转。
+     * 运行时修改 Box2D 碰撞体的角度后，请调用 `apply()`。
+     */
+    @type(CCFloat)
+    get angle (): number {
+        return this._angle;
+    }
+
+    set angle (value: number) {
+        if (!Number.isFinite(value)) throw new RangeError('BoxCollider2D.angle must be finite.');
+        this._angle = value;
     }
 
     /**

@@ -22,17 +22,10 @@
  THE SOFTWARE.
 */
 
-import { Quat, toRadian, Vec3 } from '../../../core';
 import type { IVec2Like, Rect, Vec2 } from '../../../core';
 import type { Node } from '../../../scene-graph';
 import type { RigidBody2D } from '../components/rigid-body-2d';
-
-const euler = new Vec3();
-
-function getWorldAngle (node: Node): number {
-    Quat.toEulerInYXZOrder(euler, node.worldRotation);
-    return toRadian(euler.z);
-}
+import { getWorldAngle2D, setBoxCorners } from './box-collider-geometry';
 
 /** The authored collider TRS expressed in the rigid body's unscaled coordinates. */
 export class AttachedColliderPose {
@@ -46,7 +39,7 @@ export class AttachedColliderPose {
 
     constructor (colliderNode: Node, private readonly _body: RigidBody2D) {
         const ownerNode = _body.node;
-        const bodyAngle = getWorldAngle(ownerNode);
+        const bodyAngle = getWorldAngle2D(ownerNode);
         const deltaX = colliderNode.worldPosition.x - ownerNode.worldPosition.x;
         const deltaY = colliderNode.worldPosition.y - ownerNode.worldPosition.y;
         const cos = Math.cos(bodyAngle);
@@ -54,7 +47,7 @@ export class AttachedColliderPose {
         this._x = cos * deltaX + sin * deltaY;
         this._y = -sin * deltaX + cos * deltaY;
 
-        this.angle = getWorldAngle(colliderNode) - bodyAngle;
+        this.angle = getWorldAngle2D(colliderNode) - bodyAngle;
         this._cos = Math.cos(this.angle);
         this._sin = Math.sin(this.angle);
         this.scaleX = colliderNode.worldScale.x;
@@ -74,8 +67,14 @@ export class AttachedColliderPose {
         return this._body.getWorldPoint(out, out);
     }
 
-    toWorldBoxPoints (rect: Rect, points: readonly Vec2[]): void {
+    toWorldBoxPoints (rect: Rect, points: readonly Vec2[], angle: number): void {
         const { x, y, width, height } = rect;
+        if (angle !== 0) {
+            const center = this.toBodyPoint(points[0], x + width / 2, y + height / 2);
+            setBoxCorners(points, center.x, center.y, Math.abs(width * this.scaleX) / 2, Math.abs(height * this.scaleY) / 2, this.angle + angle);
+            for (const point of points) this._body.getWorldPoint(point, point);
+            return;
+        }
         this.toWorldPoint(points[0], x, y);
         this.toWorldPoint(points[1], x, y + height);
         this.toWorldPoint(points[2], x + width, y + height);

@@ -42,6 +42,13 @@ button:focus-visible, select:focus-visible, #view:focus-visible, a:focus-visible
 #course-special { color: #a7e8d9; }
 p.keyboard-hint { color: #a2b3c5; font-size: .8rem; margin-top: .65rem; }
 .is-course[data-course=probe] #view { cursor: crosshair; }
+#view[data-experiment=intersections] { cursor: crosshair; touch-action: none; }
+#view[data-experiment=intersections], #view[data-experiment=box-angles] { max-width: 1000px; }
+#view:is([data-experiment=intersections], [data-experiment=box-angles]) + #status { min-height: 0; }
+.geometry-panel span { color: #b8cce1; }
+.geometry-a { color: #78d4f4; }
+.geometry-b { color: #f2be76; }
+#geometry-readout { box-sizing: border-box; max-width: 1000px; padding: .65rem .85rem; background: #172436; border: 1px solid #33495f; border-radius: .5rem; white-space: pre-wrap; }
 .comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .9rem; }
 .comparison-grid iframe { display: block; width: 100%; height: 28rem; border: 0; }
 .comparison-controls { margin-bottom: .75rem; }

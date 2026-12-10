@@ -43,6 +43,33 @@ python3 -m http.server 48761 --bind 127.0.0.1 --directory bin/physics2d-demo
 | 表面材质与撞击 | 在 v3 中落到传送带上，比较正负切向速度和摩擦混合规则引起的位移。把撞击阈值升到 20 m/s 后，这次落地仍搬运物体，撞击计数应为零。 |
 | 可断裂关节 | 在 v3 中同时加载两个悬挂物。左侧默认的 4 N 阈值会触发一次断裂并落地，右侧 80 N 继续悬挂。把左侧设为 0 可关闭拉力断裂阈值。 |
 | Worker 轨迹预测 | 只在 v3 构建中提供。调整发射角和速度，用同一份快照分别在页面和 Worker 中运行，比较首次接触步、轨迹坐标和耗时。 |
+| Builtin 交点与切线 | 选择轮廓组合，在画布上点击或拖动 B。默认两个交叉盒子有四个交点。蓝色和橙色箭头分别表示 A 和 B 的切线，画布下方显示坐标与单位方向。 |
+| 同节点双盒独立角度 | 在 Box2D v2 或 v3 调 A 的局部角，比较 A 的实际射线命中点和法线。B 自己的姿态和命中值保持原值。修改共用节点角度时，两盒一起转动。 |
+
+### Builtin 几何查询
+
+打开 [交点与切线实验](http://127.0.0.1:48761/?backend=builtin&scenario=intersections)。查询使用两个已初始化的 Builtin Collider2D 的当前世界几何。
+
+```ts
+const result = PhysicsSystem2D.instance.intersectColliders(a, b);
+for (const { point, tangentsA, tangentsB } of result.points) {
+    console.log(point, tangentsA, tangentsB);
+}
+```
+
+`overlaps` 包含重叠、包含和相切。完全包含时，`points` 可以为空。切线方向按各自的轮廓走向，圆按逆时针。角点可以返回两条相邻边的切线。`segments` 给出共边线段及双方切线，`coincidentBoundary` 用于两圆的整条圆周重合。这个查询使用世界坐标，可在节点移动后立即读取。
+
+### 盒形局部角度
+
+打开 [同节点双盒实验（Box2D v2）](http://127.0.0.1:48761/?backend=v2&scenario=box-angles) 或 [同节点双盒实验（Box2D v3）](http://127.0.0.1:48761/?backend=v3&scenario=box-angles)。两个盒子共用一个节点和一个刚体，各自绕自己的 `offset` 旋转，单位为度。
+
+```ts
+const [a, b] = node.getComponents(BoxCollider2D);
+a.angle = -25;
+b.angle = 35;
+a.apply();
+b.apply();
+```
 
 Worker 实验通过现有的 Cocos `WorkerPool` 调度。任务收到重力、发射参数和静态障碍的数值快照，用同一个 Box2D v3 WASM 在独立世界中求解，并转移轨迹数组。每次对比重复求解 64 次以便观察短任务的调度开销。计算时间包含临时世界的创建、步进与销毁，Worker 往返还包括消息和首次初始化。页面会统计等待 Worker 期间收到的动画帧回调。场景刚体、同步查询与碰撞回调继续由页面中的物理世界处理。
 

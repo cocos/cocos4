@@ -46,6 +46,46 @@ export enum EPhysicsMaterialCombine2D {
 Enum(EPhysicsMaterialCombine2D);
 
 /**
+ * @en An intersection of two collider boundaries in world coordinates.
+ * @zh 两个碰撞体轮廓在世界坐标中的交点。
+ */
+export interface IColliderIntersectionPoint2D {
+    readonly point: Readonly<Vec2>;
+    /** @en Unit tangents on the first boundary, including both incident edges at a corner. @zh 第一个轮廓的单位切线，拐角处包含两条边。 */
+    readonly tangentsA: readonly Readonly<Vec2>[];
+    /** @en Unit tangents on the second boundary, including both incident edges at a corner. @zh 第二个轮廓的单位切线，拐角处包含两条边。 */
+    readonly tangentsB: readonly Readonly<Vec2>[];
+}
+
+/**
+ * @en A shared section of two straight edges in world coordinates. Endpoints follow the first edge.
+ * @zh 两条直边的世界坐标共边段，起点和终点沿第一条边的方向排列。
+ */
+export interface IColliderIntersectionSegment2D {
+    readonly start: Readonly<Vec2>;
+    readonly end: Readonly<Vec2>;
+    readonly tangentA: Readonly<Vec2>;
+    readonly tangentB: Readonly<Vec2>;
+}
+
+/**
+ * @en An independent snapshot of the geometric overlap of two Builtin colliders.
+ * @zh 两个 Builtin 碰撞体的几何重叠查询结果快照。
+ */
+export interface IColliderIntersection2D {
+    /** @en Includes boundary contact and full containment. @zh 包含边界接触和完全包含的情况。 */
+    readonly overlaps: boolean;
+    /** @en Distinct boundary intersections, including endpoints of shared segments. @zh 去重后的边界交点，包含共边段的端点。 */
+    readonly points: readonly IColliderIntersectionPoint2D[];
+    readonly segments: readonly IColliderIntersectionSegment2D[];
+    /**
+     * @en True for fully coincident circular outlines, whose continuous intersection is represented by this flag.
+     * @zh 圆形轮廓完全重合时为 true，此标记表示整条重合圆周。
+     */
+    readonly coincidentBoundary: boolean;
+}
+
+/**
  * @en Contact solver parameters for Box2D v3.
  * @zh Box2D v3 的接触求解参数。
  */

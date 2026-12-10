@@ -33,6 +33,7 @@ import { AttachedColliderPose } from '../framework/utils/attached-collider-pose'
 import type { IBaseShape, IBoxShape, ICircleShape, IPolygonShape } from '../spec/i-physics-shape';
 import type { Box2D3World } from './physics-world';
 import { Box2D3RigidBody, nodeAngle } from './rigid-body';
+import { boxAngleInRadians, updateBoxWorldPoints } from '../framework/utils/box-collider-geometry';
 
 const PTM = PHYSICS_2D_PTM_RATIO;
 const MAX_POLYGON_VERTICES = 8;
@@ -217,28 +218,22 @@ export abstract class Box2D3Shape implements IBaseShape {
 }
 
 export class Box2D3BoxShape extends Box2D3Shape implements IBoxShape {
-    private readonly _bounds = new Rect();
     private readonly _points = [new Vec2(), new Vec2(), new Vec2(), new Vec2()];
 
     get worldPoints (): readonly Vec2[] {
-        const { node, offset, size } = this.collider as BoxCollider2D;
-        this._bounds.set(offset.x - size.width / 2, offset.y - size.height / 2, size.width, size.height);
-        const [p0, p1, p2, p3] = this._points;
-        if (this._attachedPose) {
-            this._attachedPose.toWorldBoxPoints(this._bounds, this._points);
-        } else {
-            this._bounds.transformMat4ToPoints(node.worldMatrix, p0, p1, p2, p3);
-        }
+        updateBoxWorldPoints(this.collider as BoxCollider2D, this._points, this._attachedPose);
         return this._points;
     }
 
     protected _createShapes (scaleX: number, scaleY: number, material: ShapeMaterial): void {
-        const { offset, size } = this.collider as BoxCollider2D;
+        const collider = this.collider as BoxCollider2D;
+        const { offset, size } = collider;
         const width = Math.abs(size.width * scaleX) / 2;
         const height = Math.abs(size.height * scaleY) / 2;
         if (width > 0 && height > 0) {
             const center = this._toBodyPoint(bodyPoint, offset.x, offset.y, scaleX, scaleY);
-            this._addShape(this._world.api.b2v3_shapeBox(this._body, center.x, center.y, width, height, this._attachedPose?.angle ?? 0, ...material));
+            const angle = (this._attachedPose?.angle ?? 0) + boxAngleInRadians(collider);
+            this._addShape(this._world.api.b2v3_shapeBox(this._body, center.x, center.y, width, height, angle, ...material));
         }
     }
 
