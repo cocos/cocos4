@@ -30,3 +30,6 @@ jobs:
       - name: Run ESLint
         shell: pwsh
         run: ./.github/workflows/eslint.ps1
+
+      - name: Check babel loose hazards
+        run: node ./scripts/check-babel-loose.cjs
