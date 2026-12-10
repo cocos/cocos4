@@ -35,6 +35,17 @@ module.exports = {
             generateWarnTip: '继续自动生成新探针会覆盖已有探针，该节点的已有探针数据会全部丢失，请问是否仍要继续？',
             editTip: '切换场景中的探针编辑模式',
         },
+        neuralProbeVolume: {
+            startEditorPreview: '启动场景视图预览',
+            stopEditorPreview: '停止场景视图预览',
+            editorPreviewTip: '在场景视图预览模型。将组件的 Editor Preview 设为 0 即可关闭。',
+            current: '已保存的模型与当前训练输入一致。',
+            preview: '场景视图使用已绑定模型响应灯光变化。修改参与训练的墙体、网格或材质后，请保存场景并在 Creator 预览中重新训练。',
+            autoRetrainPreview: '编辑停稳后，场景视图会在后台训练。预览使用内存模型，保存场景时才导入最新模型并更新绑定。',
+            stale: '训练输入已变化。请保存场景，然后在 Creator 预览中点击 Retrain and Save。',
+            unverified: '这个模型没有训练指纹。请在 Creator 预览中重新训练并保存，以启用检查。',
+            unavailable: '编辑器无法检查这个模型。请打开 Creator 预览进行检查或重新训练。',
+        },
 
         missScriptTip: "脚本编译失败，请检查报错信息并进行修正，该组件将在修正后自动还原。",
 

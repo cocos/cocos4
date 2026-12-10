@@ -23,14 +23,15 @@
 */
 
 import { MeshRenderer } from '../../3d/framework/mesh-renderer';
+import type { Mesh } from '../../3d/assets/mesh';
 import { PixelFormat } from '../../asset/assets/asset-enum';
 import { Texture2D } from '../../asset/assets/texture-2d';
 import type { Material } from '../../asset/assets/material';
-import { Vec3, Vec4, clamp01 } from '../../core';
-import { AttributeName, CullMode, Format, PrimitiveMode } from '../../gfx';
+import { Mat4, Vec3, Vec4, clamp01, sys } from '../../core';
+import { AttributeName, CullMode, Format, FormatInfos, PrimitiveMode } from '../../gfx';
 import { MobilityMode } from '../../scene-graph/node-enum';
 import type { Node } from '../../scene-graph/node';
-import { isNeuralProbeMaterial } from './neural/material';
+import { isNeuralProbeTrainingMaterial } from './neural/material';
 import type { ProbeBounds, ProbePoint, ProbeSceneSnapshot } from './neural/types';
 
 export interface NeuralSceneDiagnostics {
@@ -56,6 +57,13 @@ interface SurfaceMaterial {
     readonly approximate: boolean;
 }
 
+interface SurfaceInputs extends SurfaceMaterial {
+    readonly metallic: number;
+    readonly albedoTexture: unknown;
+    readonly pbrTexture: unknown;
+    readonly metallicRoughnessTexture: unknown;
+}
+
 interface SurfacePiece {
     readonly positions: Float32Array;
     readonly material: SurfaceMaterial;
@@ -66,11 +74,19 @@ interface TextureAverage {
     readonly blue: number;
 }
 
+interface TrainingPositionLayout {
+    readonly format: Format;
+    readonly offset: number;
+    readonly stride: number;
+    readonly count: number;
+}
+
 // Bound main-thread copies. Transport simplification is a separate Worker step.
 const triangleLimit = 350_000;
 const textureSampleSide = 8;
 const textureSampleLimit = 64;
 const captureSliceMs = 4;
+const captureBatchTriangles = 512;
 
 function sampleTexture (texture: Texture2D): TextureAverage | null {
     const image = texture.image;
@@ -126,9 +142,9 @@ function readTexture (value: unknown, textures: Map<Texture2D, TextureAverage | 
     return textures.get(value) ?? null;
 }
 
-function readMaterial (material: Material | null, textures: Map<Texture2D, TextureAverage | null>): SurfaceMaterial | null {
+function readSurfaceInputs (material: Material | null): SurfaceInputs | null {
     const pass = material?.passes[0];
-    if (!material || !isNeuralProbeMaterial(material) || !pass
+    if (!material || !isNeuralProbeTrainingMaterial(material) || !pass
         || pass.blendState.targets.some((target) => target.blend) || pass.defines.USE_ALPHA_TEST) {
         return null;
     }
@@ -142,41 +158,163 @@ function readMaterial (material: Material | null, textures: Map<Texture2D, Textu
     const color = pass.getUniform(albedoHandle, new Vec4());
     const scale = pass.getUniform(scaleHandle, new Vec4());
     const pbr = pass.getUniform(pbrHandle, new Vec4());
-    let metallic = pbr.z;
+    const metallic = pbr.z;
     const albedo: ProbePoint = [color.x * scale.x, color.y * scale.y, color.z * scale.z];
     if (!albedo.every(Number.isFinite) || !Number.isFinite(metallic)) return null;
 
-    let approximate = !!(pass.defines.USE_VERTEX_COLOR || pass.defines.USE_PBR_MAP
+    let approximate = !!(pass.defines.USE_VERTEX_COLOR || pass.defines.USE_PBR_MAP || pass.defines.USE_ALBEDO_MAP
         || pass.defines.USE_METALLIC_ROUGHNESS_MAP || pass.defines.USE_EMISSIVE_MAP);
-    if (pass.defines.USE_PBR_MAP) {
-        metallic *= readTexture(material.getProperty('pbrMap', 0), textures)?.blue ?? 1;
-    }
-    if (pass.defines.USE_METALLIC_ROUGHNESS_MAP) {
-        metallic *= readTexture(material.getProperty('metallicRoughnessMap', 0), textures)?.blue ?? 1;
-    }
-    if (pass.defines.USE_ALBEDO_MAP) {
-        const texture = material.getProperty('albedoMap', 0) ?? material.getProperty('mainTexture', 0);
-        const average = readTexture(texture, textures)?.albedo;
-        if (average) {
-            for (let channel = 0; channel < 3; ++channel) albedo[channel] *= average[channel];
-        }
-        approximate = true;
-    }
-
     const emissiveHandle = pass.getHandle('emissive');
     if (!approximate && emissiveHandle) {
         const emissive = pass.getUniform(emissiveHandle, new Vec4());
         approximate = emissive.x > 0 || emissive.y > 0 || emissive.z > 0;
     }
-    const diffuse = 1 - clamp01(metallic);
-    for (let channel = 0; channel < 3; ++channel) albedo[channel] = clamp01(albedo[channel] * diffuse);
-    return { albedo, cullMode: pass.rasterizerState.cullMode, approximate };
+    return {
+        albedo,
+        metallic,
+        cullMode: pass.rasterizerState.cullMode,
+        approximate,
+        albedoTexture: pass.defines.USE_ALBEDO_MAP ? material.getProperty('albedoMap', 0) ?? material.getProperty('mainTexture', 0) : null,
+        pbrTexture: pass.defines.USE_PBR_MAP ? material.getProperty('pbrMap', 0) : null,
+        metallicRoughnessTexture: pass.defines.USE_METALLIC_ROUGHNESS_MAP ? material.getProperty('metallicRoughnessMap', 0) : null,
+    };
 }
 
+function readMaterial (material: Material | null, textures: Map<Texture2D, TextureAverage | null>): SurfaceMaterial | null {
+    const input = readSurfaceInputs(material);
+    if (!input) return null;
+
+    const metallic = input.metallic * (readTexture(input.pbrTexture, textures)?.blue ?? 1)
+        * (readTexture(input.metallicRoughnessTexture, textures)?.blue ?? 1);
+    const average = readTexture(input.albedoTexture, textures)?.albedo;
+    const { albedo, approximate, cullMode } = input;
+    if (average) {
+        for (let channel = 0; channel < 3; ++channel) albedo[channel] *= average[channel];
+    }
+    const diffuse = 1 - clamp01(metallic);
+    for (let channel = 0; channel < 3; ++channel) albedo[channel] = clamp01(albedo[channel] * diffuse);
+    return { albedo, cullMode, approximate };
+}
+
+function getTrainingMesh (renderer: MeshRenderer): Mesh | null {
+    const { mesh, node } = renderer;
+    // Exclude skinning and renderer subclasses without pulling optional engine modules into this feature.
+    return mesh && renderer.constructor === MeshRenderer && node.mobility === MobilityMode.Static
+        && renderer.bakeSettings.bakeToLightProbe && !mesh.struct.dynamic && !mesh.struct.morph ? mesh : null;
+}
+
+function getTrainingPositionLayout (mesh: Mesh, primitive: Mesh.IStruct['primitives'][number]): TrainingPositionLayout | null {
+    if (primitive.primitiveMode !== PrimitiveMode.TRIANGLE_LIST) return null;
+    for (const index of primitive.vertexBundelIndices) {
+        const bundle = mesh.struct.vertexBundles[index];
+        if (!bundle) continue;
+        const attribute = bundle.attributes.findIndex(({ name }) => name === AttributeName.ATTR_POSITION);
+        if (attribute < 0) continue;
+        const { format } = bundle.attributes[attribute];
+        if (format !== Format.RGB32F && format !== Format.RGBA32F) return null;
+        const { stride, count } = bundle.view;
+        let { offset } = bundle.view;
+        for (let i = 0; i < attribute; ++i) {
+            const info = FormatInfos[bundle.attributes[i].format];
+            if (!info) return null;
+            offset += info.size;
+        }
+        return { format, stride, count, offset };
+    }
+    return null;
+}
+
+function getTrainingPositionReader (data: Uint8Array, { format, stride, count, offset }: TrainingPositionLayout): (index: number, out: Vec3) => void {
+    const bytesPerFloat = Float32Array.BYTES_PER_ELEMENT;
+    const length = (count - 1) * stride + FormatInfos[format].size;
+    // Use the offsets of Mesh.readAttribute, but read directly in the triangle loop to avoid an uninterruptible full decode.
+    if (offset % bytesPerFloat === 0 && stride % bytesPerFloat === 0) {
+        const values = new Float32Array(data.buffer, offset, length / bytesPerFloat);
+        const elementsPerVertex = stride / bytesPerFloat;
+        return (index, out): void => {
+            const start = index * elementsPerVertex;
+            out.set(values[start], values[start + 1], values[start + 2]);
+        };
+    }
+    const view = new DataView(data.buffer, offset, length);
+    const { isLittleEndian } = sys;
+    return (index, out): void => {
+        const start = index * stride;
+        out.set(
+            view.getFloat32(start, isLittleEndian),
+            view.getFloat32(start + bytesPerFloat, isLittleEndian),
+            view.getFloat32(start + 2 * bytesPerFloat, isLittleEndian),
+        );
+    };
+}
+
+let editorObjectIds: WeakMap<object, number> | undefined;
+let nextEditorObjectId = 0;
+
+function editorObjectId (value: object | null | undefined): number {
+    if (!value) return 0;
+    const ids = editorObjectIds ??= new WeakMap();
+    let id = ids.get(value);
+    if (id === undefined) {
+        id = ++nextEditorObjectId;
+        ids.set(value, id);
+    }
+    return id;
+}
+
+function appendTextureRevision (revision: number[], value: unknown): void {
+    if (!(value instanceof Texture2D)) {
+        revision.push(0, 0, 0, 0, 0);
+        return;
+    }
+    const image = value.image;
+    revision.push(editorObjectId(image), editorObjectId(image?.data), image?.width ?? 0, image?.height ?? 0, image?.format ?? 0);
+}
+
+/**
+ * Cheap Scene View edit detector. The full training fingerprint still comes from
+ * captureNeuralScene. Here, mesh and image replacements are observed by identity.
+ */
+export function getEditorTrainingInputRevision (root: Node): string {
+    const revision = [editorObjectId(root)];
+    const materialRevisions = new Map<Material | null, number[] | null>();
+    for (const renderer of root.getComponentsInChildren(MeshRenderer)) {
+        if (!renderer.enabledInHierarchy) continue;
+        const mesh = getTrainingMesh(renderer);
+        if (!mesh?.data.byteLength) continue;
+        const world = renderer.node.worldMatrix;
+        const determinant = world.determinant();
+        if (!Number.isFinite(determinant) || determinant === 0) continue;
+
+        const start = revision.length;
+        for (const [slot, primitive] of mesh.struct.primitives.entries()) {
+            const layout = getTrainingPositionLayout(mesh, primitive);
+            if (!layout) continue;
+            const material = renderer.getRenderMaterial(slot) ?? null;
+            if (!materialRevisions.has(material)) {
+                const input = readSurfaceInputs(material);
+                if (input) {
+                    const values = [...input.albedo, input.metallic, input.cullMode];
+                    appendTextureRevision(values, input.albedoTexture);
+                    appendTextureRevision(values, input.pbrTexture);
+                    appendTextureRevision(values, input.metallicRoughnessTexture);
+                    materialRevisions.set(material, values);
+                } else materialRevisions.set(material, null);
+            }
+            const values = materialRevisions.get(material);
+            if (values) revision.push(slot, layout.format, editorObjectId(primitive), ...values);
+        }
+        if (revision.length !== start) {
+            revision.push(-1, editorObjectId(renderer), editorObjectId(mesh), editorObjectId(mesh.data));
+            Mat4.toArray(revision, world, revision.length);
+        }
+    }
+    return revision.join(',');
+}
+
+/* eslint-disable no-await-in-loop -- Yield bounded main-thread slices while sequentially copying geometry. */
 /** Capture the supported static diffuse scene as transferable, independent triangle buffers. */
-export async function captureNeuralScene (
-    root: Node, lightDomain: ProbeBounds, interrupted: () => boolean,
-): Promise<NeuralSceneCapture> {
+export async function captureNeuralScene (root: Node, lightDomain: ProbeBounds, interrupted: () => boolean): Promise<NeuralSceneCapture> {
     const diagnostics: NeuralSceneDiagnostics = {
         meshRenderers: 0,
         sourceSubMeshes: 0,
@@ -193,31 +331,35 @@ export async function captureNeuralScene (
     const textures = new Map<Texture2D, TextureAverage | null>();
     const materialCache = new Map<Material | null, SurfaceMaterial | null>();
     let sliceDeadline = performance.now() + captureSliceMs;
-    const yieldSlice = async (): Promise<void> => {
-        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const checkInterrupted = (): void => {
         if (interrupted()) throw new Error('Neural probe scene capture was cancelled.');
+    };
+    const yieldSlice = async (): Promise<void> => {
+        await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+        checkInterrupted();
         sliceDeadline = performance.now() + captureSliceMs;
     };
 
+    checkInterrupted();
     for (const renderer of root.getComponentsInChildren(MeshRenderer)) {
+        if (performance.now() >= sliceDeadline) await yieldSlice();
         ++diagnostics.meshRenderers;
         if (!renderer.enabledInHierarchy) {
             ++diagnostics.inactiveRenderers;
             continue;
         }
-        const { mesh, node } = renderer;
-        // Exact MeshRenderer excludes skinning and other renderer subclasses without pulling optional engine modules into this feature.
-        if (!mesh || renderer.constructor !== MeshRenderer || node.mobility !== MobilityMode.Static
-            || !renderer.bakeSettings.bakeToLightProbe || mesh.struct.dynamic || mesh.struct.morph) {
+        const mesh = getTrainingMesh(renderer);
+        if (!mesh) {
             ++diagnostics.excludedRenderers;
             continue;
         }
-        if (!mesh.data.byteLength) {
+        const meshData = mesh.data;
+        if (!meshData.byteLength) {
             ++diagnostics.unsupportedGeometry;
             continue;
         }
 
-        const world = node.worldMatrix.clone();
+        const world = renderer.node.worldMatrix.clone();
         const determinant = world.determinant();
         if (!Number.isFinite(determinant) || determinant === 0) {
             ++diagnostics.unsupportedGeometry;
@@ -225,16 +367,8 @@ export async function captureNeuralScene (
         }
         for (const [slot, primitive] of mesh.struct.primitives.entries()) {
             if (performance.now() >= sliceDeadline) await yieldSlice();
-            let positionFormat = Format.UNKNOWN;
-            for (const bundle of primitive.vertexBundelIndices) {
-                const attribute = mesh.struct.vertexBundles[bundle]?.attributes.find((attr) => attr.name === AttributeName.ATTR_POSITION);
-                if (attribute) {
-                    positionFormat = attribute.format;
-                    break;
-                }
-            }
-            if (primitive.primitiveMode !== PrimitiveMode.TRIANGLE_LIST
-                || (positionFormat !== Format.RGB32F && positionFormat !== Format.RGBA32F)) {
+            const layout = getTrainingPositionLayout(mesh, primitive);
+            if (!layout) {
                 ++diagnostics.unsupportedGeometry;
                 continue;
             }
@@ -248,32 +382,31 @@ export async function captureNeuralScene (
             }
             if (material.approximate) ++diagnostics.approximateMaterials;
 
-            let positions: Float32Array;
+            const vertexCount = layout.count;
+            if (!vertexCount) {
+                ++diagnostics.unsupportedGeometry;
+                continue;
+            }
+            let readPosition: ReturnType<typeof getTrainingPositionReader>;
             let indices: Uint8Array | Uint16Array | Uint32Array | null;
             try {
-                const attribute = mesh.readAttribute(slot, AttributeName.ATTR_POSITION);
-                if (!(attribute instanceof Float32Array)) {
-                    ++diagnostics.unsupportedGeometry;
-                    continue;
-                }
-                positions = attribute;
+                readPosition = getTrainingPositionReader(meshData, layout);
                 indices = mesh.readIndices(slot);
             } catch {
                 ++diagnostics.unsupportedGeometry;
                 continue;
             }
 
-            const stride = positionFormat === Format.RGBA32F ? 4 : 3;
-            const vertexCount = positions.length / stride;
             const triangleCount = Math.floor((indices?.length ?? vertexCount) / 3);
             if (diagnostics.sourceTriangles + triangleCount > triangleLimit) {
-                throw new Error(`The scene exceeds the ${triangleLimit} triangle capture limit. Narrow the capture root or exclude meshes from probe baking.`);
+                throw new Error(`The scene exceeds the ${triangleLimit} triangle capture limit. `
+                    + 'Narrow the capture root or exclude meshes from probe baking.');
             }
             const triangles = new Float32Array(triangleCount * 9);
             const reverse = (determinant < 0) !== (material.cullMode === CullMode.FRONT);
             let next = 0;
             for (let first = 0; first < triangleCount * 3; first += 3) {
-                if (first % 1536 === 0 && performance.now() >= sliceDeadline) await yieldSlice();
+                if (first % (captureBatchTriangles * 3) === 0 && performance.now() >= sliceDeadline) await yieldSlice();
                 let valid = true;
                 for (let corner = 0; corner < 3; ++corner) {
                     const relative = reverse && corner > 0 ? 3 - corner : corner;
@@ -282,8 +415,8 @@ export async function captureNeuralScene (
                         valid = false;
                         break;
                     }
-                    const offset = index * stride;
-                    Vec3.transformAffine(vertex, vertex.set(positions[offset], positions[offset + 1], positions[offset + 2]), world);
+                    readPosition(index, vertex);
+                    Vec3.transformAffine(vertex, vertex, world);
                     const start = next + corner * 3;
                     triangles[start] = vertex.x;
                     triangles[start + 1] = vertex.y;
@@ -316,14 +449,17 @@ export async function captureNeuralScene (
     const twoSided = new Uint8Array(diagnostics.sourceTriangles);
     let triangle = 0;
     for (const piece of pieces) {
-        if (performance.now() >= sliceDeadline) await yieldSlice();
         const count = piece.positions.length / 9;
-        positions.set(piece.positions, triangle * 9);
-        if (piece.material.cullMode === CullMode.NONE) twoSided.fill(1, triangle, triangle + count);
-        for (let index = 0; index < count; ++index, ++triangle) {
-            if (index % 512 === 0 && performance.now() >= sliceDeadline) await yieldSlice();
-            albedos.set(piece.material.albedo, triangle * 3);
+        for (let first = 0; first < count; first += captureBatchTriangles) {
+            if (performance.now() >= sliceDeadline) await yieldSlice();
+            const end = Math.min(first + captureBatchTriangles, count);
+            const next = triangle + end - first;
+            positions.set(piece.positions.subarray(first * 9, end * 9), triangle * 9);
+            if (piece.material.cullMode === CullMode.NONE) twoSided.fill(1, triangle, next);
+            for (; triangle < next; ++triangle) albedos.set(piece.material.albedo, triangle * 3);
         }
     }
+    checkInterrupted();
     return { snapshot: { positions, albedos, twoSided, lightDomain }, diagnostics };
 }
+/* eslint-enable no-await-in-loop */

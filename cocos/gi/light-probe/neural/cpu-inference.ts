@@ -52,7 +52,7 @@ export function createCPUProbeInference (model: ProbeModel): ProbeInference {
 
     return {
         backend: 'cpu',
-        run (inputs): Promise<Float32Array[]> {
+        run (inputs, validate): Promise<Float32Array[]> {
             const values = new Float32Array(outputWidth * inputs.length);
             const outputs = inputs.map((features, sample) => {
                 for (let i = 0; i < inputWidth; ++i) input[i] = (features[i] - inputCenter[i]) / inputScale[i];
@@ -62,6 +62,7 @@ export function createCPUProbeInference (model: ProbeModel): ProbeInference {
                 evaluateLayer(second, output, outputOffset, false);
                 return output;
             });
+            validate?.(outputs);
             return Promise.resolve(outputs);
         },
         destroy (): void {},

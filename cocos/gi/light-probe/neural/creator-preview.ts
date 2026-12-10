@@ -32,18 +32,25 @@ export interface ProbeModelEditorReference {
     url: string;
 }
 
+export function isLocalCreatorPreview (): boolean {
+    return typeof window !== 'undefined' && typeof fetch === 'function'
+        && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+}
+
 export async function saveProbeModelsInCreator (
     target: { sceneUuid: string; nodeUuid: string; componentUuid: string },
     models: readonly ProbeModel[],
     current: () => boolean,
 ): Promise<ProbeModelEditorReference | null> {
-    if (typeof window === 'undefined' || typeof fetch !== 'function'
-        || !['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)) return null;
+    if (!isLocalCreatorPreview()) return null;
 
     const session = await fetch(`${route}/session`, { mode: 'same-origin', cache: 'no-store' }).catch(() => null);
     if (!session?.ok || !session.headers.get('content-type')?.includes('application/json') || !current()) return null;
-    const config = await session.json() as { token?: unknown } | null;
+    const config = await session.json() as { token?: unknown; sourceKeyVersion?: unknown } | null;
     if (typeof config?.token !== 'string' || !config.token || !current()) return null;
+    if (models.some((model) => model.sourceKey !== undefined) && config.sourceKeyVersion !== 1) {
+        throw new Error('Creator is using an older model save extension. Enable the bundled extension and reopen Preview.');
+    }
 
     const response = await fetch(`${route}/save`, {
         method: 'POST',

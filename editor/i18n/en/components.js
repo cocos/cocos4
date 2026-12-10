@@ -39,6 +39,17 @@ module.exports = {
             generateWarnTip: 'Continuing to automatically generate a new probe will overwrite the existing probe, and all the data of the existing probe on this node will be lost. Do you want to continue?',
             editTip: 'Toggle the probe editing mode in the scene',
         },
+        neuralProbeVolume: {
+            startEditorPreview: 'Start Scene View Preview',
+            stopEditorPreview: 'Stop Scene View Preview',
+            editorPreviewTip: 'Preview the model in the Scene View. Set Editor Preview to 0 to stop.',
+            current: 'The saved model matches the current training inputs.',
+            preview: 'Scene View uses the bound model to respond to light changes. After editing geometry or materials used for training, save the scene and retrain in Creator Preview.',
+            autoRetrainPreview: 'Scene View retrains after edits settle. It previews the model in memory and imports and binds it when you save the scene.',
+            stale: 'Training inputs changed. Save the scene, then select Retrain and Save in Creator Preview.',
+            unverified: 'This model has no training fingerprint. Retrain and Save in Creator Preview to enable this check.',
+            unavailable: 'Creator could not check this model. Open Creator Preview to check or retrain it.',
+        },
 
         missScriptTip: 'Script compilation fails, please check the error message and correct it, the component will be automatically restored after correction.',
 

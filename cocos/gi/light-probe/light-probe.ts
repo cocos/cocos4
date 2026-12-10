@@ -28,6 +28,9 @@ import { PolynomialSolver } from './polynomial-solver';
 import { LightProbeInfo } from '../../scene-graph/scene-globals';
 import { Vec3, Vec4, cclegacy, clamp01, EPSILON } from '../../core';
 import { SH } from './sh';
+import type { RuntimeProbeVisibility, RuntimeProbeWeights } from './neural/probe-visibility';
+import type { LocalReceiverLighting, ProbeLocalReceivers } from './neural/local-receivers';
+import type { NeuralPointShadow } from './neural/point-shadow';
 
 const _v1 = new Vec3(0.0, 0.0, 0.0);
 const _v2 = new Vec3(0.0, 0.0, 0.0);
@@ -54,6 +57,14 @@ const _pointOnEdge = new Vec3();
 @ccclass('cc.LightProbesData')
 export class LightProbesData {
     private _runtimeCoefficients: Vec3[][] | null = null;
+    private _runtimeVisibility: RuntimeProbeVisibility | null = null;
+    private _runtimeMovableVisibility: RuntimeProbeVisibility | null = null;
+    private _runtimeLocalReceivers: ProbeLocalReceivers | null = null;
+    private _runtimePlanarReceivers: ProbeLocalReceivers | null = null;
+    private _runtimeCoarsePlanarReceivers: ProbeLocalReceivers | null = null;
+    /** @engineInternal Shared static geometry shadow for the active point light. */
+    public runtimePointShadow: NeuralPointShadow | null = null;
+    private _runtimeVisibilityRevision = 0;
     private _revision = 0;
 
     public get probes (): Vertex[] {
@@ -72,6 +83,83 @@ export class LightProbesData {
     /** @engineInternal Whether a runtime coefficient set is ready to sample. */
     public get hasRuntimeCoefficients (): boolean {
         return this._runtimeCoefficients !== null;
+    }
+
+    /** @engineInternal Whether the runtime probe field supplies receiver visibility. */
+    public get hasRuntimeVisibility (): boolean {
+        return this._runtimeVisibility !== null;
+    }
+
+    /** @engineInternal Whether the field supplies automatic visibility for movable receivers. */
+    public get hasRuntimeMovableVisibility (): boolean {
+        return this._runtimeMovableVisibility !== null;
+    }
+
+    /** @engineInternal Used to invalidate receiver weights independently of SH uploads. */
+    public get runtimeVisibilityRevision (): number {
+        return this._runtimeVisibilityRevision;
+    }
+
+    /** @engineInternal Optional local surface solve for static box receivers. */
+    public setRuntimeLocalReceivers (receivers: ProbeLocalReceivers | null): void {
+        this._runtimeLocalReceivers = receivers;
+    }
+
+    /** @engineInternal Enlists six outward face samples without changing the model's trained probe layout. */
+    public registerLocalBoxReceiver (points: readonly Readonly<Vec3>[]): LocalReceiverLighting | null {
+        return this._runtimeLocalReceivers?.register(points) ?? null;
+    }
+
+    /** @engineInternal Optional geometry transport on static planes. */
+    public setRuntimePlanarReceivers (receivers: ProbeLocalReceivers | null): void {
+        this._runtimePlanarReceivers = receivers;
+    }
+
+    /** @engineInternal Enlists the samples of a receiving plane in the local diffuse solve. */
+    public registerLocalPlaneReceiver (points: readonly Readonly<Vec3>[], normal: Readonly<Vec3>): LocalReceiverLighting | null {
+        return this._runtimePlanarReceivers?.register(points, normal) ?? null;
+    }
+
+    /** @engineInternal Geometry transport for static surfaces outside the detailed solve budget. */
+    public setRuntimeCoarsePlaneReceivers (receivers: ProbeLocalReceivers | null): void {
+        this._runtimeCoarsePlanarReceivers = receivers;
+    }
+
+    /** @engineInternal Enlists the corners and center of a static plane for its coarse diffuse result. */
+    public registerCoarsePlaneReceiver (points: readonly Readonly<Vec3>[], normal: Readonly<Vec3>): LocalReceiverLighting | null {
+        return this._runtimeCoarsePlanarReceivers?.register(points, normal) ?? null;
+    }
+
+    /** @engineInternal Installs a query for the current probe positions. */
+    public setRuntimeVisibility (query: RuntimeProbeVisibility | null): void {
+        if (query === this._runtimeVisibility) return;
+        this._runtimeVisibility = query;
+        ++this._runtimeVisibilityRevision;
+        ++this._revision;
+    }
+
+    /** @engineInternal Installs automatic visibility for movable receivers at this probe layout. */
+    public setRuntimeMovableVisibility (query: RuntimeProbeVisibility | null): void {
+        if (query === this._runtimeMovableVisibility) return;
+        this._runtimeMovableVisibility = query;
+        ++this._runtimeVisibilityRevision;
+        ++this._revision;
+    }
+
+    /** @engineInternal Geometry cuts between SH samples on a static plane. */
+    public getRuntimeSurfaceBlockers (origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, maxSegments: number): readonly number[] {
+        return this._runtimeMovableVisibility?.getSurfaceBlockers?.(origin, edgeU, edgeV, maxSegments) ?? [];
+    }
+
+    /** @engineInternal Visibility of one probe at the receiver's fragment locations. */
+    public getRuntimeSurfaceProbeMask (
+        origin: Readonly<Vec3>,
+        edgeU: Readonly<Vec3>,
+        edgeV: Readonly<Vec3>,
+        probeIndex: number,
+        resolution: 32 | 64 = 32,
+    ): Uint32Array | null {
+        return this._runtimeMovableVisibility?.getSurfaceProbeMask?.(origin, edgeU, edgeV, probeIndex, resolution) ?? null;
     }
 
     /**
@@ -108,6 +196,34 @@ export class LightProbesData {
         ++this._revision;
     }
 
+    /** @engineInternal Replaces the indexed probe blocks of an installed runtime field. */
+    public updateRuntimeCoefficients (data: Float32Array, indices: readonly number[]): void {
+        if (!indices.length) return;
+        const runtime = this._runtimeCoefficients;
+        const stride = SH.getBasisCount() * 3;
+        if (!runtime || data.length !== runtime.length * stride) {
+            throw new RangeError('Partial probe updates require a matching runtime field.');
+        }
+        // Validate the changed blocks before modifying the field that renderers are sampling.
+        for (const index of indices) {
+            if (!Number.isInteger(index) || index < 0 || index >= runtime.length) {
+                throw new RangeError('Runtime probe index is outside the field.');
+            }
+            const start = index * stride;
+            for (let offset = start; offset < start + stride; ++offset) {
+                if (!Number.isFinite(data[offset])) throw new RangeError('Runtime probe coefficients must be finite.');
+            }
+        }
+        for (const index of indices) {
+            let offset = index * stride;
+            for (const coefficient of runtime[index]) {
+                coefficient.set(data[offset], data[offset + 1], data[offset + 2]);
+                offset += 3;
+            }
+        }
+        ++this._revision;
+    }
+
     public empty (): boolean {
         return this._probes.length === 0 || this._tetrahedrons.length === 0;
     }
@@ -116,11 +232,15 @@ export class LightProbesData {
         this._probes.length = 0;
         this._tetrahedrons.length = 0;
         this._runtimeCoefficients = null;
+        this.setRuntimeVisibility(null);
+        this.setRuntimeMovableVisibility(null);
         ++this._revision;
     }
 
     public updateProbes (points: Vec3[]): void {
         this._runtimeCoefficients = null;
+        this.setRuntimeVisibility(null);
+        this.setRuntimeMovableVisibility(null);
         ++this._revision;
         this._probes.length = points.length;
 
@@ -176,6 +296,68 @@ export class LightProbesData {
             }
         }
 
+        return true;
+    }
+
+    /**
+     * @engineInternal Filters a runtime interpolation sample using scene visibility.
+     * Geometry can invalidate all of the local cell's vertices. In that case,
+     * fall back to the nearest visible probe or return no neural contribution.
+     */
+    public getVisibleRuntimeProbeWeights (
+        position: Readonly<Vec3>,
+        tetIndex: number,
+        weights: Readonly<Vec4>,
+        movable = false,
+    ): RuntimeProbeWeights | null {
+        const query = this._runtimeVisibility ?? (movable ? this._runtimeMovableVisibility : null);
+        if (!query || !this._runtimeCoefficients) return null;
+
+        const tetrahedron = this._tetrahedrons[tetIndex];
+        const indices: number[] = [];
+        const visibleWeights: number[] = [];
+        let weightSum = 0;
+        if (tetrahedron) {
+            const candidates = [tetrahedron.vertex0, tetrahedron.vertex1, tetrahedron.vertex2, tetrahedron.vertex3];
+            const interpolationWeights = [weights.x, weights.y, weights.z, weights.w];
+            for (const [i, weight] of interpolationWeights.entries()) {
+                const index = candidates[i];
+                if (index >= 0 && weight > 0 && query(index, position)) {
+                    indices.push(index);
+                    visibleWeights.push(weight);
+                    weightSum += weight;
+                }
+            }
+        }
+
+        if (weightSum > EPSILON) {
+            return { indices, weights: visibleWeights.map((weight) => weight / weightSum) };
+        }
+
+        let nearest = -1;
+        let distance = Infinity;
+        for (const [index, probe] of this._probes.entries()) {
+            const candidateDistance = Vec3.squaredDistance(probe.position, position);
+            if (candidateDistance < distance && query(index, position)) {
+                nearest = index;
+                distance = candidateDistance;
+            }
+        }
+        return nearest >= 0 ? { indices: [nearest], weights: [1] } : null;
+    }
+
+    /** @engineInternal Evaluates previously selected receiver weights against current runtime SH. */
+    public getVisibleRuntimeSHCoefficients (sample: RuntimeProbeWeights | null, coefficients: Vec3[]): boolean {
+        const runtime = this._runtimeCoefficients;
+        if (!runtime || !sample || !sample.indices.length) return false;
+
+        const length = SH.getBasisCount();
+        for (let i = 0; i < length; ++i) {
+            const result = coefficients[i] = new Vec3();
+            for (const [j, index] of sample.indices.entries()) {
+                Vec3.scaleAndAdd(result, result, runtime[index][i], sample.weights[j]);
+            }
+        }
         return true;
     }
 

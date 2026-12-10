@@ -3,6 +3,7 @@ export const triangleProxyVersion = 'static-triangle-diffuse-proxy-v1';
 const leafSize = 8;
 const defaultPatchBudget = 384;
 const maxPatchBudget = 512;
+const spotlightPatchBudget = 8192;
 
 function readDomain(value) {
     const { min, max } = value ?? {};
@@ -126,11 +127,6 @@ export function buildTriangleProxy(snapshot, options = {}) {
     const dimensions = lightDomain.max.map((value, axis) => value - lightDomain.min[axis]);
     const diagonal = Math.hypot(...dimensions);
     const surfaceBias = Math.max(1e-6, Math.min(0.01, diagonal * 2e-5));
-    const requestedPatches = options.patchBudget ?? defaultPatchBudget;
-    if (!Number.isInteger(requestedPatches) || requestedPatches < 2 || requestedPatches > maxPatchBudget) {
-        throw new Error('Invalid diffuse patch budget.');
-    }
-
     // Favor the part of a large scene that can influence the trained volume.
     // The reciprocal importance in each patch's area retains the area measure.
     const influence = Math.max(1e-3, diagonal * 0.5);
@@ -151,54 +147,60 @@ export function buildTriangleProxy(snapshot, options = {}) {
         const triangle = order[i];
         weights[twoSided?.[triangle] ? 1 : 0] += areas[triangle] * importance(triangle);
     }
-    const [singleWeight, pairedWeight] = weights;
-    let pairs = Math.round(requestedPatches * pairedWeight / (singleWeight + pairedWeight * 2));
-    if (pairedWeight > 0 && singleWeight > 0 && requestedPatches >= 3) {
-        pairs = Math.max(1, Math.min(pairs, Math.floor((requestedPatches - 1) / 2)));
-    }
-    pairs = Math.min(pairs, Math.floor(requestedPatches / 2));
-    const singles = singleWeight > 0 ? requestedPatches - 2 * pairs : 0;
-    const intervals = [singles ? singleWeight / singles : 0, pairs ? pairedWeight / pairs : 0];
-    const totals = [0, 0];
-    const taken = [0, 0];
-    const patches = [];
-    function addPatch(triangle, facing, area, u, v) {
-        const offset = triangle * 9;
-        const edgeOffset = triangle * 6;
-        const normalOffset = triangle * 3;
-        const normal = [0, 1, 2].map((axis) => facing * normals[normalOffset + axis]);
-        const point = [0, 1, 2].map((axis) => positions[offset + axis]
-            + u * edges[edgeOffset + axis] + v * edges[edgeOffset + 3 + axis]
-            + normal[axis] * surfaceBias);
-        patches.push({
-            point,
-            normal,
-            albedo: albedos.subarray(normalOffset, normalOffset + 3),
-            surfaceIndex: triangle,
-            area,
-        });
-    }
-
-    for (let i = 0; i < validCount; ++i) {
-        const triangle = order[i];
-        const stratum = twoSided?.[triangle] ? 1 : 0;
-        const interval = intervals[stratum];
-        if (!interval) continue;
-        const patchImportance = importance(triangle);
-        totals[stratum] += areas[triangle] * patchImportance;
-        while ((taken[stratum] + 0.5) * interval < totals[stratum]) {
-            // Keep each location on the exact scene mesh. Pair the orientations
-            // of a two-sided sheet so thin triangles can reflect on both sides.
-            const index = patches.length + 1;
-            const r = Math.sqrt(radicalInverse(index, 2));
-            const s = radicalInverse(index, 3);
-            const u = r * (1 - s);
-            const v = r * s;
-            const area = interval / patchImportance;
-            addPatch(triangle, 1, area, u, v);
-            if (stratum) addPatch(triangle, -1, area, u, v);
-            ++taken[stratum];
+    function samplePatches(requestedPatches, maximum) {
+        if (!Number.isInteger(requestedPatches) || requestedPatches < 2 || requestedPatches > maximum) {
+            throw new Error('Invalid diffuse patch budget.');
         }
+        const [singleWeight, pairedWeight] = weights;
+        let pairs = Math.round(requestedPatches * pairedWeight / (singleWeight + pairedWeight * 2));
+        if (pairedWeight > 0 && singleWeight > 0 && requestedPatches >= 3) {
+            pairs = Math.max(1, Math.min(pairs, Math.floor((requestedPatches - 1) / 2)));
+        }
+        pairs = Math.min(pairs, Math.floor(requestedPatches / 2));
+        const singles = singleWeight > 0 ? requestedPatches - 2 * pairs : 0;
+        const intervals = [singles ? singleWeight / singles : 0, pairs ? pairedWeight / pairs : 0];
+        const totals = [0, 0];
+        const taken = [0, 0];
+        const patches = [];
+        function addPatch(triangle, facing, area, u, v) {
+            const offset = triangle * 9;
+            const edgeOffset = triangle * 6;
+            const normalOffset = triangle * 3;
+            const normal = [0, 1, 2].map((axis) => facing * normals[normalOffset + axis]);
+            const point = [0, 1, 2].map((axis) => positions[offset + axis]
+                + u * edges[edgeOffset + axis] + v * edges[edgeOffset + 3 + axis]
+                + normal[axis] * surfaceBias);
+            patches.push({
+                point,
+                normal,
+                albedo: albedos.subarray(normalOffset, normalOffset + 3),
+                surfaceIndex: triangle,
+                area,
+            });
+        }
+
+        for (let i = 0; i < validCount; ++i) {
+            const triangle = order[i];
+            const stratum = twoSided?.[triangle] ? 1 : 0;
+            const interval = intervals[stratum];
+            if (!interval) continue;
+            const patchImportance = importance(triangle);
+            totals[stratum] += areas[triangle] * patchImportance;
+            while ((taken[stratum] + 0.5) * interval < totals[stratum]) {
+                // Keep each location on the exact scene mesh. Pair the orientations
+                // of a two-sided sheet so thin triangles can reflect on both sides.
+                const index = patches.length + 1;
+                const r = Math.sqrt(radicalInverse(index, 2));
+                const s = radicalInverse(index, 3);
+                const u = r * (1 - s);
+                const v = r * s;
+                const area = interval / patchImportance;
+                addPatch(triangle, 1, area, u, v);
+                if (stratum) addPatch(triangle, -1, area, u, v);
+                ++taken[stratum];
+            }
+        }
+        return patches;
     }
 
     const stack = [];
@@ -247,6 +249,63 @@ export function buildTriangleProxy(snapshot, options = {}) {
         return Math.sqrt(bestSquared);
     }
 
+    function firstHitDistance(origin, direction, limit, hit) {
+        const inverse = direction.map(axis => axis ? 1 / axis : 0);
+        const epsilon = 0.5 * surfaceBias;
+        let closest = limit;
+        let queued = 1;
+        stack[0] = 0;
+        while (queued) {
+            const node = nodes[stack[--queued]];
+            if (!crossesBox(origin, inverse, node.bounds, epsilon, closest)) continue;
+            if (node.left >= 0) {
+                stack[queued++] = node.right;
+                stack[queued++] = node.left;
+            } else {
+                for (let i = node.start; i < node.end; ++i) {
+                    const triangle = order[i];
+                    const distance = triangleIntersection(origin, direction, positions, edges, triangle);
+                    if (distance > epsilon && distance < closest) {
+                        closest = distance;
+                        if (hit) hit.triangle = triangle;
+                    }
+                }
+            }
+        }
+        return closest;
+    }
+
+    /** A back face can block the ray even when the material does not reflect from that side. */
+    function firstSurfaceHit(origin, direction, limit = Infinity) {
+        const hit = { triangle: -1 };
+        const distance = firstHitDistance(origin, direction, limit, hit);
+        if (hit.triangle < 0) return null;
+        const address = hit.triangle * 3;
+        const normal = [normals[address], normals[address + 1], normals[address + 2]];
+        const front = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2] < 0;
+        if (!front && !twoSided?.[hit.triangle]) return { distance, normal, albedo: null };
+        if (!front) for (let axis = 0; axis < 3; ++axis) normal[axis] = -normal[axis];
+        return { distance, normal, albedo: albedos.subarray(address, address + 3) };
+    }
+
+    function packReceiverOccluders() {
+        // Keep the main-thread copy bounded. Large scenes still have the depth atlas.
+        if (validCount > 16_384) return undefined;
+        const bounds = new Float32Array(nodes.length * 6);
+        const links = new Int32Array(nodes.length * 4);
+        for (const [index, node] of nodes.entries()) {
+            bounds.set(node.bounds, index * 6);
+            links.set([node.start, node.end, node.left, node.right], index * 4);
+        }
+        const triangles = new Float32Array(validCount * 9);
+        for (let i = 0; i < validCount; ++i) {
+            const triangle = order[i];
+            triangles.set(positions.subarray(triangle * 9, triangle * 9 + 3), i * 9);
+            triangles.set(edges.subarray(triangle * 6, triangle * 6 + 6), i * 9 + 3);
+        }
+        return { bounds, links, triangles, surfaceBias };
+    }
+
     const worldBounds = nodes[0].bounds;
     const rayLength = Math.hypot(
         worldBounds[3] - worldBounds[0],
@@ -254,23 +313,36 @@ export function buildTriangleProxy(snapshot, options = {}) {
         worldBounds[5] - worldBounds[2],
     ) + 2 * surfaceBias;
 
-    return {
-        patches,
+    // Keep broad-light/default placement behavior. Only a spotlight solve
+    // uses denser surface quadrature so a small cone has more support.
+    let spotlightProxy;
+    const shared = {
         lightDomain,
         triangleCount: validCount,
         surfaceBias,
         occluded,
+        firstHitDistance,
+        firstSurfaceHit,
+        packReceiverOccluders,
         // Unit direction from a surface sample toward a distant light. A
         // segment longer than the mesh diagonal reaches past every blocker.
         occludedDirection: (point, direction) => occluded(point, point.map((x, axis) => x + direction[axis] * rayLength)),
         surfaceDistance,
         nearSurface: (point, clearance) => surfaceDistance(point, clearance) < clearance,
     };
+    return {
+        ...shared,
+        patches: samplePatches(options.patchBudget ?? defaultPatchBudget, maxPatchBudget),
+        spotlightProxy: () => (spotlightProxy ??= {
+            ...shared,
+            patches: samplePatches(spotlightPatchBudget, spotlightPatchBudget),
+        }),
+    };
 }
 
-function crossesBox(origin, inverse, bounds, epsilon) {
+function crossesBox(origin, inverse, bounds, epsilon, end = 1 - epsilon) {
     let entry = epsilon;
-    let exit = 1 - epsilon;
+    let exit = end;
     for (let axis = 0; axis < 3; ++axis) {
         const x = origin[axis];
         const inv = inverse[axis];
@@ -288,6 +360,11 @@ function crossesBox(origin, inverse, bounds, epsilon) {
 }
 
 function crossesTriangle(origin, direction, positions, edges, triangle, epsilon) {
+    const distance = triangleIntersection(origin, direction, positions, edges, triangle);
+    return distance > epsilon && distance < 1 - epsilon;
+}
+
+function triangleIntersection(origin, direction, positions, edges, triangle) {
     const offset = triangle * 9;
     const edgeOffset = triangle * 6;
     const ux = edges[edgeOffset];
@@ -301,20 +378,19 @@ function crossesTriangle(origin, direction, positions, edges, triangle, epsilon)
     const hy = dz * vx - dx * vz;
     const hz = dx * vy - dy * vx;
     const det = ux * hx + uy * hy + uz * hz;
-    if (det === 0) return false;
+    if (det === 0) return Infinity;
     const rx = origin[0] - positions[offset];
     const ry = origin[1] - positions[offset + 1];
     const rz = origin[2] - positions[offset + 2];
     const inv = 1 / det;
     const u = (rx * hx + ry * hy + rz * hz) * inv;
-    if (u < -1e-7 || u > 1 + 1e-7) return false;
+    if (u < -1e-7 || u > 1 + 1e-7) return Infinity;
     const qx = ry * uz - rz * uy;
     const qy = rz * ux - rx * uz;
     const qz = rx * uy - ry * ux;
     const v = (dx * qx + dy * qy + dz * qz) * inv;
-    if (v < -1e-7 || u + v > 1 + 1e-7) return false;
-    const t = (vx * qx + vy * qy + vz * qz) * inv;
-    return t > epsilon && t < 1 - epsilon;
+    if (v < -1e-7 || u + v > 1 + 1e-7) return Infinity;
+    return (vx * qx + vy * qy + vz * qz) * inv;
 }
 
 function boxDistanceSquared(point, bounds) {

@@ -61,6 +61,11 @@ vec4 CCStandardShadingAdditive (StandardSurface s, vec4 shadowPos) {
         shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);
       }
     #endif
+    #if CC_USE_NEURAL_POINT_SHADOW && !USE_INSTANCING && defined(CC_NEURAL_POINT_SHADOW_INCLUDED)
+      if (IS_POINT_LIGHT(cc_lightPos[i].w)) {
+        shadow = CCNeuralPointShadowFactor(position, N, cc_lightPos[i].xyz, cc_lightSizeRangeAngle[i].y);
+      }
+    #endif
 
     finalColor += SNL * cc_lightColor[i].rgb * shadow * cc_lightColor[i].w * illum * att * (diffuseContrib + lspec);
   }

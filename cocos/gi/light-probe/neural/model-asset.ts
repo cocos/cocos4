@@ -65,6 +65,21 @@ function isRecord (value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+/** Read the training identity even when the target volume's bounds have changed. */
+export function readTrainingSourceKeys (value: unknown): Map<ProbeLightKind, string> | null {
+    if (!isRecord(value) || value.format !== assetFormat || !Array.isArray(value.models)
+        || value.models.length < 1 || value.models.length > 3) return null;
+    const keys = new Map<ProbeLightKind, string>();
+    for (const model of value.models) {
+        if (!isRecord(model)) return null;
+        const { lightKind = 'omni', sourceKey } = model;
+        if ((lightKind !== 'omni' && lightKind !== 'spot' && lightKind !== 'directional')
+            || typeof sourceKey !== 'string' || !/^[a-f0-9]{64}$/.test(sourceKey) || keys.has(lightKind)) return null;
+        keys.set(lightKind, sourceKey);
+    }
+    return keys;
+}
+
 function hasNumbers (value: unknown, length: number): value is number[] {
     if (!Array.isArray(value) || value.length !== length) return false;
     for (const number of value) if (!Number.isFinite(number)) return false;
@@ -83,10 +98,13 @@ function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: Pr
     if (!isRecord(value)) throw new Error('Invalid neural probe model entry.');
     const {
         lightKind = 'omni', layers, weights, validation, inputCenter, inputScale, activation, output, probeStride,
-        lightDomain: trainedDomain, placement: trainedPlacement, training, geometry, metrics, timings,
+        lightDomain: trainedDomain, placement: trainedPlacement, training, geometry, metrics, timings, sourceKey,
     } = value;
     if (lightKind !== 'omni' && lightKind !== 'spot' && lightKind !== 'directional') {
         throw new Error('Unsupported neural probe light kind.');
+    }
+    if (sourceKey !== undefined && (typeof sourceKey !== 'string' || !/^[a-f0-9]{64}$/.test(sourceKey))) {
+        throw new Error('The saved neural probe training fingerprint is invalid.');
     }
     if (!isRecord(trainedDomain) || !hasNumbers(trainedDomain.min, 3) || !hasNumbers(trainedDomain.max, 3)
         || !sameNumbers(trainedDomain.min, lightDomain.min) || !sameNumbers(trainedDomain.max, lightDomain.max)) {

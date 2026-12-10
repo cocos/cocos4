@@ -28,3 +28,5 @@ export * from './sh';
 export * from './light-probe';
 export * from './light-probe-group';
 export * from './neural-probe-volume';
+export type { NeuralProbeVisibilityAssetData } from './neural/probe-visibility-asset';
+export * from './neural-planar-mirror';

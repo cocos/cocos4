@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { warn } from '../../../core';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
 
 const panelName = 'data-neural-probe-diagnostics';
@@ -46,6 +47,17 @@ export function drawProbeDiagnostics (volume: NeuralProbeVolume, entry: HTMLElem
         entry = document.createElement('div');
         entry.dataset.volume = volume.uuid;
         entry.setAttribute('style', 'margin-top:4px;padding:8px 10px;background:#142332eb;color:#fff;white-space:pre-wrap;font:12px/1.45 monospace');
+        const text = document.createElement('div');
+        const retrain = document.createElement('button');
+        retrain.type = 'button';
+        retrain.textContent = 'Retrain and Save';
+        retrain.style.pointerEvents = 'auto';
+        retrain.style.marginTop = '6px';
+        retrain.addEventListener('click', () => {
+            retrain.disabled = true;
+            volume.retrain().catch(warn);
+        });
+        entry.append(text, retrain);
         panel.appendChild(entry);
     }
 
@@ -77,15 +89,20 @@ export function drawProbeDiagnostics (volume: NeuralProbeVolume, entry: HTMLElem
     });
     if (visible.length > lines.length) lines.push(`  +${visible.length - lines.length} more`);
     if (receiver && !visible.length) lines.push('  No rendered mesh under this node');
-    entry.textContent = [
+    const text = entry.firstElementChild!;
+    const retrain = entry.lastElementChild as HTMLButtonElement;
+    text.textContent = [
         `Probe volume: ${volume.node.name} · priority ${volume.priority} · gain ${volume.indirectIntensity}`,
         `Model: ${asset ?? (source || '—')}`,
         `Status: ${status}${state?.error ? ` · ${state.error}` : ''}`,
+        ...(state?.modelNotice ? [state.modelNotice] : []),
         `Lights: ${lights.join(', ') || '—'}`,
         `Receivers: ${active.length}${receiver ? ` / ${receivers.length} under ${receiver.name}` : ''}`,
         ...lines,
         ...(state?.missingLightKinds?.length ? [`Missing light models: ${state.missingLightKinds.join(', ')}`] : []),
         ...(state?.editorSaveError ? [`Creator save: ${state.editorSaveError}`] : []),
     ].join('\n');
+    retrain.hidden = !state?.modelNotice && !state?.editorSaveError;
+    retrain.disabled = !['ready', 'stale', 'error', 'idle'].includes(status);
     return entry;
 }

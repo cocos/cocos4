@@ -45,7 +45,7 @@ import { isEnableEffect } from '../../rendering/define';
 import type { Model } from '../../render-scene/scene';
 import type { ReflectionProbeManager } from '../reflection-probe';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
-import { isNeuralProbeMaterial } from '../../gi/light-probe/neural/material';
+import { isNeuralProbeReceiverMaterial } from '../../gi/light-probe/neural/material';
 
 const { ccclass, help, executeInEditMode, executionOrder, menu, visible, type,
     formerlySerializedAs, serializable, editable, disallowAnimation } = _decorator;
@@ -1210,7 +1210,7 @@ export class MeshRenderer extends ModelRenderer {
         const primitives = this._mesh?.struct.primitives;
         // All sub-models share one SH block. Preserve existing behavior for mixed material families.
         this._model.allowNeuralProbe = !!primitives?.length && primitives.every(
-            (_, index) => isNeuralProbeMaterial(this.getRenderMaterial(index)),
+            (_, index) => isNeuralProbeReceiverMaterial(this.getRenderMaterial(index)),
         );
     }
 

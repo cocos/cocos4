@@ -25,7 +25,7 @@ function isLocalRequest(req, requireOrigin) {
     const remote = req.socket?.remoteAddress;
     if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/.test(host)
         || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)
-        || req.headers['sec-fetch-site'] === 'cross-site') return false;
+        || req.headers['sec-fetch-site'] === 'cross-site') { return false; }
     const protocol = req.socket.encrypted ? 'https' : 'http';
     return origin === `${protocol}://${host}` || (!requireOrigin && origin === undefined);
 }
@@ -46,8 +46,8 @@ function reply(res, status, value) {
 
 async function readJson(req) {
     const size = Number(req.headers['content-length']);
-    if (size > maxBytes) throw new RequestError(413, 'The neural probe model exceeds the preview upload limit.');
-    if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) return req.body;
+    if (size > maxBytes) { throw new RequestError(413, 'The neural probe model exceeds the preview upload limit.'); }
+    if (req.body && typeof req.body === 'object' && !Buffer.isBuffer(req.body)) { return req.body; }
 
     let bytes = 0;
     const chunks = [];
@@ -58,10 +58,10 @@ async function readJson(req) {
     } else {
         for await (const chunk of req) {
             bytes += chunk.length;
-            if (bytes <= maxBytes) chunks.push(chunk);
+            if (bytes <= maxBytes) { chunks.push(chunk); }
         }
     }
-    if (bytes > maxBytes) throw new RequestError(413, 'The neural probe model exceeds the preview upload limit.');
+    if (bytes > maxBytes) { throw new RequestError(413, 'The neural probe model exceeds the preview upload limit.'); }
     try {
         return JSON.parse(Buffer.concat(chunks).toString('utf8'));
     } catch {
@@ -78,16 +78,35 @@ function parseReceiver(request) {
     return { sceneUuid, nodeUuid, componentUuid };
 }
 
-async function inspectVolume(receiver, modelUuid) {
+async function inspectVolume(receiver) {
     const target = await Editor.Message.request('scene', 'execute-scene-script', {
         name: extensionName,
         method: 'inspectVolume',
-        args: [{ ...receiver, modelUuid }],
+        args: [receiver],
     });
     if (!target || target.index < 0) {
         throw new RequestError(409, 'The target NeuralProbeVolume is no longer in the open Creator scene.');
     }
     return target;
+}
+
+async function verifySourceKeys(receiver, model) {
+    const expected = model.models.filter((item) => item.sourceKey !== undefined)
+        .map((item) => [item.lightKind ?? 'omni', item.sourceKey]);
+    if (!expected.length) { return; }
+
+    const current = await Editor.Message.request('scene', 'execute-scene-script', {
+        name: extensionName,
+        method: 'inspectSourceKeys',
+        args: [{ ...receiver, kinds: expected.map(([kind]) => kind) }],
+    });
+    if (!Array.isArray(current)) {
+        throw new RequestError(409, 'Creator could not verify the neural probe training source in the open scene.');
+    }
+    const keys = new Map(current);
+    if (expected.some(([kind, key]) => key !== keys.get(kind))) {
+        throw new RequestError(409, 'The saved scene no longer matches the probe training source. Reopen preview and train again.');
+    }
 }
 
 function isChild(path, parent) {
@@ -114,42 +133,32 @@ function fingerprint(content) {
     return createHash('sha256').update(content).digest('hex');
 }
 
-async function storeModel(receiver, model, target) {
+async function storeModel(receiver, model) {
     const folderPath = await resolveFolder();
     const owner = { sceneUuid: receiver.sceneUuid, componentUuid: receiver.componentUuid };
     const content = JSON.stringify({ format: model.format, models: model.models, owner });
     const name = fingerprint(JSON.stringify(owner)).slice(0, 32);
     const suffix = fingerprint(content).slice(0, 24);
 
-    for (const stem of [name, `${name}-${suffix}`]) {
-        const url = `${folder}/${stem}.json`;
+    const newUrl = `${folder}/${name}-${suffix}.json`;
+
+    // Keep an identical legacy asset when present. New content never overwrites a bound model.
+    for (const url of [`${folder}/${name}.json`, newUrl]) {
         const info = await Editor.Message.request('asset-db', 'query-asset-info', url);
         if (!info) {
-            const created = await Editor.Message.request('asset-db', 'create-asset', url, content, { overwrite: false, rename: false });
-            if (created?.uuid) return { uuid: created.uuid, url };
-            throw new RequestError(409, 'Creator could not create the model asset.');
+            if (url === newUrl) {
+                const created = await Editor.Message.request('asset-db', 'create-asset', url, content, { overwrite: false, rename: false });
+                if (created?.uuid) { return { uuid: created.uuid, url }; }
+                throw new RequestError(409, 'Creator could not create the model asset.');
+            }
+            continue;
         }
 
         const path = await Editor.Message.request('asset-db', 'query-path', url);
-        if (!path || !isChild(await fs.realpath(path), folderPath)) continue;
-        const old = await fs.readFile(path, 'utf8');
-        let existing;
-        try {
-            existing = JSON.parse(old);
-        } catch {
-            continue;
+        const physicalPath = path && await fs.realpath(path);
+        if (physicalPath && isChild(physicalPath, folderPath) && await fs.readFile(physicalPath, 'utf8') === content) {
+            return { uuid: info.uuid, url };
         }
-        if (existing.owner?.sceneUuid !== owner.sceneUuid || existing.owner?.componentUuid !== owner.componentUuid) continue;
-        if (old === content) return { uuid: info.uuid, url };
-
-        const users = await Editor.Message.request('asset-db', 'query-asset-users', info.uuid);
-        const live = await inspectVolume(receiver, info.uuid);
-        if (live.boundUuid !== target.boundUuid) throw new RequestError(409, 'The model binding changed while the preview was saving.');
-        // Only update a model owned by this volume and unused by other scene assets or volumes.
-        if (live.shared || !Array.isArray(users) || users.some((uuid) => uuid !== receiver.sceneUuid)) continue;
-        const updated = await Editor.Message.request('asset-db', 'save-asset', url, content);
-        if (updated?.uuid === info.uuid) return { uuid: updated.uuid, url };
-        throw new RequestError(409, 'Creator could not update the model asset.');
     }
     throw new RequestError(409, 'The managed model asset filenames are already in use.');
 }
@@ -167,13 +176,15 @@ async function saveModel(receiver, model) {
     }
 
     await requireCleanScene();
-    const asset = await storeModel(receiver, model, initial);
+    await verifySourceKeys(receiver, model);
+    const asset = await storeModel(receiver, model);
     const target = await inspectVolume(receiver);
     if (target.boundUuid !== initial.boundUuid || !matchesVolume(model, target)) {
         throw new RequestError(409, 'The volume was edited while the preview was saving.');
     }
+    await verifySourceKeys(receiver, model);
     await requireCleanScene();
-    if (target.boundUuid === asset.uuid) return asset;
+    if (target.boundUuid === asset.uuid) { return asset; }
 
     const undoId = await Editor.Message.request('scene', 'begin-recording', receiver.nodeUuid);
     try {
@@ -191,10 +202,10 @@ async function saveModel(receiver, model) {
             throw new RequestError(409, 'Creator could not bind the model to the target NeuralProbeVolume.');
         }
     } catch (error) {
-        if (undoId) await Editor.Message.request('scene', 'cancel-recording', undoId);
+        if (undoId) { await Editor.Message.request('scene', 'cancel-recording', undoId); }
         throw error;
     }
-    if (undoId) await Editor.Message.request('scene', 'end-recording', undoId);
+    if (undoId) { await Editor.Message.request('scene', 'end-recording', undoId); }
 
     if ((await inspectVolume(receiver)).boundUuid !== asset.uuid) {
         throw new RequestError(409, 'The target volume changed before Creator could save the scene.');
@@ -207,7 +218,7 @@ async function saveModel(receiver, model) {
 }
 
 function enqueueSave(task) {
-    if (pendingSaves >= maxPendingSaves) throw new RequestError(429, 'The Creator preview model save queue is full.');
+    if (pendingSaves >= maxPendingSaves) { throw new RequestError(429, 'The Creator preview model save queue is full.'); }
     ++pendingSaves;
     // Both the asset and scene writes must finish before the next component is bound.
     const save = saveTail.then(task).finally(() => { --pendingSaves; });
@@ -219,30 +230,34 @@ const routes = {
     get: [{
         url: '/neural-probe-model/session',
         async handle(req, res) {
-            if (!isLocalRequest(req, false)) return reply(res, 403, { error: 'Local Creator preview required.' });
-            reply(res, 200, { token });
+            if (!isLocalRequest(req, false)) {
+                reply(res, 403, { error: 'Local Creator preview required.' });
+                return;
+            }
+            reply(res, 200, { token, sourceKeyVersion: 1 });
         },
     }],
     post: [{
         url: '/neural-probe-model/save',
         async handle(req, res) {
             if (!isLocalRequest(req, true) || !hasToken(req)) {
-                return reply(res, 403, { error: 'Local Creator preview session required.' });
+                reply(res, 403, { error: 'Local Creator preview session required.' });
+                return;
             }
             try {
                 await enqueueSave(async () => {
-                    if (res.destroyed) return;
+                    if (res.destroyed) { return; }
                     const request = await readJson(req);
-                    if (res.destroyed) return;
+                    if (res.destroyed) { return; }
                     const receiver = parseReceiver(request);
                     const asset = await saveModel(receiver, request.model);
-                    if (!res.destroyed) reply(res, 200, asset);
+                    if (!res.destroyed) { reply(res, 200, asset); }
                 });
             } catch (error) {
-                if (!(error instanceof RequestError)) console.error('[neural-probe-model]', error);
-                if (!res.destroyed) reply(res, error.status || 500, {
+                if (!(error instanceof RequestError)) { console.error('[neural-probe-model]', error); }
+                if (!res.destroyed) { reply(res, error.status || 500, {
                     error: error instanceof RequestError ? error.message : 'Creator could not save the neural probe model.',
-                });
+                }); }
             }
         },
     }],

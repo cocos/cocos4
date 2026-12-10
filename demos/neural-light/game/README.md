@@ -37,13 +37,36 @@ Corridor 打包依赖 Creator 自带的 `FBX-glTF-conv`。脚本默认查找本�
 
 ## Creator 自动保存与发布预训练模型
 
-将 [Creator 扩展](../creator-extension)复制到工程的 `extensions/neural-probe-model/`，启动 Creator 并用本机浏览器预览。预览前保存场景，训练期间保持该场景打开。首次完成训练后，扩展在 `assets/NeuralProbeModels/` 下导入模型 JSON，设置该 `NeuralProbeVolume` 的 **Probe Model Asset** 并保存场景。对照工程的「重新训练并保存」可以更新模型。提交场景和生成的资源（含 `.meta`），构建会通过场景引用收集模型。
+使用已集成神经探针扩展的 Creator 打开工程，保存场景，再启动本机浏览器预览。训练期间保持对应场景打开。扩展在 `assets/NeuralProbeModels/` 下导入训练完成的模型 JSON，设置该 `NeuralProbeVolume` 的 **Probe Model Asset** 并保存场景。Inspector 提供模型状态，可检查绑定的模型是否仍与场景匹配。使用「重新训练并保存」可更新模型。训练产物按内容保存，旧模型继续可供已有引用使用。提交场景和生成的资源（含 `.meta`），构建会通过场景引用收集模型。
+
+Creator 的发行构建在打包 `app.asar` 和签名前，将扩展放入编辑器的 `modules/engine-extensions/extensions/neural-probe-model`。从引擎根目录执行以下命令，参数指向 Creator 发行流水线中已准备好的 `app` 目录。
+
+```bash
+node scripts/stage-creator-neural-probe-extension.cjs /path/to/creator/app
+```
+
+未集成扩展的开发版 Creator 可以把 [扩展源码](../../../editor/extensions/neural-probe-model)复制到工程的 `extensions/neural-probe-model/`。使用已集成的版本时，可以移除之前手动安装的同名工程扩展。
 
 独立 Web 页面也可以通过 `volume.exportModelAsset()` 取得模型数据，序列化为 JSON。导入 Creator 后，可将该 `JsonAsset` 赋给组件的 **Probe Model Asset**。
 
-已配置资源时，组件加载并校验其中的权重、探针点位和灯位范围，再直接推理。此路径跳过场景采集、IndexedDB 和训练 Worker，也可以在关闭 **Auto Train** 时启用。资源与训练时的场景对应，变更静态几何、材质或训练范围后应重新生成模型。`retrain()` 可以显式重新训练并导出新版本。发布到微信或抖音前需要验证目标构建和真机的材质、资源加载以及渲染后端。
+已配置资源时，游戏包直接校验并加载权重、探针点位和灯位范围，跳过场景采集、IndexedDB 和训练 Worker。关闭 **Auto Train** 时也可以走这条路径。Creator 预览额外比较当前训练输入的指纹。静态几何、参与训练的材质属性或训练范围变化后，过期模型停止在预览里供光，并显示 **Retrain and Save**。没有指纹的早期模型仍可加载，预览会显示未验证提示。灯和角色的运行时移动可以继续使用同一份模型。
+
+`retrain()` 可以显式重新训练并导出新版本。发布到微信或抖音前需要验证目标构建和真机的材质、资源加载以及渲染后端。
+
+Creator 3.8.8 和 PinK 的构建预检仅面向带神经探针能力的 Cocos 4 引擎。预检直接读取参与构建的已保存场景和模型，记录绑定、引用、格式和明确保存的探针数量问题。无法取得运行时场景指纹时保留未验证状态。校验服务不可用时跳过预检，构建继续使用原有资源和流程。
+
+### 自动重训与平面镜
+
+- **Auto Retrain on Edit** 默认关闭。开启后，本机 Creator 浏览器预览打开或自动刷新时会等待编辑稳定，检查已绑定模型的训练指纹。指纹变化后优先使用当前输入的缓存。缓存未命中时启动 Worker，并通过 Creator 保存模型。早期没有指纹的模型仍支持手动重新训练并保存。发布包继续使用预训练资产。
+- **NeuralPlanarMirror** 默认关闭。在镜面节点上添加组件，令本地 +Y 朝向反射面外侧，指定源相机和接收网格。接收网格使用支持平面反射的低粗糙度 Standard 材质。需要出现在镜中的场景网格沿用 `Bake To Reflection Probe` 设置。打开 **Enable Reflection** 后，WebGL2 和 WebGPU 通过现有反射管线渲染一层平面镜，使用半分辨率并限制最长边为 720 像素。其他 Web 后端会跳过镜面。关闭时释放新增资源并恢复接收网格的设置。
 
 关闭 **Auto Train** 且未绑定模型时，组件保持空闲。可在浏览器预览显式调用 `retrain()`。多个体积可使用同一个 Worker 文件，小游戏运行时会按顺序启动训练任务。
+
+### Creator 场景视图
+
+绑定 **Probe Model Asset** 后，在 `NeuralProbeVolume` 面板点击「启动场景视图预览」，或将 **Editor Realtime Preview** 设为 `1`。保存场景或 Prefab 后，开关随组件保存。Scene View 将 CPU 推理限频为 15 Hz，只使用绑定模型。移动灯或接收物可以检查间接光。训练仍通过浏览器预览完成。
+
+将 **Editor Realtime Preview** 设为 `0` 即停止更新并清除临时探针场。若编辑器已经完全无响应，关闭该工程后可在文本编辑器中把目标 `cc.NeuralProbeVolume` 的 `_editorPreview` 改为 `0`，然后从 Dashboard 重新打开。省略该字段时默认关闭。
 
 ## 原生平台使用预训练模型
 
