@@ -100,9 +100,12 @@ export interface IPhysicsSelector {
 
     /**
      * @en
-     * Switch to the physics backend corresponding to the id in the registry.
+     * Recreate the physics world with the registered backend. Release the previous scene's
+     * physics components before switching. If Box2D v3 was not selected at startup,
+     * await loadWasmModuleBox2DV3() before switching to it.
      * @zh
-     * 切换为注册表里对应 id 的物理后端。
+     * 使用注册表中对应的后端重建物理世界。切换前请释放旧场景的物理组件。
+     * 若启动时使用其他后端，切换到 Box2D v3 前请等待 loadWasmModuleBox2DV3() 完成。
      */
     switchTo: (id: IPhysicsEngineId) => void,
 
@@ -122,18 +125,20 @@ function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
 }
 
 function switchTo (id: IPhysicsEngineId): void {
-    //if (!selector.runInEditor) return;
     const mutableSelector = selector as Mutable<IPhysicsSelector>;
-    selector.physicsWorld?.destroy?.();
-    if (selector.physicsWorld && id !== selector.id && selector.backend[id] != null) {
+    const previousWorld = selector.physicsWorld;
+    const nextWrapper = previousWorld && id !== selector.id ? selector.backend[id] : undefined;
+    // Keep the current world and its backend together until the next world is ready.
+    const nextWorld = createPhysicsWorld(nextWrapper ?? selector.wrapper);
+    previousWorld?.destroy?.();
+    if (nextWrapper) {
         if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
         mutableSelector.id = id;
-        mutableSelector.wrapper = selector.backend[id];
-        mutableSelector.physicsWorld = createPhysicsWorld();
-    } else {
-        if (!EDITOR && !TEST) debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
-        mutableSelector.physicsWorld = createPhysicsWorld();
+        mutableSelector.wrapper = nextWrapper;
+    } else if (!EDITOR && !TEST) {
+        debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
     }
+    mutableSelector.physicsWorld = nextWorld;
 }
 
 /**
@@ -178,9 +183,9 @@ export function checkPhysicsModule (obj: any): boolean {
     return false;
 }
 
-export function createPhysicsWorld (): IPhysicsWorld {
-    if (DEBUG && checkPhysicsModule(selector.wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
-    return new selector.wrapper.PhysicsWorld();
+export function createPhysicsWorld (wrapper = selector.wrapper): IPhysicsWorld {
+    if (DEBUG && checkPhysicsModule(wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
+    return new wrapper.PhysicsWorld();
 }
 
 const EntireBody: IRigidBody2D = {

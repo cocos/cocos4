@@ -198,16 +198,16 @@ export class Collider2D extends Eventify(Component) {
 
     /**
      * @en
-     * The rigid body used by this collider. The explicit attachment takes precedence over a rigid body on this node.
+     * The explicitly attached rigid body, or the same-node rigid body found during initialization.
      * @zh
-     * 此碰撞体使用的刚体。显式绑定优先于当前节点上的刚体。
+     * 显式绑定的刚体，或初始化时在同一节点上找到的刚体。
      */
     get body (): RigidBody2D | null {
         const target = this._attachedRigidBody;
         if (target) {
             return isValid(target, true) && isValid(target.node, true) && this.node.scene === target.node.scene ? target : null;
         }
-        return this.getComponent(RigidBody2D);
+        return this._body;
     }
 
     /**
@@ -265,6 +265,8 @@ export class Collider2D extends Eventify(Component) {
             if (this._shape.onLoad) {
                 this._shape.onLoad();
             }
+
+            this._body = this.getComponent(RigidBody2D);
         }
     }
 
@@ -339,6 +341,8 @@ export class Collider2D extends Eventify(Component) {
     // protected properties
 
     protected _shape: IBaseShape | null = null;
+    protected _body: RigidBody2D | null = null;
+
     @serializable
     private _attachedRigidBody: RigidBody2D | null = null;
 

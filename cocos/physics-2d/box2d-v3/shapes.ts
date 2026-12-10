@@ -26,8 +26,8 @@ import type { Graphics } from '../../2d/components/graphics';
 import { Rect, Vec2, warn } from '../../core';
 import type { IVec2Like } from '../../core';
 import { Node } from '../../scene-graph';
-import { ECapsuleDirection2D, PhysicsGroup2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO } from '../framework';
-import type { BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Collider2D, PolygonCollider2D, RigidBody2D } from '../framework';
+import { ECapsuleDirection2D, PhysicsGroup2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO, RigidBody2D } from '../framework';
+import type { BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Collider2D, PolygonCollider2D } from '../framework';
 import { ConvexPartition } from '../framework/utils/polygon-partition';
 import { AttachedColliderPose } from '../framework/utils/attached-collider-pose';
 import type { IBaseShape, IBoxShape, ICircleShape, IPolygonShape } from '../spec/i-physics-shape';
@@ -90,7 +90,7 @@ export abstract class Box2D3Shape implements IBaseShape {
 
     private _attach (): void {
         const component = this._component;
-        const rigidBody = component.body;
+        const rigidBody = component.attachedRigidBody ? component.body : component.getComponent(RigidBody2D);
         if (rigidBody) {
             const owner = rigidBody.impl;
             if (!(owner instanceof Box2D3RigidBody) || !owner.impl) return;

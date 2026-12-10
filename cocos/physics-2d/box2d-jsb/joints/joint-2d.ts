@@ -25,6 +25,10 @@ import { IJoint2D } from '../../spec/i-physics-joint';
 import { Joint2D, PhysicsSystem2D, RigidBody2D } from '../../framework';
 import { b2PhysicsWorld } from '../physics-world';
 
+interface NativeFixture extends Pick<b2jsb.Fixture, 'Refilter'> {
+    GetNext (): NativeFixture | null;
+}
+
 export class b2Joint implements IJoint2D {
     get impl (): b2jsb.Joint | null {
         return this._b2joint;
@@ -76,8 +80,9 @@ export class b2Joint implements IJoint2D {
             this._init();
         }
         if (refilter && this._b2joint) {
-            // Recheck fixtures that were filtered out while the joint prevented collision.
-            for (let fixture = body.GetFixtureList(); fixture; fixture = fixture.GetNext()) {
+            // The native binding returns a nullable fixture list. Keep the legacy public typings for existing callers.
+            const firstFixture = body.GetFixtureList() as unknown as NativeFixture | null;
+            for (let fixture = firstFixture; fixture; fixture = fixture.GetNext()) {
                 fixture.Refilter();
             }
         }

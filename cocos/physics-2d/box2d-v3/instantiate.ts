@@ -45,6 +45,10 @@ import {
 
 let initialization: Promise<void> | undefined;
 
+/**
+ * @en Prepare the Box2D v3 WASM module without switching the active physics backend.
+ * @zh 加载 Box2D v3 的 WASM 模块，当前物理后端继续运行。
+ */
 export function waitForBox2D3 (): Promise<void> {
     if (!initialization) {
         initialization = ensureWasmModuleReady().then(async () => {
@@ -58,6 +62,9 @@ export function waitForBox2D3 (): Promise<void> {
             api = result.instance.exports as Box2D3Api;
             api._initialize?.();
             setBox2D3Api(api);
+        }).catch((error: unknown) => {
+            initialization = undefined;
+            throw error;
         });
     }
     return initialization;

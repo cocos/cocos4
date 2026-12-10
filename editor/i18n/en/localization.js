@@ -1030,20 +1030,20 @@ module.exports = link(mixin({
             description: "Builtin 2D physics system support.",
         },
         physics_2d_box2d: {
-            label: "Box2D Based 2D Physics System",
-            description: "2D Physics system that based on Box2D.",
+            label: "Box2D 2.3.2 (JavaScript)",
+            description: "The default 2D physics backend, provided by @cocos/box2d 1.0.2.",
         },
         physics_2d_box2d_wasm: {
-            label: "Box2D-wasm Based 2D Physics System",
-            description: "2D Physics system that based on Box2D-wasm.",
+            label: "Box2D v2 (WASM / asm.js)",
+            description: "The existing Box2D v2 backend from the pinned Cocos engine external libraries.",
         },
         physics_2d_box2d_v3: {
-            label: "Box2D v3 2D Physics System (Experimental)",
-            description: "Box2D v3 with WebAssembly on Web. Existing physics projects should verify their simulation and contact behavior before switching.",
+            label: "Box2D 3.2.0 (WASM, Experimental)",
+            description: "An opt-in HTML5 backend. Select WASM or both for native-code packaging. Review solver settings, joints and contact callbacks when migrating from v2.",
         },
         physics_2d_box2d_jsb: {
-            label: "Box2D-JSB Based 2D Physics System",
-            description: "2D Physics system that based on Box2D-JSB.",
+            label: "Box2D 2.4.0 (Native JSB)",
+            description: "The Box2D v2 backend linked into the native engine.",
         },
         intersection_2d: {
             label: "2D Intersection Algorithms",

@@ -25,12 +25,11 @@
 import b2 from '@cocos/box2d';
 
 import { IBaseShape } from '../../spec/i-physics-shape';
-import { Collider2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO } from '../../../../exports/physics-2d-framework';
+import { Collider2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO, RigidBody2D } from '../../../../exports/physics-2d-framework';
 import { Rect, Vec3 } from '../../../core';
 import { b2PhysicsWorld } from '../physics-world';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
 import { AttachedColliderPose } from '../../framework/utils/attached-collider-pose';
-import type { RigidBody2D } from '../../framework';
 
 const tempFilter = new b2.Filter();
 const lowerBound = new b2.Vec2();
@@ -167,7 +166,7 @@ export class b2Shape2D implements IBaseShape {
 
         const comp = this.collider;
         const scale = comp.node.worldScale;
-        const body = comp.body;
+        const body = comp.attachedRigidBody ? comp.body : comp.getComponent(RigidBody2D);
         let relativePosition = Vec3.ZERO;
         if (body?.impl?.impl) {
             this._rigidBody = body;

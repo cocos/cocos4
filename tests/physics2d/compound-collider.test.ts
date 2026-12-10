@@ -136,6 +136,21 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         expect(system.testPoint(new Vec2(74, 36)).includes(box)).toBe(true);
     });
 
+    test('adding a same-node body preserves the original body lookup and fixture until apply', () => {
+        const node = addNode(24, 0);
+        const box = node.addComponent(BoxCollider2D);
+        box.size.set(64, 32);
+        box.apply();
+
+        const body = node.addComponent(RigidBody2D);
+        expect(box.body).toBeNull();
+        expect(body.getMass()).toBeLessThan(2);
+        expect(system.testPoint(new Vec2(24, 0)).includes(box)).toBe(true);
+
+        box.apply();
+        expect(body.getMass()).toBeCloseTo(2);
+    });
+
     test('registers a collider that loads before its target becomes active', () => {
         const owner = addNode(0, 0);
         owner.active = false;

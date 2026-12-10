@@ -26,12 +26,11 @@ import { B2, getImplPtr, addImplPtrReference, addImplPtrReferenceWASM, removeImp
     removeImplPtrReferenceWASM,
     B2ObjectType } from '../instantiated';
 import { IBaseShape } from '../../spec/i-physics-shape';
-import { Collider2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO } from '../../../../exports/physics-2d-framework';
+import { Collider2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO, RigidBody2D } from '../../../../exports/physics-2d-framework';
 import { Rect, Vec3 } from '../../../core';
 import { B2PhysicsWorld } from '../physics-world';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
 import { AttachedColliderPose } from '../../framework/utils/attached-collider-pose';
-import type { RigidBody2D } from '../../framework';
 
 const tempFilter = { categoryBits: 0, maskBits: 0, groupIndex: 0 };// new B2.Filter();
 const lowerBound = { x: 0, y: 0 };
@@ -175,7 +174,7 @@ export class B2Shape2D implements IBaseShape {
 
         const comp = this.collider;
         const scale = comp.node.worldScale;
-        const body = comp.body;
+        const body = comp.attachedRigidBody ? comp.body : comp.getComponent(RigidBody2D);
         let relativePosition = Vec3.ZERO;
         if (body?.impl?.impl) {
             this._rigidBody = body;

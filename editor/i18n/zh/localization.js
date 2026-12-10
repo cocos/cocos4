@@ -1008,20 +1008,20 @@ module.exports = link(mixin({
             description: "内置的 2D 物理系统支持。",
         },
         physics_2d_box2d: {
-            label: "基于 Box2D 的 2D 物理系统",
-            description: "基于 Box2D 的 2D 物理系统支持。",
+            label: "Box2D 2.3.2（JavaScript）",
+            description: "默认 2D 物理后端，由 @cocos/box2d 1.0.2 提供。",
         },
         physics_2d_box2d_wasm: {
-            label: "基于 Box2D-wasm 的 2D 物理系统",
-            description: "基于 Box2D-wasm 的 2D 物理系统支持。",
+            label: "Box2D v2（WASM / asm.js）",
+            description: "Cocos 引擎固定版本外部依赖提供的 Box2D v2 后端。",
         },
         physics_2d_box2d_v3: {
-            label: "基于 Box2D v3 的 2D 物理系统（实验性）",
-            description: "通过 WebAssembly 在 Web 平台运行 Box2D v3。已有项目切换后需验证模拟结果与碰撞事件。",
+            label: "Box2D 3.2.0（WASM，实验性）",
+            description: "可选的 HTML5 后端，原生代码打包模式请选择 WASM 或两者都打包。从 v2 迁移时需检查求解设置、关节和接触回调。",
         },
         physics_2d_box2d_jsb: {
-            label: "基于 Box2D JSB 的 2D 物理系统",
-            description: "基于 Box2D JSB 的 2D 物理系统支持。",
+            label: "Box2D 2.4.0（原生 JSB）",
+            description: "链接到原生引擎中的 Box2D v2 后端。",
         },
         intersection_2d: {
             label: "2D 相交检测算法",

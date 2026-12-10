@@ -23,4 +23,4 @@
  THE SOFTWARE.
  */
 
-import '../cocos/physics-2d/box2d-v3/instantiate';
+export { waitForBox2D3 as loadWasmModuleBox2DV3 } from '../cocos/physics-2d/box2d-v3/instantiate';
