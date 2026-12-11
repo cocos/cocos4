@@ -274,8 +274,8 @@ export class ManagedResource {
 
 export class Subpass {
     reset (): void {
-        this.rasterViews.clear();
-        this.computeViews.clear();
+        if (this.rasterViews.size) this.rasterViews.clear();
+        if (this.computeViews.size) this.computeViews.clear();
         this.resolvePairs.length = 0;
     }
     readonly rasterViews: Map<string, RasterView> = new Map<string, RasterView>();
@@ -424,8 +424,8 @@ export class RasterSubpass {
         this.quality = quality;
     }
     reset (subpassID: number, count: number, quality: number): void {
-        this.rasterViews.clear();
-        this.computeViews.clear();
+        if (this.rasterViews.size) this.rasterViews.clear();
+        if (this.computeViews.size) this.computeViews.clear();
         this.resolvePairs.length = 0;
         this.viewport.reset();
         this.subpassID = subpassID;
@@ -448,8 +448,8 @@ export class ComputeSubpass {
         this.subpassID = subpassID;
     }
     reset (subpassID: number): void {
-        this.rasterViews.clear();
-        this.computeViews.clear();
+        if (this.rasterViews.size) this.rasterViews.clear();
+        if (this.computeViews.size) this.computeViews.clear();
         this.subpassID = subpassID;
     }
     readonly rasterViews: Map<string, RasterView> = new Map<string, RasterView>();
@@ -459,10 +459,10 @@ export class ComputeSubpass {
 
 export class RasterPass {
     reset (): void {
-        this.rasterViews.clear();
-        this.computeViews.clear();
-        this.attachmentIndexMap.clear();
-        this.textures.clear();
+        if (this.rasterViews.size) this.rasterViews.clear();
+        if (this.computeViews.size) this.computeViews.clear();
+        if (this.attachmentIndexMap.size) this.attachmentIndexMap.clear();
+        if (this.textures.size) this.textures.clear();
         this.subpassGraph.clear();
         this.width = 0;
         this.height = 0;
@@ -648,8 +648,8 @@ export class ResourceGraph implements BidirectionalGraph
     // MutableGraph
     clear (): void {
         this.z(0);
-        this.m.clear();
-        this.renderPasses.clear();
+        if (this.m.size) this.m.clear();
+        if (this.renderPasses.size) this.renderPasses.clear();
         this.nextFenceValue = 0;
         this.version = 0;
     }
@@ -835,8 +835,8 @@ export class ResourceGraph implements BidirectionalGraph
 
 export class ComputePass {
     reset (): void {
-        this.computeViews.clear();
-        this.textures.clear();
+        if (this.computeViews.size) this.computeViews.clear();
+        if (this.textures.size) this.textures.clear();
     }
     readonly computeViews: Map<string, ComputeView[]> = new Map<string, ComputeView[]>();
     readonly textures: Map<string, ShaderStageFlagBit> = new Map<string, ShaderStageFlagBit>();
@@ -867,7 +867,7 @@ export class MovePass {
 
 export class RaytracePass {
     reset (): void {
-        this.computeViews.clear();
+        if (this.computeViews.size) this.computeViews.clear();
     }
     readonly computeViews: Map<string, ComputeView[]> = new Map<string, ComputeView[]>();
 }
@@ -1030,10 +1030,10 @@ export class Blit {
 
 export class RenderData {
     reset (): void {
-        this.constants.clear();
-        this.buffers.clear();
-        this.textures.clear();
-        this.samplers.clear();
+        if (this.constants.size) this.constants.clear();
+        if (this.buffers.size) this.buffers.clear();
+        if (this.textures.size) this.textures.clear();
+        if (this.samplers.size) this.samplers.clear();
         this.custom = '';
     }
     readonly constants: Map<number, number[]> = new Map<number, number[]>();
@@ -1173,7 +1173,7 @@ export class RenderGraph implements BidirectionalGraph
     // MutableGraph
     clear (): void {
         this.z(0);
-        this.index.clear();
+        if (this.index.size) this.index.clear();
         this.sortedVertices.length = 0;
         this.globalRenderData.reset();
     }
