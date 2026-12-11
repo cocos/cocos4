@@ -38,7 +38,7 @@ import { SubModel } from '../render-scene/scene/submodel';
 import { getPhaseID } from './pass-phase';
 import { Light, LightType } from '../render-scene/scene/light';
 import { SetIndex, UBOShadow, UNIFORM_SHADOWMAP_BINDING,
-    UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
+    UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
     UBOShadowEnum,
     UBOForwardLightEnum,
     UBOForwardLight } from './define';
@@ -180,7 +180,7 @@ export class RenderAdditiveLightQueue {
             if (descriptorSet) {
                 descriptorSet.getBuffer(UBOShadow.BINDING).destroy();
                 descriptorSet.getTexture(UNIFORM_SHADOWMAP_BINDING).destroy();
-                descriptorSet.getTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING).destroy();
+                descriptorSet.getTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING).destroy();
                 descriptorSet.destroy();
             }
             descriptorSetMap.delete(key);
@@ -448,7 +448,7 @@ export class RenderAdditiveLightQueue {
                 if (shadowFrameBufferMap.has(light)) {
                     const texture = shadowFrameBufferMap.get(light)?.colorTextures[0];
                     if (texture) {
-                        descriptorSet.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, texture);
+                        descriptorSet.bindTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, texture);
                     }
                 }
                 break;
@@ -475,7 +475,7 @@ export class RenderAdditiveLightQueue {
             if (isOmniLight(light) && light.shadowMapEnabled) {
                 PipelineUBO.updateShadowUBOLightView(this._pipeline, this._shadowUBO, light, 0);
                 const texture = shadowFrameBufferMap.get(light)?.colorTextures[0];
-                if (texture) descriptorSet.bindTexture(UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, texture);
+                if (texture) descriptorSet.bindTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, texture);
             }
             Color.toArray(this._shadowUBO, shadowInfo.shadowColor, UBOShadowEnum.SHADOW_COLOR_OFFSET);
 

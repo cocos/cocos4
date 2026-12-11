@@ -463,7 +463,7 @@ CCProgram shadow-caster-fs %{
       float hemisphere = cc_shadowLPNNInfo.w < 0.5 ? 1.0 : -1.0;
       float distanceToLight = length(p);
       if (hemisphere * p.z < 0.0 || distanceToLight <= cc_shadowNFLSInfo.x || distanceToLight >= cc_shadowNFLSInfo.y) discard;
-      clipDepth = distanceToLight / cc_shadowNFLSInfo.y;
+      clipDepth = distanceToLight * cc_shadowProjInfo.y;
       gl_FragDepth = clipDepth;
     }
   #endif

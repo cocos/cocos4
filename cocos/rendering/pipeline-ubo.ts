@@ -24,7 +24,7 @@
 
 import { isOmniLight, updateOmniLightShadowUBO } from './shadow/dual-paraboloid';
 import { UBOGlobal, UBOShadow, UBOCamera, UBOCameraEnum, UNIFORM_SHADOWMAP_BINDING,
-    supportsR32FloatTexture, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, UBOCSM, isEnableEffect,
+    supportsR32FloatTexture, UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, UBOCSM, isEnableEffect,
     getDefaultShadowTexture,
     UBOShadowEnum,
     UBOGlobalEnum,
@@ -563,8 +563,7 @@ export class PipelineUBO {
     public updateShadowUBOLight (globalDS: DescriptorSet, light: Light, level = 0): void {
         PipelineUBO.updateShadowUBOLightView(this._pipeline, this._shadowUBO, light, level);
         globalDS.bindTexture(UNIFORM_SHADOWMAP_BINDING, getDefaultShadowTexture(this._pipeline.device));
-        globalDS.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this._pipeline.device));
-        globalDS.bindTexture(UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this._pipeline.device));
+        globalDS.bindTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this._pipeline.device));
         globalDS.update();
         this._pipeline.commandBuffers[0].updateBuffer(globalDS.getBuffer(UBOShadow.BINDING), this._shadowUBO);
     }

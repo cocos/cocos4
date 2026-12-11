@@ -69,7 +69,7 @@ export class ForwardPass extends BasePass {
         }
         if (shadowPass && !isolateLocalShadows) {
             for (const name of shadowPass.spotLightShadows) {
-                if (ppl.containsResource(name)) pass.addTexture(name, 'cc_spotShadowMap', getShadowMapSampler());
+                if (ppl.containsResource(name)) pass.addTexture(name, 'cc_punctualLightShadowMap', getShadowMapSampler());
             }
         }
         const forwardQueue = pass.addQueue(QueueHint.RENDER_OPAQUE);
@@ -90,7 +90,7 @@ export class ForwardPass extends BasePass {
             lightPass.addDepthStencil(slot1, LoadOp.LOAD, StoreOp.STORE);
             const shadowIndex = shadowPass?.shadowLights.indexOf(light) ?? -1;
             if (shadowIndex >= 0) {
-                lightPass.addTexture(shadowPass.spotLightShadows[shadowIndex], shadowPass.getLocalShadowSampler(shadowIndex), getShadowMapSampler());
+                lightPass.addTexture(shadowPass.spotLightShadows[shadowIndex], 'cc_punctualLightShadowMap', getShadowMapSampler());
             }
             return lightPass.addQueue(QueueHint.RENDER_TRANSPARENT, 'forward-add');
         } : undefined);

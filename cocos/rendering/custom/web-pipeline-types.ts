@@ -59,17 +59,11 @@ export function setTextureUBOView (setter: WebSetter, cfg: Readonly<PipelineScen
     if (!setter.hasTexture('cc_shadowMap')) {
         setter.setTexture('cc_shadowMap', pipeline.defaultShadowTexture as Texture);
     }
-    if (!setter.hasSampler('cc_spotShadowMap')) {
-        setter.setSampler('cc_spotShadowMap', pipeline.defaultSampler as Sampler);
+    if (!setter.hasSampler('cc_punctualLightShadowMap')) {
+        setter.setSampler('cc_punctualLightShadowMap', pipeline.defaultSampler as Sampler);
     }
-    if (!setter.hasTexture('cc_spotShadowMap')) {
-        setter.setTexture('cc_spotShadowMap', pipeline.defaultShadowTexture as Texture);
-    }
-    if (!setter.hasSampler('cc_omniLightShadowMap')) {
-        setter.setSampler('cc_omniLightShadowMap', pipeline.defaultSampler as Sampler);
-    }
-    if (!setter.hasTexture('cc_omniLightShadowMap')) {
-        setter.setTexture('cc_omniLightShadowMap', pipeline.defaultShadowTexture as Texture);
+    if (!setter.hasTexture('cc_punctualLightShadowMap')) {
+        setter.setTexture('cc_punctualLightShadowMap', pipeline.defaultShadowTexture as Texture);
     }
 }
 

@@ -330,7 +330,7 @@ class ForwardLighting {
             // Add spot-light pass
             // Save last RenderPass to the `pass` variable
             // TODO(zhouzhenglong): Fix per queue addTexture
-            pass.addTexture(`SpotShadowMap${i}`, 'cc_spotShadowMap');
+            pass.addTexture(`SpotShadowMap${i}`, 'cc_punctualLightShadowMap');
             const queue = pass.addQueue(rendering.QueueHint.BLEND, 'forward-add');
             queue.addScene(camera, rendering.SceneFlags.BLEND, light);
             ++i;
@@ -381,7 +381,7 @@ class ForwardLighting {
             pass.setViewport(viewport);
             pass.addRenderTarget(colorName, LoadOp.LOAD);
             pass.addDepthStencil(depthStencilName, LoadOp.LOAD, storeOp);
-            pass.addTexture(`ShadowMap${id}`, 'cc_spotShadowMap');
+            pass.addTexture(`ShadowMap${id}`, 'cc_punctualLightShadowMap');
             const queue = pass.addQueue(rendering.QueueHint.BLEND, 'forward-add');
             queue.addScene(
                 camera,

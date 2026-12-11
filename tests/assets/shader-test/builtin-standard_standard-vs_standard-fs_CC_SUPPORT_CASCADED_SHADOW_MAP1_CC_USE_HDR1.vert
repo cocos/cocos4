@@ -585,7 +585,7 @@ layout(set = 0, binding = 3) uniform CCCSM
 #endif
 #if CC_RECEIVE_SHADOW
 layout(set = 0, binding = 4) uniform highp sampler2D cc_shadowMap;
-layout(set = 0, binding = 6) uniform highp sampler2D cc_spotShadowMap;
+layout(set = 0, binding = 6) uniform highp sampler2D cc_punctualLightShadowMap;
 #if CC_SUPPORT_CASCADED_SHADOW_MAP
 #if CC_CASCADED_LAYERS_TRANSITION
 int CCGetCSMLevel(layout(location = 2) out bool transitionArea, out float ratio, out vec4 csmPos, out vec4 shadowProjDepthInfo, out vec4 shadowProjInfo, out vec3 shadowViewDir0, out vec3 shadowViewDir1, out vec3 shadowViewDir2, vec3 worldPos)

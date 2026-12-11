@@ -136,7 +136,7 @@ describe('Double Parabolic Shadow', () => {
         };
         queue._updateLightDescriptorSet({ scene: { mainLight: null } }, { updateBuffer: jest.fn() });
         expect(manager.bindTexture).not.toHaveBeenCalled();
-        sets.forEach((set, i) => expect(set.bindTexture).toHaveBeenCalledWith(i === 2 ? 6 : 8, textures[i]));
+        sets.forEach((set, i) => expect(set.bindTexture).toHaveBeenCalledWith(6, textures[i]));
     });
 
     test('custom: When receiving light, exclude non-reused projection hemispheres and do not require the receiver to cast a shadow.', () => {

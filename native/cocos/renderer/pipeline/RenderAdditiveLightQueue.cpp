@@ -472,7 +472,7 @@ void RenderAdditiveLightQueue::updateLightDescriptorSet(const scene::Camera *cam
                 if (shadowFramebufferMap.count(light) > 0) {
                     auto *texture = shadowFramebufferMap.at(light)->getColorTextures()[0];
                     if (texture) {
-                        descriptorSet->bindTexture(SPOTSHADOWMAP::BINDING, texture);
+                        descriptorSet->bindTexture(PUNCTUALLIGHTSHADOWMAP::BINDING, texture);
                     }
                 }
             } break;
@@ -497,7 +497,7 @@ void RenderAdditiveLightQueue::updateLightDescriptorSet(const scene::Camera *cam
         if (isOmniLight(light) && getOmniLightShadowInfo(light).allocated) {
             PipelineUBO::updateShadowUBOLightView(_pipeline, &_shadowUBO, light, 0);
             const auto &maps = sceneData->getShadowFramebufferMap();
-            if (maps.count(light)) descriptorSet->bindTexture(OMNILIGHTSHADOWMAP::BINDING, maps.at(light)->getColorTextures()[0]);
+            if (maps.count(light)) descriptorSet->bindTexture(PUNCTUALLIGHTSHADOWMAP::BINDING, maps.at(light)->getColorTextures()[0]);
         }
 
         memcpy(_shadowUBO.data() + UBOShadow::SHADOW_COLOR_OFFSET, shadowInfo->getShadowColor4f().data(), sizeof(float) * 4);

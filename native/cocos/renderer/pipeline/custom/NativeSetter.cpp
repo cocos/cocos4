@@ -193,11 +193,11 @@ void NativeSetter::setBuiltinSphereLightConstants(
                 light->getRange(),
                 0.F,
                 0.F));
+        setVec4Impl(data, *layoutGraph, "cc_lightBoundingSizeVS", Vec4(light->getArtisticSoftEdge(), 0, 0, 0));
     }
     setPunctualLightShadowUBO(
         pipelineRuntime->getDevice(), *layoutGraph, sceneData,
         camera->getScene()->getMainLight(), *light, data);
-    setVec4Impl(data, *layoutGraph, "cc_lightBoundingSizeVS", Vec4(light->getArtisticSoftEdge(), 0, 0, 0));
 }
 
 void NativeSetter::setBuiltinSpotLightConstants(const scene::SpotLight *light, const scene::Camera *camera) {
@@ -286,11 +286,11 @@ void NativeSetter::setBuiltinPointLightConstants(const scene::PointLight *light,
                 light->getRange(),
                 0.F,
                 0.F));
+        setVec4Impl(data, *layoutGraph, "cc_lightBoundingSizeVS", Vec4(light->getArtisticSoftEdge(), 0, 0, 0));
     }
     setPunctualLightShadowUBO(
         pipelineRuntime->getDevice(), *layoutGraph, sceneData,
         camera->getScene()->getMainLight(), *light, data);
-    setVec4Impl(data, *layoutGraph, "cc_lightBoundingSizeVS", Vec4(light->getArtisticSoftEdge(), 0, 0, 0));
 }
 
 void NativeSetter::setBuiltinRangedDirectionalLightConstants(const scene::RangedDirectionalLight *light, const scene::Camera *camera) {
