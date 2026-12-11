@@ -5,7 +5,7 @@ import test from 'node:test';
 import { Worker } from 'node:worker_threads';
 import { predictTrajectory } from './trajectory.mjs';
 
-const wasmUrl = new URL('../../../cocos/physics-2d/box2d-v3/lib/box2d-v3.wasm', import.meta.url);
+const wasmUrl = new URL('../../../native/external/emscripten/box2d-v3/box2d-v3.wasm', import.meta.url);
 const wasm = await readFile(wasmUrl);
 
 const snapshot = {

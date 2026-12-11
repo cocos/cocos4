@@ -1,4 +1,4 @@
-declare module 'external:../../cocos/physics-2d/box2d-v3/lib/box2d-v3.wasm' {
+declare module 'external:emscripten/box2d-v3/box2d-v3.wasm' {
     const url: string;
     export default url;
 }

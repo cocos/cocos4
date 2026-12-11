@@ -82,7 +82,7 @@ jest.mock(
     'external:emscripten/spine/3.8/spine.wasm',
     'external:emscripten/spine/4.2/spine.wasm',
     'external:emscripten/box2d/box2d.release.wasm.wasm',
-    'external:../../cocos/physics-2d/box2d-v3/lib/box2d-v3.wasm',
+    'external:emscripten/box2d-v3/box2d-v3.wasm',
     'external:emscripten/meshopt/meshopt_decoder.wasm.wasm',
 ].forEach(mockModuleId => {
     jest.mock(mockModuleId, 

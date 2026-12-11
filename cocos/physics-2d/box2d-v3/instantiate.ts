@@ -52,7 +52,7 @@ let initialization: Promise<void> | undefined;
 export function waitForBox2D3 (): Promise<void> {
     if (!initialization) {
         initialization = ensureWasmModuleReady().then(async () => {
-            const wasm = await import('external:../../cocos/physics-2d/box2d-v3/lib/box2d-v3.wasm');
+            const wasm = await import('external:emscripten/box2d-v3/box2d-v3.wasm');
             if (!wasm.default) {
                 throw new Error('Box2D v3 requires a build that includes the WASM asset.');
             }
