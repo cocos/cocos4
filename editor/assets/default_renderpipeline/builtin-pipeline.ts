@@ -151,6 +151,8 @@ export class CameraConfigs {
     nativeHeight = 1;
     width = 1; // Scaled width
     height = 1; // Scaled height
+    readonly viewport = new Viewport();
+    readonly uvRect = new Vec4(1.0, 1.0, 0.0, 0.0);
     // Radiance
     enableHDR = false;
     radianceFormat = gfx.Format.RGBA8;
@@ -186,14 +188,24 @@ function addCopyToScreenPass(
         cameraConfigs.nativeWidth,
         cameraConfigs.nativeHeight,
         'cc-tone-mapping');
+    pass.setViewport(cameraConfigs.viewport);
     pass.addRenderTarget(
         cameraConfigs.colorName,
         LoadOp.CLEAR, StoreOp.STORE,
         sClearColorTransparentBlack);
     pass.addTexture(input, 'inputTexture');
+    pass.setVec4('uvRect', cameraConfigs.uvRect);
     pass.addQueue(rendering.QueueHint.OPAQUE)
         .addFullscreenQuad(cameraConfigs.copyAndTonemapMaterial, 1);
     return pass;
+}
+
+function isFullViewport(cameraConfigs: Readonly<CameraConfigs>): boolean {
+    const viewport = cameraConfigs.viewport;
+    return viewport.left === 0
+        && viewport.top === 0
+        && viewport.width >= cameraConfigs.nativeWidth
+        && viewport.height >= cameraConfigs.nativeHeight;
 }
 
 export function getPingPongRenderTarget(prevName: string, prefix: string, id: number): string {
@@ -1412,9 +1424,28 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
         if (cameraConfigs.remainingPasses === 0) {
-            return this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
-                cameraConfigs.width, cameraConfigs.height,
+            if (!isFullViewport(cameraConfigs)) {
+                // Sub-viewport camera: custom tone-mapping materials don't know uvRect, so
+                // tone-map the whole RT first and then copy its viewport rect to the screen.
+                const id = cameraConfigs.renderWindowId;
+                const ldrColorPrefix = cameraConfigs.enableShadingScale
+                    ? `ScaledLdrColor`
+                    : `LdrColor`;
+                const radianceName = context.colorName;
+                const ldrColorName = getPingPongRenderTarget(radianceName, ldrColorPrefix, id);
+                this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
+                    cameraConfigs.width, cameraConfigs.height,
+                    radianceName, ldrColorName);
+                return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, ldrColorName);
+            }
+            // This pass writes the window, so build it at native size: addRenderPass() sets the
+            // pass viewport from it, and the quad upscales the scaled radiance on the way out.
+            const pass = this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
+                cameraConfigs.nativeWidth, cameraConfigs.nativeHeight,
                 context.colorName, cameraConfigs.colorName);
+            // Clamp the write to the camera viewport, consistent with addCopyToScreenPass().
+            pass.setViewport(cameraConfigs.viewport);
+            return pass;
         } else {
             const id = cameraConfigs.renderWindowId;
             const ldrColorPrefix = cameraConfigs.enableShadingScale
@@ -1531,6 +1562,16 @@ export class BuiltinFXAAPassBuilder implements rendering.PipelinePassBuilder {
                     context.colorName,
                     ldrColorName);
                 return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, ldrColorName);
+            } else if (!isFullViewport(cameraConfigs)) {
+                // Sub-viewport camera: run FXAA into the full-window LDR RT, then copy only
+                // the viewport rect to the screen (no full-window clear or stretch).
+                this._addFxaaPass(ppl, pplConfigs,
+                    cameraConfigs.settings.fxaa.material,
+                    cameraConfigs.width,
+                    cameraConfigs.height,
+                    context.colorName,
+                    ldrColorName);
+                return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, ldrColorName);
             } else {
                 assert(cameraConfigs.width === cameraConfigs.nativeWidth);
                 assert(cameraConfigs.height === cameraConfigs.nativeHeight);
@@ -1618,14 +1659,18 @@ export class BuiltinFsrPassBuilder implements rendering.PipelinePassBuilder {
         --cameraConfigs.remainingPasses;
 
         const inputColorName = context.colorName;
+        const isLastPass = cameraConfigs.remainingPasses === 0;
+        // A sub-viewport camera can't write the window directly: render FSR into the
+        // full-window UiColor RT, then copy the viewport rect to the screen.
+        const useScreenCopyPass = isLastPass && !isFullViewport(cameraConfigs);
         const outputColorName
-            = cameraConfigs.remainingPasses === 0
+            = isLastPass && !useScreenCopyPass
                 ? cameraConfigs.colorName
                 : getPingPongRenderTarget(context.colorName, 'UiColor', cameraConfigs.renderWindowId);
         context.colorName = outputColorName;
 
         assert(!!cameraConfigs.settings.fsr.material);
-        return this._addFsrPass(ppl, pplConfigs, cameraConfigs,
+        const pass = this._addFsrPass(ppl, pplConfigs, cameraConfigs,
             cameraConfigs.settings,
             cameraConfigs.settings.fsr.material,
             cameraConfigs.renderWindowId,
@@ -1635,6 +1680,9 @@ export class BuiltinFsrPassBuilder implements rendering.PipelinePassBuilder {
             cameraConfigs.nativeWidth,
             cameraConfigs.nativeHeight,
             outputColorName);
+        return useScreenCopyPass
+            ? addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, outputColorName)
+            : pass;
     }
     private _addFsrPass(
         ppl: rendering.BasicPipeline,
@@ -1849,6 +1897,27 @@ if (rendering) {
             cameraConfigs.height = cameraConfigs.enableShadingScale
                 ? Math.max(Math.floor(cameraConfigs.nativeHeight * cameraConfigs.shadingScale), 1)
                 : cameraConfigs.nativeHeight;
+
+            // Terminal composite passes must clear, write and sample the same camera viewport,
+            // otherwise a sub-viewport camera wipes or smears what earlier cameras drew.
+            const viewport = camera.viewport;
+            const cameraViewport = cameraConfigs.viewport;
+            cameraViewport.left = Math.round(viewport.x * cameraConfigs.nativeWidth);
+            cameraViewport.top = Math.round(viewport.y * cameraConfigs.nativeHeight);
+            cameraViewport.width = Math.max(Math.round(viewport.width * cameraConfigs.nativeWidth), 1);
+            cameraViewport.height = Math.max(Math.round(viewport.height * cameraConfigs.nativeHeight), 1);
+
+            // camera.viewport is already in backend y orientation (Camera.setViewportInOrientedSpace)
+            // and the fullscreen quad's a_texCoord follows the same convention
+            // (Executor._genQuadVertexData), so uvRect is only scale + offset: no extra V flip.
+            // The executor must keep building the quad from the full screen; generating it from
+            // renderArea instead would apply uvRect twice.
+            cameraConfigs.uvRect.set(
+                cameraViewport.width / cameraConfigs.nativeWidth,
+                cameraViewport.height / cameraConfigs.nativeHeight,
+                cameraViewport.left / cameraConfigs.nativeWidth,
+                cameraViewport.top / cameraConfigs.nativeHeight,
+            );
 
             // Radiance
             cameraConfigs.enableHDR = cameraConfigs.enableFullPipeline

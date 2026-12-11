@@ -11,7 +11,7 @@ CCEffect %{
       depthStencilState:
         depthTest: false
         depthWrite: false
-    - vert: vs
+    - vert: vs-copy
       frag: fs-copy
       pass: cc-tone-mapping
       rasterizerState:
@@ -21,8 +21,33 @@ CCEffect %{
         depthWrite: false
 }%
 
+CCProgram copy-ubo %{
+#pragma rate CopyRect pass
+uniform CopyRect {
+  vec4 uvRect;
+};
+}%
+
 CCProgram vs %{
   #include <./chunks/vs1>
+}%
+
+CCProgram vs-copy %{
+precision highp float;
+#include <legacy/decode-standard>
+#include <post-process/pipeline>
+#include <copy-ubo>
+
+out vec2 v_uv;
+
+void main () {
+  StandardVertInput In;
+  CCDecode(In);
+  FLIP_VULKAN_NDC(In.position);
+  gl_Position = In.position;
+
+  v_uv = a_texCoord * uvRect.xy + uvRect.zw;
+}
 }%
 
 CCProgram fs-tonemap %{
