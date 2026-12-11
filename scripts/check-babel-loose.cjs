@@ -41,7 +41,7 @@ const RULES = {
     'super-accessor': 'do not read/write an inherited accessor via `super` in a loose build; use Reflect.get/set with an explicit receiver',
     'array-spread': 'do not spread a non-array into an array literal (`[].concat(x)` only spreads real arrays); use Array.from(x)',
     'call-spread': 'do not spread a non-array-like value into a call (`apply` drops it); convert it with Array.from(x) first',
-    'array-destructure': 'do not array-destructure a non-array iterable (compiles to index access); convert it with Array.from(x) first',
+    'array-destructure': 'do not array-destructure a non-array iterable (index access / rest slice does not iterate); use Array.from(x) first',
 };
 
 const rel = (sf) => path.relative(ROOT, sf.fileName).replace(/\\/g, '/');
@@ -130,18 +130,19 @@ function analyze (options = {}) {
         }
         return null;
     };
-    const hasStaticModifier = (node) => !!(node.modifiers
-        && node.modifiers.some((m) => m.kind === ts.SyntaxKind.StaticKeyword));
+    const hasModifier = (node, kind) => !!(node.modifiers
+        && node.modifiers.some((m) => m.kind === kind));
+    const hasStaticModifier = (node) => hasModifier(node, ts.SyntaxKind.StaticKeyword);
     // TS 4.9 `accessor x = 1` is a PropertyDeclaration with an `accessor` modifier; tsc emits a
     // real getter/setter for it, so it has to be treated like a get/set declaration. A
     // `declare`/`abstract` accessor has no runtime implementation of its own, so it is skipped.
+    const isAutoAccessor = (decl) => ts.isPropertyDeclaration(decl)
+        && hasModifier(decl, ts.SyntaxKind.AccessorKeyword);
     const isAccessorDecl = (decl) => ts.isGetAccessorDeclaration(decl)
         || ts.isSetAccessorDeclaration(decl)
-        || (ts.isPropertyDeclaration(decl)
-            && !!decl.modifiers
-            && decl.modifiers.some((m) => m.kind === ts.SyntaxKind.AccessorKeyword)
-            && !decl.modifiers.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword
-                || m.kind === ts.SyntaxKind.AbstractKeyword));
+        || (isAutoAccessor(decl)
+            && !hasModifier(decl, ts.SyntaxKind.DeclareKeyword)
+            && !hasModifier(decl, ts.SyntaxKind.AbstractKeyword));
     // Hints must reference a value that exists at runtime. An interface, or an anonymous class
     // expression, has no runtime binding of its own; prefer the expression used in `extends`.
     const enclosingClass = (start) => {
@@ -213,10 +214,16 @@ function analyze (options = {}) {
                     if (accessor) {
                         const isStatic = hasStaticModifier(accessor);
                         const ownerDecl = accessor.parent;
-                        // A get/set declared by a class is a reliable runtime accessor. One declared
-                        // only by an interface/type literal is not: the runtime base may implement
-                        // it as a data property (or a prototype data property).
                         const ownerIsClass = !!ownerDecl && ts.isClassLike(ownerDecl);
+                        // A class declaration is only proof of a runtime accessor when it has an
+                        // implementation. `.d.ts` declarations, `declare class` and abstract
+                        // accessors only promise the shape; the runtime base may use a data
+                        // property. Those stay warnings, like interface get/set signatures.
+                        const ownerHasImplementation = ownerIsClass
+                            && !ownerDecl.getSourceFile().isDeclarationFile
+                            && !hasModifier(ownerDecl, ts.SyntaxKind.DeclareKeyword)
+                            && !hasModifier(ownerDecl, ts.SyntaxKind.AbstractKeyword)
+                            && (isAutoAccessor(accessor) || !!accessor.body);
                         const owner = ownerDecl && ownerDecl.name
                             ? ownerDecl.name.getText()
                             : (ownerIsClass ? 'the base class' : 'the base type');
@@ -224,7 +231,7 @@ function analyze (options = {}) {
                         // expression after `extends`, which is a runtime value.
                         const baseExpr = extendsExpressionText(enclosingClass(node));
                         const receiverBase = baseExpr
-                            || (ownerIsClass && ownerDecl && ownerDecl.name ? owner : null);
+                            || (ownerHasImplementation && ownerDecl && ownerDecl.name ? owner : null);
                         const receiverExprText = receiverBase
                             ? (/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(receiverBase) ? receiverBase : `(${receiverBase})`)
                             : null;
@@ -253,14 +260,15 @@ function analyze (options = {}) {
                                 ? `use Reflect.get(${receiver}, '${name}', this) and Reflect.set(${receiver}, '${name}', value, this)`
                                 : '';
                         }
-                        if (ownerIsClass) {
+                        if (ownerHasImplementation) {
                             addDiagnostic(sf, node, 'super-accessor', message, suggestion);
                         } else {
-                            // A type-only get/set does not prove the runtime implementation is an
-                            // accessor; keep it as a warning, like an interface property signature.
+                            // A declaration without an implementation does not prove the runtime
+                            // accessor exists; keep it as a warning, like an interface signature.
                             const action = role === 'write' ? 'writing' : role === 'readwrite' ? 'reading or writing' : 'reading';
+                            const ownerKind = ownerIsClass ? 'a declaration without a runtime implementation' : 'a type, not a runtime class';
                             addWarning(sf, node, 'super-accessor',
-                                `\`${accessText}\` resolves to an accessor declared in ${owner}, which is a type, not a runtime class. The runtime base may implement it as a data property; if it really is a getter/setter, ${action} it through \`super\` is unsafe. Verify manually.`,
+                                `\`${accessText}\` resolves to an accessor declared in ${owner}, which is ${ownerKind}. The runtime base may implement it as a data property; if it really is a getter/setter, ${action} it through \`super\` is unsafe. Verify manually.`,
                                 suggestion);
                         }
                     } else if (declarations.some((d) => ts.isPropertySignature(d))) {
@@ -368,6 +376,13 @@ function analyze (options = {}) {
         const t = typeOf(node);
         return t ? checker.typeToString(t, node, ts.TypeFormatFlags.NoTruncation) : '?';
     };
+    // `const [a, ...rest] = x` compiles the rest to a slice, not to iteration. A slice of a
+    // typed array/string returns the same type, so the rest is not the array its TS type says.
+    const patternHasRest = (pattern) => {
+        if (ts.isArrayBindingPattern(pattern)) return pattern.elements.some((e) => ts.isBindingElement(e) && !!e.dotDotDotToken);
+        if (ts.isArrayLiteralExpression(pattern)) return pattern.elements.some((e) => ts.isSpreadElement(e));
+        return false;
+    };
 
     for (const sf of program.getSourceFiles()) {
         if (!inEngine(sf)) continue;
@@ -383,8 +398,11 @@ function analyze (options = {}) {
                     }
                 } else if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) {
                     // A `super(...)` / `super.f(...)` call always prepends `this`
-                    // (`[this].concat(x)`), so even a sole spread must be a real array.
-                    const isSuperCall = (() => {
+                    // (`[this].concat(x)`), so even a sole spread must be a real array. A `new`
+                    // expression is different: Babel emits `_construct(Ctor, x)`, which accepts
+                    // array-like arguments, so `new super.Factory(...u8)` must not be treated as a
+                    // super call.
+                    const isSuperCall = ts.isCallExpression(parent) && (() => {
                         const callee = unwrapExpression(parent.expression);
                         if (callee.kind === ts.SyntaxKind.SuperKeyword) return true;
                         return (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
@@ -414,9 +432,12 @@ function analyze (options = {}) {
             }
             if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name) && node.initializer) {
                 const t = resolveType(typeOf(node.initializer));
-                if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t) && !hasLength(t)) {
+                const hasRest = patternHasRest(node.name);
+                if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t) && (hasRest || !hasLength(t))) {
                     addDiagnostic(sf, node, 'array-destructure',
-                        `array destructuring of ${typeText(node.initializer)} is compiled to index access and yields undefined.`,
+                        hasRest
+                            ? `array rest destructuring of ${typeText(node.initializer)} is compiled to \`.slice(...)\`; the rest is still a ${typeText(node.initializer)}, not an array.`
+                            : `array destructuring of ${typeText(node.initializer)} is compiled to index access and yields undefined.`,
                         'use Array.from(...) first');
                 }
             }
@@ -424,9 +445,12 @@ function analyze (options = {}) {
                 && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
                 && ts.isArrayLiteralExpression(node.left)) {
                 const t = resolveType(typeOf(node.right));
-                if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t) && !hasLength(t)) {
+                const hasRest = patternHasRest(node.left);
+                if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t) && (hasRest || !hasLength(t))) {
                     addDiagnostic(sf, node, 'array-destructure',
-                        `array destructuring of ${typeText(node.right)} is compiled to index access and yields undefined.`,
+                        hasRest
+                            ? `array rest destructuring of ${typeText(node.right)} is compiled to \`.slice(...)\`; the rest is still a ${typeText(node.right)}, not an array.`
+                            : `array destructuring of ${typeText(node.right)} is compiled to index access and yields undefined.`,
                         'use Array.from(...) first');
                 }
             }

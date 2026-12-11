@@ -64,12 +64,12 @@ inherited accessor is reported even when the getter is a constant (e.g. `get ver
 return 1; }`). That is deliberate conservatism: such a read is safe today but breaks the
 moment the getter starts using instance state.
 
-An accessor **declared by a class** is an error. A `get`/`set` signature declared only by an
-**interface or another type-only construct** is a **warning**: such a declaration does not
-prove that the runtime base implements it as an accessor — it may be a data property. If the
-runtime base really is an accessor, reading/writing it through `super` is unsafe; verify
-manually. An auto-accessor class field (`accessor value = 1`) is emitted as a getter/setter
-and is covered as a class accessor.
+An accessor **declared by a class implementation** is an error. A `get`/`set` signature
+declared only by an interface, another type-only construct, `.d.ts`, or a `declare class` is a
+**warning**: such a declaration does not prove that the runtime base implements it as an
+accessor — it may be a data property. If the runtime base really is an accessor,
+reading/writing it through `super` is unsafe; verify manually. An auto-accessor class field
+(`accessor value = 1`) is emitted as a getter/setter and is covered as a class accessor.
 
 ### 2. Do not spread a non-array into an array literal
 
@@ -122,6 +122,9 @@ and redundant parentheses are erased by `@cocos/rollup-plugin-typescript` before
 so the checker treats them as transparent: `(super.f as T)(...x)` is checked exactly like
 `super.f(...x)`.
 
+`new super.Factory(...x)` is different: Babel emits `_construct(Ctor, x)`, so it follows the
+normal `new` rules and accepts array-like arguments; it is not treated as a `super` call.
+
 ```ts
 // ✗ bad
 console.log(Math.max(...values));        // values: Set<number>
@@ -139,12 +142,18 @@ class D extends B { go (u8: Uint8Array) { return super.f(...Array.from(u8)); } }
 `const [a] = x` compiles to `a = x[0]` in `loose` mode: `Set`, `Map`, generators and
 iterators yield `undefined`.
 
+`const [, ...rest] = x` compiles to `rest = x.slice(1)`. For a typed array or a string this
+returns the same typed array/string, not an array, so `rest.push` is missing. A simple
+`const [a] = x` is index access and is safe for those types.
+
 ```ts
 // ✗ bad
 const [first] = someGenerator();
+const [, ...rest] = bytes;   // rest is a Uint8Array, not an array
 
 // ✓ good
 const [first] = Array.from(someGenerator());
+const [, ...rest] = Array.from(bytes);
 ```
 
 ### 5. Do not rely on prototype methods being non-enumerable
@@ -177,8 +186,9 @@ The checker (`scripts/check-babel-loose.cjs`) parses `cocos/**/*.ts` with the Ty
 type checker and fails on:
 
 - reading/writing an inherited **accessor** through `super` (`super-accessor`): an error when
-  the accessor is declared by a class, a warning when it is declared only by an interface or
-  another type-only construct; includes class field initializers and static members;
+  the accessor has a class implementation, a warning when it is declared only by an interface,
+  `.d.ts`, `declare class` or another type-only construct; includes class field initializers
+  and static members;
 - spreading a non-array into an array literal (`array-spread`);
 - spreading a value into a call (`call-spread`): a definitely non-array-like value as the
   only argument of a normal call, or when other arguments are present / the call is
@@ -211,14 +221,18 @@ const items = [...this._arrayLike];
 
 - Only `cocos/**/*.ts` is scanned; native sources and `.js` files are out of scope.
 - For `super`, the member is resolved through the declared base type. An accessor declared by
-  a class is an error; a `get`/`set` or property signature declared only by an interface or
-  another type literal is a warning, because the runtime implementation may be a data
-  property. An `any`-typed base is skipped, like the other rules.
+  a class implementation is an error; a `get`/`set` or property signature declared only by an
+  interface, `.d.ts`, `declare class` or another type literal is a warning, because the
+  runtime implementation may be a data property. An `any`-typed base is skipped, like the
+  other rules.
 - The accessor rule is conservative: a getter that ignores `this` is still reported, because
   the same call site breaks as soon as the getter starts using instance state.
 - The spread rules only report types that are definitely not arrays. A local `IArguments`
   variable (`const a = arguments; f(0, ...a)`) is therefore not reported, although Babel only
   special-cases the implicit `arguments` identifier.
+- An `Array` subclass is assumed to be concat-spreadable. An explicit
+  `Symbol.isConcatSpreadable = false` (or an instance-level override) is not modeled, so
+  `[...x]` on such a subclass is not reported.
 - A computed `super[key]` (dynamic key) cannot be resolved and is skipped.
 - The rules are type based: a value typed `any` is never reported.
 
