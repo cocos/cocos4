@@ -39,6 +39,17 @@ public:
     SphereLight();
     ~SphereLight() override = default;
 
+    bool isShadowEnabled() const { return _shadowEnabled; }
+    void setShadowEnabled(bool value) { _shadowEnabled = value; }
+    bool isShadowMapEnabled() const { return _shadowMapEnabled; }
+    void setShadowMapEnabled(bool value) const { _shadowMapEnabled = value; }
+    float getShadowPcf() const { return _shadowPcf; }
+    void setShadowPcf(float value) { _shadowPcf = value; }
+    float getShadowBias() const { return _shadowBias; }
+    void setShadowBias(float value) { _shadowBias = value; }
+    float getShadowNormalBias() const { return _shadowNormalBias; }
+    void setShadowNormalBias(float value) { _shadowNormalBias = value; }
+
     void initialize() override;
     void update() override;
 
@@ -67,6 +78,12 @@ public:
 
 private:
     float _artisticSoftEdge{1.F};
+    bool _shadowEnabled{false};
+    mutable bool _shadowMapEnabled{false};
+    float _shadowPcf{0.0F};
+    float _shadowBias{0.0001F};
+    float _shadowNormalBias{0.0F};
+
     bool _needUpdate{false};
     float _luminanceHDR{0.F};
     float _luminanceLDR{0.F};

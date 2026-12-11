@@ -23,6 +23,7 @@
 */
 
 import { ccclass } from 'cc.decorator';
+import { isOmniLight } from './dual-paraboloid';
 import { PIPELINE_FLOW_SHADOW, supportsR32FloatTexture, UBOCameraEnum, UBOCSMEnum, UBOGlobalEnum, UBOShadowEnum } from '../define';
 import { IRenderFlowInfo, RenderFlow } from '../render-flow';
 import { ForwardFlowPriority } from '../enum';
@@ -115,6 +116,11 @@ export class ShadowFlow extends RenderFlow {
         const validPunctualLights = this._pipeline.pipelineSceneData.validPunctualLights;
         if (!shadowInfo.enabled || shadowInfo.type !== ShadowType.ShadowMap) { return; }
 
+        _validLights.length = 0;
+        for (const light of validPunctualLights) {
+            if (isOmniLight(light)) light.shadowMapEnabled = false;
+        }
+        const omniLightShadowFits = shadowInfo.size.x * 2 <= pipeline.device.capabilities.maxTextureSize;
         let n = 0;
         let m = 0;
         for (;n < shadowInfo.maxReceived && m < validPunctualLights.length;) {
@@ -126,15 +132,21 @@ export class ShadowFlow extends RenderFlow {
                     n++;
                 }
             }
+            if (omniLightShadowFits && isOmniLight(light) && light.shadowEnabled && light.range > 0.0001) {
+                light.shadowMapEnabled = true;
+                _validLights.push(light);
+                n++;
+            }
             m++;
         }
 
-        if (castShadowObjects.length === 0) {
+        if (shadowInfo.shadowMapDirty) { this.resizeShadowMap(); }
+
+        if (castShadowObjects.length === 0 && !_validLights.some(isOmniLight)) {
             this.clearShadowMap(_validLights, camera);
+            _validLights.length = 0;
             return;
         }
-
-        if (shadowInfo.shadowMapDirty) { this.resizeShadowMap(); }
 
         const { mainLight } = camera.scene!;
         if (mainLight && mainLight.shadowEnabled) {
@@ -164,6 +176,7 @@ export class ShadowFlow extends RenderFlow {
 
             const shadowFrameBuffer = shadowFrameBufferMap.get(light);
             this._renderStage(camera, light, shadowFrameBuffer!, ds);
+            if (isOmniLight(light)) this._renderStage(camera, light, shadowFrameBuffer!, ds, 1);
         }
 
         _validLights.length = 0;
@@ -207,7 +220,8 @@ export class ShadowFlow extends RenderFlow {
         const shadowFrameBufferMap = pipeline.pipelineSceneData.shadowFrameBufferMap;
         const format = supportsR32FloatTexture(device) ? Format.R32F : Format.RGBA8;
 
-        if (!this._shadowRenderPass) {
+        let shadowRenderPass = this._shadowRenderPass;
+        if (!shadowRenderPass) {
             const colorAttachment = new ColorAttachment();
             colorAttachment.format = format;
             colorAttachment.loadOp = LoadOp.CLEAR; // should clear color attachment
@@ -223,7 +237,8 @@ export class ShadowFlow extends RenderFlow {
             depthStencilAttachment.sampleCount = 1;
 
             const renderPassInfo = new RenderPassInfo([colorAttachment], depthStencilAttachment);
-            this._shadowRenderPass = device.createRenderPass(renderPassInfo);
+            shadowRenderPass = device.createRenderPass(renderPassInfo);
+            this._shadowRenderPass = shadowRenderPass;
         }
 
         const shadowRenderTargets: Texture[] = [];
@@ -231,7 +246,7 @@ export class ShadowFlow extends RenderFlow {
             TextureType.TEX2D,
             TextureUsageBit.COLOR_ATTACHMENT | TextureUsageBit.SAMPLED,
             format,
-            shadowMapSize.x,
+            shadowMapSize.x * (isOmniLight(light) ? 2 : 1),
             shadowMapSize.y,
         )));
 
@@ -239,12 +254,12 @@ export class ShadowFlow extends RenderFlow {
             TextureType.TEX2D,
             TextureUsageBit.DEPTH_STENCIL_ATTACHMENT,
             Format.DEPTH_STENCIL,
-            shadowMapSize.x,
+            shadowMapSize.x * (isOmniLight(light) ? 2 : 1),
             shadowMapSize.y,
         ));
 
         const shadowFrameBuffer = device.createFramebuffer(new FramebufferInfo(
-            this._shadowRenderPass,
+            shadowRenderPass,
             shadowRenderTargets,
             depth,
         ));
@@ -310,18 +325,22 @@ export class ShadowFlow extends RenderFlow {
                 continue;
             }
 
+            const width = shadowMapSize.x * (isOmniLight(key) ? 2 : 1);
+            if (width > device.capabilities.maxTextureSize) continue;
+
             const renderTargets: Texture[] = [];
             renderTargets.push(pipeline.device.createTexture(new TextureInfo(
                 TextureType.TEX2D,
                 TextureUsageBit.COLOR_ATTACHMENT | TextureUsageBit.SAMPLED,
                 format,
-                shadowMapSize.x,
+                width,
                 shadowMapSize.y,
             )));
 
             const depth = frameBuffer.depthStencilTexture;
-            if (depth) { depth.resize(shadowMapSize.x, shadowMapSize.y); }
+            if (depth) { depth.resize(width, shadowMapSize.y); }
 
+            for (const texture of frameBuffer.colorTextures) texture?.destroy();
             const shadowRenderPass = frameBuffer.renderPass;
             frameBuffer.destroy();
             const newFrameBuffer = device.createFramebuffer(new FramebufferInfo(

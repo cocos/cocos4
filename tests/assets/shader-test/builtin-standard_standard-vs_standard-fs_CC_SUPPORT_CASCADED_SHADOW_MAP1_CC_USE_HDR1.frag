@@ -343,7 +343,7 @@ float CCGetLinearDepth(vec3 worldPos) {
 }
 #if CC_RECEIVE_SHADOW
   layout(set = 0, binding = 4) uniform highp sampler2D cc_shadowMap;
-  layout(set = 0, binding = 6) uniform highp sampler2D cc_spotShadowMap;
+  layout(set = 0, binding = 6) uniform highp sampler2D cc_punctualLightShadowMap;
     highp float unpackHighpData (float mainPart, float modPart) {
       highp float data = mainPart;
       return data + modPart;
@@ -700,28 +700,28 @@ float CCGetLinearDepth(vec3 worldPos) {
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorHard(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorHard(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCGetSpotLightShadowFactorSoft (vec4 shadowPosWithDepthBias, vec3 worldPos) {
 	  vec3 shadowNDCPos;
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorSoft(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorSoft(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCGetSpotLightShadowFactorSoft3X (vec4 shadowPosWithDepthBias, vec3 worldPos) {
 	  vec3 shadowNDCPos;
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorSoft3X(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorSoft3X(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCGetSpotLightShadowFactorSoft5X (vec4 shadowPosWithDepthBias, vec3 worldPos) {
 	  vec3 shadowNDCPos;
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorSoft5X(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorSoft5X(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCSpotShadowFactorBase(out vec4 shadowNDCPosWithBias, vec4 shadowPos, vec3 worldPos, vec2 shadowBias)
   {

@@ -1,4 +1,5 @@
 import { EDITOR } from 'internal:constants';
+import { Light } from '../../../render-scene/scene/light';
 
 import { LightInfo, QueueHint, ResourceResidency, SceneFlags } from '../../custom/types';
 import { ClearFlagBit, Color, Format, LoadOp, Rect, StoreOp, Viewport } from '../../../gfx';
@@ -89,7 +90,12 @@ export class PassContext {
         return this;
     }
 
-    addSceneLights (queue: RenderQueueBuilder, camera: Camera, flags: SceneFlags = SceneFlags.BLEND): void {
+    addSceneLights (
+        queue: RenderQueueBuilder,
+        camera: Camera,
+        flags: SceneFlags = SceneFlags.BLEND,
+        queueForLight: ((light: Light) => RenderQueueBuilder) | undefined = undefined,
+    ): void {
         if (this.maxPointLights === 0
             && this.maxSphereLights === 0
             && this.maxSpotLights === 0
@@ -114,7 +120,7 @@ export class PassContext {
             }
             geometry.Sphere.set(sphere, light.position.x, light.position.y, light.position.z, light.range);
             if (geometry.intersect.sphereFrustum(sphere, camera.frustum)) {
-                queue.addSceneOfCamera(camera, new LightInfo(light), flags);
+                (queueForLight ? queueForLight(light) : queue).addSceneOfCamera(camera, new LightInfo(light), flags);
             }
         }
         // sphere lights
@@ -125,7 +131,7 @@ export class PassContext {
             }
             geometry.Sphere.set(sphere, light.position.x, light.position.y, light.position.z, light.range);
             if (geometry.intersect.sphereFrustum(sphere, camera.frustum)) {
-                queue.addSceneOfCamera(camera, new LightInfo(light), flags);
+                (queueForLight ? queueForLight(light) : queue).addSceneOfCamera(camera, new LightInfo(light), flags);
             }
         }
         // point lights
@@ -136,7 +142,7 @@ export class PassContext {
             }
             geometry.Sphere.set(sphere, light.position.x, light.position.y, light.position.z, light.range);
             if (geometry.intersect.sphereFrustum(sphere, camera.frustum)) {
-                queue.addSceneOfCamera(camera, new LightInfo(light), flags);
+                (queueForLight ? queueForLight(light) : queue).addSceneOfCamera(camera, new LightInfo(light), flags);
             }
         }
         // ranged dir lights
@@ -144,7 +150,7 @@ export class PassContext {
             const light = rangedDirLights[i];
             geometry.AABB.transform(boundingBox, rangedDirLightBoundingBox, light.node!.getWorldMatrix());
             if (geometry.intersect.aabbFrustum(boundingBox, camera.frustum)) {
-                queue.addSceneOfCamera(camera, new LightInfo(light), flags);
+                (queueForLight ? queueForLight(light) : queue).addSceneOfCamera(camera, new LightInfo(light), flags);
             }
         }
     }

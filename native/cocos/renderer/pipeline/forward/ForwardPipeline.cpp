@@ -152,7 +152,7 @@ bool ForwardPipeline::activeRenderer(gfx::Swapchain *swapchain) {
 
     // Main light sampler binding
     _descriptorSet->bindSampler(SHADOWMAP::BINDING, sampler);
-    _descriptorSet->bindSampler(SPOTSHADOWMAP::BINDING, sampler);
+    _descriptorSet->bindSampler(PUNCTUALLIGHTSHADOWMAP::BINDING, sampler);
     _descriptorSet->update();
 
     // update global defines when all states initialized.

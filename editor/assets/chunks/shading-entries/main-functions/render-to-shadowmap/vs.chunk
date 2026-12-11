@@ -1,7 +1,9 @@
+#include <builtin/functionalities/shadow-map>
 #include <surfaces/default-functions/common-vs>
 #include <surfaces/module-functions/common-vs>
 
 out highp vec2 v_clip_depth;
+out highp vec3 v_omniLightWorldPos;
 
 void main()
 {
@@ -18,7 +20,8 @@ void main()
   In.worldPos = SurfacesVertexModifyWorldPos(In);
 
   // Clip Space
-  In.clipPos = cc_matLightViewProj * vec4(In.worldPos, 1.0);
+  In.clipPos = CCIsOmniLightShadow() ? CCGetOmniLightShadowPosition(In.worldPos) : cc_matLightViewProj * vec4(In.worldPos, 1.0);
+  v_omniLightWorldPos = In.worldPos;
   In.clipPos = SurfacesVertexModifyClipPos(In);
 
   // Other Surfaces Function

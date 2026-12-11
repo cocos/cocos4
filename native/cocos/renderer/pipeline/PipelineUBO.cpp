@@ -22,6 +22,7 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include "renderer/pipeline/shadow/DualParaboloid.h"
 #include "PipelineUBO.h"
 #include "GlobalDescriptorSetManager.h"
 #include "PipelineSceneData.h"
@@ -322,6 +323,22 @@ void PipelineUBO::updateShadowUBOLightView(const RenderPipeline *pipeline, ccstd
     const bool csmSupported = sceneData->getCSMSupported();
 
     switch (light->getType()) {
+        case scene::LightType::SPHERE:
+        case scene::LightType::POINT: {
+            const auto info = getOmniLightShadowInfo(light);
+            const auto view = getOmniLightShadowView(info);
+            memcpy(shadowUBO.data() + UBOShadow::MAT_LIGHT_VIEW_OFFSET, view.m, sizeof(view.m));
+            memcpy(shadowUBO.data() + UBOShadow::MAT_LIGHT_VIEW_PROJ_OFFSET, view.m, sizeof(view.m));
+            const Vec4 nfls{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F};
+            const Vec4 whpb{shadowInfo->getSize().x * 2.F, shadowInfo->getSize().y, info.pcf, info.bias};
+            const Vec4 lpnn{static_cast<float>(light->getType()), packing, info.normalBias, static_cast<float>(level)};
+            const Vec4 proj{cap.clipSpaceSignY, 1.F / nfls.y, 1.F / whpb.x, 1.F / whpb.y};
+            memcpy(shadowUBO.data() + UBOShadow::SHADOW_NEAR_FAR_LINEAR_SATURATION_INFO_OFFSET, &nfls, sizeof(nfls));
+            memcpy(shadowUBO.data() + UBOShadow::SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET, &whpb, sizeof(whpb));
+            memcpy(shadowUBO.data() + UBOShadow::SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET, &lpnn, sizeof(lpnn));
+            memcpy(shadowUBO.data() + UBOShadow::SHADOW_PROJ_INFO_OFFSET, &proj, sizeof(proj));
+            break;
+        }
         case scene::LightType::DIRECTIONAL: {
             const auto *mainLight = static_cast<const scene::DirectionalLight *>(light);
             if (shadowInfo->isEnabled() && mainLight && mainLight->isShadowEnabled()) {
@@ -400,7 +417,7 @@ void PipelineUBO::updateShadowUBOLightView(const RenderPipeline *pipeline, ccstd
                 memcpy(shadowUBO.data() + UBOShadow::SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET, &shadowWHPBInfos, sizeof(shadowWHPBInfos));
             }
         } break;
-        case scene::LightType::SPHERE: break;
+
         case scene::LightType::UNKNOWN: break;
         default:
             break;

@@ -1,4 +1,5 @@
-import { Camera } from '../../../render-scene/scene';
+import { Light, Camera } from '../../../render-scene/scene';
+
 import { buildShadowPasses, getCameraUniqueID } from '../../custom/define';
 import { Pipeline } from '../../custom/pipeline';
 import { passContext } from '../utils/pass-context';
@@ -9,6 +10,7 @@ export class ShadowPass extends BasePass {
 
     mainLightShadows: string[] = [];
     spotLightShadows: string[] = [];
+    shadowLights: Light[] = [];
 
     public render (camera: Camera, ppl: Pipeline): void {
         passContext.shadowPass = this;
@@ -19,5 +21,6 @@ export class ShadowPass extends BasePass {
 
         this.mainLightShadows = shadowInfo.mainLightShadowNames;
         this.spotLightShadows = shadowInfo.spotLightShadowNames;
+        this.shadowLights = shadowInfo.validLights;
     }
 }

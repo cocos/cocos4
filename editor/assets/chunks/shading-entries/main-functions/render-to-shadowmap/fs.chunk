@@ -1,4 +1,5 @@
 in highp vec2 v_clip_depth;
+in highp vec3 v_omniLightWorldPos;
 
 layout(location = 0) out vec4 fragColorX;
 
@@ -13,6 +14,19 @@ void main () {
   #if CC_SHADOWMAP_USE_LINEAR_DEPTH
     if (IS_SPOT_LIGHT(cc_shadowLPNNInfo.x)) {
       clipDepth = CCGetLinearDepth(FSInput_worldPos.xyz);
+    }
+  #endif
+
+
+  #if __VERSION__ >= 300
+    gl_FragDepth = gl_FragCoord.z;
+    if (CCIsOmniLightShadow()) {
+      vec3 p = (cc_matLightView * vec4(v_omniLightWorldPos, 1.0)).xyz;
+      float hemisphere = cc_shadowLPNNInfo.w < 0.5 ? 1.0 : -1.0;
+      float distanceToLight = length(p);
+      if (hemisphere * p.z < 0.0 || distanceToLight <= cc_shadowNFLSInfo.x || distanceToLight >= cc_shadowNFLSInfo.y) discard;
+      clipDepth = distanceToLight * cc_shadowProjInfo.y;
+      gl_FragDepth = clipDepth;
     }
   #endif
 
