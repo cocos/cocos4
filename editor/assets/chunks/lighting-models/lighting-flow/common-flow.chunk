@@ -1,5 +1,7 @@
 #if (CC_PIPELINE_TYPE == CC_PIPELINE_TYPE_FORWARD || CC_FORCE_FORWARD_SHADING)
   #if CC_FORWARD_ADD
+    #include <builtin/functionalities/neural-point-shadow>
+
     void CCSurfacesLighting(inout LightingResult lightingResultAccumulated, in SurfacesMaterialData surfaceData, in vec2 shadowBias)
     {
       vec3 worldPos;
@@ -58,6 +60,11 @@
             lightingData.shadowPosAndDepth.z = isExceedShadowMap ? 0.0 : GetViewSpaceDepthFromNDCDepth_Perspective(shadowNDCPos.z, shadowPosWithDepthBias.w, cc_shadowInvProjDepthInfo.x, cc_shadowInvProjDepthInfo.y);
             lightingData.shadowPosAndDepth.w = isExceedShadowMap ? lightingData.shadowPosAndDepth.w : GetViewSpaceDepthFromNDCDepth_Perspective(SampleShadowMapSoft(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy), shadowPosWithDepthBias.w, cc_shadowInvProjDepthInfo.x, cc_shadowInvProjDepthInfo.y);
           #endif
+        }
+      #endif
+      #if CC_USE_NEURAL_POINT_SHADOW && !USE_INSTANCING
+        if (IS_POINT_LIGHT(cc_lightPos[i].w)) {
+          shadow = CCNeuralPointShadowFactor(worldPos, lightingData.N, cc_lightPos[i].xyz, cc_lightSizeRangeAngle[i].y);
         }
       #endif
 

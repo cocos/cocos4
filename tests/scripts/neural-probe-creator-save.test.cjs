@@ -1,0 +1,329 @@
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { Readable } = require('node:stream');
+const test = require('node:test');
+const { runNeuralProbeBuildPreflight } = require('../../editor/extensions/neural-probe-model/build-preflight');
+const neuralProbeVolumeFooter = require('../../editor/inspector/components/neural-probe-volume-footer');
+
+const stageScript = path.resolve(__dirname, '../../scripts/stage-creator-neural-probe-extension.cjs');
+
+const origin = 'http://127.0.0.1:7457';
+const sceneUuid = 'fixture-scene';
+const sourceKey = 'a0'.repeat(32);
+const changedSourceKey = 'b1'.repeat(32);
+const lightDomain = { min: [-1, -1, -1], max: [1, 1, 1] };
+const positions = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+function modelAsset(weight) {
+    const layers = [3, 18, 18, positions.length * 27];
+    const weightCount = layers.slice(1).reduce((count, width, index) => count + width * (layers[index] + 1), 0);
+    return {
+        format: 'cocos-neural-probe-models-v1',
+        models: [{
+            format: 'cocos-neural-probe-radiance-sh-mlp-f32-v2',
+            output: 'incident-radiance-sh-rgb',
+            activation: 'tanh',
+            lightKind: 'omni',
+            probeStride: 27,
+            probeCount: positions.length,
+            layers,
+            weights: Array(weightCount).fill(weight),
+            inputCenter: [0, 0, 0],
+            inputScale: [1, 1, 1],
+            validation: [{ position: [0, 0, 0], expected: Array(layers[3]).fill(0) }],
+            placement: {
+                positions,
+                placementMs: 0,
+                stats: { candidates: 4, pilotCount: 1, validation: 1, learnedError: 0, baselineError: 0 },
+            },
+            lightDomain,
+            training: { samples: 1, heldout: 1, epochs: 1, patchCount: 1 },
+            geometry: { triangles: 1, patches: 1 },
+            timings: { proxyMs: 0, transportMs: 0, teacherMs: 0, fitMs: 0, totalMs: 0 },
+            metrics: { heldoutRelativeL2: null, heldoutDiffuseRelativeL2: null },
+        }],
+    };
+}
+
+async function callRoute(route, body, token) {
+    const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
+    req.headers = { host: new URL(origin).host, origin, 'x-neural-probe-token': token };
+    req.socket = { remoteAddress: '127.0.0.1' };
+    const res = {
+        setHeader() {},
+        end(value) { this.body = JSON.parse(value); },
+    };
+    await route.handle(req, res);
+    return res;
+}
+
+test('Scene View preview button edits the numeric property while the model check is pending', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const previousEditor = global.Editor;
+    t.after(() => {
+        if (previousEditor) global.Editor = previousEditor;
+        else delete global.Editor;
+    });
+    const events = [];
+    const listeners = new Map();
+    const attributes = new Map();
+    let checks = 0;
+    let completeCheck;
+    const pendingCheck = new Promise((resolve) => { completeCheck = resolve; });
+    global.Editor = {
+        I18n: { t: (key) => key },
+        Message: {
+            addBroadcastListener() {},
+            removeBroadcastListener() {},
+            request() { ++checks; return pendingCheck; },
+        },
+    };
+    const preview = {
+        addEventListener(name, callback) { listeners.set(name, callback); },
+        removeEventListener(name) { listeners.delete(name); },
+        setAttribute(name, value) { attributes.set(name, value); },
+        removeAttribute(name) { attributes.delete(name); },
+        dispatch(name) { events.push([name, this.dump.path, this.dump.value]); },
+    };
+    const panel = { $: { preview, status: {} } };
+    const prop = { path: '__comps__.0.editorPreview', type: 'Number', value: 0 };
+    const dump = { value: { uuid: { value: 'volume' }, editorPreview: prop } };
+    neuralProbeVolumeFooter.ready.call(panel);
+    try {
+        neuralProbeVolumeFooter.update.call(panel, dump);
+        t.mock.timers.tick(400);
+        assert.equal(checks, 1);
+        assert.equal(panel.modelCheckRunning, true);
+
+        listeners.get('confirm')();
+        assert.equal(prop.value, 1);
+        assert.equal(attributes.get('aria-pressed'), 'true');
+        completeCheck('current');
+        await pendingCheck;
+        t.mock.timers.tick(1000);
+        assert.equal(checks, 1);
+        assert.equal(panel.$.status.textContent, 'ENGINE.components.neuralProbeVolume.preview');
+
+        listeners.get('confirm')();
+        assert.equal(prop.value, 0);
+        assert.equal(attributes.get('aria-pressed'), 'false');
+        t.mock.timers.tick(1000);
+        assert.equal(checks, 1);
+        assert.deepEqual(events, [
+            ['change-dump', prop.path, 1], ['confirm-dump', prop.path, 1],
+            ['change-dump', prop.path, 0], ['confirm-dump', prop.path, 0],
+        ]);
+    } finally {
+        completeCheck('current');
+        neuralProbeVolumeFooter.close.call(panel);
+    }
+});
+
+test('concurrent Creator saves persist and bind each trained volume independently', { timeout: 5000 }, async (t) => {
+    const project = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-creator-save-'));
+    const previousEditor = global.Editor;
+    t.after(async () => {
+        if (previousEditor) global.Editor = previousEditor;
+        else delete global.Editor;
+        await fs.rm(project, { recursive: true, force: true });
+    });
+    await fs.mkdir(path.join(project, 'assets'));
+    const staging = path.join(project, 'app');
+    const extensions = path.join(staging, 'modules', 'engine-extensions', 'extensions');
+    await fs.mkdir(extensions, { recursive: true });
+    execFileSync(process.execPath, [stageScript, staging]);
+    const extension = path.join(extensions, 'neural-probe-model');
+    const { contributions } = JSON.parse(await fs.readFile(path.join(extension, 'package.json'), 'utf8'));
+    assert.ok((await fs.stat(path.join(extension, contributions.scene.script))).isFile());
+    const routes = require(path.join(extension, contributions.server));
+    const { configs } = require(path.join(extension, contributions.builder));
+    const buildHooks = require(path.join(extension, configs['*'].hooks));
+    assert.equal(typeof buildHooks.onBeforeBuild, 'function');
+    assert.equal(buildHooks.throwError, false);
+
+    const nodeUuid = 'fixture-shared-node';
+    const volumes = [0, 1].map((index) => ({
+        componentUuid: `fixture-volume-${index}`,
+        index,
+        boundUuid: null,
+        bounds: lightDomain,
+        lightDomain,
+        probeCount: positions.length,
+    }));
+    const assets = new Map();
+    const snapshots = [];
+    let remainingMatchingKeyChecks = Infinity;
+    let dirty = false;
+    let releaseFirstSave;
+    let enterFirstSave;
+    const firstSaveStarted = new Promise((resolve) => { enterFirstSave = resolve; });
+    const firstSaveGate = new Promise((resolve) => { releaseFirstSave = resolve; });
+    t.after(releaseFirstSave);
+
+    function assetPath(url) {
+        return path.join(project, 'assets', url.slice('db://assets/'.length));
+    }
+
+    global.Editor = { Project: { path: project }, Message: {
+        async request(module, method, ...args) {
+            if (module === 'asset-db') {
+                const [url, content] = args;
+                switch (method) {
+                    case 'query-asset-info': return assets.get(url);
+                    case 'query-path': return assetPath(url);
+                    case 'create-asset': {
+                        const info = { uuid: `asset-${assets.size}` };
+                        if (content === null) await fs.mkdir(assetPath(url));
+                        else await fs.writeFile(assetPath(url), content);
+                        assets.set(url, info);
+                        return info;
+                    }
+                    default: assert.fail(`Unexpected asset call: ${method}`);
+                }
+            }
+            assert.equal(module, 'scene');
+            switch (method) {
+                case 'execute-scene-script': {
+                    const [receiver] = args[0].args;
+                    assert.equal(receiver.sceneUuid, sceneUuid);
+                    assert.equal(receiver.nodeUuid, nodeUuid);
+                    if (args[0].method === 'inspectSourceKeys') {
+                        assert.deepEqual(receiver.kinds, ['omni']);
+                        return [['omni', remainingMatchingKeyChecks-- > 0 ? sourceKey : changedSourceKey]];
+                    }
+                    assert.equal(args[0].method, 'inspectVolume');
+                    return volumes.find(({ componentUuid }) => componentUuid === receiver.componentUuid);
+                }
+                case 'query-dirty': return dirty;
+                case 'begin-recording': return 'undo-record';
+                case 'set-property': {
+                    const [property] = args;
+                    assert.equal(property.uuid, nodeUuid);
+                    assert.equal(property.dump.type, 'cc.JsonAsset');
+                    const volume = volumes.find(({ index }) => property.path === `__comps__.${index}.modelAsset`);
+                    assert.ok(volume, 'the save must bind a specific component on the shared node');
+                    volume.boundUuid = property.dump.value.uuid;
+                    dirty = true;
+                    return true;
+                }
+                case 'end-recording': return true;
+                case 'save-scene':
+                    if (!snapshots.length) {
+                        enterFirstSave();
+                        await firstSaveGate;
+                    }
+                    snapshots.push(volumes.map(({ boundUuid }) => boundUuid));
+                    dirty = false;
+                    return true;
+                default: assert.fail(`Unexpected scene call: ${method}`);
+            }
+        },
+    } };
+
+    const { body: { token, sourceKeyVersion } } = await callRoute(routes.get[0]);
+    assert.equal(sourceKeyVersion, 1);
+    const requests = volumes.map(({ componentUuid }, index) => ({ sceneUuid, nodeUuid, componentUuid, model: modelAsset(index + 1) }));
+    requests[0].model.models[0].sourceKey = sourceKey;
+    const invalidModel = modelAsset(1);
+    invalidModel.models[0].sourceKey = 'g'.repeat(64);
+    const first = callRoute(routes.post[0], requests[0], token);
+    await firstSaveStarted;
+    const invalid = callRoute(routes.post[0], { ...requests[1], model: invalidModel }, token);
+    const second = callRoute(routes.post[0], requests[1], token);
+    releaseFirstSave();
+
+    const [firstSave, invalidSave, secondSave] = await Promise.all([first, invalid, second]);
+    assert.deepEqual([firstSave.statusCode, invalidSave.statusCode, secondSave.statusCode], [200, 400, 200]);
+    const responses = [firstSave.body, secondSave.body];
+    assert.notEqual(responses[0].uuid, responses[1].uuid);
+    assert.notEqual(responses[0].url, responses[1].url);
+    assert.deepEqual(snapshots, [[responses[0].uuid, null], responses.map(({ uuid }) => uuid)]);
+    for (const [index, response] of responses.entries()) {
+        const saved = JSON.parse(await fs.readFile(assetPath(response.url), 'utf8'));
+        assert.deepEqual(saved, { ...requests[index].model, owner: { sceneUuid, componentUuid: volumes[index].componentUuid } });
+    }
+
+    const before = await fs.readFile(assetPath(responses[0].url), 'utf8');
+    const update = modelAsset(3);
+    update.models[0].sourceKey = sourceKey;
+    remainingMatchingKeyChecks = 0;
+    const beforePublish = await callRoute(routes.post[0], { ...requests[0], model: update }, token);
+    assert.equal(beforePublish.statusCode, 409);
+    assert.equal(assets.size, 3, 'a mismatched source must not publish the model');
+
+    remainingMatchingKeyChecks = 1;
+    const beforeBind = await callRoute(routes.post[0], { ...requests[0], model: update }, token);
+    assert.equal(beforeBind.statusCode, 409);
+    assert.equal(assets.size, 4, 'the staged result may remain available without changing the existing binding');
+    assert.equal(volumes[0].boundUuid, responses[0].uuid);
+    assert.equal(await fs.readFile(assetPath(responses[0].url), 'utf8'), before);
+});
+
+test('build preflight checks saved model references and distinguishes authoritative fingerprints', async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-preflight-'));
+    t.after(() => fs.rm(root, { force: true, recursive: true }));
+    const source = path.join(root, 'cocos', 'gi', 'light-probe');
+    await fs.mkdir(source, { recursive: true });
+    await fs.writeFile(path.join(source, 'neural-probe-volume.ts'), '');
+    const packageFile = path.join(root, 'package.json');
+    await fs.writeFile(packageFile, JSON.stringify({ version: '4.0.0-beta.3' }));
+
+    const volume = (name, model, probeCount = positions.length) => ({
+        __type__: 'cc.NeuralProbeVolume',
+        _id: name,
+        node: { __id__: 0 },
+        modelAsset: model ? { __uuid__: model } : null,
+        probeCount,
+    });
+    const sceneRecords = [
+        { __type__: 'cc.Node', _name: 'Lamp room' },
+        volume('missing', null),
+        volume('broken-reference', 'missing'),
+        volume('probe-count-mismatch', 'model', 8),
+        volume('valid', 'model'),
+        volume('invalid-format', 'invalid'),
+    ];
+    const scene = { file: path.join(root, 'room.scene'), url: 'db://assets/room.scene' };
+    const model = modelAsset(1);
+    model.models[0].sourceKey = sourceKey;
+    const modelFile = path.join(root, 'model.json');
+    const invalidFile = path.join(root, 'invalid.json');
+    await Promise.all([
+        fs.writeFile(scene.file, JSON.stringify(sceneRecords)),
+        fs.writeFile(modelFile, JSON.stringify(model)),
+        fs.writeFile(invalidFile, JSON.stringify({ format: 'old-format' })),
+    ]);
+    const assets = { model: { file: modelFile }, invalid: { file: invalidFile } };
+    const context = {
+        enginePath: root,
+        getScenes: async () => [scene],
+        resolveModelAsset: async (id) => assets[id],
+    };
+
+    const report = await runNeuralProbeBuildPreflight(context);
+    assert.equal(report.status, 'checked');
+    assert.equal(report.checkedVolumes, 5);
+    assert.equal(report.unverifiedFingerprints, 1);
+    assert.deepEqual(report.warnings.map(({ code }) => code), ['missing-model', 'missing-model', 'probe-count-mismatch', 'invalid-model']);
+    assert.ok(report.warnings.every((warning) => warning.scene === scene.url && warning.node === 'Lamp room'));
+
+    const verified = await runNeuralProbeBuildPreflight({ ...context, getAuthoritativeSourceKeys: () => [['omni', sourceKey]] });
+    assert.equal(verified.unverifiedFingerprints, 0);
+    assert.equal(verified.warnings.length, report.warnings.length);
+    const stale = await runNeuralProbeBuildPreflight({ ...context, getAuthoritativeSourceKeys: () => [['omni', changedSourceKey]] });
+    assert.equal(stale.warnings.find(({ code }) => code === 'stale-model').componentUuid, 'valid');
+
+    const failed = await runNeuralProbeBuildPreflight({ ...context, getScenes() { throw new Error('SDK unavailable'); } });
+    assert.equal(failed.status, 'partial');
+    assert.equal(failed.warnings[0].code, 'preflight-unavailable');
+    const timedOut = await runNeuralProbeBuildPreflight({ ...context, timeoutMs: 20, getScenes: () => new Promise(() => {}) });
+    assert.equal(timedOut.status, 'partial');
+    assert.equal(timedOut.warnings[0].code, 'timeout');
+
+    await fs.writeFile(packageFile, JSON.stringify({ version: '3.8.8' }));
+    const skipped = await runNeuralProbeBuildPreflight({ ...context, getScenes: () => assert.fail('Cocos3 must not inspect assets') });
+    assert.deepEqual(skipped, { status: 'skipped', checkedVolumes: 0, unverifiedFingerprints: 0, warnings: [] });
+});

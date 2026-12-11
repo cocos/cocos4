@@ -1,0 +1,125 @@
+import { Mesh } from '../../cocos/3d/assets/mesh';
+import { MeshRenderer } from '../../cocos/3d/framework/mesh-renderer';
+import type { Material } from '../../cocos/asset/assets/material';
+import { Vec3, Vec4, sys } from '../../cocos/core';
+import { Attribute, AttributeName, CullMode, Format, PrimitiveMode } from '../../cocos/gfx';
+import { captureNeuralScene } from '../../cocos/gi/light-probe/neural-scene';
+import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
+import { Node } from '../../cocos/scene-graph/node';
+import { MobilityMode } from '../../cocos/scene-graph/node-enum';
+
+const lightDomain: ProbeBounds = { min: [-3, -3, -3], max: [3, 3, 3] };
+
+function makeCaptureFixture (unaligned: boolean, triangleCount: number) {
+    const root = new Node('Root');
+    const node = new Node('Surface');
+    root.addChild(node);
+    node.mobility = MobilityMode.Static;
+    node.setPosition(0.1, 0.6, 0.9);
+    node.setScale(-2, 1, 1);
+
+    const components = unaligned ? 4 : 3;
+    const padBytes = unaligned ? 1 : 4;
+    const stride = padBytes + components * 4;
+    const vertexOffset = 4;
+    const verticesLength = stride * 3;
+    const indexOffset = vertexOffset + verticesLength;
+    const data = new Uint8Array(indexOffset + triangleCount * 3);
+    const view = new DataView(data.buffer);
+    const vertices = [[0.35, 0.06, 0.5], [1.1, 0.06, 0.5], [0.35, 2.4, 0.5]];
+    for (const [vertex, position] of vertices.entries()) {
+        for (const [channel, value] of position.entries()) {
+            view.setFloat32(vertexOffset + vertex * stride + padBytes + channel * 4, value, sys.isLittleEndian);
+        }
+    }
+    for (let first = indexOffset; first < data.length; first += 3) data.set([2, 1, 0], first);
+    const mesh = new Mesh();
+    mesh.reset({
+        data,
+        struct: {
+            vertexBundles: [{
+                view: { offset: vertexOffset, length: verticesLength, count: 3, stride },
+                attributes: [
+                    new Attribute(AttributeName.ATTR_COLOR, unaligned ? Format.R8UI : Format.RGBA8),
+                    new Attribute(AttributeName.ATTR_POSITION, unaligned ? Format.RGBA32F : Format.RGB32F),
+                ],
+            }],
+            primitives: [{
+                primitiveMode: PrimitiveMode.TRIANGLE_LIST,
+                vertexBundelIndices: [0],
+                indexView: { offset: indexOffset, length: triangleCount * 3, count: triangleCount * 3, stride: 1 },
+            }],
+        },
+    });
+    const renderer = node.addComponent(MeshRenderer);
+    renderer.bakeSettings.bakeToLightProbe = true;
+    jest.spyOn(renderer, 'enabledInHierarchy', 'get').mockReturnValue(true);
+    jest.spyOn(renderer, 'mesh', 'get').mockReturnValue(mesh);
+    const cullMode = unaligned ? CullMode.NONE : CullMode.FRONT;
+    const handles = new Map([['albedo', 1], ['albedoScaleAndCutoff', 2], ['pbrParams', 3]]);
+    const material = {
+        effectAsset: { name: 'builtin-standard' },
+        passes: [{
+            blendState: { targets: [{ blend: false }] },
+            rasterizerState: { cullMode },
+            defines: {},
+            getHandle: (property: string): number => handles.get(property) ?? 0,
+            getUniform: (handle: number, out: Vec4): Vec4 => (handle === 3 ? out.set(1, 0.5, 0.5, 0) : out.set(0.5, 1, 0.25, 1)),
+        }],
+    } as unknown as Material;
+    jest.spyOn(renderer, 'getRenderMaterial').mockReturnValue(material);
+    return { root, node, mesh, components, cullMode };
+}
+
+afterEach(() => {
+    jest.restoreAllMocks();
+});
+
+test.each([false, true])('sliced capture matches decoded positions with unaligned layout %s', async (unaligned) => {
+    const triangleCount = 513;
+    const { root, node, mesh, components, cullMode } = makeCaptureFixture(unaligned, triangleCount);
+    try {
+        const attribute = mesh.readAttribute(0, AttributeName.ATTR_POSITION)!;
+        const expected = new Float32Array(triangleCount * 9);
+        const order = cullMode === CullMode.FRONT ? [2, 1, 0] : [2, 0, 1];
+        const vertex = new Vec3();
+        const triangle = order.flatMap((index) => {
+            const offset = index * components;
+            Vec3.transformAffine(vertex, vertex.set(attribute[offset], attribute[offset + 1], attribute[offset + 2]), node.worldMatrix);
+            return [vertex.x, vertex.y, vertex.z];
+        });
+        for (let offset = 0; offset < expected.length; offset += 9) expected.set(triangle, offset);
+        // Force budget expirations to cover the sliced path even on a fast test host.
+        let time = 0;
+        jest.spyOn(performance, 'now').mockImplementation(() => { time += 5; return time; });
+        const interrupted = jest.fn().mockReturnValue(false);
+        const { snapshot, diagnostics } = await captureNeuralScene(root, lightDomain, interrupted);
+        expect(interrupted.mock.calls.length).toBeGreaterThan(2);
+        expect(diagnostics.sourceTriangles).toBe(triangleCount);
+        expect(diagnostics.degenerateTriangles).toBe(0);
+        expect(snapshot.positions).toEqual(expected);
+        expect(snapshot.albedos).toEqual(Float32Array.from({ length: triangleCount * 3 }, (_, i) => [0.125, 0.5, 0.03125][i % 3]));
+        expect(snapshot.twoSided).toEqual(new Uint8Array(triangleCount).fill(unaligned ? 1 : 0));
+        expect(snapshot.lightDomain).toEqual(lightDomain);
+    } finally {
+        root.destroy();
+        mesh.destroy();
+    }
+});
+
+test('capture checks for cancellation between geometry batches', async () => {
+    const { root, mesh } = makeCaptureFixture(false, 1024);
+    try {
+        const indices = jest.spyOn(mesh, 'readIndices');
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(5);
+        clock.mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValueOnce(0).mockReturnValueOnce(0);
+        let stop = false;
+        setTimeout(() => { stop = true; }, 0);
+        const capture = captureNeuralScene(root, lightDomain, () => stop);
+        expect(indices).toHaveBeenCalledTimes(1);
+        await expect(capture).rejects.toThrow('Neural probe scene capture was cancelled.');
+    } finally {
+        root.destroy();
+        mesh.destroy();
+    }
+});

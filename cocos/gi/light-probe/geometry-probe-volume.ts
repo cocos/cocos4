@@ -1,0 +1,406 @@
+/*
+ Copyright (c) 2022-2023 Xiamen Yaji Software Co., Ltd.
+
+ https://www.cocos.com/
+
+ Permission is hereby granted, free of charge, to any person obtaining a copy
+ of this software and associated documentation files (the "Software"), to deal
+ in the Software without restriction, including without limitation the rights to
+ use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+ of the Software, and to permit persons to whom the Software is furnished to do so,
+ subject to the following conditions:
+
+ The above copyright notice and this permission notice shall be included in
+ all copies or substantial portions of the Software.
+
+ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ THE SOFTWARE.
+*/
+
+import { EDITOR_NOT_IN_PREVIEW, NODEJS } from 'internal:constants';
+import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type } from 'cc.decorator';
+import { Light } from '../../3d/lights/light-component';
+import { CCFloat, CCInteger, Color, Enum, Vec3, cclegacy, geometry, warn } from '../../core';
+import { Director, director } from '../../game/director';
+import { CameraUsage } from '../../render-scene/scene/camera';
+import { Component } from '../../scene-graph/component';
+import { Node } from '../../scene-graph/node';
+import type { LightProbeInfo, NeuralProbeField } from '../../scene-graph/scene-globals';
+import type { LightProbesData } from './light-probe';
+import { GeometryProbeController } from './geometry-probe-controller';
+import type { GeometryProbeInputs, GeometryProbeRuntimeState } from './geometry-probe-controller';
+import { getEditorTrainingInputRevision } from './neural-scene';
+import type { ProbePoint } from './neural/types';
+
+export enum GeometryProbeQuality {
+    Balanced,
+    High,
+}
+
+const editorBounds = EDITOR_NOT_IN_PREVIEW ? new geometry.AABB() : null;
+const boundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(65, 225, 209, 255) : null;
+const editorPollDelay = 200;
+const editorEditQuietTime = 500;
+
+function worldPoint (offset: Readonly<Vec3>, origin: Readonly<Vec3>, scale: Readonly<Vec3>): ProbePoint {
+    return [origin.x + scale.x * offset.x, origin.y + scale.y * offset.y, origin.z + scale.z * offset.z];
+}
+
+function finiteVolume (min: ProbePoint, max: ProbePoint): boolean {
+    return min.every((value, i) => Number.isFinite(value) && Number.isFinite(max[i]) && value < max[i]);
+}
+
+function isSceneView (): boolean {
+    return EDITOR_NOT_IN_PREVIEW && !NODEJS && !cclegacy.GAME_VIEW;
+}
+
+/** A world-aligned volume for live diffuse indirect lighting from opaque static geometry. */
+@ccclass('cc.GeometryProbeVolume')
+@menu('Rendering/GeometryProbeVolume')
+@disallowMultiple
+@executeInEditMode
+export class GeometryProbeVolume extends Component {
+    @serializable
+    @editable
+    @displayName('Minimum Position')
+    public minPosition = new Vec3(-5, -5, -5);
+
+    @serializable
+    @editable
+    @displayName('Maximum Position')
+    public maxPosition = new Vec3(5, 5, 5);
+
+    @editable
+    @type(Vec3)
+    @displayName('Bounds Center')
+    public get boundsCenter (): Vec3 {
+        return Vec3.lerp(new Vec3(), this.minPosition, this.maxPosition, 0.5);
+    }
+
+    public set boundsCenter (value: Readonly<Vec3>) {
+        this.setLocalBounds(value, this.boundsSize);
+    }
+
+    @editable
+    @type(Vec3)
+    @displayName('Bounds Size')
+    public get boundsSize (): Vec3 {
+        return Vec3.subtract(new Vec3(), this.maxPosition, this.minPosition);
+    }
+
+    public set boundsSize (value: Readonly<Vec3>) {
+        this.setLocalBounds(this.boundsCenter, value);
+    }
+
+    @serializable
+    @editable
+    @type(CCInteger)
+    @range([8, 128, 1])
+    @displayName('Probe Count')
+    public probeCount = 24;
+
+    /** Optional positions measured relative to this node in world axes. */
+    @serializable
+    @editable
+    @type([Vec3])
+    @displayName('Probe Layout')
+    @tooltip('An empty layout places probes automatically. Saved offsets follow the node position and absolute scale along world axes.')
+    public layoutPositions: Vec3[] = [];
+
+    @serializable
+    @editable
+    @type(Enum(GeometryProbeQuality))
+    @displayName('Geometry Quality')
+    public geometryQuality = GeometryProbeQuality.Balanced;
+
+    @serializable
+    @editable
+    @type([Light])
+    @displayName('Lights')
+    @tooltip('An empty list discovers supported lights in the scene.')
+    public lights: (Light | null)[] = [];
+
+    /** Optional runtime indirect multipliers in the same order as Lights. */
+    public lightIndirectScales: number[] = [];
+
+    public getLightIndirectScale (light: Light): number {
+        const scale = this.lightIndirectScales[this.lights.indexOf(light)];
+        return Number.isFinite(scale) ? Math.max(0, scale) : 1;
+    }
+
+    @serializable
+    @editable
+    @type(CCFloat)
+    @range([0, 100, 0.01])
+    @displayName('Indirect Intensity')
+    public indirectIntensity = 1;
+
+    @serializable
+    @editable
+    @type(Node)
+    @displayName('Source Root')
+    @tooltip('The subtree containing static geometry. The entire scene is used when this is empty.')
+    public sourceRoot: Node | null = null;
+
+    @serializable
+    @editable
+    @type(CCInteger)
+    @displayName('Probe Priority')
+    public priority = 0;
+
+    @serializable
+    private _editorPreview = 0;
+
+    @editable
+    @type(CCInteger)
+    @range([0, 1, 1])
+    @displayName('Editor Realtime Preview')
+    @tooltip('Set 1 to illuminate Scene View or 0 to restore the normal scene lighting.')
+    public set editorPreview (value: number) {
+        const preview = value === 1 ? 1 : 0;
+        if (preview === this._editorPreview) return;
+        this._editorPreview = preview;
+        if (!isSceneView() || !this.enabledInHierarchy) return;
+        if (preview) this.startEditorPreview();
+        else this.stopEditorPreview();
+    }
+
+    public get editorPreview (): number {
+        return this._editorPreview === 1 ? 1 : 0;
+    }
+
+    private _controller: GeometryProbeController | null = null;
+    private _started = false;
+    private _field: NeuralProbeField | null = null;
+    private _probeInfo: LightProbeInfo | null = null;
+    private _editorTimer: ReturnType<typeof setTimeout> | null = null;
+    private _editorRevision: string | null = null;
+    private _editorRefreshAt: number | null = null;
+    private _editorRepaintQueued = false;
+
+    public get runtimeState (): Readonly<GeometryProbeRuntimeState> | null {
+        return this._controller?.state ?? null;
+    }
+
+    public get runtimeProbeData (): LightProbesData | null {
+        return this._field?.data ?? null;
+    }
+
+    /** Returns the current probe layout as independent, volume-relative vectors. */
+    public getComputedLayout (): Vec3[] {
+        return this._controller?.getComputedLayout() ?? [];
+    }
+
+    /** Computes volume-relative positions for authoring a reusable probe layout. */
+    public async generateLayout (): Promise<Vec3[]> {
+        if (!this.enabledInHierarchy || this._editorRefreshAt !== null) return [];
+        const reuseCurrent = !isSceneView() || (this._editorRevision !== null && this._editorRevision === this.getEditorRevision());
+        return this.getController().generateLayout(reuseCurrent);
+    }
+
+    /** @engineInternal Used by the Creator Inspector. */
+    public getPreviewStatus (): Pick<GeometryProbeRuntimeState, 'phase' | 'reason' | 'lightCount'> {
+        const state = this.runtimeState;
+        return { phase: state?.phase ?? 'idle', reason: state?.reason, lightCount: state?.lightCount ?? 0 };
+    }
+
+    /** Rebuilds the runtime field after a static scene or volume change. */
+    public async refresh (): Promise<boolean> {
+        if (!this.enabledInHierarchy || (isSceneView() && !this.editorPreview)) return false;
+        return this.getController().refresh();
+    }
+
+    /** @engineInternal */
+    public getGeometryInputs (): GeometryProbeInputs {
+        const scene = this.node.scene;
+        const root = this.sourceRoot ?? scene;
+        if (!scene || !root || (root !== scene && root.scene !== scene)) {
+            throw new Error('Geometry probe capture root must belong to the same scene.');
+        }
+        const { origin, scale, min, max } = this.getWorldVolume();
+        const savedPositions = this.layoutPositions.map((offset) => worldPoint(offset, origin, scale));
+        if (!finiteVolume(min, max)) {
+            throw new RangeError('Geometry probe bounds must enclose a finite volume.');
+        }
+        if (savedPositions.length && (savedPositions.length < 8 || savedPositions.length > 128
+            || !savedPositions.every((position) => position.every(Number.isFinite)))) {
+            throw new RangeError('A saved geometry probe layout must contain between 8 and 128 finite positions.');
+        }
+        const layoutStale = !savedPositions.every((position) => position.every((value, i) => value >= min[i] && value <= max[i]));
+        const positions = layoutStale ? [] : savedPositions;
+        const count = positions.length || this.probeCount;
+        if (!Number.isInteger(count) || count < 8 || count > 128) {
+            throw new RangeError('Geometry probe layout must contain between 8 and 128 probes.');
+        }
+        return {
+            root,
+            bounds: { min, max, count },
+            positions,
+            origin,
+            scale,
+            highQuality: this.geometryQuality === GeometryProbeQuality.High,
+            layoutStale,
+        };
+    }
+
+    /** @engineInternal */
+    public setGeometryField (data: LightProbesData | null, bounds?: GeometryProbeInputs['bounds']): void {
+        const probeInfo = this.node.scene?.globals.lightProbeInfo;
+        if (!data || !bounds || !probeInfo) {
+            this._probeInfo?.clearNeuralProbeField(this);
+            this._probeInfo = null;
+            this._field = null;
+            return;
+        }
+        if (this._probeInfo && this._probeInfo !== probeInfo) this._probeInfo.clearNeuralProbeField(this);
+        this._probeInfo = probeInfo;
+        const { min, max } = bounds;
+        this._field = { owner: this, id: this.uuid, priority: this.priority | 0, data, min: new Vec3(...min), max: new Vec3(...max) };
+        probeInfo.setNeuralProbeField(this._field);
+    }
+
+    protected start (): void {
+        this._started = true;
+        this.scheduleRuntimeStart();
+    }
+
+    protected onEnable (): void {
+        if (isSceneView()) {
+            director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+            if (this.editorPreview) this.startEditorPreview();
+        } else if (this._started) this.scheduleRuntimeStart();
+    }
+
+    protected onDisable (): void {
+        director.off(Director.EVENT_AFTER_DRAW, this.startRuntimeField, this);
+        director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+        this.stopEditorPreview();
+    }
+
+    protected update (): void {
+        if (!isSceneView()) this.updateLighting();
+    }
+
+    private getController (): GeometryProbeController {
+        this._controller ??= new GeometryProbeController(this, isSceneView() ? (): void => this.repaintSceneView() : undefined);
+        return this._controller;
+    }
+
+    private scheduleRuntimeStart (): void {
+        if (!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) director.once(Director.EVENT_AFTER_DRAW, this.startRuntimeField, this);
+    }
+
+    private startRuntimeField (): void {
+        this.refresh().catch(warn);
+    }
+
+    private updateLighting (): void {
+        const priority = this.priority | 0;
+        if (this._field && this._field.priority !== priority) {
+            this._field = { ...this._field, priority };
+            this._probeInfo?.setNeuralProbeField(this._field);
+            if (isSceneView()) this.repaintSceneView();
+        }
+        this._controller?.update();
+    }
+
+    private startEditorPreview (): void {
+        director.on(Director.EVENT_BEFORE_DRAW, this.updateLighting, this);
+        this._editorRevision = this.getEditorRevision();
+        this.scheduleEditorPoll();
+        this.refresh().catch(warn);
+        this.repaintSceneView();
+    }
+
+    private stopEditorPreview (): void {
+        director.off(Director.EVENT_BEFORE_DRAW, this.updateLighting, this);
+        if (this._editorTimer !== null) clearTimeout(this._editorTimer);
+        this._editorTimer = null;
+        this._editorRevision = null;
+        this._editorRefreshAt = null;
+        this._controller?.dispose();
+        this._controller = null;
+    }
+
+    private setLocalBounds (center: Readonly<Vec3>, size: Readonly<Vec3>): void {
+        const halfSize = Vec3.multiplyScalar(new Vec3(), size, 0.5);
+        const min = Vec3.subtract(new Vec3(), center, halfSize);
+        const max = Vec3.add(new Vec3(), center, halfSize);
+        if (!finiteVolume([min.x, min.y, min.z], [max.x, max.y, max.z])) return;
+        this.minPosition.set(min);
+        this.maxPosition.set(max);
+    }
+
+    private getWorldVolume (): { origin: Vec3; scale: Vec3; min: ProbePoint; max: ProbePoint } {
+        const origin = this.node.worldPosition.clone();
+        const { x, y, z } = this.node.worldScale;
+        const scale = new Vec3(Math.abs(x), Math.abs(y), Math.abs(z));
+        return { origin, scale, min: worldPoint(this.minPosition, origin, scale), max: worldPoint(this.maxPosition, origin, scale) };
+    }
+
+    private getEditorRevision (): string {
+        const scene = this.node.scene;
+        const root = this.sourceRoot ?? scene;
+        const { origin, scale } = this.getWorldVolume();
+        return JSON.stringify([origin, scale, this.minPosition, this.maxPosition, this.probeCount, this.layoutPositions,
+            this.geometryQuality, root?.uuid, root && (root === scene || root.scene === scene) ? getEditorTrainingInputRevision(root) : null]);
+    }
+
+    private scheduleEditorPoll (): void {
+        if (this._editorTimer !== null || !this.editorPreview || !this.enabledInHierarchy) return;
+        this._editorTimer = setTimeout(() => {
+            this._editorTimer = null;
+            try {
+                const revision = this.getEditorRevision();
+                const now = performance.now();
+                if (revision !== this._editorRevision) {
+                    this._editorRevision = revision;
+                    this._editorRefreshAt = now + editorEditQuietTime;
+                    this._controller?.cancelRefresh();
+                } else if (this._editorRefreshAt !== null && now >= this._editorRefreshAt) {
+                    this._editorRefreshAt = null;
+                    this.refresh().catch(warn);
+                }
+                // Polling also observes light properties when Scene View is idle. Publishing a change requests one repaint.
+                this.updateLighting();
+            } catch (error) {
+                warn(error);
+            } finally {
+                this.scheduleEditorPoll();
+            }
+        }, editorPollDelay);
+    }
+
+    private repaintSceneView (): void {
+        if (this._editorRepaintQueued) return;
+        this._editorRepaintQueued = true;
+        queueMicrotask(() => {
+            this._editorRepaintQueued = false;
+            if (isSceneView()) globalThis.cce?.Engine?.repaintInEditMode?.();
+        });
+    }
+
+    private drawEditorBounds (): void {
+        if (!EDITOR_NOT_IN_PREVIEW || !isSceneView() || !editorBounds || !boundsColor
+            || Editor.Selection.getLastSelected('node') !== this.node.uuid) return;
+        const scene = this.node.scene?.renderScene;
+        const root = director.root;
+        if (!scene || !root) return;
+        const { min, max } = this.getWorldVolume();
+        if (!finiteVolume(min, max)) return;
+        geometry.AABB.fromPoints(editorBounds, new Vec3(...min), new Vec3(...max));
+        for (const window of root.windows) {
+            for (const camera of window.cameras) {
+                if (!camera.enabled || camera.scene !== scene
+                    || (camera.cameraUsage !== CameraUsage.SCENE_VIEW && camera.cameraUsage !== CameraUsage.EDITOR)) continue;
+                camera.initGeometryRenderer();
+                camera.geometryRenderer?.addBoundingBox(editorBounds, boundsColor, true, false);
+            }
+        }
+    }
+}

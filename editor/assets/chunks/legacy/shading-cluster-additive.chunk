@@ -143,6 +143,11 @@ vec4 CCClusterShadingAdditive (StandardSurface s, vec4 shadowPos) {
         shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);
       }
     #endif
+    #if CC_USE_NEURAL_POINT_SHADOW && !USE_INSTANCING && defined(CC_NEURAL_POINT_SHADOW_INCLUDED)
+      if (IS_POINT_LIGHT(light.cc_lightPos.w)) {
+        shadow = CCNeuralPointShadowFactor(position, N, light.cc_lightPos.xyz, light.cc_lightSizeRangeAngle.y);
+      }
+    #endif
 
     lightColor *= shadow;
     finalColor += SNL * lightColor * light.cc_lightColor.w * illum * att * (diffuseContrib + lspec);

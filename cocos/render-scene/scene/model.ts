@@ -29,16 +29,18 @@ import { Material } from '../../asset/assets/material';
 import { RenderingSubMesh } from '../../asset/assets/rendering-sub-mesh';
 import { Node } from '../../scene-graph';
 import { Layers } from '../../scene-graph/layers';
+import { MobilityMode } from '../../scene-graph/node-enum';
 import { RenderScene } from '../core/render-scene';
 import { Texture2D } from '../../asset/assets/texture-2d';
 import { SubModel } from './submodel';
 import { IMacroPatch } from '../core/pass';
 import { approx, Mat4, Vec3, Vec4, geometry, cclegacy, EPSILON, v3, v4 } from '../../core';
-import { Attribute, DescriptorSet, Device, Buffer, BufferInfo,
+import { API, Attribute, AttributeName, DescriptorSet, Device, Buffer, BufferInfo,
     BufferUsageBit, MemoryUsageBit, Filter, Address, SamplerInfo, deviceManager, Texture } from '../../gfx';
 import {
     UBOLocal,
-    UBOLocalEnum, UBOSH, UBOSHEnum, UBOWorldBound, UNIFORM_LIGHTMAP_TEXTURE_BINDING, UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING,
+    UBOLocalEnum, UBOSH, UBOSHEnum, UBONeuralPointShadow, UBONeuralSurfaceSH, UBOWorldBound,
+    UNIFORM_LIGHTMAP_TEXTURE_BINDING, UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING,
     UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING, UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING,
     UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING,
     ENABLE_PROBE_BLEND,
@@ -48,9 +50,13 @@ import { TextureCube } from '../../asset/assets';
 import { ShadowType } from './shadows';
 import { ProbeType, ReflectionProbe } from './reflection-probe';
 import { ReflectionProbeType } from '../../3d/reflection-probe/reflection-probe-enum';
+import type { LightProbesData } from '../../gi/light-probe/light-probe';
+import type { RuntimeProbeWeights } from '../../gi/light-probe/neural/probe-visibility';
 import type { SH } from '../../gi/light-probe/sh';
-import type { PipelineSceneData } from '../../rendering';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
+import { getNeuralSurfacePlane, makeNeuralSurfaceSamples, NeuralSurfaceProbeSamples, uploadRuntimeProbeSH } from './neural-surface-sh';
+import type { NeuralSurfacePlane } from './neural-surface-sh';
+import { getNeuralReceiverBox, makeNeuralBoxSamples } from './neural-box-sh';
 
 const m4_1 = new Mat4();
 
@@ -73,6 +79,8 @@ const highpLightMapPatches: IMacroPatch[] = [
 const lightProbePatches: IMacroPatch[] = [
     { name: 'CC_USE_LIGHT_PROBE', value: true },
 ];
+const neuralSurfaceProbePatches: IMacroPatch[] = [{ name: 'CC_USE_NEURAL_SURFACE_SH', value: true }];
+const neuralPointShadowPatches: IMacroPatch[] = [{ name: 'CC_USE_NEURAL_POINT_SHADOW', value: true }];
 const CC_USE_REFLECTION_PROBE = 'CC_USE_REFLECTION_PROBE';
 const CC_DISABLE_DIRECTIONAL_LIGHT = 'CC_DISABLE_DIRECTIONAL_LIGHT';
 export enum ModelType {
@@ -504,7 +512,25 @@ export class Model {
      */
     private _tetrahedronIndex = -1;
     private _lastWorldBoundCenter = v3(Infinity, Infinity, Infinity);
+    private _lastLightProbesData: LightProbesData | null = null;
+    private _activeNeuralProbeOwner = '';
+    private _lastLightProbeRevision = -1;
+    private _neuralProbeWeights: Vec4 | null = null;
+    private _neuralProbeTopology: LightProbesData['tetrahedrons'] | null = null;
+    private _visibleNeuralProbeWeights: RuntimeProbeWeights | null = null;
+    private _lastNeuralProbeVisibilityRevision = -1;
+    private _lastNeuralProbeMovableVisibility = false;
     private _useLightProbe = false;
+    private _useNeuralProbe = false;
+    private _useNeuralSurfaceProbe = false;
+    private _neuralPointShadowBuffer: Buffer | null = null;
+    private _neuralSurfaceMesh: RenderingSubMesh | null = null;
+    private _neuralSurfaceShape: NeuralSurfacePlane | geometry.AABB | null = null;
+    private _neuralSurfaceSamples: NeuralSurfaceProbeSamples | null = null;
+    private _localNeuralSurfaceSHBuffer: Buffer | null = null;
+
+    /** @engineInternal Whether the renderer uses materials compatible with runtime neural probes. */
+    public allowNeuralProbe = false;
 
     /**
      * @en World AABB buffer
@@ -639,12 +665,29 @@ export class Model {
             this._localSHBuffer.destroy();
             this._localSHBuffer = null;
         }
+        if (this._localNeuralSurfaceSHBuffer) {
+            this._localNeuralSurfaceSHBuffer.destroy();
+            this._localNeuralSurfaceSHBuffer = null;
+        }
         if (this._worldBoundBuffer) {
             this._worldBoundBuffer.destroy();
             this._worldBoundBuffer = null;
         }
         this._worldBounds = null;
         this._modelBounds = null;
+        this._lastLightProbesData = null;
+        this._activeNeuralProbeOwner = '';
+        this._neuralProbeWeights = null;
+        this._neuralProbeTopology = null;
+        this._visibleNeuralProbeWeights = null;
+        this._lastNeuralProbeVisibilityRevision = -1;
+        this._lastNeuralProbeMovableVisibility = false;
+        this._tetrahedronIndex = -1;
+        this._useNeuralProbe = false;
+        this._useNeuralSurfaceProbe = false;
+        this._neuralPointShadowBuffer = null;
+        this.invalidateNeuralSurface();
+        this.allowNeuralProbe = false;
         this._subModels.length = 0;
         this._inited = false;
         this._localDataUpdated = true;
@@ -669,6 +712,8 @@ export class Model {
      */
     public detachFromScene (): void {
         this.scene = null;
+        this._neuralSurfaceSamples?.dispose();
+        this._neuralSurfaceSamples = null;
     }
 
     /**
@@ -794,7 +839,12 @@ export class Model {
         }
 
         if (hasNonInstancingPass && this._localSHBuffer) {
-            this._localSHBuffer.update(this._localSHData);
+            if (this._useNeuralProbe && this._device.gfxAPI === API.WEBGPU) {
+                const { buffer, byteLength } = this._localSHData;
+                uploadRuntimeProbeSH(this._device, this._localSHBuffer, buffer as ArrayBuffer, byteLength);
+            } else {
+                this._localSHBuffer.update(this._localSHData);
+            }
         }
     }
 
@@ -803,6 +853,7 @@ export class Model {
      * @zh 清除模型的球谐 ubo
      */
     public clearSHUBOs (): void {
+        this._activeNeuralProbeOwner = '';
         if (!this._localSHData) {
             return;
         }
@@ -814,40 +865,157 @@ export class Model {
         this.updateSHBuffer();
     }
 
+    /** @engineInternal Identifier of the volume currently supplying this model's uploaded SH. */
+    public getActiveNeuralProbeOwner (): string {
+        return this._activeNeuralProbeOwner;
+    }
+
+    private invalidateNeuralSurface (): void {
+        this._neuralSurfaceMesh = null;
+        this._neuralSurfaceShape = null;
+        this._neuralSurfaceSamples?.dispose();
+        this._neuralSurfaceSamples = null;
+    }
+
+    private getNeuralSurfaceSamples (data: LightProbesData | undefined): NeuralSurfaceProbeSamples | null {
+        if (!data?.hasRuntimeMovableVisibility || !this._modelBounds || this.node?.mobility !== MobilityMode.Static
+            || this.type !== ModelType.DEFAULT || this._subModels.length !== 1) return null;
+        const api = this._device?.gfxAPI;
+        if (api !== API.WEBGL2 && api !== API.WEBGPU) return null;
+        const subMesh = this._subModels[0].subMesh;
+        if (!subMesh?.mesh || subMesh.subMeshIdx === undefined) return null;
+        if (this._neuralSurfaceMesh !== subMesh) {
+            this._neuralSurfaceMesh = subMesh;
+            const normals = subMesh.mesh.readAttribute(subMesh.subMeshIdx, AttributeName.ATTR_NORMAL);
+            this._neuralSurfaceShape = normals ? getNeuralSurfacePlane(this._modelBounds, normals) : null;
+            if (normals && !this._neuralSurfaceShape) {
+                const vertices = subMesh.mesh.readAttribute(subMesh.subMeshIdx, AttributeName.ATTR_POSITION);
+                this._neuralSurfaceShape = vertices ? getNeuralReceiverBox(this._modelBounds, vertices, normals) : null;
+            }
+            this._neuralSurfaceSamples?.dispose();
+            this._neuralSurfaceSamples = null;
+        }
+        const shape = this._neuralSurfaceShape;
+        if (!shape) return null;
+        const world = this.node.worldMatrix;
+        if (this._neuralSurfaceSamples?.matches(data, world)) return this._neuralSurfaceSamples;
+        const samples = 'normalAxis' in shape ? makeNeuralSurfaceSamples(shape, world) : makeNeuralBoxSamples(shape, world);
+        return samples ? new NeuralSurfaceProbeSamples(data, world, samples) : null;
+    }
+
     /**
      * @en Update the model's SH ubo
      * @zh 更新模型的球谐 ubo
      */
     public updateSHUBOs (): void {
-        if (!this.isLightProbeAvailable()) {
+        if ((!this._useLightProbe && !this.allowNeuralProbe && !this._useNeuralProbe && !this._neuralPointShadowBuffer) || !this._worldBounds) {
             return;
         }
 
-        const center = this._worldBounds!.center;
-        const last = this._lastWorldBoundCenter;
-        if (!EDITOR && approx(center.x, last.x) && approx(center.y, last.y) && approx(center.z, last.z)) {
+        const center = this._worldBounds.center;
+        const sceneGlobals = this.node?.scene?.globals;
+        const probeInfo = this.allowNeuralProbe && !this.isDynamicBatching && (!this._lightmap || sceneGlobals?.disableLightmap)
+            ? sceneGlobals?.lightProbeInfo : null;
+        const field = probeInfo?.findNeuralProbeField(center);
+        const useNeural = !!field;
+        const surface = this.getNeuralSurfaceSamples(field?.data);
+        const surfaceChanged = surface !== this._neuralSurfaceSamples;
+        if (surfaceChanged) this._neuralSurfaceSamples?.dispose();
+        this._neuralSurfaceSamples = surface;
+        const useSurface = !!surface;
+        const api = this._device?.gfxAPI;
+        const pointShadowBuffer = this.receiveShadow && (api === API.WEBGL2 || api === API.WEBGPU)
+            ? probeInfo?.findNeuralProbeField(center, 'point-shadow')?.data.runtimePointShadow?.getBuffer(this._device) ?? null : null;
+        if (useNeural !== this._useNeuralProbe || useSurface !== this._useNeuralSurfaceProbe
+            || pointShadowBuffer !== this._neuralPointShadowBuffer) {
+            this._useNeuralProbe = useNeural;
+            this._useNeuralSurfaceProbe = useSurface;
+            this._neuralPointShadowBuffer = pointShadowBuffer;
+            this._tetrahedronIndex = -1;
+            this._neuralProbeTopology = null;
+            this._visibleNeuralProbeWeights = null;
+            this._lastNeuralProbeVisibilityRevision = -1;
+            this._lastNeuralProbeMovableVisibility = false;
+            this.onMacroPatchesStateChanged();
+            for (let i = 0; i < this._subModels.length; i++) this._updateAttributesAndBinding(i);
+            if (!useNeural && !this._useLightProbe) {
+                this._lastLightProbesData = null;
+                this.clearSHUBOs();
+            }
+        }
+
+        if ((!useNeural && !this._useLightProbe) || !this._localSHData) {
             return;
+        }
+
+        const lightProbes = getPipelineSceneData().lightProbes;
+        const data = field?.data ?? lightProbes?.data;
+        if (!data || data.empty()) {
+            if (this._lastLightProbesData) {
+                this._lastLightProbesData = null;
+                this._tetrahedronIndex = -1;
+                this.clearSHUBOs();
+            }
+            return;
+        }
+
+        const last = this._lastWorldBoundCenter;
+        const sameProbes = data === this._lastLightProbesData;
+        const sameCenter = useNeural ? Vec3.strictEquals(center, last)
+            : approx(center.x, last.x) && approx(center.y, last.y) && approx(center.z, last.z);
+        // A static mesh may have its bounds center inside its own occluding surface.
+        const useMovableVisibility = useNeural && !data.hasRuntimeVisibility && data.hasRuntimeMovableVisibility
+            && this.node?.mobility === MobilityMode.Movable;
+        const sameMovableVisibility = useMovableVisibility === this._lastNeuralProbeMovableVisibility;
+        if (!EDITOR && sameProbes && data.revision === this._lastLightProbeRevision && sameCenter && sameMovableVisibility
+            && !surfaceChanged && !surface?.needsUpload) {
+            return;
+        }
+
+        if (surface?.needsUpload) {
+            surface.update(lightProbes?.reduceRinging ?? 0);
+            // Masks stay fixed while lights move. Upload them with a new geometry sample set only.
+            // WebGL2 uses the ArrayBuffer to view exactly the requested byte range.
+            if (this._localNeuralSurfaceSHBuffer) {
+                const byteLength = surfaceChanged ? surface.buffer.byteLength : surface.coefficientUploadSize;
+                uploadRuntimeProbeSH(this._device, this._localNeuralSurfaceSHBuffer, surface.buffer, byteLength);
+            }
         }
 
         const coefficients: Vec3[] = [];
-        const weights = new Vec4();
-        const lightProbes = (cclegacy.director.root.pipeline.pipelineSceneData as PipelineSceneData).lightProbes;
+        const weights = useNeural ? (this._neuralProbeWeights ??= new Vec4()) : new Vec4();
+        const topology = useNeural ? data.tetrahedrons : null;
+        const sameTopology = sameProbes && topology === this._neuralProbeTopology;
+        const visibilityRevision = data.runtimeVisibilityRevision;
+        const useVisibility = useNeural && (data.hasRuntimeVisibility || useMovableVisibility);
+        // A new light prediction changes coefficients without moving the probes.
+        if (!useNeural || !sameTopology || !sameCenter || !sameMovableVisibility || this._tetrahedronIndex < 0
+            || visibilityRevision !== this._lastNeuralProbeVisibilityRevision) {
+            this._tetrahedronIndex = data.getInterpolationWeights(center, sameTopology ? this._tetrahedronIndex : -1, weights);
+            this._neuralProbeTopology = topology;
+            this._lastNeuralProbeVisibilityRevision = visibilityRevision;
+            this._lastNeuralProbeMovableVisibility = useMovableVisibility;
+            this._visibleNeuralProbeWeights = useVisibility
+                ? data.getVisibleRuntimeProbeWeights(center, this._tetrahedronIndex, weights, useMovableVisibility) : null;
+        }
+        const sampled = useVisibility
+            ? data.getVisibleRuntimeSHCoefficients(this._visibleNeuralProbeWeights, coefficients)
+            : data.getInterpolationSHCoefficients(this._tetrahedronIndex, weights, coefficients);
+        if (sampled) {
+            const SHCls: typeof SH = cclegacy.internal.SH;
+            SHCls.reduceRinging(coefficients, lightProbes?.reduceRinging ?? 0);
+            SHCls.updateUBOData(this._localSHData, UBOSHEnum.SH_LINEAR_CONST_R_OFFSET, coefficients);
+            this._localSHData[UBOSHEnum.COUNT - 1] = useNeural ? 1 : 0;
+            this.updateSHBuffer();
+            this._activeNeuralProbeOwner = field?.id ?? '';
+        } else {
+            this.clearSHUBOs();
+            if (surface && field) this._activeNeuralProbeOwner = field.id;
+        }
 
         this._lastWorldBoundCenter.set(center);
-        this._tetrahedronIndex = lightProbes.data!.getInterpolationWeights(center, this._tetrahedronIndex, weights);
-        const result = lightProbes.data!.getInterpolationSHCoefficients(this._tetrahedronIndex, weights, coefficients);
-        if (!result) {
-            return;
-        }
-
-        if (!this._localSHData) {
-            return;
-        }
-
-        const SHCls: typeof SH = cclegacy.internal.SH;
-        SHCls.reduceRinging(coefficients, lightProbes.reduceRinging);
-        SHCls.updateUBOData(this._localSHData, UBOSHEnum.SH_LINEAR_CONST_R_OFFSET, coefficients);
-        this.updateSHBuffer();
+        this._lastLightProbesData = data;
+        this._lastLightProbeRevision = data.revision;
     }
 
     /**
@@ -862,6 +1030,7 @@ export class Model {
         if (!this._worldBounds) { this._worldBounds = geometry.AABB.create(); }
         geometry.AABB.fromPoints(this._modelBounds, minPos, maxPos);
         this._worldBounds.copy(this._modelBounds);
+        this.invalidateNeuralSurface();
     }
 
     private _createSubModel (): SubModel {
@@ -934,6 +1103,7 @@ export class Model {
     }
 
     public onGeometryChanged (): void {
+        this.invalidateNeuralSurface();
         const subModels = this._subModels;
         for (let i = 0; i < subModels.length; i++) {
             subModels[i].onGeometryChanged();
@@ -1192,8 +1362,14 @@ export class Model {
                 }
             }
         }
-        if (this._useLightProbe) {
+        if (this._useLightProbe || this._useNeuralProbe) {
             patches = patches ? patches.concat(lightProbePatches) : lightProbePatches;
+        }
+        if (this._useNeuralSurfaceProbe) {
+            patches = patches ? patches.concat(neuralSurfaceProbePatches) : neuralSurfaceProbePatches;
+        }
+        if (this._neuralPointShadowBuffer) {
+            patches = patches ? patches.concat(neuralPointShadowPatches) : neuralPointShadowPatches;
         }
         const reflectionProbePatches: IMacroPatch[] = [
             { name: CC_USE_REFLECTION_PROBE, value: this._reflectionProbeType },
@@ -1257,7 +1433,7 @@ export class Model {
     }
 
     protected _initLocalSHDescriptors (subModelIndex: number): void {
-        if (!EDITOR && !this._useLightProbe) {
+        if (!EDITOR && !this._useLightProbe && !this._useNeuralProbe) {
             return;
         }
 
@@ -1292,6 +1468,22 @@ export class Model {
 
     protected _updateLocalSHDescriptors (subModelIndex: number, descriptorSet: DescriptorSet): void {
         if (this._localSHBuffer) descriptorSet.bindBuffer(UBOSHEnum.BINDING, this._localSHBuffer);
+        if (this._neuralPointShadowBuffer && descriptorSet.layout.bindings.some(({ binding }) => binding === UBONeuralPointShadow.BINDING)) {
+            descriptorSet.bindBuffer(UBONeuralPointShadow.BINDING, this._neuralPointShadowBuffer);
+            descriptorSet.update();
+        }
+        if (this._useNeuralSurfaceProbe && descriptorSet.layout.bindings.some(({ binding }) => binding === UBONeuralSurfaceSH.BINDING)) {
+            if (!this._localNeuralSurfaceSHBuffer) {
+                this._localNeuralSurfaceSHBuffer = this._device.createBuffer(new BufferInfo(
+                    BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
+                    MemoryUsageBit.DEVICE,
+                    UBONeuralSurfaceSH.SIZE,
+                    UBONeuralSurfaceSH.SIZE,
+                ));
+            }
+            descriptorSet.bindBuffer(UBONeuralSurfaceSH.BINDING, this._localNeuralSurfaceSHBuffer);
+            descriptorSet.update();
+        }
     }
 
     protected _updateWorldBoundDescriptors (subModelIndex: number, descriptorSet: DescriptorSet): void {

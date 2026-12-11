@@ -45,6 +45,7 @@ import { isEnableEffect } from '../../rendering/define';
 import type { Model } from '../../render-scene/scene';
 import type { ReflectionProbeManager } from '../reflection-probe';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
+import { isNeuralProbeReceiverMaterial } from '../../gi/light-probe/neural/material';
 
 const { ccclass, help, executeInEditMode, executionOrder, menu, visible, type,
     formerlySerializedAs, serializable, editable, disallowAnimation } = _decorator;
@@ -1011,6 +1012,7 @@ export class MeshRenderer extends ModelRenderer {
 
     protected _updateModelParams (): void {
         if (!this._mesh || !this._model) { return; }
+        this._updateNeuralProbeReceiver();
         this.node.hasChangedFlags |= TransformBit.POSITION;
         this._model.transform.hasChangedFlags |= TransformBit.POSITION;
         this._model.isDynamicBatching = this._isBatchingEnabled();
@@ -1092,6 +1094,7 @@ export class MeshRenderer extends ModelRenderer {
      */
     public override _onRebuildPSO (idx: number, material: Material): void {
         if (!this._model || !this._model.inited) { return; }
+        this._updateNeuralProbeReceiver();
         this._model.isDynamicBatching = this._isBatchingEnabled();
         this._model.setSubModelMaterial(idx, material);
         this._onUpdateLightingmap();
@@ -1200,6 +1203,15 @@ export class MeshRenderer extends ModelRenderer {
         } else {
             this._model.useLightProbe = false;
         }
+    }
+
+    private _updateNeuralProbeReceiver (): void {
+        if (!this._model || !cclegacy.internal.LightProbesData) return;
+        const primitives = this._mesh?.struct.primitives;
+        // All sub-models share one SH block. Preserve existing behavior for mixed material families.
+        this._model.allowNeuralProbe = !!primitives?.length && primitives.every(
+            (_, index) => isNeuralProbeReceiverMaterial(this.getRenderMaterial(index)),
+        );
     }
 
     protected _isBatchingEnabled (): boolean {

@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { JSB } from 'internal:constants';
 import { Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { SubModel } from '../render-scene/scene/submodel';
@@ -155,11 +156,14 @@ export enum ModelLocalBindings {
     SAMPLER_REFLECTION_PROBE_DATA_MAP,
     // SAMPLER_REFLECTION_PROBE_BLEND_CUBE, // Disable for WebGPU
 
+    // Keep existing local bindings identical to the native layouts. These optional buffers are Web-only.
+    UBO_NEURAL_SURFACE_SH,
+    UBO_NEURAL_POINT_SHADOW,
     COUNT,
 }
-const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS;
-const LOCAL_SAMPLER_COUNT = ModelLocalBindings.COUNT - LOCAL_UBO_COUNT;
-const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - LOCAL_UBO_COUNT - LOCAL_SAMPLER_COUNT;
+const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + (JSB ? 0 : 2);
+const LOCAL_SAMPLER_COUNT = ModelLocalBindings.UBO_NEURAL_SURFACE_SH - ModelLocalBindings.SAMPLER_JOINTS;
+const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - ModelLocalBindings.UBO_NEURAL_POINT_SHADOW - 1;
 
 export enum SetIndex {
     GLOBAL,
@@ -415,14 +419,14 @@ globalDescriptorSetLayout.bindings[UNIFORM_SHADOWMAP_BINDING] = UNIFORM_SHADOWMA
 
 const UNIFORM_ENVIRONMENT_NAME = 'cc_environment';
 export const UNIFORM_ENVIRONMENT_BINDING = PipelineGlobalBindings.SAMPLER_ENVIRONMENT;
-const UNIFORM_ENVIRONMENT_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_ENVIRONMENT_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT);
+const UNIFORM_ENVIRONMENT_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_ENVIRONMENT_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT, MemoryAccessBit.READ_ONLY, ViewDimension.TEXCUBE);
 const UNIFORM_ENVIRONMENT_LAYOUT = new UniformSamplerTexture(SetIndex.GLOBAL, UNIFORM_ENVIRONMENT_BINDING, UNIFORM_ENVIRONMENT_NAME, Type.SAMPLER_CUBE, 1);
 globalDescriptorSetLayout.layouts[UNIFORM_ENVIRONMENT_NAME] = UNIFORM_ENVIRONMENT_LAYOUT;
 globalDescriptorSetLayout.bindings[UNIFORM_ENVIRONMENT_BINDING] = UNIFORM_ENVIRONMENT_DESCRIPTOR;
 
 const UNIFORM_DIFFUSEMAP_NAME = 'cc_diffuseMap';
 export const UNIFORM_DIFFUSEMAP_BINDING = PipelineGlobalBindings.SAMPLER_DIFFUSEMAP;
-const UNIFORM_DIFFUSEMAP_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_DIFFUSEMAP_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT);
+const UNIFORM_DIFFUSEMAP_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_DIFFUSEMAP_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT, MemoryAccessBit.READ_ONLY, ViewDimension.TEXCUBE);
 const UNIFORM_DIFFUSEMAP_LAYOUT = new UniformSamplerTexture(SetIndex.GLOBAL, UNIFORM_DIFFUSEMAP_BINDING, UNIFORM_DIFFUSEMAP_NAME, Type.SAMPLER_CUBE, 1);
 globalDescriptorSetLayout.layouts[UNIFORM_DIFFUSEMAP_NAME] = UNIFORM_DIFFUSEMAP_LAYOUT;
 globalDescriptorSetLayout.bindings[UNIFORM_DIFFUSEMAP_BINDING] = UNIFORM_DIFFUSEMAP_DESCRIPTOR;
@@ -490,6 +494,7 @@ export class UBOLocal {
     ], 1);
 }
 localDescriptorSetLayout.layouts[UBOLocal.NAME] = UBOLocal.LAYOUT;
+// Alternative uniform blocks share UBO_LOCAL, so its descriptor must allow every stage that can read CCLocal.
 localDescriptorSetLayout.bindings[UBOLocalEnum.BINDING] = UBOLocal.DESCRIPTOR;
 
 /**
@@ -518,7 +523,6 @@ export class UBOWorldBound {
     ], 1);
 }
 localDescriptorSetLayout.layouts[UBOWorldBound.NAME] = UBOWorldBound.LAYOUT;
-localDescriptorSetLayout.bindings[UBOWorldBound.BINDING] = UBOWorldBound.DESCRIPTOR;
 
 export const INST_MAT_WORLD = 'a_matWorld0';
 export const INST_SH = 'a_sh_linear_const_r';
@@ -544,7 +548,6 @@ export class UBOLocalBatched {
     ], 1);
 }
 localDescriptorSetLayout.layouts[UBOLocalBatched.NAME] = UBOLocalBatched.LAYOUT;
-localDescriptorSetLayout.bindings[UBOLocalBatched.BINDING] = UBOLocalBatched.DESCRIPTOR;
 
 export enum UBOForwardLightEnum {
     LIGHTS_PER_PASS = 1,
@@ -802,6 +805,85 @@ export class UBOSH {
 }
 localDescriptorSetLayout.layouts[UBOSH.NAME] = UBOSH.LAYOUT;
 localDescriptorSetLayout.bindings[UBOSHEnum.BINDING] = UBOSH.DESCRIPTOR;
+
+/** Optional diffuse and specular SH samples on a static plane or box. */
+export class UBONeuralSurfaceSH {
+    public static readonly GRID_SIZE = 4;
+    public static readonly GRID_POINTS = UBONeuralSurfaceSH.GRID_SIZE ** 2;
+    public static readonly COEFFICIENT_VECTORS = UBOSHEnum.COUNT / 4;
+    public static readonly GRID_VECTORS = UBONeuralSurfaceSH.GRID_POINTS * UBONeuralSurfaceSH.COEFFICIENT_VECTORS;
+    public static readonly MAX_BLOCKERS = 32;
+    public static readonly BLOCKER_COUNT_OFFSET = 8 + UBONeuralSurfaceSH.GRID_VECTORS * 4;
+    public static readonly BLOCKERS_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 4;
+    public static readonly MASK_ROWS = 32;
+    public static readonly MAX_PROBES = 48;
+    public static readonly MASK_PROBE_COUNT_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 1;
+    public static readonly MASK_RESOLUTION_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 3;
+    public static readonly PLANAR_DIFFUSE_OFFSET = UBONeuralSurfaceSH.BLOCKERS_OFFSET + UBONeuralSurfaceSH.MAX_BLOCKERS * 4;
+    public static readonly PROBE_INDICES_OFFSET = UBONeuralSurfaceSH.PLANAR_DIFFUSE_OFFSET + UBONeuralSurfaceSH.GRID_POINTS * 4;
+    public static readonly PROBE_WEIGHTS_OFFSET = UBONeuralSurfaceSH.PROBE_INDICES_OFFSET + UBONeuralSurfaceSH.GRID_POINTS * 4;
+    public static readonly PROBE_SH_OFFSET = UBONeuralSurfaceSH.PROBE_WEIGHTS_OFFSET + UBONeuralSurfaceSH.GRID_POINTS * 4;
+    public static readonly PROBE_MASK_OFFSET = UBONeuralSurfaceSH.PROBE_SH_OFFSET + UBONeuralSurfaceSH.MAX_PROBES * UBOSHEnum.COUNT;
+    public static readonly BOX_MODE_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 2;
+    public static readonly BOX_PROJECTION_OFFSET = UBONeuralSurfaceSH.PROBE_MASK_OFFSET
+        + UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.MASK_ROWS;
+    public static readonly COUNT = UBONeuralSurfaceSH.BOX_PROJECTION_OFFSET + 4;
+    public static readonly SIZE = UBONeuralSurfaceSH.COUNT * 4;
+    public static readonly NAME = 'CCNeuralSurfaceSH';
+    public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_SURFACE_SH;
+    public static readonly DESCRIPTOR = new DescriptorSetLayoutBinding(
+        UBONeuralSurfaceSH.BINDING,
+        DescriptorType.UNIFORM_BUFFER,
+        1,
+        ShaderStageFlagBit.FRAGMENT,
+        MemoryAccessBit.READ_ONLY,
+        ViewDimension.BUFFER,
+    );
+    public static readonly LAYOUT = new UniformBlock(SetIndex.LOCAL, UBONeuralSurfaceSH.BINDING, UBONeuralSurfaceSH.NAME, [
+        new Uniform('cc_neural_surface_u', Type.FLOAT4, 1),
+        new Uniform('cc_neural_surface_v', Type.FLOAT4, 1),
+        new Uniform('cc_neural_surface_sh', Type.FLOAT4, UBONeuralSurfaceSH.GRID_VECTORS),
+        new Uniform('cc_neural_surface_info', Type.FLOAT4, 1),
+        new Uniform('cc_neural_surface_blockers', Type.FLOAT4, UBONeuralSurfaceSH.MAX_BLOCKERS),
+        new Uniform('cc_neural_surface_diffuse', Type.FLOAT4, UBONeuralSurfaceSH.GRID_POINTS),
+        new Uniform('cc_neural_surface_probe_indices', Type.FLOAT4, UBONeuralSurfaceSH.GRID_POINTS),
+        new Uniform('cc_neural_surface_probe_weights', Type.FLOAT4, UBONeuralSurfaceSH.GRID_POINTS),
+        new Uniform('cc_neural_surface_probe_sh', Type.FLOAT4, UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.COEFFICIENT_VECTORS),
+        new Uniform('cc_neural_surface_probe_masks', Type.UINT4, UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.MASK_ROWS / 4),
+        new Uniform('cc_neural_surface_box_w', Type.FLOAT4, 1),
+    ], 1);
+}
+if (!JSB) {
+    localDescriptorSetLayout.layouts[UBONeuralSurfaceSH.NAME] = UBONeuralSurfaceSH.LAYOUT;
+    localDescriptorSetLayout.bindings[UBONeuralSurfaceSH.BINDING] = UBONeuralSurfaceSH.DESCRIPTOR;
+}
+
+/** A point light's static-geometry depth field, with two radial depths per word. */
+export class UBONeuralPointShadow {
+    public static readonly RESOLUTION = 64;
+    public static readonly DEPTH_VECTORS = UBONeuralPointShadow.RESOLUTION ** 2 / 8;
+    public static readonly DEPTH_OFFSET = 4;
+    public static readonly COUNT = UBONeuralPointShadow.DEPTH_OFFSET + UBONeuralPointShadow.DEPTH_VECTORS * 4;
+    public static readonly SIZE = UBONeuralPointShadow.COUNT * 4;
+    public static readonly NAME = 'CCNeuralPointShadow';
+    public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_POINT_SHADOW;
+    public static readonly DESCRIPTOR = new DescriptorSetLayoutBinding(
+        UBONeuralPointShadow.BINDING,
+        DescriptorType.UNIFORM_BUFFER,
+        1,
+        ShaderStageFlagBit.FRAGMENT,
+        MemoryAccessBit.READ_ONLY,
+        ViewDimension.BUFFER,
+    );
+    public static readonly LAYOUT = new UniformBlock(SetIndex.LOCAL, UBONeuralPointShadow.BINDING, UBONeuralPointShadow.NAME, [
+        new Uniform('cc_neural_point_shadow_position_range', Type.FLOAT4, 1),
+        new Uniform('cc_neural_point_shadow_depth', Type.UINT4, UBONeuralPointShadow.DEPTH_VECTORS),
+    ], 1);
+}
+if (!JSB) {
+    localDescriptorSetLayout.layouts[UBONeuralPointShadow.NAME] = UBONeuralPointShadow.LAYOUT;
+    localDescriptorSetLayout.bindings[UBONeuralPointShadow.BINDING] = UBONeuralPointShadow.DESCRIPTOR;
+}
 
 /**
  * @en The sampler for joint texture

@@ -30,7 +30,7 @@ import { Attribute, DESCRIPTOR_BUFFER_TYPE, DESCRIPTOR_SAMPLER_TYPE, DescriptorS
 import { getDeviceShaderVersion, MacroRecord } from '../../render-scene';
 import { IProgramInfo } from '../../render-scene/core/program-lib';
 import { genHandles, getActiveAttributes, getCombinationDefines, getShaderInstanceName, getSize, getVariantKey, populateMacros, prepareDefines } from '../../render-scene/core/program-utils';
-import { IDescriptorSetLayoutInfo, localDescriptorSetLayout, UBOSkinning } from '../define';
+import { bindingMappingInfo, IDescriptorSetLayoutInfo, localDescriptorSetLayout, SetIndex, UBOSkinning } from '../define';
 import {
     DescriptorBlockData, DescriptorData, DescriptorSetData, DescriptorSetLayoutData,
     DescriptorTypeOrder,
@@ -966,7 +966,7 @@ export class WebProgramLibrary implements ProgramLibrary {
                     numUniformBuffers += d.count;
                 }
             }
-            assert(numUniformBuffers === 7); // 7 is currently max uniform binding
+            assert(numUniformBuffers === bindingMappingInfo.maxBlockCounts[SetIndex.LOCAL]);
         }
 
         // generate constant macros string

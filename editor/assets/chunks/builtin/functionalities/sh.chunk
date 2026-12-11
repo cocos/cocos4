@@ -1,6 +1,11 @@
 #pragma define-meta CC_USE_LIGHT_PROBE default(false)
+#pragma define-meta CC_USE_NEURAL_SURFACE_SH default(false)
 
 #if CC_USE_LIGHT_PROBE
+#if CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
+    #include <builtin/functionalities/neural-surface-sh>
+#endif
+
 vec3 SHEvaluate(vec3 normal)
 {
     vec3 result;
@@ -27,6 +32,8 @@ vec3 SHEvaluate(vec3 normal)
     result.g += dot(cc_sh_quadratic_g, n14);
     result.b += dot(cc_sh_quadratic_b, n14);
     result += (cc_sh_quadratic_a.rgb * n5);
+    // Neural probe reconstructions can ring below zero. Keep the diffuse contribution additive.
+    if (cc_sh_quadratic_a.w > 0.5) result = max(result, vec3(0.0));
 #endif
 
   #if CC_USE_HDR
@@ -37,4 +44,33 @@ vec3 SHEvaluate(vec3 normal)
 
   return result;
 }
+
+vec3 SHEvaluate(vec3 normal, highp vec3 worldPosition, float geometricContactAO)
+{
+#if CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
+    CCNeuralSurfaceCell cell = SHNeuralSurfaceCell(worldPosition);
+    vec4 normal4 = vec4(normal, 1.0);
+    vec4 n14 = normal.xyzz * normal.yzzx;
+    float n5 = normal.x * normal.x - normal.y * normal.y;
+    vec3 result;
+    result.r = dot(SHNeuralSurfaceBand(cell, 0), normal4) + dot(SHNeuralSurfaceBand(cell, 3), n14);
+    result.g = dot(SHNeuralSurfaceBand(cell, 1), normal4) + dot(SHNeuralSurfaceBand(cell, 4), n14);
+    result.b = dot(SHNeuralSurfaceBand(cell, 2), normal4) + dot(SHNeuralSurfaceBand(cell, 5), n14);
+    result = max(result + SHNeuralSurfaceBand(cell, 6).rgb * n5, vec3(0.0));
+    result = SHNeuralSurfaceDiffuse(cell, result * geometricContactAO);
+    #if CC_USE_HDR
+        result *= cc_exposure.w * cc_exposure.x;
+    #endif
+    return result;
+#else
+    return SHEvaluate(normal) * geometricContactAO;
 #endif
+}
+
+vec3 SHEvaluate(vec3 normal, highp vec3 worldPosition)
+{
+    return SHEvaluate(normal, worldPosition, 1.0);
+}
+#endif
+
+#include <builtin/functionalities/neural-probe-specular>

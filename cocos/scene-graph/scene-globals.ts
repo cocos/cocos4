@@ -1245,12 +1245,52 @@ export interface ILightProbeNode {
     probes: Vec3[] | null;
 }
 
+/** @engineInternal Scene-local runtime data from a NeuralProbeVolume. */
+export interface NeuralProbeField {
+    readonly owner: object;
+    readonly id: string;
+    readonly priority: number;
+    readonly data: LightProbesData;
+    readonly min: Readonly<Vec3>;
+    readonly max: Readonly<Vec3>;
+}
+
 /**
  * @en light probe configuration
  * @zh 光照探针配置
  */
 @ccclass('cc.LightProbeInfo')
 export class LightProbeInfo {
+    private _neuralProbeFields = new Map<object, NeuralProbeField>();
+
+    /** @engineInternal */
+    public findNeuralProbeField (center: Readonly<Vec3>, source: 'indirect' | 'point-shadow' = 'indirect'): NeuralProbeField | null {
+        let best: NeuralProbeField | null = null;
+        let bestSize = Infinity;
+        const { x, y, z } = center;
+        for (const field of this._neuralProbeFields.values()) {
+            const { data, min, max, id, priority } = field;
+            if (!(x >= min.x && y >= min.y && z >= min.z && x <= max.x && y <= max.y && z <= max.z)) continue;
+            if (source === 'point-shadow' ? !data.runtimePointShadow : !data.hasRuntimeCoefficients) continue;
+            const size = (max.x - min.x) * (max.y - min.y) * (max.z - min.z);
+            if (!best || priority > best.priority
+                || (priority === best.priority && (size < bestSize || (size === bestSize && id < best.id)))) {
+                best = field;
+                bestSize = size;
+            }
+        }
+        return best;
+    }
+
+    /** @engineInternal */
+    public setNeuralProbeField (field: NeuralProbeField): void {
+        this._neuralProbeFields.set(field.owner, field);
+    }
+
+    /** @engineInternal */
+    public clearNeuralProbeField (owner: object): void {
+        this._neuralProbeFields.delete(owner);
+    }
     /**
      * @en GI multiplier
      * @zh GI乘数

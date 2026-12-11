@@ -1,0 +1,51 @@
+#if CC_USE_LIGHT_PROBE && !USE_INSTANCING
+vec3 SHNeuralProbeRadianceFromBands(vec3 direction, float roughness, vec4 linearR, vec4 linearG, vec4 linearB,
+                                    vec4 quadraticR, vec4 quadraticG, vec4 quadraticB, vec3 quadraticA)
+{
+    // Probe data packs irradiance / pi. Undo the Lambert convolution before filtering radiance.
+    vec3 axial = vec3(quadraticR.z, quadraticG.z, quadraticB.z);
+    vec3 constantPart = vec3(linearR.w, linearG.w, linearB.w) + axial / 3.0;
+    vec3 firstBand = vec3(dot(linearR.xyz, direction), dot(linearG.xyz, direction), dot(linearB.xyz, direction));
+    vec4 products = vec4(direction.x * direction.y, direction.y * direction.z,
+                         direction.z * direction.z - 1.0 / 3.0, direction.z * direction.x);
+    vec3 secondBand = vec3(dot(quadraticR, products), dot(quadraticG, products), dot(quadraticB, products))
+                    + quadraticA * (direction.x * direction.x - direction.y * direction.y);
+    // Three SH bands only resolve broad reflections. Narrower filters amplify angular fitting error.
+    float probeRoughness = max(roughness, 0.65);
+    vec2 bandWeight = vec2(1.5, 4.0) * exp(-vec2(2.0, 6.0) * probeRoughness * probeRoughness);
+    return max(vec3(0.0), constantPart + firstBand * bandWeight.x + secondBand * bandWeight.y);
+}
+
+vec3 SHNeuralProbeRadiance(vec3 direction, float roughness)
+{
+    if (cc_sh_quadratic_a.w < 0.5) return vec3(0.0);
+    return SHNeuralProbeRadianceFromBands(direction, roughness, cc_sh_linear_const_r, cc_sh_linear_const_g, cc_sh_linear_const_b,
+        cc_sh_quadratic_r, cc_sh_quadratic_g, cc_sh_quadratic_b, cc_sh_quadratic_a.rgb);
+}
+
+vec3 SHNeuralProbeRadiance(vec3 direction, float roughness, highp vec3 worldPosition, float geometricContactAO)
+{
+#if CC_USE_NEURAL_SURFACE_SH
+    CCNeuralSurfaceCell cell = SHNeuralSurfaceCell(worldPosition);
+    vec3 radiance = SHNeuralProbeRadianceFromBands(direction, roughness, SHNeuralSurfaceBand(cell, 0),
+        SHNeuralSurfaceBand(cell, 1), SHNeuralSurfaceBand(cell, 2), SHNeuralSurfaceBand(cell, 3),
+        SHNeuralSurfaceBand(cell, 4), SHNeuralSurfaceBand(cell, 5), SHNeuralSurfaceBand(cell, 6).rgb);
+    vec4 local = SHNeuralSurfacePlanarSample(cell);
+    float blend = clamp(local.w, 0.0, 1.0) * smoothstep(0.45, 0.8, roughness);
+    if (blend > 0.0) {
+        // A broad lobe has limited contrast relative to the local hemispherical
+        // average. Keep its direction while bounding energy borrowed from distant probes.
+        vec3 ceiling = 2.0 * local.rgb / max(local.w, 1e-5);
+        return mix(radiance * geometricContactAO, min(radiance, ceiling), blend);
+    }
+    return radiance * geometricContactAO;
+#else
+    return SHNeuralProbeRadiance(direction, roughness) * geometricContactAO;
+#endif
+}
+
+vec3 SHNeuralProbeRadiance(vec3 direction, float roughness, highp vec3 worldPosition)
+{
+    return SHNeuralProbeRadiance(direction, roughness, worldPosition, 1.0);
+}
+#endif

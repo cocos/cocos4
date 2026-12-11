@@ -1,0 +1,182 @@
+import { Vec3, Vec4 } from '../../cocos/core';
+import { director } from '../../cocos/game/director';
+import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
+import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
+import { NeuralPointShadow } from '../../cocos/gi/light-probe/neural/point-shadow';
+import { createProbeDepthVisibility } from '../../cocos/gi/light-probe/neural/probe-visibility';
+import { Model } from '../../cocos/render-scene/scene/model';
+import { UBOSHEnum } from '../../cocos/rendering/define';
+import { Node } from '../../cocos/scene-graph/node';
+import { MobilityMode } from '../../cocos/scene-graph/node-enum';
+import { Scene } from '../../cocos/scene-graph/scene';
+import { LightProbeInfo } from '../../cocos/scene-graph/scene-globals';
+
+function createField (): LightProbesData {
+    const data = new LightProbesData();
+    const positions = [new Vec3(), new Vec3(4, 0, 0), new Vec3(0, 4, 0), new Vec3(0, 0, 4)];
+    data.updateProbes(positions);
+    data.updateTetrahedrons();
+    const coefficients = new Float32Array(positions.length * 27);
+    for (const [i, position] of positions.entries()) {
+        coefficients.set([position.x, position.y, position.z], i * 27);
+    }
+    data.setRuntimeCoefficients(coefficients);
+    return data;
+}
+
+test('renormalizes the visible vertices and keeps their selection across updates to SH', () => {
+    const data = createField();
+    const center = new Vec3(1, 1, 1);
+    const weights = new Vec4();
+    const tetrahedron = data.getInterpolationWeights(center, -1, weights);
+    const coefficients: Vec3[] = [];
+    expect(data.getInterpolationSHCoefficients(tetrahedron, weights, coefficients)).toBe(true);
+    expect(coefficients[0]).toEqual(new Vec3(1, 1, 1));
+
+    const query = jest.fn((index: number) => index !== 1);
+    data.setRuntimeVisibility(query);
+    const visibilityRevision = data.runtimeVisibilityRevision;
+    const sample = data.getVisibleRuntimeProbeWeights(center, tetrahedron, weights);
+    expect(sample?.indices.length).toBe(3);
+    expect(sample?.indices).not.toContain(1);
+    expect(sample?.weights.reduce((sum, weight) => sum + weight, 0)).toBeCloseTo(1);
+    expect(data.getVisibleRuntimeSHCoefficients(sample, coefficients)).toBe(true);
+    expect(coefficients[0].x).toBe(0);
+    expect(coefficients[0].y).toBeCloseTo(4 / 3);
+
+    data.setRuntimeCoefficients(new Float32Array(4 * 27).fill(2));
+    expect(data.runtimeVisibilityRevision).toBe(visibilityRevision);
+    expect(data.getVisibleRuntimeSHCoefficients(sample, coefficients)).toBe(true);
+    expect(coefficients[0].x).toBeCloseTo(2);
+    expect(query).toHaveBeenCalledTimes(4);
+});
+
+test('falls back to the nearest visible probe or skips the contribution when none is reachable', () => {
+    const data = createField();
+    const nearBlockedVertex = new Vec3(4, 0, 0);
+    const weights = new Vec4();
+    const tetrahedron = data.getInterpolationWeights(nearBlockedVertex, -1, weights);
+
+    data.setRuntimeVisibility((index) => index !== 1);
+    const sample = data.getVisibleRuntimeProbeWeights(nearBlockedVertex, tetrahedron, weights);
+    expect(sample).toEqual({ indices: [0], weights: [1] });
+
+    const revision = data.revision;
+    data.setRuntimeVisibility(() => false);
+    expect(data.revision).toBeGreaterThan(revision);
+    expect(data.getVisibleRuntimeProbeWeights(nearBlockedVertex, tetrahedron, weights)).toBeNull();
+    expect(data.getVisibleRuntimeSHCoefficients(null, [])).toBe(false);
+
+    data.updateProbes([new Vec3()]);
+    expect(data.hasRuntimeVisibility).toBe(false);
+    expect(data.hasRuntimeCoefficients).toBe(false);
+});
+
+test('decodes octahedral blocker distance on both hemispheres and rejects malformed tiles', () => {
+    const positions = [new Vec3(5, 0, 0)];
+    const depths = new Uint16Array(16).fill(65535);
+    depths[2 * 4 + 3] = Math.round(3 * 65535 / 20); // +X
+    depths[3 * 4 + 3] = Math.round(2 * 65535 / 20); // -Z
+    const visible = createProbeDepthVisibility(positions, { resolution: 4, maxDistance: 20, depths });
+
+    expect(visible(0, new Vec3(8.01, 0, 0))).toBe(true);
+    expect(visible(0, new Vec3(8.1, 0, 0))).toBe(false);
+    expect(visible(0, new Vec3(5, 0, -2.05))).toBe(false);
+    expect(visible(0, new Vec3(5, 0, 15))).toBe(true);
+    expect(visible(0, new Vec3(-11, 0, 0))).toBe(true);
+    expect(visible(0, new Vec3(5, 0, 21))).toBe(false);
+    expect(visible(1, new Vec3())).toBe(false);
+    expect(() => createProbeDepthVisibility(positions, { resolution: 3, maxDistance: 20, depths })).toThrow(RangeError);
+});
+
+test('model sampling reacts to mobility changes at an unchanged receiver center', () => {
+    class ReceiverModel extends Model {
+        public readonly coefficients = new Float32Array(UBOSHEnum.COUNT);
+
+        constructor (node: Node) {
+            super();
+            this.node = node;
+            this.allowNeuralProbe = true;
+            this._localSHData = this.coefficients;
+            this.createBoundingShape(new Vec3(0.9, 0.9, 0.9), new Vec3(1.1, 1.1, 1.1));
+        }
+    }
+
+    const scene = new Scene('visibility-test');
+    const node = new Node('receiver');
+    scene.addChild(node);
+    director.runSceneImmediate(scene);
+    const model = new ReceiverModel(node);
+    const data = createField();
+    scene.globals.lightProbeInfo.setNeuralProbeField({
+        data, owner: model, id: 'test', priority: 0, min: new Vec3(), max: new Vec3(4, 4, 4),
+    });
+    const query = jest.fn((index: number) => index !== 1);
+    data.setRuntimeMovableVisibility(query);
+
+    model.updateSHUBOs();
+    const constantRed = UBOSHEnum.SH_LINEAR_CONST_R_OFFSET + 3;
+    expect(model.coefficients[constantRed]).toBeGreaterThan(0);
+    expect(query).not.toHaveBeenCalled();
+
+    node.mobility = MobilityMode.Movable;
+    model.updateSHUBOs();
+    expect(model.coefficients[constantRed]).toBe(0);
+    expect(query).toHaveBeenCalledTimes(4);
+    model.updateSHUBOs();
+    expect(query).toHaveBeenCalledTimes(4);
+
+    node.mobility = MobilityMode.Static;
+    model.updateSHUBOs();
+    expect(model.coefficients[constantRed]).toBeGreaterThan(0);
+    expect(query).toHaveBeenCalledTimes(4);
+});
+
+test('selects a point shadow volume independently of indirect coefficients', () => {
+    const info = new LightProbeInfo();
+    const indirect = createField();
+    const direct = new LightProbesData();
+    const shadow = new NeuralPointShadow(async () => new Uint16Array(), jest.fn(), jest.fn());
+    direct.runtimePointShadow = shadow;
+    const min = new Vec3();
+    const max = new Vec3(4, 4, 4);
+    const center = new Vec3(1, 1, 1);
+    info.setNeuralProbeField({ data: indirect, owner: indirect, id: 'indirect', priority: 2, min, max });
+    info.setNeuralProbeField({ data: direct, owner: direct, id: 'point-shadow', priority: 1, min, max });
+
+    expect(info.findNeuralProbeField(center)?.data).toBe(indirect);
+    expect(info.findNeuralProbeField(center, 'point-shadow')?.data).toBe(direct);
+    expect(info.findNeuralProbeField(new Vec3(5, 1, 1), 'point-shadow')).toBeNull();
+    indirect.setRuntimeCoefficients(null);
+    expect(info.findNeuralProbeField(center)).toBeNull();
+    expect(info.findNeuralProbeField(center, 'point-shadow')?.data).toBe(direct);
+    direct.runtimePointShadow = null;
+    expect(info.findNeuralProbeField(center, 'point-shadow')).toBeNull();
+    shadow.dispose();
+});
+
+test('receiver visibility blocks across a wall and preserves a grazing floor ray on the same side', () => {
+    const positions = [new Vec3(1, 0.036, 0), new Vec3(-1, 0.036, 0)];
+    const visible = createExactProbeVisibility(positions, {
+        bounds: new Float32Array([
+            -5, 0, -5, 5, 3, 5,
+            -5, 0, -5, 5, 0, 5,
+            0, 0, -1, 0, 3, 1,
+        ]),
+        links: new Int32Array([0, 4, 1, 2, 0, 2, -1, -1, 2, 4, -1, -1]),
+        triangles: new Float32Array([
+            -5, 0, -5, 10, 0, 0, 0, 0, 10,
+            5, 0, 5, -10, 0, 0, 0, 0, -10,
+            0, 0, -1, 0, 3, 0, 0, 0, 2,
+            0, 3, 1, 0, -3, 0, 0, 0, -2,
+        ]),
+        surfaceBias: 0.02,
+    });
+
+    expect(visible(0, new Vec3(4, 0.035, 0))).toBe(true);
+    expect(visible(0, new Vec3(-4, 0.035, 0))).toBe(false);
+    expect(visible(1, new Vec3(4, 0.035, 0))).toBe(false);
+    expect(visible(1, new Vec3(-4, 0.035, 0))).toBe(true);
+    expect(visible(0, new Vec3(-1, 0.035, 3))).toBe(true);
+    expect(visible(0, new Vec3(2, -1, 0))).toBe(false);
+});
