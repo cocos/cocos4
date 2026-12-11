@@ -592,7 +592,7 @@ function updateConstantBlock ({ buffer, blockId, offset }: ConstantBlockInfo, da
 
 export function updateGlobalDescBinding (user: RenderData, sceneId: number, layout = 'default'): void {
     const { constants, samplers, textures, buffers } = user;
-    if (constants.size === 0 && textures.size === 0 && samplers.size === 0 && buffers.size === 0) {
+    if (!constants.size && !textures.size && !samplers.size && !buffers.size) {
         return;
     }
     const webPip = cclegacy.director.root.pipeline as WebPipeline;
@@ -601,10 +601,10 @@ export function updateGlobalDescBinding (user: RenderData, sceneId: number, layo
     const { descriptorSetData, uniformBlockMap, constantBlockMap } = getLayoutUBOCache(layout)!;
     const descriptorSet = descriptorSetData.descriptorSet!;
     const uniformBlocks = descriptorSetData.descriptorSetLayoutData.uniformBlocks;
-    if (pendingBlocks.size !== 0) {
+    if (pendingBlocks.size) {
         pendingBlocks.clear();
     }
-    if (constants.size !== 0) {
+    if (constants.size) {
         for (const [key, data] of constants) {
             let constantBlock = constantBlockMap.get(key);
             if (!constantBlock) {
@@ -632,7 +632,7 @@ export function updateGlobalDescBinding (user: RenderData, sceneId: number, layo
         }
     }
 
-    if (textures.size !== 0) {
+    if (textures.size) {
         for (const [key, value] of textures) {
             const bindId = getDescBinding(key, descriptorSetData);
             if (bindId === -1) { continue; }
@@ -644,7 +644,7 @@ export function updateGlobalDescBinding (user: RenderData, sceneId: number, layo
             }
         }
     }
-    if (samplers.size !== 0) {
+    if (samplers.size) {
         for (const [key, value] of samplers) {
             const bindId = getDescBinding(key, descriptorSetData);
             if (bindId === -1) { continue; }
@@ -654,7 +654,7 @@ export function updateGlobalDescBinding (user: RenderData, sceneId: number, layo
             }
         }
     }
-    if (pendingBlocks.size !== 0) {
+    if (pendingBlocks.size) {
         for (const [blockId, values] of pendingBlocks) {
             const binding = getDescBinding(blockId, descriptorSetData);
             if (binding === -1) { continue; }
@@ -672,7 +672,7 @@ export function updateGlobalDescBinding (user: RenderData, sceneId: number, layo
             manager.updateBuffer(binding, descriptorSet, values);
         }
     }
-    if (buffers.size !== 0) {
+    if (buffers.size) {
         for (const [key, value] of buffers) {
             const bindId = getDescBinding(key, descriptorSetData);
             if (bindId === -1) { continue; }
@@ -896,8 +896,8 @@ export const rpMergeInfos: Map<RasterPass, RenderPassMergeInfo> = new Map();
 const rpMergeInfoPool = new RecyclePool<RenderPassMergeInfo>((): RenderPassMergeInfo => new RenderPassMergeInfo(), 16);
 export function resetPassMGState (): void {
     rpMergeInfoPool.reset();
-    if (rpMergeInfos.size !== 0) rpMergeInfos.clear();
-    if (rpCombineMap.size !== 0) rpCombineMap.clear();
+    if (rpMergeInfos.size) rpMergeInfos.clear();
+    if (rpCombineMap.size) rpCombineMap.clear();
     passOrders.length = 0;
 }
 export function processPassMG (pass: RasterPass): void {
