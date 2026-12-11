@@ -85,14 +85,19 @@ void InstancedBuffer::merge(scene::SubModel *subModel, uint32_t passIdx, gfx::Sh
     _sortRender.hash = hash;
     _sortRender.shaderID = shaderId;
     _sortRender.passIndex = passIdx;
-    const ccstd::string key = StringUtil::format("%u/%u/%u/%u/%u/%u/%u",
-                                                 sourceIA->getIndexBuffer() ? sourceIA->getIndexBuffer()->getObjectID() : 0,
-                                                 lightingMap ? lightingMap->getObjectID() : 0,
-                                                 reflectionProbeType,
-                                                 reflectionProbeCubemap ? reflectionProbeCubemap->getObjectID() : 0,
-                                                 reflectionProbePlanarMap ? reflectionProbePlanarMap->getObjectID() : 0,
-                                                 reflectionProbeBlendCubemap ? reflectionProbeBlendCubemap->getObjectID() : 0,
-                                                 stride);
+    auto key = StringUtil::format("%u/%u/%u/%u/%u/%u/%u/%u",
+                                  gfx::GFXObject::getObjectID(sourceIA->getIndexBuffer()),
+                                  lightingMap ? lightingMap->getObjectID() : 0,
+                                  reflectionProbeType,
+                                  reflectionProbeCubemap ? reflectionProbeCubemap->getObjectID() : 0,
+                                  reflectionProbePlanarMap ? reflectionProbePlanarMap->getObjectID() : 0,
+                                  reflectionProbeBlendCubemap ? reflectionProbeBlendCubemap->getObjectID() : 0,
+                                  stride, sourceIA->getAttributesHash());
+    // 不同网格可以共用索引，也可以都没有索引。复用实例前须区分实际绑定的顶点流。
+    for (const auto *vertexBuffer : sourceIA->getVertexBuffers()) {
+        key.push_back('/');
+        key.append(std::to_string(vertexBuffer->getObjectID()));
+    }
     const auto iter = _instancesMap.find(key);
     if (iter != _instancesMap.end()) {
         for (size_t idx : iter->second) {
