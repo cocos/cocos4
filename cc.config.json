@@ -343,6 +343,13 @@
             "overrides": {}
         },
         {
+            "test": "context.mode === 'BUILD' && !context.buildTimeConstants.HTML5",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/physics-2d/box2d-v3/instantiate.ts": "cocos/physics-2d/box2d-v3/instantiate-unsupported.ts"
+            }
+        },
+        {
             "test": "!context.buildTimeConstants.NATIVE",
             "isVirtualModule": false,
             "overrides": {
