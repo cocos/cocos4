@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Box2D v2 / v3 对照</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <main>
+        <header>
+            <h1>Box2D v2 / v3 对照</h1>
+            <a class="subtle-link" href="./index.html" id="single-link">单独操作与调参</a>
+        </header>
+        <div class="controls comparison-controls">
+            <label>关卡
+                <select id="compare-scenario">
+                    <option value="cargo">货运站</option>
+                    <option value="probe">狭道救援</option>
+                </select>
+            </label>
+            <label id="compare-power-label">发车力度
+                <input id="compare-power" type="number" min="1" max="5" step="0.5" value="3">
+            </label>
+            <label id="compare-belt-label">带速 (m/s)
+                <input id="compare-belt" type="number" min="-4" max="5" step="0.5" value="2.5" disabled>
+            </label>
+            <label id="compare-break-force-label">开闸阈值 (N)
+                <input id="compare-break-force" type="number" min="0" max="1000" step="1" value="16" disabled>
+            </label>
+            <label id="compare-shape-label" hidden>v3 探头形状
+                <select id="compare-shape" disabled>
+                    <option value="capsule">胶囊</option>
+                    <option value="box">盒形（与 v2 同尺寸）</option>
+                    <option value="circle">圆形</option>
+                </select>
+            </label>
+            <button type="button" id="compare-primary" disabled>同时发车</button>
+            <button type="button" id="compare-secondary" disabled>手动开闸</button>
+            <button type="button" id="compare-reset" disabled>同时重置</button>
+        </div>
+        <p id="compare-instructions"></p>
+        <p id="compare-status" role="status">正在加载两套物理后端…</p>
+        <div class="comparison-grid">
+            <iframe id="compare-v2" title="Box2D v2 关卡"></iframe>
+            <iframe id="compare-v3" title="Box2D v3 关卡"></iframe>
+        </div>
+        <table class="comparison-methods" id="compare-cargo-methods" aria-label="货运站效果的实现">
+            <thead>
+                <tr><th scope="col">效果</th><th scope="col">Box2D v2 的实现</th><th scope="col">Box2D v3 的实现</th></tr>
+            </thead>
+            <tbody>
+                <tr><th scope="row">传送带</th><td><code>PRE_SOLVE</code> 写入接触切向速度</td><td>原生表面材质的 <code>tangentSpeed</code></td></tr>
+                <tr><th scope="row">过载开闸</th><td>脚本逐步读取锁扣反作用力，越阈值时解除锁扣</td><td>原生关节阈值通知，脚本用相同规则开闸</td></tr>
+                <tr><th scope="row">撞击速度</th><td>接触点相对速度的法线投影估算</td><td>原生 <code>HIT</code> 事件的接近速度</td></tr>
+                <tr><th scope="row">滚阻、Y 轴导向</th><td>可通过力矩或关节搭建近似效果</td><td>原生滚动阻力和独立平移轴锁，单独试玩时可启用</td></tr>
+            </tbody>
+        </table>
+    </main>
+    <script type="module" src="./compare.mjs"></script>
+</body>
+</html>

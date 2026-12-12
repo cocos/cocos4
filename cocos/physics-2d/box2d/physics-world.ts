@@ -159,7 +159,15 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(true);
+        this._world.SetAllowSleeping(v);
+    }
+
+    setContinuousCollision (enabled: boolean): void {
+        this._world.SetContinuousPhysics(enabled);
+    }
+
+    setWarmStarting (enabled: boolean): void {
+        this._world.SetWarmStarting(enabled);
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
@@ -170,8 +178,8 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         this._world.Step(deltaTime, velocityIterations, positionIterations);
     }
 
-    raycast (p1: Vec2, p2: Vec2, type: ERaycast2DType, mask: number): RaycastResult2D[] {
-        if (p1.equals(p2)) {
+    raycast (p1: IVec2Like, p2: IVec2Like, type: ERaycast2DType, mask: number): RaycastResult2D[] {
+        if (this._world.GetProxyCount() === 0 || Vec2.equals(p1, p2)) {
             return [];
         }
 
@@ -358,6 +366,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testPoint (point: Vec2): readonly Collider2D[] {
+        if (this._world.GetProxyCount() === 0) return [];
         const x = tempVec2_1.x = point.x / PHYSICS_2D_PTM_RATIO;
         const y = tempVec2_1.y = point.y / PHYSICS_2D_PTM_RATIO;
 
@@ -383,6 +392,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testAABB (rect: Rect): readonly Collider2D[] {
+        if (this._world.GetProxyCount() === 0) return [];
         tempB2AABB.lowerBound.x = rect.xMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.lowerBound.y = rect.yMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.upperBound.x = rect.xMax / PHYSICS_2D_PTM_RATIO;

@@ -26,6 +26,7 @@ import { BuiltinShape2D } from './shape-2d';
 import { Vec2, Rect } from '../../../core';
 import { BoxCollider2D } from '../../framework';
 import Intersection2D from '../intersection-2d';
+import { updateBoxWorldPoints } from '../../framework/utils/box-collider-geometry';
 
 /** @mangle */
 export class BuiltinBoxShape extends BuiltinShape2D {
@@ -37,20 +38,8 @@ export class BuiltinBoxShape extends BuiltinShape2D {
     update (): void {
         const aabb = this._worldAabb;
 
-        const collider = this.collider as BoxCollider2D;
-        const size = collider.size;
-        const offset = collider.offset;
-
-        aabb.x = offset.x - size.width / 2;
-        aabb.y = offset.y - size.height / 2;
-        aabb.width = size.width;
-        aabb.height = size.height;
-
-        const wps = this._worldPoints;
-        const wp0 = wps[0]; const wp1 = wps[1];
-        const wp2 = wps[2]; const wp3 = wps[3];
-
-        aabb.transformMat4ToPoints(collider.node.worldMatrix, wp0, wp1, wp2, wp3);
+        const [wp0, wp1, wp2, wp3] = this._worldPoints;
+        updateBoxWorldPoints(this.collider as BoxCollider2D, this._worldPoints);
 
         const minx = Math.min(wp0.x, wp1.x, wp2.x, wp3.x);
         const miny = Math.min(wp0.y, wp1.y, wp2.y, wp3.y);

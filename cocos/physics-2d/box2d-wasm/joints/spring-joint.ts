@@ -44,7 +44,7 @@ export class B2SpringJoint extends B2Joint implements ISpringJoint {
 
     setDistance (v: number): void {
         if (this._b2joint) {
-            (this._b2joint as B2.DistanceJoint).SetLength(v);
+            (this._b2joint as B2.DistanceJoint).SetLength(v / PHYSICS_2D_PTM_RATIO);
         }
     }
 

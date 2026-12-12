@@ -268,6 +268,17 @@ bool js_Body_SetAngleJSB(void *s) // NOLINT(readability-identifier-naming)
 }
 SE_BIND_FUNC_FAST(js_Body_SetAngleJSB)
 
+bool js_Manifold_points_get(se::State &s) {
+    const auto *manifold = SE_THIS_OBJECT<b2Manifold>(s);
+    if (manifold == nullptr) return true;
+
+    const int32 count = manifold->pointCount;
+    SE_PRECONDITION2(count >= 0 && count <= b2_maxManifoldPoints, false, "Invalid manifold point count");
+    const ccstd::vector<b2ManifoldPoint> points(manifold->points, manifold->points + count);
+    return nativevalue_to_se(points, s.rval(), s.thisObject());
+}
+SE_BIND_PROP_GET(js_Manifold_points_get)
+
 bool js_ContactImpulse_normalImpulses_get(se::State &s) {
     b2ContactImpulse *cobj = SE_THIS_OBJECT<b2ContactImpulse>(s);
     if (nullptr == cobj) return true;
@@ -369,6 +380,7 @@ bool register_all_box2d_manual(se::Object *obj) { // NOLINT
     __jsb_b2World_proto->defineFunction("RayCast", _SE(js_b2World_RayCast));
 
     __jsb_b2Contact_proto->defineFunction("GetWorldManifold", _SE(js_Contact_GetWorldManifold));
+    __jsb_b2Manifold_proto->defineProperty("points", _SE(js_Manifold_points_get), nullptr);
 
     nsVal.toObject()->defineFunction("_setTempFloatArray", _SE(js_b2_setTempFloatArray));
 

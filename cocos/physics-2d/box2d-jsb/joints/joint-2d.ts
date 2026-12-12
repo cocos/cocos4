@@ -25,6 +25,10 @@ import { IJoint2D } from '../../spec/i-physics-joint';
 import { Joint2D, PhysicsSystem2D, RigidBody2D } from '../../framework';
 import { b2PhysicsWorld } from '../physics-world';
 
+interface NativeFixture extends Pick<b2jsb.Fixture, 'Refilter'> {
+    GetNext (): NativeFixture | null;
+}
+
 export class b2Joint implements IJoint2D {
     get impl (): b2jsb.Joint | null {
         return this._b2joint;
@@ -60,9 +64,27 @@ export class b2Joint implements IJoint2D {
     }
 
     apply (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this._destroy);
-        if (this.comp!.enabledInHierarchy) {
-            PhysicsSystem2D.instance._callAfterStep(this, this._init);
+        PhysicsSystem2D.instance._callAfterStep(this, this._rebuild);
+    }
+
+    private _rebuild (): void {
+        const comp = this.comp!;
+        const joint = this._b2joint;
+        const body = comp.body?.impl?.impl as b2jsb.Body | null;
+        const connectedBody = comp.connectedBody?.impl?.impl as b2jsb.Body | null;
+        const refilter = comp.enabledInHierarchy && comp.collideConnected && joint && body && connectedBody
+            && !joint.GetCollideConnected() && joint.GetBodyA() === body && joint.GetBodyB() === connectedBody;
+
+        this._destroy();
+        if (comp.enabledInHierarchy) {
+            this._init();
+        }
+        if (refilter && this._b2joint) {
+            // The native binding returns a nullable fixture list. Keep the legacy public typings for existing callers.
+            const firstFixture = body.GetFixtureList() as unknown as NativeFixture | null;
+            for (let fixture = firstFixture; fixture; fixture = fixture.GetNext()) {
+                fixture.Refilter();
+            }
         }
     }
 

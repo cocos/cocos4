@@ -174,7 +174,7 @@ export class B2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(true);
+        this._world.SetAllowSleeping(v);
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
@@ -185,8 +185,8 @@ export class B2PhysicsWorld implements IPhysicsWorld {
         this._world.Step(deltaTime, velocityIterations, positionIterations);
     }
 
-    raycast (p1: Vec2, p2: Vec2, type: ERaycast2DType, mask: number): RaycastResult2D[] {
-        if (p1.equals(p2)) {
+    raycast (p1: IVec2Like, p2: IVec2Like, type: ERaycast2DType, mask: number): RaycastResult2D[] {
+        if (Vec2.equals(p1, p2)) {
             return [];
         }
 

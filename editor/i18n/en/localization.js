@@ -850,6 +850,9 @@ module.exports = link(mixin({
             offset: 'Position offset',
             size: 'Box size',
             radius: 'Circle radius',
+            capsuleRadius: 'Radius of the capsule’s rounded ends.',
+            capsuleHeight: 'Total capsule length along its axis, including both rounded ends.',
+            capsuleDirection: 'Capsule axis in local space.',
             tag: 'Tag. If a node has several collider components, <br>you can judge which type of collider is collided according to the tag.',
             points: 'Polygon points',
         },
@@ -1027,16 +1030,20 @@ module.exports = link(mixin({
             description: "Builtin 2D physics system support.",
         },
         physics_2d_box2d: {
-            label: "Box2D Based 2D Physics System",
-            description: "2D Physics system that based on Box2D.",
+            label: "Box2D 2.3.2 (JavaScript)",
+            description: "The default 2D physics backend, provided by @cocos/box2d 1.0.2.",
         },
         physics_2d_box2d_wasm: {
-            label: "Box2D-wasm Based 2D Physics System",
-            description: "2D Physics system that based on Box2D-wasm.",
+            label: "Box2D v2 (WASM / asm.js)",
+            description: "The existing Box2D v2 backend from the pinned Cocos engine external libraries.",
+        },
+        physics_2d_box2d_v3: {
+            label: "Box2D 3.2.0 (WASM, Experimental)",
+            description: "An opt-in HTML5 backend. Select WASM or both for native-code packaging. Review solver settings, joints and contact callbacks when migrating from v2.",
         },
         physics_2d_box2d_jsb: {
-            label: "Box2D-JSB Based 2D Physics System",
-            description: "2D Physics system that based on Box2D-JSB.",
+            label: "Box2D 2.4.0 (Native JSB)",
+            description: "The Box2D v2 backend linked into the native engine.",
         },
         intersection_2d: {
             label: "2D Intersection Algorithms",

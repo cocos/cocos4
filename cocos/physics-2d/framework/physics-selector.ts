@@ -33,7 +33,7 @@ import { IJoint2D, IDistanceJoint, ISpringJoint, IFixedJoint, IMouseJoint,
     IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint } from '../spec/i-physics-joint';
 
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
-export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm'| string;
+export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm' | 'box2d-v3' | string;
 
 interface IPhysicsWrapperObject {
     PhysicsWorld: any,
@@ -42,6 +42,7 @@ interface IPhysicsWrapperObject {
     BoxShape?: any,
     CircleShape?: any,
     PolygonShape?: any,
+    CapsuleShape?: any,
 
     DistanceJoint?: any,
     FixedJoint?: any,
@@ -90,18 +91,21 @@ export interface IPhysicsSelector {
 
     /**
      * @en
-     * To register the backend, the system will use the last backend registered before initialization,
-     * and the registration after that needs to be switched manually.
+     * The last legacy backend registered before initialization takes precedence when multiple backends are bundled.
+     * Box2D v3 is selected at startup when it is the only backend included.
      * @zh
-     * 注册后端，系统将使用在初始化前注册的最后一个后端，此后注册的需要手动切换。
+     * 若同时打包多个后端，优先使用初始化前最后注册的旧版后端。仅打包 Box2D v3 时启动使用 v3。
      */
     register: (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject) => void,
 
     /**
      * @en
-     * Switch to the physics backend corresponding to the id in the registry.
+     * Recreate the physics world with the registered backend. Release the previous scene's
+     * physics components before switching. If Box2D v3 was not selected at startup,
+     * await loadWasmModuleBox2DV3() before switching to it.
      * @zh
-     * 切换为注册表里对应 id 的物理后端。
+     * 使用注册表中对应的后端重建物理世界。切换前请释放旧场景的物理组件。
+     * 若启动时使用其他后端，切换到 Box2D v3 前请等待 loadWasmModuleBox2DV3() 完成。
      */
     switchTo: (id: IPhysicsEngineId) => void,
 
@@ -112,7 +116,8 @@ export interface IPhysicsSelector {
 function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
     if (!EDITOR && !TEST) debug(`[PHYSICS2D]: register ${id}.`);
     selector.backend[id] = wrapper;
-    if (!selector.physicsWorld || selector.id === id) {
+    const selectableAtStartup = !selector.physicsWorld && (id !== 'box2d-v3' || !selector.id);
+    if (selectableAtStartup || selector.id === id) {
         const mutableSelector = selector as Mutable<IPhysicsSelector>;
         mutableSelector.id = id;
         mutableSelector.wrapper = wrapper;
@@ -120,18 +125,20 @@ function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
 }
 
 function switchTo (id: IPhysicsEngineId): void {
-    //if (!selector.runInEditor) return;
     const mutableSelector = selector as Mutable<IPhysicsSelector>;
-    if (selector.physicsWorld && id !== selector.id && selector.backend[id] != null) {
-        //selector.physicsWorld.destroy();//todo
+    const previousWorld = selector.physicsWorld;
+    const nextWrapper = previousWorld && id !== selector.id ? selector.backend[id] : undefined;
+    // Keep the current world and its backend together until the next world is ready.
+    const nextWorld = createPhysicsWorld(nextWrapper ?? selector.wrapper);
+    previousWorld?.destroy?.();
+    if (nextWrapper) {
         if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
         mutableSelector.id = id;
-        mutableSelector.wrapper = selector.backend[id];
-        mutableSelector.physicsWorld = createPhysicsWorld();
-    } else {
-        if (!EDITOR && !TEST) debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
-        mutableSelector.physicsWorld = createPhysicsWorld();
+        mutableSelector.wrapper = nextWrapper;
+    } else if (!EDITOR && !TEST) {
+        debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
     }
+    mutableSelector.physicsWorld = nextWorld;
 }
 
 /**
@@ -176,9 +183,9 @@ export function checkPhysicsModule (obj: any): boolean {
     return false;
 }
 
-export function createPhysicsWorld (): IPhysicsWorld {
-    if (DEBUG && checkPhysicsModule(selector.wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
-    return new selector.wrapper.PhysicsWorld();
+export function createPhysicsWorld (wrapper = selector.wrapper): IPhysicsWorld {
+    if (DEBUG && checkPhysicsModule(wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
+    return new wrapper.PhysicsWorld();
 }
 
 const EntireBody: IRigidBody2D = {
@@ -287,6 +294,13 @@ function initColliderProxy (): void {
     CREATE_COLLIDER_PROXY[ECollider2DType.POLYGON] = function createPolygonShape (): IPolygonShape {
         if (DEBUG && checkPhysicsModule(selector.wrapper.PolygonShape)) { return ENTIRE_SHAPE; }
         return new selector.wrapper.PolygonShape();
+    };
+
+    CREATE_COLLIDER_PROXY[ECollider2DType.CAPSULE] = function createCapsuleShape (): IBaseShape {
+        if (!selector.wrapper.CapsuleShape) {
+            throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
+        }
+        return new selector.wrapper.CapsuleShape();
     };
 }
 

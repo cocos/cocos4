@@ -22,7 +22,9 @@
  THE SOFTWARE.
 */
 
-import { B2, B2ObjectType, addImplPtrReference, addImplPtrReferenceWASM, getImplPtr, removeImplPtrReference, removeImplPtrReferenceWASM } from '../instantiated';
+import {
+    B2, B2ObjectType, addImplPtrReference, addImplPtrReferenceWASM, getImplPtr, removeImplPtrReference, removeImplPtrReferenceWASM,
+} from '../instantiated';
 import { IJoint2D } from '../../spec/i-physics-joint';
 import { Joint2D, PhysicsSystem2D, RigidBody2D } from '../../framework';
 import { B2PhysicsWorld } from '../physics-world';
@@ -64,9 +66,28 @@ export class B2Joint implements IJoint2D {
     }
 
     apply (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this.destroy);
-        if (this.comp!.enabledInHierarchy) {
-            PhysicsSystem2D.instance._callAfterStep(this, this._init);
+        PhysicsSystem2D.instance._callAfterStep(this, this._rebuild);
+    }
+
+    private _rebuild (): void {
+        const comp = this.comp!;
+        const joint = this._b2joint;
+        const body = comp.body?.impl?.impl as B2.Body | null;
+        const connectedBody = comp.connectedBody?.impl?.impl as B2.Body | null;
+        const refilter = comp.enabledInHierarchy && comp.collideConnected && joint && body && connectedBody
+            && !joint.GetCollideConnected()
+            && getImplPtr(joint.GetBodyA()) === getImplPtr(body)
+            && getImplPtr(joint.GetBodyB()) === getImplPtr(connectedBody);
+
+        this.destroy();
+        if (comp.enabledInHierarchy) {
+            this._init();
+        }
+        if (refilter && this._b2joint) {
+            // Recheck fixtures that were filtered out while the joint prevented collision.
+            for (let fixture = body.GetFixtureList(); fixture; fixture = B2.FixtureGetNext(fixture)) {
+                B2.FixtureRefilter(fixture);
+            }
         }
     }
 

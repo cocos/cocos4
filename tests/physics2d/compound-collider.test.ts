@@ -1,0 +1,300 @@
+import { Vec2 } from '../../cocos/core';
+import { director, game, Game } from '../../cocos/game';
+import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
+import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
+import { Node, Scene } from '../../cocos/scene-graph';
+import { instantiate } from '../../cocos/serialization';
+import '../../exports/physics-2d-builtin';
+import '../../exports/physics-2d-box2d';
+import '../../exports/physics-2d-box2d-wasm';
+import {
+    BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, PhysicsSystem2D, PolygonCollider2D, RigidBody2D, selector,
+} from '../../exports/physics-2d-framework';
+
+const dt = 1 / 60;
+let scene: Scene;
+let system: PhysicsSystem2D;
+
+function setup (backend: string): void {
+    scene = new Scene(backend);
+    director.runSceneImmediate(scene);
+    selector.switchTo(backend);
+    system = PhysicsSystem2D.instance;
+    system.gravity = new Vec2();
+    system.resetAccumulator();
+}
+
+function addNode (x: number, y: number, parent: Node = scene): Node {
+    const node = new Node();
+    node.setPosition(x, y, 0);
+    parent.addChild(node);
+    return node;
+}
+
+function advance (frames: number): void {
+    for (let frame = 0; frame < frames; frame++) director.tick(dt);
+}
+
+function expectPoint (actual: Readonly<Vec2>, x: number, y: number): void {
+    expect(actual.x).toBeCloseTo(x, 3);
+    expect(actual.y).toBeCloseTo(y, 3);
+}
+
+beforeAll(async () => {
+    game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
+    await Promise.all([waitForBox2dWasmInstantiation(), waitForBox2D3()]);
+    PhysicsSystem2D.constructAndRegister();
+});
+
+describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (backend) => {
+    beforeEach(() => setup(backend));
+
+    test('a rotated and scaled child box, a sibling circle and a polygon share one moving body', () => {
+        const owner = addNode(128, 128);
+        owner.angle = 90;
+        const body = owner.addComponent(RigidBody2D);
+
+        const boxNode = addNode(16, 0, owner);
+        boxNode.angle = 90;
+        boxNode.setScale(2, 1, 1);
+        const box = boxNode.addComponent(BoxCollider2D);
+        box.size.set(20, 12);
+        box.offset.set(4, 0);
+        box.attachedRigidBody = body;
+
+        const circleNode = addNode(170, 128);
+        circleNode.angle = 90;
+        const circle = circleNode.addComponent(CircleCollider2D);
+        circle.radius = 8;
+        circle.offset.set(2, 0);
+        circle.attachedRigidBody = body;
+
+        const polygonNode = addNode(128, 85);
+        polygonNode.angle = -90;
+        const polygon = polygonNode.addComponent(PolygonCollider2D);
+        polygon.points = [new Vec2(-6, -8), new Vec2(6, -8), new Vec2(6, 8), new Vec2(-6, 8)];
+        polygon.offset = new Vec2(2, 0);
+        polygon.attachedRigidBody = body;
+
+        expect(box.body === body && circle.body === body && polygon.body === body).toBe(true);
+        expect(body.getMass()).toBeCloseTo((480 + Math.PI * 64 + 192) / 1024, 4);
+        expect(system.testPoint(new Vec2(120, 144)).includes(box)).toBe(true);
+        expect(system.testPoint(new Vec2(170, 130)).includes(circle)).toBe(true);
+        expect(system.testPoint(new Vec2(128, 83)).includes(polygon)).toBe(true);
+        expectPoint(box.worldPoints[0], 140, 150);
+        expectPoint(circle.worldPosition, 170, 130);
+        expectPoint(polygon.worldPoints[0], 120, 89);
+
+        const localCircle = body.getLocalPoint(circle.worldPosition, new Vec2());
+        owner.angle = 180;
+        body.linearVelocity = new Vec2(2, 0);
+        advance(20);
+        const center = body.getWorldPoint(localCircle, new Vec2());
+        expect(system.testPoint(center).includes(circle)).toBe(true);
+        expectPoint(circle.worldPosition, center.x, center.y);
+        expect(system.testPoint(new Vec2(170, 130)).includes(circle)).toBe(false);
+        expect(circleNode.parent === scene).toBe(true);
+        expect(circleNode.worldPosition.x).toBe(170);
+        expect(circleNode.worldPosition.y).toBe(128);
+    });
+
+    test('rebinds without changing hierarchy, updates mass, and detaches safely when the target is destroyed', () => {
+        const ownBody = addNode(64, 32).addComponent(RigidBody2D);
+        const firstBody = addNode(0, 0).addComponent(RigidBody2D);
+        const secondBody = addNode(200, 80).addComponent(RigidBody2D);
+        const box = ownBody.node.addComponent(BoxCollider2D);
+        box.size.set(64, 32);
+        box.attachedRigidBody = firstBody;
+        expect(firstBody.getMass()).toBeCloseTo(2);
+        expect(ownBody.getMass()).toBeLessThan(2);
+
+        box.attachedRigidBody = secondBody;
+        expect(box.body === secondBody).toBe(true);
+        expect(firstBody.getMass()).toBeLessThan(2);
+        expect(secondBody.getMass()).toBeCloseTo(2);
+
+        box.node.setParent(addNode(8, 8), true);
+        box.offset = new Vec2(10, 4);
+        box.apply();
+        expectPoint(box.worldPoints[0], 42, 20);
+        expect(system.testPoint(new Vec2(74, 36)).includes(box)).toBe(true);
+
+        secondBody.enabled = false;
+        advance(2);
+        expect(system.testPoint(new Vec2(74, 36)).includes(box)).toBe(false);
+        secondBody.enabled = true;
+        advance(2);
+        expect(system.testPoint(new Vec2(74, 36)).includes(box)).toBe(true);
+
+        secondBody.destroy();
+        advance(2);
+        expect(box.body).toBeNull();
+        expect(system.testPoint(new Vec2(74, 36)).includes(box)).toBe(false);
+        box.attachedRigidBody = null;
+        expect(box.body === ownBody).toBe(true);
+        expect(ownBody.getMass()).toBeCloseTo(2);
+        expect(system.testPoint(new Vec2(74, 36)).includes(box)).toBe(true);
+    });
+
+    test('adding a same-node body preserves the original body lookup and fixture until apply', () => {
+        const node = addNode(24, 0);
+        const box = node.addComponent(BoxCollider2D);
+        box.size.set(64, 32);
+        box.apply();
+
+        const body = node.addComponent(RigidBody2D);
+        expect(box.body).toBeNull();
+        expect(body.getMass()).toBeLessThan(2);
+        expect(system.testPoint(new Vec2(24, 0)).includes(box)).toBe(true);
+
+        box.apply();
+        expect(body.getMass()).toBeCloseTo(2);
+    });
+
+    test('registers a collider that loads before its target becomes active', () => {
+        const owner = addNode(0, 0);
+        owner.active = false;
+        const pendingBody = owner.addComponent(RigidBody2D);
+        const circle = addNode(24, 0).addComponent(CircleCollider2D);
+        circle.radius = 12;
+        circle.attachedRigidBody = pendingBody;
+        expect(system.testPoint(new Vec2(24, 0)).includes(circle)).toBe(false);
+        owner.active = true;
+        expect(system.testPoint(new Vec2(24, 0)).includes(circle)).toBe(true);
+        expect(pendingBody.getMass()).toBeCloseTo(Math.PI * 144 / 1024, 4);
+    });
+
+    test('invalid unapplied surface data leaves the live attachment intact and does not block owner destruction', () => {
+        const owner = addNode(0, 0).addComponent(RigidBody2D);
+        const next = addNode(120, 0).addComponent(RigidBody2D);
+        const part = addNode(24, 0).addComponent(BoxCollider2D);
+        part.attachedRigidBody = owner;
+        part.rollingResistance = -1;
+
+        expect(() => { part.attachedRigidBody = next; }).toThrow();
+        expect(part.attachedRigidBody === owner).toBe(true);
+        expect(system.testPoint(new Vec2(24, 0)).includes(part)).toBe(true);
+        owner.destroy();
+        advance(2);
+        expect(part.body).toBeNull();
+        expect(system.testPoint(new Vec2(24, 0)).includes(part)).toBe(false);
+    });
+
+    test('compounds still report the original collider and defer a rebind requested inside a manual contact callback', () => {
+        const first = addNode(0, 24).addComponent(RigidBody2D);
+        first.enabledContactListener = true;
+        const partNode = addNode(0, 0, first.node);
+        const part = partNode.addComponent(BoxCollider2D);
+        part.size.set(64, 16);
+        part.attachedRigidBody = first;
+
+        const supports = [-20, 20].map((x) => {
+            const floor = addNode(x, 0).addComponent(BoxCollider2D);
+            floor.size.set(16, 16);
+            floor.apply();
+            return floor;
+        });
+        const second = addNode(120, 24).addComponent(RigidBody2D);
+        second.type = ERigidBody2DType.Static;
+
+        const begins: string[] = [];
+        const ends: string[] = [];
+        part.on(Contact2DType.BEGIN_CONTACT, (self: BoxCollider2D, other: BoxCollider2D) => {
+            expect(self === part && supports.includes(other)).toBe(true);
+            expect(system.stepping).toBe(true);
+            if (!begins.length) {
+                part.attachedRigidBody = second;
+                part.apply();
+            }
+            expect(first.getMass()).toBeCloseTo(2);
+            begins.push(other.uuid);
+        });
+        part.on(Contact2DType.END_CONTACT, (self: BoxCollider2D, other: BoxCollider2D) => {
+            expect(self === part && supports.includes(other)).toBe(true);
+            ends.push(other.uuid);
+        });
+        // Use a different density so that an empty first body has a different mass after rebinding.
+        part.density = 2;
+        part.apply();
+        first.linearVelocity = new Vec2(0, -2);
+        for (let tick = 0; tick < 25; ++tick) system.step(dt);
+        const supportsIds = supports.map((support) => support.uuid).sort();
+        expect(begins.sort()).toEqual(supportsIds);
+        expect(ends.sort()).toEqual(supportsIds);
+        expect(system.stepping).toBe(false);
+        expect(part.body === second).toBe(true);
+        expect(first.getMass()).toBeLessThan(2);
+        expect(system.testPoint(new Vec2(0, 24)).includes(part)).toBe(true);
+    });
+
+    test('a contact end handler can change the target of an in-progress fixture rebuild', () => {
+        const first = addNode(0, 14).addComponent(RigidBody2D);
+        first.enabledContactListener = true;
+        const intermediate = addNode(120, 14).addComponent(RigidBody2D);
+        const destination = addNode(180, 14).addComponent(RigidBody2D);
+        const part = addNode(0, 14).addComponent(BoxCollider2D);
+        part.size.set(64, 16);
+        part.density = 2;
+        part.sensor = true;
+        part.attachedRigidBody = first;
+        const support = addNode(0, 0).addComponent(BoxCollider2D);
+        support.size.set(128, 16);
+        support.apply();
+
+        const onBegin = jest.fn();
+        let ends = 0;
+        part.on(Contact2DType.BEGIN_CONTACT, onBegin);
+        part.on(Contact2DType.END_CONTACT, (self: BoxCollider2D, other: BoxCollider2D) => {
+            expect(self === part && other === support).toBe(true);
+            ++ends;
+            part.attachedRigidBody = destination;
+        });
+        system.step(dt);
+        expect(onBegin).toHaveBeenCalledTimes(1);
+        part.attachedRigidBody = intermediate;
+        system.step(dt);
+        expect(ends).toBe(1);
+        expect(part.body === destination).toBe(true);
+        expect((part.impl!.impl as unknown[]).length).toBe(1);
+        expect(first.getMass()).toBeLessThan(2);
+        expect(intermediate.getMass()).toBeLessThan(2);
+        expect(destination.getMass()).toBeCloseTo(2);
+        expect(system.testPoint(new Vec2(0, 14)).includes(part)).toBe(true);
+    });
+});
+
+test('the serialized attachment of an instantiated compound refers to its cloned body', () => {
+    setup('box2d');
+    const prefab = new Node('Compound');
+    const original = prefab.addComponent(RigidBody2D);
+    const authored = addNode(16, 0, prefab).addComponent(BoxCollider2D);
+    authored.attachedRigidBody = original;
+    const clone = instantiate(prefab);
+    const collider = clone.children[0].getComponent(BoxCollider2D)!;
+    expect(collider.attachedRigidBody === clone.getComponent(RigidBody2D)).toBe(true);
+    expect(collider.attachedRigidBody === original).toBe(false);
+});
+
+test('v3 capsule fixtures also translate and rotate with a body on a different node', () => {
+    setup('box2d-v3');
+    const body = addNode(0, 0).addComponent(RigidBody2D);
+    const node = addNode(32, 0);
+    node.angle = 90;
+    const capsule = node.addComponent(CapsuleCollider2D);
+    capsule.height = 40;
+    capsule.radius = 6;
+    capsule.attachedRigidBody = body;
+    expect(system.testPoint(new Vec2(48, 0)).includes(capsule)).toBe(true);
+    body.node.angle = 90;
+    advance(2);
+    expect(system.testPoint(new Vec2(0, 48)).includes(capsule)).toBe(true);
+    expect(system.testPoint(new Vec2(48, 0)).includes(capsule)).toBe(false);
+});
+
+test('Builtin rejects an explicit compound owner', () => {
+    setup('builtin');
+    const body = addNode(0, 0).addComponent(RigidBody2D);
+    const box = addNode(24, 0).addComponent(BoxCollider2D);
+    expect(() => { box.attachedRigidBody = body; }).toThrow('requires a Box2D backend');
+    expect(box.attachedRigidBody).toBeNull();
+});

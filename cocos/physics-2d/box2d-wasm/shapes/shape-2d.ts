@@ -26,10 +26,11 @@ import { B2, getImplPtr, addImplPtrReference, addImplPtrReferenceWASM, removeImp
     removeImplPtrReferenceWASM,
     B2ObjectType } from '../instantiated';
 import { IBaseShape } from '../../spec/i-physics-shape';
-import { Collider2D, PhysicsSystem2D, RigidBody2D, PHYSICS_2D_PTM_RATIO } from '../../../../exports/physics-2d-framework';
+import { Collider2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO, RigidBody2D } from '../../../../exports/physics-2d-framework';
 import { Rect, Vec3 } from '../../../core';
 import { B2PhysicsWorld } from '../physics-world';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
+import { AttachedColliderPose } from '../../framework/utils/attached-collider-pose';
 
 const tempFilter = { categoryBits: 0, maskBits: 0, groupIndex: 0 };// new B2.Filter();
 const lowerBound = { x: 0, y: 0 };
@@ -53,8 +54,11 @@ export class B2Shape2D implements IBaseShape {
 
     protected _collider: Collider2D | null = null;
     protected _body: B2.Body | null = null;
+    protected _attachedPose: AttachedColliderPose | null = null;
 
     private _inited = false;
+    private _destroying = false;
+    private _rigidBody: RigidBody2D | null = null;
 
     private _rect = new Rect();
 
@@ -64,6 +68,10 @@ export class B2Shape2D implements IBaseShape {
 
     get collider (): Collider2D {
         return this._collider!;
+    }
+
+    get rigidBody (): RigidBody2D | null {
+        return this._rigidBody;
     }
 
     initialize (comp: Collider2D): void {
@@ -94,6 +102,12 @@ export class B2Shape2D implements IBaseShape {
     }
 
     apply (): void {
+        // A synchronous END_CONTACT listener can change the target while a fixture is removed.
+        // The current rebuild reads that latest target after the old fixture is gone.
+        if (!this._destroying) PhysicsSystem2D.instance._callAfterStep(this, this._rebuild);
+    }
+
+    private _rebuild (): void {
         this.destroy();
         if (this.collider.enabledInHierarchy) {
             this._init();
@@ -160,14 +174,15 @@ export class B2Shape2D implements IBaseShape {
 
         const comp = this.collider;
         const scale = comp.node.worldScale;
-        // relative Position from shape to rigid body
+        const body = comp.attachedRigidBody ? comp.body : comp.getComponent(RigidBody2D);
         let relativePosition = Vec3.ZERO;
-        const body = comp.getComponent(RigidBody2D);
-
-        //if rigid body is not attached to the same node of collider, this b2.shape is attached
-        // to the groundRigidBody(pos zero, rot zero)
-        if (body && body.impl && body.impl.impl) {
+        if (body?.impl?.impl) {
+            this._rigidBody = body;
             this._body = body.impl.impl as B2.Body;
+            this._attachedPose = body.node === comp.node ? null : new AttachedColliderPose(comp.node, body);
+        } else if (comp.attachedRigidBody) {
+            // A missing explicit target never becomes a fixture on the world's static body.
+            return;
         } else {
             this._body = (PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld).groundBodyImpl;
             relativePosition = comp.node.worldPosition;
@@ -210,25 +225,31 @@ export class B2Shape2D implements IBaseShape {
     }
 
     destroy (): void {
-        if (!this._inited) return;
+        if (!this._inited || this._destroying) return;
+
+        this._destroying = true;
 
         const fixtures = this._fixtures;
         const body = this._body;
 
-        for (let i = fixtures.length - 1; i >= 0; i--) {
-            const fixture = fixtures[i];
-            //fixture.m_userData = null;
-            removeImplPtrReference(B2ObjectType.Fixture, fixture);
-            removeImplPtrReferenceWASM(B2ObjectType.Fixture, fixture);
+        try {
+            for (let i = fixtures.length - 1; i >= 0; i--) {
+                const fixture = fixtures[i];
 
-            (PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld).unregisterContactFixture(fixture);
+                // The native listener needs this fixture registered to dispatch END_CONTACT during destruction.
+                if (body) B2.BodyDestroyFixture(getImplPtr(body), fixture);
 
-            if (body) {
-                B2.BodyDestroyFixture(getImplPtr(body), fixture);
+                (PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld).unregisterContactFixture(fixture);
+                removeImplPtrReference(B2ObjectType.Fixture, fixture);
+                removeImplPtrReferenceWASM(B2ObjectType.Fixture, fixture);
             }
+        } finally {
+            this._destroying = false;
         }
 
         this._body = null;
+        this._rigidBody = null;
+        this._attachedPose = null;
 
         this._fixtures.length = 0;
         this._shapes.length = 0;

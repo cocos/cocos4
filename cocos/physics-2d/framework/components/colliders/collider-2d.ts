@@ -24,12 +24,13 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 
-import { Vec2, Rect, _decorator, Eventify, tooltip, serializable, CCFloat, CCBoolean } from '../../../../core';
+import { Vec2, Rect, _decorator, Eventify, tooltip, serializable, CCFloat, CCBoolean, isValid } from '../../../../core';
 import { PhysicsGroup } from '../../../../physics/framework/physics-enum';
 
 import { RigidBody2D } from '../rigid-body-2d';
-import { createShape } from '../../physics-selector';
-import { ECollider2DType } from '../../physics-types';
+import { createShape, selector } from '../../physics-selector';
+import { ECollider2DType, EPhysicsMaterialCombine2D } from '../../physics-types';
+import { PhysicsSystem2D } from '../../physics-system';
 import { IBaseShape } from '../../../spec/i-physics-shape';
 import { Component } from '../../../../scene-graph';
 
@@ -81,6 +82,26 @@ export class Collider2D extends Eventify(Component) {
     }
 
     /**
+     * @en Report `Contact2DType.HIT` for impacts on this collider. This is independent of
+     * the rigid body's contact listener flag. Supported by Box2D v3.
+     * @zh 为此碰撞体启用 `Contact2DType.HIT` 撞击事件。此设置独立于刚体的接触监听选项。
+     * Box2D v3 支持此选项。
+     */
+    @type(CCBoolean)
+    get enableHitEvents (): boolean {
+        return this._enableHitEvents;
+    }
+
+    set enableHitEvents (value: boolean) {
+        if (value === this._enableHitEvents) return;
+        if (value && this._shape && !PhysicsSystem2D.instance.supportsHitEvents) {
+            throw new Error('Collider2D.enableHitEvents requires the Box2D v3 backend.');
+        }
+        this._enableHitEvents = value;
+        this._shape?.onHitEventsChanged?.();
+    }
+
+    /**
      * @en
      * A sensor collider collects contact information but never generates a collision response
      * @zh
@@ -124,6 +145,44 @@ export class Collider2D extends Eventify(Component) {
     set restitution (v) {
         this._restitution = v;
     }
+
+    /**
+     * @en Dimensionless resistance to rolling on this surface. Zero disables it.
+     * Call apply() after changing it at runtime. Requires Box2D v3.
+     * @zh 此表面的无量纲滚动阻力。零表示关闭。运行时修改后调用 apply()，要求使用 Box2D v3。
+     */
+    @serializable
+    @type(CCFloat)
+    rollingResistance = 0;
+
+    /**
+     * @en Conveyor speed in meters per second along the Box2D contact tangent. A positive
+     * value pushes to the right on an upward-facing floor. The solver adds the two surfaces'
+     * speeds. Call apply() after changing it at runtime. Requires Box2D v3.
+     * @zh 沿 Box2D 接触切线的传送带速度，单位为米每秒。朝上的平地使用正值时向右推动物体。
+     * 求解器将接触的两个表面速度相加。
+     * 运行时修改后调用 apply()，要求使用 Box2D v3。
+     */
+    @serializable
+    @type(CCFloat)
+    tangentSpeed = 0;
+
+    /**
+     * @en Friction combine mode. Call apply() after changing it at runtime. Requires Box2D v3.
+     * @zh 摩擦合并方式。运行时修改后调用 apply()，要求使用 Box2D v3。
+     */
+    @serializable
+    @type(EPhysicsMaterialCombine2D)
+    frictionCombine = EPhysicsMaterialCombine2D.Default;
+
+    /**
+     * @en Restitution combine mode. Call apply() after changing it at runtime. Requires Box2D v3.
+     * @zh 反弹合并方式。运行时修改后调用 apply()，要求使用 Box2D v3。
+     */
+    @serializable
+    @type(EPhysicsMaterialCombine2D)
+    restitutionCombine = EPhysicsMaterialCombine2D.Default;
+
     /**
      * @en Position offset
      * @zh 位置偏移量
@@ -139,12 +198,49 @@ export class Collider2D extends Eventify(Component) {
 
     /**
      * @en
-     * Physics collider will find the rigidbody component on the node and set to this property.
+     * The explicitly attached rigid body, or the same-node rigid body found during initialization.
      * @zh
-     * 碰撞体会在初始化时查找节点上是否存在刚体，如果查找成功则赋值到这个属性上。
+     * 显式绑定的刚体，或初始化时在同一节点上找到的刚体。
      */
     get body (): RigidBody2D | null {
+        const target = this._attachedRigidBody;
+        if (target) {
+            return isValid(target, true) && isValid(target.node, true) && this.node.scene === target.node.scene ? target : null;
+        }
         return this._body;
+    }
+
+    /**
+     * @en Explicit Box2D rigid body in the same scene. A null value uses the rigid body on this node, if present.
+     * The collider's authored world pose is converted into body-local geometry on assignment and on `apply()`.
+     * The physical shape follows the target body. The collider node keeps its current parent and transform.
+     * @zh 显式指定同一场景中的 Box2D 刚体。为空则使用当前节点上的刚体。
+     * 赋值和调用 `apply()` 时，将此碰撞体节点的世界姿态换算为目标刚体的局部几何。
+     * 之后碰撞形状随刚体移动，碰撞体节点沿用原有层级与变换。
+     */
+    @type(RigidBody2D)
+    get attachedRigidBody (): RigidBody2D | null {
+        return this._attachedRigidBody;
+    }
+
+    set attachedRigidBody (value: RigidBody2D | null) {
+        if (value === this._attachedRigidBody) return;
+        this._validateAttachment(value);
+        if (this._shape) {
+            this._validateSurfaceMaterial();
+            this._attachedRigidBody?._removeAttachedCollider(this);
+        }
+        this._attachedRigidBody = value;
+        if (this._shape) {
+            value?._addAttachedCollider(this);
+            this._shape.apply();
+        }
+    }
+
+    private _validateAttachment (body: RigidBody2D | null): void {
+        if (body && selector.id === 'builtin') {
+            throw new Error('Collider2D.attachedRigidBody requires a Box2D backend.');
+        }
     }
 
     get impl (): IBaseShape | null {
@@ -157,8 +253,14 @@ export class Collider2D extends Eventify(Component) {
 
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
+            this._validateSurfaceMaterial();
+            if (this._enableHitEvents && !PhysicsSystem2D.instance.supportsHitEvents) {
+                throw new Error('Collider2D.enableHitEvents requires the Box2D v3 backend.');
+            }
             this._shape = createShape(this.TYPE);
             this._shape.initialize(this);
+            this._validateAttachment(this._attachedRigidBody);
+            this._attachedRigidBody?._addAttachedCollider(this);
 
             if (this._shape.onLoad) {
                 this._shape.onLoad();
@@ -170,6 +272,7 @@ export class Collider2D extends Eventify(Component) {
 
     protected onEnable (): void {
         if (this._shape) {
+            this._validateSurfaceMaterial();
             this._shape.onEnable!();
         }
     }
@@ -181,6 +284,7 @@ export class Collider2D extends Eventify(Component) {
     }
 
     protected onDestroy (): void {
+        this._attachedRigidBody?._removeAttachedCollider(this);
         if (this._shape && this._shape.onDestroy) {
             this._shape.onDestroy();
         }
@@ -194,7 +298,29 @@ export class Collider2D extends Eventify(Component) {
      */
     apply (): void {
         if (this._shape && this._shape.apply) {
+            this._validateSurfaceMaterial();
             this._shape.apply();
+        }
+    }
+
+    private _validateSurfaceMaterial (): void {
+        const { rollingResistance, tangentSpeed, frictionCombine, restitutionCombine } = this;
+        if (rollingResistance === 0 && tangentSpeed === 0
+            && frictionCombine === EPhysicsMaterialCombine2D.Default && restitutionCombine === EPhysicsMaterialCombine2D.Default) {
+            return;
+        }
+        if (!PhysicsSystem2D.instance.supportsSurfaceMaterial) {
+            throw new Error('Advanced Collider2D surface material settings require the Box2D v3 backend.');
+        }
+        if (!Number.isFinite(rollingResistance) || rollingResistance < 0 || !Number.isFinite(Math.fround(rollingResistance))) {
+            throw new RangeError('Collider2D.rollingResistance must be finite and non-negative.');
+        }
+        if (!Number.isFinite(tangentSpeed) || !Number.isFinite(Math.fround(tangentSpeed))) {
+            throw new RangeError('Collider2D.tangentSpeed must be finite.');
+        }
+        if (![frictionCombine, restitutionCombine].every((mode) => Number.isInteger(mode)
+            && mode >= EPhysicsMaterialCombine2D.Default && mode <= EPhysicsMaterialCombine2D.Maximum)) {
+            throw new RangeError('Collider2D material combine modes must be EPhysicsMaterialCombine2D values.');
         }
     }
 
@@ -218,11 +344,16 @@ export class Collider2D extends Eventify(Component) {
     protected _body: RigidBody2D | null = null;
 
     @serializable
+    private _attachedRigidBody: RigidBody2D | null = null;
+
+    @serializable
     protected _group = PhysicsGroup.DEFAULT;
     @serializable
     protected _density = 1.0;
     @serializable
     protected _sensor = false;
+    @serializable
+    protected _enableHitEvents = false;
     @serializable
     protected _friction = 0.2;
     @serializable

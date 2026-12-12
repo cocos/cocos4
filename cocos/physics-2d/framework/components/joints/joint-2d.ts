@@ -23,17 +23,26 @@
 */
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
-import { Vec2, _decorator, tooltip, serializable } from '../../../../core';
+import { Vec2, _decorator, tooltip, serializable, CCFloat, Eventify } from '../../../../core';
 import { RigidBody2D } from '../rigid-body-2d';
 import { IJoint2D } from '../../../spec/i-physics-joint';
 import { EJoint2DType } from '../../physics-types';
 import { createJoint } from '../../physics-selector';
+import { PhysicsSystem2D } from '../../physics-system';
 import { Component } from '../../../../scene-graph';
 
 const { ccclass, type } = _decorator;
 
 @ccclass('cc.Joint2D')
-export class Joint2D extends Component {
+export class Joint2D extends Eventify(Component) {
+    /**
+     * @en BREAK is emitted on the joint and on PhysicsSystem2D with the disabled joint as its argument.
+     * Re-enable the component to create a new native joint.
+     * @zh BREAK 会在关节和 PhysicsSystem2D 上分别派发，参数为已禁用的关节组件。
+     * 重新启用组件可以创建新关节。
+     */
+    static readonly EventType = { BREAK: 'joint-break' } as const;
+
     /**
      * @en
      * The position of Joint2D in the attached rigid body's local space.
@@ -76,6 +85,36 @@ export class Joint2D extends Component {
     connectedBody: RigidBody2D | null = null;
 
     /**
+     * @en Break threshold in newtons. Set to zero to disable force-based breaking. Supported by Box2D v3.
+     * @zh 关节断裂力阈值，单位为牛顿。设为 0 时关闭基于力的断裂检测。Box2D v3 支持此选项。
+     */
+    @type(CCFloat)
+    get breakForce (): number {
+        return this._breakForce;
+    }
+
+    set breakForce (value: number) {
+        this._validateBreakThreshold(value, 'breakForce');
+        this._breakForce = value;
+        this._joint?.setBreakThresholds?.();
+    }
+
+    /**
+     * @en Break threshold in newton metres. Set to zero to disable torque-based breaking. Supported by Box2D v3.
+     * @zh 关节断裂扭矩阈值，单位为牛顿米。设为 0 时关闭基于扭矩的断裂检测。Box2D v3 支持此选项。
+     */
+    @type(CCFloat)
+    get breakTorque (): number {
+        return this._breakTorque;
+    }
+
+    set breakTorque (value: number) {
+        this._validateBreakThreshold(value, 'breakTorque');
+        this._breakTorque = value;
+        this._joint?.setBreakThresholds?.();
+    }
+
+    /**
      * @en
      * the Joint2D attached rigid-body.
      * @zh
@@ -92,6 +131,11 @@ export class Joint2D extends Component {
 
     protected _joint: IJoint2D | null = null;
 
+    @serializable
+    private _breakForce = 0;
+    @serializable
+    private _breakTorque = 0;
+
     /**
      * @en
      * the type of this joint.
@@ -102,6 +146,11 @@ export class Joint2D extends Component {
 
     protected override onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
+            this._validateBreakThreshold(this._breakForce, 'breakForce');
+            this._validateBreakThreshold(this._breakTorque, 'breakTorque');
+            if ((this._breakForce || this._breakTorque) && !PhysicsSystem2D.instance.supportsJointBreakEvents) {
+                throw new Error('Breaking a Joint2D requires the Box2D v3 backend.');
+            }
             this._joint = createJoint(this.TYPE);
             this._joint.initialize(this);
 
@@ -142,6 +191,16 @@ export class Joint2D extends Component {
     apply (): void {
         if (this._joint && this._joint.apply) {
             this._joint.apply();
+        }
+    }
+
+    private _validateBreakThreshold (value: number, property: string): void {
+        const solverValue = Math.fround(value);
+        if (!Number.isFinite(value) || value < 0 || !Number.isFinite(solverValue) || (value > 0 && solverValue === 0)) {
+            throw new RangeError(`Joint2D.${property} must be a non-negative number representable as a single-precision float.`);
+        }
+        if (value > 0 && this._joint && !PhysicsSystem2D.instance.supportsJointBreakEvents) {
+            throw new Error('Breaking a Joint2D requires the Box2D v3 backend.');
         }
     }
 }

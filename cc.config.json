@@ -143,6 +143,9 @@
         "physics-2d-box2d-wasm": {
             "modules": ["physics-2d-box2d-wasm", "physics-2d-framework"]
         },
+        "physics-2d-box2d-v3": {
+            "modules": ["physics-2d-box2d-v3", "physics-2d-framework"]
+        },
         "intersection-2d": {
             "modules": ["intersection-2d"]
         },
@@ -338,6 +341,13 @@
             "test": "context.mode === 'BUILD'",
             "isVirtualModule": false,
             "overrides": {}
+        },
+        {
+            "test": "context.mode === 'BUILD' && !context.buildTimeConstants.HTML5",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/physics-2d/box2d-v3/instantiate.ts": "cocos/physics-2d/box2d-v3/instantiate-unsupported.ts"
+            }
         },
         {
             "test": "!context.buildTimeConstants.NATIVE",

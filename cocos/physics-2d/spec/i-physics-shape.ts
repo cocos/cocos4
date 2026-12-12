@@ -35,6 +35,7 @@ export interface IBaseShape extends ILifecycle {
     initialize (v: Collider2D): void;
     apply (): void;
     onGroupChanged (): void;
+    onHitEventsChanged? (): void;
 }
 
 export interface IBoxShape extends IBaseShape {

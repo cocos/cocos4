@@ -366,6 +366,8 @@ declare namespace b2jsb {
         RayCast(callback: RayCastCallback, point1: any, point2: any): void;
         SetAllowSleeping(flag: boolean): void;
         GetAllowSleeping(): boolean;
+        SetContinuousPhysics?(flag: boolean): void;
+        SetWarmStarting?(flag: boolean): void;
         SetGravity(gravity: Vec2): void;
         GetGravity(): Vec2;
         Dump(): void;

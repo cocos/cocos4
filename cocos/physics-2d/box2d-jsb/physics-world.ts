@@ -102,6 +102,9 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     protected _aabbQueryCallback: PhysicsAABBQueryCallback;
     protected _raycastQueryCallback: PhysicsRayCastCallback;
 
+    readonly setContinuousCollision?: (enabled: boolean) => void;
+    readonly setWarmStarting?: (enabled: boolean) => void;
+
     get impl (): b2jsb.World {
         return this._world;
     }
@@ -112,6 +115,8 @@ export class b2PhysicsWorld implements IPhysicsWorld {
 
     constructor () {
         this._world = new b2jsb.World(new b2jsb.Vec2(0, -10));
+        this.setContinuousCollision = this._world.SetContinuousPhysics?.bind(this._world);
+        this.setWarmStarting = this._world.SetWarmStarting?.bind(this._world);
         const tempBodyDef = new b2jsb.BodyDef();
         //tempBodyDef.position.Set(480 / PHYSICS_2D_PTM_RATIO, 320 / PHYSICS_2D_PTM_RATIO);//temporary
         this._physicsGroundBody = this._world.CreateBody(tempBodyDef);
@@ -197,7 +202,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(true);
+        this._world.SetAllowSleeping(v);
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
@@ -208,8 +213,8 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         this._world.Step(deltaTime, velocityIterations, positionIterations);
     }
 
-    raycast (p1: Vec2, p2: Vec2, type: ERaycast2DType, mask: number): RaycastResult2D[] {
-        if (p1.equals(p2)) {
+    raycast (p1: IVec2Like, p2: IVec2Like, type: ERaycast2DType, mask: number): RaycastResult2D[] {
+        if (Vec2.equals(p1, p2)) {
             return [];
         }
 
@@ -381,6 +386,16 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         const comp = body.rigidBody;
         if (comp.type === ERigidBody2DType.Animated) {
             js.array.remove(this._animatedBodies, body);
+        }
+    }
+
+    _updateBodyType (body: b2RigidBody2D): void {
+        if (body.rigidBody.type !== ERigidBody2DType.Animated) {
+            js.array.remove(this._animatedBodies, body);
+        } else if (!this._animatedBodies.includes(body)) {
+            body.syncPositionToPhysics(true);
+            body.syncRotationToPhysics(true);
+            this._animatedBodies.push(body);
         }
     }
 

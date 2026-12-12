@@ -42,6 +42,7 @@ export * from './components/rigid-body-2d';
 export * from './components/colliders/collider-2d';
 export * from './components/colliders/box-collider-2d';
 export * from './components/colliders/circle-collider-2d';
+export * from './components/colliders/capsule-collider-2d';
 export * from './components/colliders/polygon-collider-2d';
 
 // joints

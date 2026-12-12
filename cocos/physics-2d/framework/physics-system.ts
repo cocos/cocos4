@@ -30,12 +30,23 @@ import { DelayEvent } from './physics-internal-types';
 import { ICollisionMatrix } from '../../physics/framework/physics-config';
 import { CollisionMatrix } from '../../physics/framework/collision-matrix';
 import { ERaycast2DType, RaycastResult2D, PHYSICS_2D_PTM_RATIO, PhysicsGroup2D } from './physics-types';
+import type { IColliderIntersection2D, IPhysics2DSolverOptions, ShapeCastGeometry2D } from './physics-types';
 import { Collider2D } from './components/colliders/collider-2d';
 import { director, DirectorEvent } from '../../game';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
 
 let instance: PhysicsSystem2D | null = null;
 cclegacy.internal.PhysicsGroup2D = PhysicsGroup2D;
+
+const worldSolverOptions = {
+    continuousCollision: 'setContinuousCollision',
+    warmStarting: 'setWarmStarting',
+    restitutionThreshold: 'setRestitutionThreshold',
+    hitEventThreshold: 'setHitEventThreshold',
+    maximumLinearSpeed: 'setMaximumLinearSpeed',
+    solverSubStepCount: 'setSolverSubStepCount',
+    contactTuning: 'setContactTuning',
+} as const;
 
 export class PhysicsSystem2D extends Eventify(System) {
     /**
@@ -85,9 +96,9 @@ export class PhysicsSystem2D extends Eventify(System) {
 
     /**
      * @en
-     * Gets or sets the maximum number of simulated substeps per frame.
+     * Gets or sets how many fixed physics ticks can be simulated in one frame.
      * @zh
-     * 获取或设置每帧模拟的最大子步数。
+     * 获取或设置一帧内最多模拟多少个固定物理步。
      */
     get maxSubSteps (): number {
         return this._maxSubSteps;
@@ -148,6 +159,104 @@ export class PhysicsSystem2D extends Eventify(System) {
     public positionIterations = 10;
 
     /**
+     * @en Returns whether the current backend supports a solver option.
+     * @zh 查询当前后端是否支持指定的求解选项。
+     */
+    public supportsSolverOption (option: keyof IPhysics2DSolverOptions): boolean {
+        if (option === 'velocityIterations' || option === 'positionIterations') {
+            return selector.id === 'box2d' || selector.id === 'box2d-wasm' || selector.id === 'box2d-jsb';
+        }
+        return typeof this.physicsWorld[worldSolverOptions[option]] === 'function';
+    }
+
+    /**
+     * @en Whether the backend reports opt-in collider hit events.
+     * @zh 当前后端是否支持碰撞体主动启用的撞击事件。
+     */
+    get supportsHitEvents (): boolean {
+        return this.supportsSolverOption('hitEventThreshold');
+    }
+
+    /**
+     * @en Whether the backend supports force and torque thresholds for joint breaking.
+     * @zh 当前后端是否支持按力和扭矩阈值断开关节。
+     */
+    get supportsJointBreakEvents (): boolean {
+        return this.physicsWorld.supportsJointBreakEvents === true;
+    }
+
+    /**
+     * @en Applies solver options to the current physics world. Call outside the physics step.
+     * Startup defaults can also be supplied as `physics.physics2D` in the game settings.
+     * @zh 将求解选项应用于当前物理世界。请在物理步进之外调用。
+     * 游戏设置中的 `physics.physics2D` 也可以提供启动配置。
+     * @throws If an explicit option is unsupported by the selected backend or has an invalid value.
+     */
+    public configureSolver (options: IPhysics2DSolverOptions): void {
+        if (!options || typeof options !== 'object' || Array.isArray(options)) {
+            throw new TypeError('Expected an object for 2D physics solver options.');
+        }
+        if (this.stepping) {
+            throw new Error('Configure the 2D physics solver outside the physics step.');
+        }
+        for (const option of Object.keys(options) as Array<keyof IPhysics2DSolverOptions>) {
+            const value = options[option];
+            if (value !== undefined && !this.supportsSolverOption(option)) {
+                throw new Error(`The 2D physics backend "${selector.id}" does not support "${option}".`);
+            }
+        }
+
+        const {
+            continuousCollision, warmStarting, restitutionThreshold, hitEventThreshold, maximumLinearSpeed,
+            solverSubStepCount, contactTuning, velocityIterations, positionIterations,
+        } = options;
+
+        for (const [option, value, min] of [
+            ['velocityIterations', velocityIterations, 0],
+            ['positionIterations', positionIterations, 0],
+            ['solverSubStepCount', solverSubStepCount, 1],
+        ] as const) {
+            if (value !== undefined && (!Number.isInteger(value) || value < min || value > 0x7fffffff)) {
+                throw new RangeError(`"${option}" must be an integer between ${min} and 2147483647.`);
+            }
+        }
+        if ((continuousCollision !== undefined && typeof continuousCollision !== 'boolean')
+            || (warmStarting !== undefined && typeof warmStarting !== 'boolean')) {
+            throw new TypeError('"continuousCollision" and "warmStarting" must be boolean.');
+        }
+        if (contactTuning !== undefined && (!contactTuning || typeof contactTuning !== 'object'
+            || contactTuning.hertz === undefined || contactTuning.dampingRatio === undefined || contactTuning.pushSpeed === undefined)) {
+            throw new TypeError('"contactTuning" requires "hertz", "dampingRatio" and "pushSpeed".');
+        }
+        for (const [option, value] of [
+            ['restitutionThreshold', restitutionThreshold],
+            ['hitEventThreshold', hitEventThreshold],
+            ['maximumLinearSpeed', maximumLinearSpeed],
+            ['contactTuning.hertz', contactTuning?.hertz],
+            ['contactTuning.dampingRatio', contactTuning?.dampingRatio],
+            ['contactTuning.pushSpeed', contactTuning?.pushSpeed],
+        ] as const) {
+            if (value !== undefined && (!Number.isFinite(value) || value < 0 || !Number.isFinite(Math.fround(value)))) {
+                throw new RangeError(`"${option}" must be a non-negative finite number.`);
+            }
+        }
+        if (maximumLinearSpeed !== undefined && Math.fround(maximumLinearSpeed) === 0) {
+            throw new RangeError('"maximumLinearSpeed" must be greater than zero.');
+        }
+
+        const world = this.physicsWorld;
+        if (continuousCollision !== undefined) world.setContinuousCollision!(continuousCollision);
+        if (warmStarting !== undefined) world.setWarmStarting!(warmStarting);
+        if (restitutionThreshold !== undefined) world.setRestitutionThreshold!(restitutionThreshold);
+        if (hitEventThreshold !== undefined) world.setHitEventThreshold!(hitEventThreshold);
+        if (maximumLinearSpeed !== undefined) world.setMaximumLinearSpeed!(maximumLinearSpeed);
+        if (solverSubStepCount !== undefined) world.setSolverSubStepCount!(solverSubStepCount);
+        if (contactTuning) world.setContactTuning!(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
+        this.velocityIterations = velocityIterations ?? this.velocityIterations;
+        this.positionIterations = positionIterations ?? this.positionIterations;
+    }
+
+    /**
      * @en
      * Gets the wrappered object of the physical world through which you can access the actual underlying object.
      * @zh
@@ -179,6 +288,10 @@ export class PhysicsSystem2D extends Eventify(System) {
 
     static get PHYSICS_BOX2D_WASM (): boolean {
         return selector.id === 'box2d-wasm';
+    }
+
+    static get PHYSICS_BOX2D_V3 (): boolean {
+        return selector.id === 'box2d-v3';
     }
 
     /**
@@ -262,6 +375,10 @@ export class PhysicsSystem2D extends Eventify(System) {
 
         this.gravity = this._gravity;
         this.allowSleep = this._allowSleep;
+        const solverOptions = settings.querySettings<IPhysics2DSolverOptions>(SettingsCategory.PHYSICS, 'physics2D');
+        if (solverOptions != null) {
+            this.configureSolver(solverOptions);
+        }
     }
 
     /**
@@ -296,12 +413,7 @@ export class PhysicsSystem2D extends Eventify(System) {
             this._accumulator -= fixedTimeStep;
         }
 
-        const events = this._delayEvents;
-        for (let i = 0, l = events.length; i < l; i++) {
-            const event = events[i];
-            event.func.call(event.target);
-        }
-        events.length = 0;
+        this._flushAfterStep();
 
         this.physicsWorld.syncPhysicsToScene();
 
@@ -325,6 +437,15 @@ export class PhysicsSystem2D extends Eventify(System) {
         }
     }
 
+    private _flushAfterStep (): void {
+        const events = this._delayEvents;
+        try {
+            for (const event of events) event.func.call(event.target);
+        } finally {
+            events.length = 0;
+        }
+    }
+
     /**
      * @en
      * Reset the accumulator of time to given value.
@@ -343,7 +464,14 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @param fixedTimeStep
      */
     step (fixedTimeStep: number): void {
-        this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
+        const wasStepping = this._steping;
+        this._steping = true;
+        try {
+            this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
+            if (!wasStepping) this._flushAfterStep();
+        } finally {
+            this._steping = wasStepping;
+        }
     }
 
     /**
@@ -364,6 +492,52 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 
     /**
+     * @en Whether the current backend supports shape casts against the physics world.
+     * @zh 当前后端是否支持在物理世界中做形状扫掠。
+     */
+    get supportsShapeCast (): boolean {
+        return typeof this.physicsWorld.shapeCast === 'function';
+    }
+
+    /**
+     * @en Whether the backend supports rolling resistance, conveyor speed, and custom material combine modes.
+     * @zh 当前后端是否支持滚动阻力、传送带切向速度与自定义材质合并方式。
+     */
+    get supportsSurfaceMaterial (): boolean {
+        return this.physicsWorld.supportsSurfaceMaterial ?? false;
+    }
+
+    /**
+     * @en Whether the current backend supports independent rigid-body translation locks.
+     * @zh 当前后端是否支持分别锁定刚体在世界 X、Y 轴上的平移。
+     */
+    get supportsMotionLocks (): boolean {
+        return this.physicsWorld.supportsMotionLocks === true;
+    }
+
+    /**
+     * @en Sweeps a circle, box, or capsule by translation, keeping its orientation fixed.
+     * Start and end are world positions in scene units. Initial overlaps and zero-length casts
+     * are ignored. Hit position, normal, and fraction follow the raycast convention.
+     * @zh 在保持朝向的情况下平移圆形、盒形或胶囊。起点和终点是以场景单位表示的世界坐标。
+     * 忽略初始重叠和零长度扫掠。命中点、法线和位移比例与射线检测的约定一致。
+     * @throws If the selected backend does not support shape casts or the geometry is invalid.
+     */
+    shapeCast (
+        shape: ShapeCastGeometry2D,
+        start: IVec2Like,
+        end: IVec2Like,
+        type: ERaycast2DType = ERaycast2DType.Closest,
+        mask = 0xffffffff,
+    ): readonly Readonly<RaycastResult2D>[] {
+        const world = this.physicsWorld;
+        if (!world.shapeCast) {
+            throw new Error('PhysicsSystem2D.shapeCast is only supported by the Box2D v3 backend.');
+        }
+        return world.shapeCast(shape, start, end, type, mask);
+    }
+
+    /**
      * @en Test which colliders contain the point.
      * @zh 检测给定点在哪些碰撞体内。
      */
@@ -378,6 +552,30 @@ export class PhysicsSystem2D extends Eventify(System) {
     testAABB (rect: Rect): readonly Collider2D[] {
         return this.physicsWorld.testAABB(rect);
     }
+
+    /**
+     * @en Whether the current backend supports geometric intersections of collider pairs.
+     * @zh 当前后端是否支持查询两个碰撞体轮廓的几何相交信息。
+     */
+    get supportsColliderIntersections (): boolean {
+        return typeof this.physicsWorld.intersectColliders === 'function';
+    }
+
+    /**
+     * @en Intersects the current world boundaries of two initialized Builtin box, polygon, or circle colliders.
+     * The query is independent of collision groups and contact events, and uses the latest node transforms.
+     * Tangents follow the polygon's contour order or the circle's counterclockwise direction.
+     * @zh 查询两个已初始化的 Builtin 盒形、多边形或圆形碰撞体当前的世界轮廓交点。
+     * 查询使用最新节点变换，并独立于碰撞分组及接触事件。切线沿多边形点序或圆形的逆时针方向。
+     * @throws If the current backend is unsupported or either collider has no initialized Builtin shape.
+     */
+    intersectColliders (a: Collider2D, b: Collider2D): IColliderIntersection2D {
+        const world = this.physicsWorld;
+        if (!world.intersectColliders) {
+            throw new Error('PhysicsSystem2D.intersectColliders is only supported by the Builtin backend.');
+        }
+        return world.intersectColliders(a, b);
+    }
     static constructAndRegister (): void {
         director.registerSystem(PhysicsSystem2D.ID, PhysicsSystem2D.instance, SystemPriority.LOW);
     }
@@ -386,7 +584,13 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 }
 
-if (!BUILD || !LOAD_BOX2D_MANUALLY) {
-    director.once(DirectorEvent.INIT, (): void => { PhysicsSystem2D.constructAndRegister(); });
-    director.once(DirectorEvent.RESET, (): void => { PhysicsSystem2D.instance.clearContacts(); });
-}
+director.once(DirectorEvent.INIT, (): void => {
+    if (!BUILD || !LOAD_BOX2D_MANUALLY || PhysicsSystem2D.PHYSICS_BOX2D_V3) {
+        PhysicsSystem2D.constructAndRegister();
+    }
+});
+director.once(DirectorEvent.RESET, (): void => {
+    if (!BUILD || !LOAD_BOX2D_MANUALLY || PhysicsSystem2D.PHYSICS_BOX2D_V3) {
+        PhysicsSystem2D.instance.clearContacts();
+    }
+});

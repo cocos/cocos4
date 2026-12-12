@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cocos 2D 物理试验场</title>
+    <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+    <main>
+        <header class="masthead">
+            <h1>2D 物理试验场</h1>
+            <div class="controls">
+                <a class="subtle-link" href="./?backend=builtin&amp;scenario=intersections">Builtin 交点与切线</a>
+                <a class="subtle-link" href="./compare.html" id="compare-link">并排对照 v2 / v3</a>
+                <label>物理后端
+                    <select id="backend" disabled>
+                        <option value="v3">Box2D v3 WASM</option>
+                        <option value="v2">Box2D v2 WASM</option>
+                        <option value="builtin">Builtin</option>
+                    </select>
+                </label>
+            </div>
+        </header>
+        <div class="controls scenario-toolbar">
+            <div class="course-picker" role="group" aria-label="可玩关卡">
+                <button type="button" class="course-tab" data-course="cargo" disabled>货运站</button>
+                <button type="button" class="course-tab" data-course="probe" disabled>狭道救援</button>
+            </div>
+            <label>关卡与专项实验
+                <select id="scenario" disabled>
+                    <optgroup label="可玩关卡">
+                        <option value="cargo">货运站</option>
+                        <option value="probe">狭道救援</option>
+                    </optgroup>
+                    <optgroup label="专项实验">
+                        <option value="query">射线、扫掠与胶囊</option>
+                        <option value="materials">摩擦、弹性与求解设置</option>
+                        <option value="joints">六种关节</option>
+                        <option value="filters">Sensor 与碰撞分组</option>
+                        <option value="compound">复合碰撞体与轴锁</option>
+                        <option value="surface">表面材质与撞击</option>
+                        <option value="break">可断裂关节</option>
+                        <option value="worker">Worker 轨迹预测</option>
+                        <option value="intersections">Builtin 交点与切线</option>
+                        <option value="box-angles">同节点双盒独立角度</option>
+                    </optgroup>
+                </select>
+            </label>
+            <button type="button" id="reset" disabled>重置</button>
+        </div>
+        <div class="controls panel" id="query-panel">
+            <label>投射形状
+                <select id="shape" disabled>
+                    <option value="ray">射线</option>
+                    <option value="circle">圆形</option>
+                    <option value="box">盒形</option>
+                    <option value="capsule" selected>胶囊</option>
+                </select>
+            </label>
+            <button type="button" id="cast" disabled>沿路径投射</button>
+            <button type="button" id="drop" disabled>落下胶囊</button>
+        </div>
+        <div class="controls panel" id="materials-panel" hidden>
+            <label>右侧弹性 <input id="restitution" type="number" min="0" max="1" step="0.05" value="0.85"></label>
+            <label>右侧摩擦 <input id="friction" type="number" min="0" max="1" step="0.05" value="0.85"></label>
+            <label>反弹阈值 (m/s) <input id="threshold" type="number" min="0" max="15" step="1" value="1"></label>
+            <label>求解子步 <input id="substeps" type="number" min="1" max="12" step="1" value="4"></label>
+            <button type="button" id="materials-run">对比下落和滑动</button>
+        </div>
+        <div class="controls panel" id="joints-panel" hidden>
+            <label>弹簧频率 (Hz) <input id="frequency" type="number" min="1" max="12" step="1" value="4"></label>
+            <label>马达方向 <select id="motor-direction"><option value="1">正向</option><option value="-1">反向</option></select></label>
+            <button type="button" id="joints-run">驱动关节</button>
+        </div>
+        <div class="controls panel" id="filters-panel" hidden>
+            <label><input id="gate-mask" type="checkbox" checked>闸门分组与刚体碰撞</label>
+            <label><input id="sensor-mode" type="checkbox" checked>检测区为 Sensor</label>
+            <button type="button" id="filters-run">发射刚体</button>
+        </div>
+        <div class="controls panel" id="compound-panel" hidden>
+            <label>刚体 A 的平移锁
+                <select id="axis-lock"><option value="">无</option><option value="x">世界 X</option><option value="y">世界 Y</option></select>
+            </label>
+            <label><input id="transfer-shape" type="checkbox" checked>运行中把圆形换绑到刚体 B</label>
+            <button type="button" id="compound-run">推动复合刚体</button>
+        </div>
+        <div class="controls panel" id="surface-panel" hidden>
+            <label>传送带速度 (m/s) <input id="belt-speed" type="number" min="-4" max="4" step="0.5" value="2"></label>
+            <label>摩擦混合
+                <select id="friction-mix"><option value="Default">默认</option><option value="Minimum">最小</option><option value="Maximum">最大</option></select>
+            </label>
+            <label>撞击阈值 (m/s) <input id="hit-threshold" type="number" min="0" max="20" value="2"></label>
+            <button type="button" id="surface-run">落到传送带上</button>
+        </div>
+        <div class="controls panel" id="break-panel" hidden>
+            <label>左侧断裂拉力 (N) <input id="break-force" type="number" min="0" max="40" value="4"></label>
+            <button type="button" id="break-run">测试悬挂负载</button>
+        </div>
+        <div class="controls panel" id="worker-panel" hidden>
+            <label>发射角度 <input id="launch-angle" type="number" min="5" max="75" step="5" value="42"></label>
+            <label>发射速度 <input id="launch-speed" type="number" min="75" max="380" step="10" value="275"></label>
+            <button type="button" id="worker-run">对比主线程和 Worker</button>
+        </div>
+        <div class="controls panel geometry-panel" id="intersections-panel" hidden>
+            <label>轮廓组合
+                <select id="intersection-preset">
+                    <option value="cross">交叉盒子</option>
+                    <option value="contained">完全包含</option>
+                    <option value="edge">两盒共边</option>
+                    <option value="tangent">圆与盒相切</option>
+                    <option value="coincident">两圆重合</option>
+                    <option value="polygon">凹多边形与圆</option>
+                </select>
+            </label>
+            <span>点击或拖动画布移动 <b class="geometry-b">B</b>。箭头表示 <b class="geometry-a">A</b>、<b class="geometry-b">B</b> 各自的切线。</span>
+        </div>
+        <div class="controls panel geometry-panel" id="box-angles-panel" hidden>
+            <label><b class="geometry-a">A 局部角度</b> <input id="angle-a" type="number" min="-90" max="90" value="-25"></label>
+            <label><b class="geometry-b">B 局部角度</b> <input id="angle-b" type="number" min="-90" max="90" value="35"></label>
+            <label>共用节点角度 <input id="angle-node" type="number" min="-45" max="45" value="0"></label>
+            <span>单位为度</span>
+        </div>
+        <div class="simulation" id="simulation">
+            <section class="stage" aria-label="物理预览">
+                <div class="stage-header" id="stage-header" hidden>
+                    <h2 id="course-title"></h2>
+                    <span id="course-backend"></span>
+                </div>
+                <canvas id="view" width="640" height="360" aria-label="物理测试场景" tabindex="0"></canvas>
+                <p id="status" role="status">正在加载物理后端…</p>
+                <pre id="geometry-readout" hidden></pre>
+            </section>
+            <aside class="play-controls" id="play-controls" hidden>
+                <p id="mission"></p>
+                <div class="panel course-panel" id="cargo-panel" hidden>
+                    <label>发车力度 <input id="cargo-power" type="number" min="1" max="5" step="0.5" value="3"></label>
+                    <div class="action-row">
+                        <button type="button" id="cargo-launch">发车 / 补推</button>
+                        <button type="button" id="cargo-release">手动开闸</button>
+                    </div>
+                    <div class="advanced-settings">
+                        <label>带速 (m/s) <input id="cargo-belt" type="number" min="-4" max="5" step="0.5" value="2.5"></label>
+                        <label>开闸阈值 (N) <input id="cargo-break" type="number" min="0" max="1000" step="1" value="16"></label>
+                        <p class="keyboard-hint">阈值为 0 时关闭过载开闸。</p>
+                    </div>
+                    <div class="advanced-settings" id="cargo-advanced">
+                        <label>v3 滚动阻力 <input id="cargo-rolling" type="number" min="0" max="1" step="0.05" value="0"></label>
+                        <label><input id="cargo-guide" type="checkbox">传送段锁定世界 Y</label>
+                    </div>
+                </div>
+                <div class="panel course-panel" id="probe-panel" hidden>
+                    <div class="action-row">
+                        <button type="button" id="probe-scan">扫描路线</button>
+                        <button type="button" id="probe-move">驶向目标</button>
+                    </div>
+                    <label>探头形状
+                        <select id="probe-shape">
+                            <option value="capsule">胶囊</option>
+                            <option value="circle">圆形</option>
+                            <option value="box">盒形</option>
+                        </select>
+                    </label>
+                    <label><input id="probe-assist" type="checkbox" checked>形状扫掠辅助停车</label>
+                </div>
+                <div class="capabilities">
+                    <p id="course-shared"></p>
+                    <p id="course-special"></p>
+                </div>
+                <p class="keyboard-hint" id="course-keys"></p>
+            </aside>
+        </div>
+    </main>
+    <div id="GameDiv" aria-hidden="true"><div id="Cocos3dGameContainer"><canvas id="GameCanvas" width="2" height="2"></canvas></div></div>
+    <script type="module" src="./demo.mjs"></script>
+</body>
+</html>
