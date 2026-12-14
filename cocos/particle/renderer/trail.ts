@@ -28,7 +28,7 @@ import { RenderingSubMesh } from '../../asset/assets/rendering-sub-mesh';
 import { director } from '../../game/director';
 import { AttributeName, BufferUsageBit, Format, FormatInfos, MemoryUsageBit, PrimitiveMode,
     Device, Attribute, BufferInfo } from '../../gfx';
-import { Color, Mat4, Quat, toRadian, Vec3, Pool, warnID, cclegacy } from '../../core';
+import { Color, Mat4, toRadian, Vec3, Pool, warnID, cclegacy } from '../../core';
 import { scene } from '../../render-scene';
 import CurveRange from '../animator/curve-range';
 import GradientRange from '../animator/gradient-range';
@@ -43,7 +43,7 @@ const NEXT_TRIANGLE_INDEX = 1 << 2;
 const DIRECTION_THRESHOLD = Math.cos(toRadian(100));
 
 const _temp_trailEle = { position: new Vec3(), velocity: new Vec3() } as ITrailElement;
-const _temp_quat = new Quat();
+const _tempTransform = new Mat4();
 const _temp_vec3 = new Vec3();
 const _temp_vec3_1 = new Vec3();
 const _temp_color = new Color();
@@ -348,6 +348,8 @@ export default class TrailModule {
     private _needTransform = false;
     private _material: Material | null = null;
     private _psTransform = new Mat4();
+    private _headTransform = new Mat4();
+    private _headTransformDirty = false;
     private _iaVertCount = 0;
     private _iaIndexCount = 0;
     /**
@@ -456,6 +458,7 @@ export default class TrailModule {
             this._trailSegments?.free(trail);
         }
         this._particleTrail.clear();
+        this._headTransformDirty = false;
         this.vbOffset = 0;
         this.ibOffset = 0;
         if (this._trailModel) this._trailModel.enabled = false;
@@ -476,9 +479,18 @@ export default class TrailModule {
         if (this.space === ParticleSpace.World && this._particleSystem!.simulationSpace === ParticleSpace.Local) {
             this._needTransform = true;
             this._particleSystem!.getParticleWorldMatrix(this._psTransform);
-            this._particleSystem!.node.getWorldRotation(_temp_quat);
         } else {
             this._needTransform = false;
+        }
+    }
+
+    public updateRenderTransform (): void {
+        if (!this._needTransform || !this._particleTrail.size) return;
+        // Only the live head follows the emitter after animation. History keeps its simulation-time positions.
+        const transform = this._particleSystem!.getParticleWorldMatrix(_tempTransform);
+        if (!Mat4.strictEquals(this._headTransform, transform)) {
+            Mat4.copy(this._headTransform, transform);
+            this._headTransformDirty = true;
         }
     }
 
@@ -606,7 +618,7 @@ export default class TrailModule {
                 );
             }
             if (this._needTransform) {
-                Vec3.transformMat4(_temp_trailEle.position, p.position, this._psTransform);
+                Vec3.transformMat4(_temp_trailEle.position, p.position, this._headTransform);
             } else {
                 Vec3.copy(_temp_trailEle.position, p.position);
             }
@@ -691,7 +703,10 @@ export default class TrailModule {
     }
 
     public beforeRender (): void {
+        if (this._particleSystem?.isPaused && !this._headTransformDirty) return;
+        this.updateRenderData();
         this.updateIA(this.ibOffset);
+        this._headTransformDirty = false;
     }
 
     private _createModel (): void {
