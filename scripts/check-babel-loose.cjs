@@ -38,7 +38,7 @@ const IGNORE_COMMENT = 'babel-loose-ignore-next-line';
 
 const RULES = {
     'super-accessor': 'do not read/write an inherited accessor via `super` in a loose build; use Reflect.get/set with an explicit receiver',
-    'super-call': 'call `super` methods directly so the loose build preserves the receiver',
+    'super-call': 'call `super` methods directly and specialize their types at the call or destination',
     'array-spread': 'array spread uses `concat` in a loose build; use Array.from(x) to preserve iteration',
     'call-spread': 'call and constructor spread use array-like access or `concat`; use Array.from(x) to preserve iteration',
     'array-destructure': 'array destructuring uses index access and `slice`; use Array.from(x) to preserve iteration',
@@ -176,6 +176,8 @@ function analyze (options = {}) {
     };
     const isSuperCallee = (node) => node.kind === SUPER
         || ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && node.expression.kind === SUPER);
+    const superSymbol = (node, access) => checker.getSymbolAtLocation(access.symbolNode)
+        || checker.getPropertyOfType(checker.getTypeAtLocation(node.expression), access.name);
 
     function reflectSuggestion (node, classMember, isStatic, name, role) {
         const heritage = classMember?.parent.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword);
@@ -215,11 +217,23 @@ function analyze (options = {}) {
         (function visit (node) {
             if (ts.isCallExpression(node)) {
                 const callee = skipParentheses(node.expression);
-                if (isTypeWrapper(callee) && isSuperCallee(unwrapExpression(callee))) {
-                    addDiagnostic(sf, node, 'super-call',
-                        'A TypeScript wrapper around the super callee can lose the receiver or leave invalid JavaScript in the loose build.',
-                        'call the super method directly and apply any type assertion to its result');
+                if (isTypeWrapper(callee)) {
+                    const unwrapped = unwrapExpression(callee);
+                    if (isSuperCallee(unwrapped)) {
+                        const member = superAccess(unwrapped);
+                        const symbol = member && superSymbol(unwrapped, member);
+                        // The accessor diagnostic supplies the Reflect fix for this call as well.
+                        if (!symbol?.declarations?.some((decl) => isAccessorDecl(decl) && hasAccessorImplementation(decl))) {
+                            addDiagnostic(sf, node, 'super-call',
+                                'A TypeScript wrapper around the super callee can lose the receiver or leave invalid JavaScript in the loose build.',
+                                'call the super method directly and apply any type assertion to its result');
+                        }
+                    }
                 }
+            } else if (ts.isExpressionWithTypeArguments(node) && isSuperCallee(unwrapExpression(node)) && useRole(node) !== 'call') {
+                addDiagnostic(sf, node, 'super-call',
+                    'A super member used as a value can retain its instantiation type arguments in the loose JavaScript.',
+                    'read the super member directly and annotate the variable or destination with the specialized type');
             }
             const access = superAccess(node);
             if (access) {
@@ -232,8 +246,7 @@ function analyze (options = {}) {
                 const localSetter = isWrite && classMember?.parent.members.find((decl) =>
                     (ts.isSetAccessorDeclaration(decl) || isAutoAccessor(decl)) && hasAccessorImplementation(decl)
                     && hasStaticModifier(decl) === isStatic && propertyName(decl.name) === name);
-                const baseType = checker.getTypeAtLocation(node.expression);
-                const sym = checker.getSymbolAtLocation(access.symbolNode) || checker.getPropertyOfType(baseType, name);
+                const sym = superSymbol(node, access);
                 if (localSetter) {
                     addDiagnostic(sf, node, 'super-accessor',
                         `Writing through \`${accessText}\` writes to \`this\` in a loose build and invokes the same-named setter in this class${localSetter === classMember ? ' recursively' : ''}.`,
@@ -241,6 +254,7 @@ function analyze (options = {}) {
                 } else if (!sym) {
                     // An `any`-typed base (e.g. a native binding) is unchecked by design, like
                     // the other rules; only warn when the base itself could be resolved.
+                    const baseType = checker.getTypeAtLocation(node.expression);
                     const baseIsAny = !baseType
                         || (baseType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
                     if (!baseIsAny) {
@@ -371,10 +385,57 @@ function analyze (options = {}) {
         return undefined;
     }
 
-    const optsOutOfConcat = (t) => wellKnownProperty(t, 'isConcatSpreadable')?.declarations?.some((decl) => {
-        const value = memberValue(decl);
-        return value && unwrapExpression(value).kind === ts.SyntaxKind.FalseKeyword;
-    });
+    const concatWritesByScope = new WeakMap();
+
+    function prototypeConcatWrites (scope) {
+        const cached = concatWritesByScope.get(scope);
+        if (cached) return cached;
+        const writes = new Map();
+        concatWritesByScope.set(scope, writes);
+        const concatKey = wellKnownKeys.get('isConcatSpreadable');
+        if (!concatKey) return writes;
+        for (const statement of scope.statements) {
+            if (!ts.isExpressionStatement(statement)) continue;
+            const assignment = unwrapExpression(statement.expression);
+            if (!ts.isBinaryExpression(assignment) || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken) continue;
+            const target = unwrapExpression(assignment.left);
+            if (!ts.isElementAccessExpression(target) || typeOf(target.argumentExpression)?.escapedName !== concatKey) continue;
+            const prototype = unwrapExpression(target.expression);
+            if (!ts.isPropertyAccessExpression(prototype) || prototype.name.text !== 'prototype') continue;
+            const symbol = typeOf(prototype.expression)?.symbol;
+            if (!symbol) continue;
+            const assignments = writes.get(symbol) || [];
+            assignments.push({ end: statement.end, disabled: unwrapExpression(assignment.right).kind === ts.SyntaxKind.FalseKeyword });
+            writes.set(symbol, assignments);
+        }
+        return writes;
+    }
+
+    function visibleConcatWrite (symbol, use) {
+        // Only consider direct statements in enclosing blocks. For a class imported from
+        // another module, its declaring module's top-level statements run before normal use.
+        for (let scope = use.parent; scope; scope = scope.parent) {
+            if (!ts.isBlock(scope) && !ts.isSourceFile(scope)) continue;
+            const write = prototypeConcatWrites(scope).get(symbol)?.findLast((entry) => entry.end <= use.pos);
+            if (write) return write;
+        }
+        const owner = symbol.valueDeclaration?.getSourceFile();
+        if (owner && owner !== use.getSourceFile() && !owner.isDeclarationFile) {
+            return prototypeConcatWrites(owner).get(symbol)?.at(-1);
+        }
+        return undefined;
+    }
+
+    function optsOutOfConcat (t, use) {
+        const declared = wellKnownProperty(t, 'isConcatSpreadable')?.declarations?.map(memberValue).find(Boolean);
+        if (declared) return unwrapExpression(declared).kind === ts.SyntaxKind.FalseKeyword;
+        let write;
+        matchesHierarchy(t, (part) => {
+            write = part.symbol && visibleConcatWrite(part.symbol, use);
+            return !!write;
+        });
+        return write?.disabled === true;
+    }
 
     function usesSubclassSlice (t) {
         if (checker.getPropertyOfType(t, 'slice')?.declarations?.some(customMember)) return true;
@@ -421,7 +482,7 @@ function analyze (options = {}) {
     function spreadRisk (t, expression, concat) {
         if (isArrayType(t)) {
             if (hasCustomIterator(t)) return 'the build skips the custom array iterator';
-            if (concat && optsOutOfConcat(t)) return 'the array opts out of concat spreading';
+            if (concat && optsOutOfConcat(t, expression)) return 'the array opts out of concat spreading';
             return null;
         }
         if (!isKnownNonArrayIterable(t) && !isConstructedNonArrayIterable(expression)) return null;

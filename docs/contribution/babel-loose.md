@@ -81,6 +81,9 @@ as a single element. A plain `Array` subclass spreads correctly. `concat` ignore
 `Symbol.iterator` and honors `Symbol.isConcatSpreadable = false`, so either customization can
 change the result. Use `Array.from(x)` when iteration is required.
 
+The concat opt-out can be declared as a class field or assigned directly to the prototype,
+for example `Tags.prototype[Symbol.isConcatSpreadable] = false` before spreading a `Tags` value.
+
 ```ts
 // ✗ bad: `[set]` instead of the set's items
 const items = [...someSet];
@@ -127,6 +130,10 @@ and `(super.f<number>)(...xs)` can leave invalid syntax in the JavaScript. Plain
 and type arguments on a direct call preserve dispatch. Use `super.f<number>(...xs)` and
 apply any assertion to the result.
 
+Reading `super.f<number>` as a value also leaves invalid syntax in the loose JavaScript.
+Read `super.f` and put the specialized function type on the destination, for example
+`const f: (value: number) => number = super.f` for a matching generic method.
+
 `new super.Factory(...x)` uses the regular constructor helper. It accepts an array-like
 object when the spread is the only argument and uses `concat` when there are other arguments.
 
@@ -152,6 +159,10 @@ another typed array or string. A `Set` throws because it has no `slice` method. 
 subclass can return a different array type through `Symbol.species` or change the contents
 through an overridden `slice`. Destructuring normally produces a plain array. The same
 rules apply to nested patterns, assignments, parameters and `for…of` variables.
+
+Even an unmodified subclass normally inherits a species getter that makes `slice` return
+the subclass. The checker reports this change because it is observable through the result's
+constructor and `instanceof`. Normalize the input with `Array.from` before destructuring.
 
 Simple index destructuring works for typed arrays. String indexing reads UTF-16 code units,
 so it can split a character that string iteration would return whole.
@@ -197,7 +208,8 @@ type checker and fails on:
 
 - Reading or writing an implemented base accessor through `super`, or writing through
   `super` where the current class implements a same-named setter (`super-accessor`).
-- Calling a `super` method through a TypeScript wrapper (`super-call`).
+- Calling a `super` method through a TypeScript wrapper or reading a `super` instantiation
+  expression as a value (`super-call`).
 - Spreading a known iterable into an array or call when `concat` or array-like indexing
   changes the expansion (`array-spread` and `call-spread`).
 - Array destructuring when indexed access or `slice` changes the result (`array-destructure`).
@@ -224,8 +236,10 @@ const items = [...this._arrayLike];
 - Type-only base accessors receive warnings unless a same-named setter in the current class
   makes a write unsafe. The check also reports implemented getters that ignore `this`.
 - An alias for `arguments` can lose Babel's handling of the implicit identifier.
-- The rules identify custom iterators and literal concat opt-outs on declarations. Runtime
-  changes to an object's iterator, `slice` or concat spreadability require manual inspection.
+- The checker recognizes literal concat opt-outs on declarations and direct prototype
+  assignments in enclosing blocks or at the top level of the class's declaring module.
+  Changes made through calls, assignments in unrelated branches and individual instance
+  writes require manual inspection.
 - A computed `super[key]` (dynamic key) cannot be resolved and is skipped.
 - Type-based checks skip `any`. Checks on call syntax and known setters still apply.
 
