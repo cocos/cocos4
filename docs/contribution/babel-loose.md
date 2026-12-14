@@ -50,35 +50,36 @@ class Line extends ModelRenderer {
 }
 ```
 
-`Reflect.get/Reflect.set` are runtime built-ins: no transform rewrites them, and the
-explicit receiver keeps `this` pointing at the instance. The same effect can be achieved
-with `Object.getOwnPropertyDescriptor(Base.prototype, 'prop')` and `.get.call(this)`.
+`Reflect.get/Reflect.set` preserve the receiver. If the `extends` clause calls a factory or
+looks up a base class dynamically, save its result once and use that binding for both `extends`
+and the `Reflect` call.
 
 The same rule applies inside class field initializers (instance and `static`), and to
-`super['prop']` with a string literal key. For a static member the receiver is the base
-class itself: `Reflect.get(Base, 'prop', this)`. `super.getter()` is covered as well: the
-base getter runs with the prototype as `this` before its result is called.
+`super['prop']` or `super[0]` with a literal key. For a static member, use
+`Reflect.get(Base, 'prop', this)`. `super.getter()` is covered because the base getter runs
+with the prototype as `this` before its result is called.
 
 The checker does not inspect whether the getter body actually uses `this`, so reading an
 inherited accessor is reported even when the getter is a constant (e.g. `get version () {
 return 1; }`). That is deliberate conservatism: such a read is safe today but breaks the
 moment the getter starts using instance state.
 
-An accessor **declared by a class implementation** is an error. A `get`/`set` signature
-declared only by an interface, another type-only construct, `.d.ts`, or a `declare class` is a
-**warning**: such a declaration does not prove that the runtime base implements it as an
-accessor — it may be a data property. If the runtime base really is an accessor,
-reading/writing it through `super` is unsafe; verify manually. An auto-accessor class field
-(`accessor value = 1`) is emitted as a getter/setter and is covered as a class accessor. An abstract class with a concrete getter/setter still has a
-runtime implementation; the check looks at the accessor body, not at whether the class is
-abstract.
+An implemented class accessor is an error, including a concrete getter, setter or
+auto-accessor in an abstract class. Type-only declarations such as `.d.ts`, `declare class`,
+ambient namespaces, interfaces and abstract accessor signatures receive a warning. Verify
+the runtime base's behavior in those cases.
 
-### 2. Do not spread a non-array into an array literal
+A `super.prop` write also reports an error when the current class implements a same-named
+setter on that side of the class. The loose assignment targets `this`, so it calls that
+setter even if the base has a plain data property. A write inside the setter itself repeats
+the call until it throws `RangeError`.
 
-`[...x]` compiles to `[].concat(x)`, which only spreads real arrays. A `Set`, `ReadonlySet`,
-`Map`, `ReadonlyMap`, iterator, `TypedArray` or `string` is kept as a **single element**. An
-`Array` subclass (`class IndexArray extends Array<number>`) *is* a real array and is spread
-correctly.
+### 2. Preserve iteration when spreading into an array literal
+
+`[...x]` compiles to `[].concat(x)`. A `Set`, map, iterator, typed array or string is kept
+as a single element. A plain `Array` subclass spreads correctly. `concat` ignores a custom
+`Symbol.iterator` and honors `Symbol.isConcatSpreadable = false`, so either customization can
+change the result. Use `Array.from(x)` when iteration is required.
 
 ```ts
 // ✗ bad: `[set]` instead of the set's items
@@ -88,10 +89,11 @@ const items = [...someSet];
 const items = Array.from(someSet);
 ```
 
-### 3. Do not spread a non-array-like value into a call
+### 3. Preserve call receivers and spread arguments
 
 `f(...x)` compiles to `f.apply(_, x)` **only when the spread is the only argument**. That
-form works for any object with a `length` (typed arrays, `arguments`). A `Set`/`Map`/
+form reads indexed elements from an object with a `length` (typed arrays, `arguments`). It
+skips custom array iterators. A `Set`/`Map`/
 generator silently becomes **zero arguments** (`Math.max(...set)` is `-Infinity`), and a
 primitive string has a `length` but is not an object, so `f(...someString)` throws a
 `TypeError` (`CreateListFromArrayLike called on non-object`).
@@ -103,12 +105,10 @@ f(0, ...x)   // → f.apply(_, [0].concat(x))
 f(...x, 1)   // → f.apply(_, x.concat([1]))
 ```
 
-Only real arrays are spread by `concat`, so a typed array becomes a single argument
-(`Math.max(0, ...u8)` is `NaN`) and `x` may not even have a `concat` method
-(`Uint8Array.concat` is `undefined` → `TypeError`). In these positions **only arrays are
-safe**. The implicit `arguments` is exempt: Babel rewrites it to
-`Array.prototype.slice.call(arguments)` in a normal call, so it spreads correctly in any
-position.
+`concat` keeps a typed array as one argument when it follows another argument
+(`Math.max(0, ...u8)` is `NaN`). As the first argument it can cause a `TypeError` because
+`Uint8Array` has no `concat` method. A normal call with the implicit `arguments` identifier
+works because Babel turns it into an array or passes it directly to `apply`.
 
 `super` calls are a third case: Babel always prepends `this`, even when the spread is the
 only argument.
@@ -118,14 +118,17 @@ super.f(...x)   // → f.call.apply(f, [this].concat(x))
 super(...x)     // → Base.call.apply(Base, [this].concat(x)) || this
 ```
 
-So `super.f(...u8)` / `super(...u8)` behave like the "other arguments" case and only accept
-real arrays (or the implicit `arguments`). TypeScript wrappers (`!`, `as`, type assertions)
-and redundant parentheses are erased by `@cocos/rollup-plugin-typescript` before babel runs,
-so the checker treats them as transparent: `(super.f as T)(...x)` is checked exactly like
-`super.f(...x)`.
+`super.f(...u8)` and `super(...u8)` use the same `concat` path as a call with other
+arguments. Convert the typed array first.
 
-`new super.Factory(...x)` is different: Babel emits `_construct(Ctor, x)`, so it follows the
-normal `new` rules and accepts array-like arguments; it is not treated as a `super` call.
+The engine's TypeScript plugin sets `skipBuiltinTransformers: true`, so Babel receives
+TypeScript wrappers. Calls such as `super.f!()` and `(super.f as T)(...xs)` can lose `this`,
+and `(super.f<number>)(...xs)` can leave invalid syntax in the JavaScript. Plain parentheses
+and type arguments on a direct call preserve dispatch. Use `super.f<number>(...xs)` and
+apply any assertion to the result.
+
+`new super.Factory(...x)` uses the regular constructor helper. It accepts an array-like
+object when the spread is the only argument and uses `concat` when there are other arguments.
 
 ```ts
 // ✗ bad
@@ -139,14 +142,19 @@ console.log(Math.max(0, ...Array.from(u8)));
 class D extends B { go (u8: Uint8Array) { return super.f(...Array.from(u8)); } }
 ```
 
-### 4. Do not array-destructure a non-array iterable
+### 4. Preserve iteration in array destructuring
 
 `const [a] = x` compiles to `a = x[0]` in `loose` mode: `Set`, `Map`, generators and
 iterators yield `undefined`.
 
-`const [, ...rest] = x` compiles to `rest = x.slice(1)`. For a typed array or a string this
-returns the same typed array/string, not an array, so `rest.push` is missing. A simple
-`const [a] = x` is index access and is safe for those types.
+`const [, ...rest] = x` compiles to `rest = x.slice(1)`. A typed array or string returns
+another typed array or string. A `Set` throws because it has no `slice` method. An Array
+subclass can return a different array type through `Symbol.species` or change the contents
+through an overridden `slice`. Destructuring normally produces a plain array. The same
+rules apply to nested patterns, assignments, parameters and `for…of` variables.
+
+Simple index destructuring works for typed arrays. String indexing reads UTF-16 code units,
+so it can split a character that string iteration would return whole.
 
 ```ts
 // ✗ bad
@@ -171,11 +179,11 @@ engine object.
 |---|---|---|
 | `super.method()` | `Base.prototype.method.call(this)` | correct dispatch for a regular method |
 | `super.method` as a value | `Base.prototype.method` | same unbound function as spec |
-| `super.field = v` | `this.field = v` | fields live on the instance, same result |
+| `super.field = v` with ordinary writable data properties | `this.field = v` | no setter intercepts the write |
 | `[...arguments]`, `f(...arguments)` | `Array.prototype.slice.call(arguments)` | Babel special-cases `arguments` |
 | `f(...typedArray)` | `f.apply(_, typedArray)` | array-like object, has `length` — safe only as the sole argument of a **normal** call; a `super.f(...)` call always prepends `this` |
 | `[...array]`, `[...tuple]` | `[].concat(array)` | real arrays are spread correctly |
-| `[...arraySubclass]` | `[].concat(arraySubclass)` | `concat` spreads every real array, subclasses included |
+| `[...arraySubclass]` with default iteration and concat behavior | `[].concat(arraySubclass)` | the subclass spreads like a plain array |
 | `Array.from(iterable)` | unchanged | always iterates |
 
 ## Enforcement
@@ -187,26 +195,17 @@ npm run check:babel-loose
 The checker (`scripts/check-babel-loose.cjs`) parses `cocos/**/*.ts` with the TypeScript
 type checker and fails on:
 
-- reading/writing an inherited **accessor** through `super` (`super-accessor`): an error when
-  the accessor has a class implementation, a warning when it is declared only by an interface,
-  `.d.ts`, `declare class` or another type-only construct; includes class field initializers
-  and static members;
-- spreading a non-array into an array literal (`array-spread`);
-- spreading a value into a call (`call-spread`): a definitely non-array-like value as the
-  only argument of a normal call, or when other arguments are present / the call is
-  `super(...)` or `super.f(...)` (those only accept real arrays);
-- array-destructuring a non-array iterable (`array-destructure`).
+- Reading or writing an implemented base accessor through `super`, or writing through
+  `super` where the current class implements a same-named setter (`super-accessor`).
+- Calling a `super` method through a TypeScript wrapper (`super-call`).
+- Spreading a known iterable into an array or call when `concat` or array-like indexing
+  changes the expansion (`array-spread` and `call-spread`).
+- Array destructuring when indexed access or `slice` changes the result (`array-destructure`).
 
-The spread and destructuring rules resolve type-parameter constraints, branded intersections
-and built-in iterable declarations, and report when at least one possible type is definitely
-not an array (`Set`, `ReadonlySet`, `Map`, `ReadonlyMap`, iterators, generators, `string`,
-typed arrays). An `Array` subclass is a real array, while a `Uint8Array` subclass is reported
-even when its name does not end in `Array`. A union is treated conservatively: a known
-non-array constituent is enough to report, except where the generated code is safe for every
-constituent (for example a sole `apply` argument that only needs `length`). A generic
-`Iterable<T>` is never reported, even as a type parameter constraint, because it may be backed
-by a real array at runtime — a deliberate false negative to keep the check free of false
-positives.
+The spread and destructuring rules resolve type-parameter constraints inside unions and
+branded intersections. They recognize built-in iterables by their declarations and can
+trace simple local constructions of custom iterable classes. A structural `Iterable<T>`
+without a known runtime origin may be backed by an array.
 
 It runs in the `<Web> Quality` workflow on every PR, and also before the H5 builds
 (`npm run build:dev`, `build:min`, `build:cli-min`) through the `prebuild:*` hooks, so a
@@ -222,21 +221,13 @@ const items = [...this._arrayLike];
 ## Limitations
 
 - Only `cocos/**/*.ts` is scanned; native sources and `.js` files are out of scope.
-- For `super`, the member is resolved through the declared base type. An accessor declared by
-  a class implementation is an error; a `get`/`set` or property signature declared only by an
-  interface, `.d.ts`, `declare class` or another type literal is a warning, because the
-  runtime implementation may be a data property. An `any`-typed base is skipped, like the
-  other rules.
-- The accessor rule is conservative: a getter that ignores `this` is still reported, because
-  the same call site breaks as soon as the getter starts using instance state.
-- The spread rules only report types that are definitely not arrays. A local `IArguments`
-  variable (`const a = arguments; f(0, ...a)`) is therefore not reported, although Babel only
-  special-cases the implicit `arguments` identifier.
-- An `Array` subclass is assumed to be concat-spreadable. An explicit
-  `Symbol.isConcatSpreadable = false` (or an instance-level override) is not modeled, so
-  `[...x]` on such a subclass is not reported.
+- Type-only base accessors receive warnings unless a same-named setter in the current class
+  makes a write unsafe. The check also reports implemented getters that ignore `this`.
+- An alias for `arguments` can lose Babel's handling of the implicit identifier.
+- The rules identify custom iterators and literal concat opt-outs on declarations. Runtime
+  changes to an object's iterator, `slice` or concat spreadability require manual inspection.
 - A computed `super[key]` (dynamic key) cannot be resolved and is skipped.
-- The rules are type based: a value typed `any` is never reported.
+- Type-based checks skip `any`. Checks on call syntax and known setters still apply.
 
 ## Background
 

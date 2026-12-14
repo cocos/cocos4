@@ -12,9 +12,8 @@
  * The `super` rule covers field initializers as well as method bodies: a class
  * field such as `copied = super.value` compiles to `<Base>.prototype.value`.
  *
- * Type classification is based on the resolved declarations rather than on type
- * names: an `Array` subclass is a real array (spreading it is safe), while a
- * `Uint8Array` subclass is not, whatever its name. See
+ * Type classification is based on resolved declarations. Arrays with the default
+ * iterator spread correctly, while typed arrays cannot be expanded by `concat`. See
  * docs/contribution/babel-loose.md for the convention and the fixes.
  *
  * Usage:
@@ -39,9 +38,10 @@ const IGNORE_COMMENT = 'babel-loose-ignore-next-line';
 
 const RULES = {
     'super-accessor': 'do not read/write an inherited accessor via `super` in a loose build; use Reflect.get/set with an explicit receiver',
-    'array-spread': 'do not spread a non-array into an array literal (`[].concat(x)` only spreads real arrays); use Array.from(x)',
-    'call-spread': 'do not spread a non-array-like value into a call (`apply` drops it); convert it with Array.from(x) first',
-    'array-destructure': 'do not array-destructure a non-array iterable (index access / rest slice does not iterate); use Array.from(x) first',
+    'super-call': 'call `super` methods directly so the loose build preserves the receiver',
+    'array-spread': 'array spread uses `concat` in a loose build; use Array.from(x) to preserve iteration',
+    'call-spread': 'call and constructor spread use array-like access or `concat`; use Array.from(x) to preserve iteration',
+    'array-destructure': 'array destructuring uses index access and `slice`; use Array.from(x) to preserve iteration',
 };
 
 const rel = (sf) => path.relative(ROOT, sf.fileName).replace(/\\/g, '/');
@@ -119,66 +119,90 @@ function analyze (options = {}) {
 
     // ------------------------------------------------------------ super.<prop> use
     const SUPER = ts.SyntaxKind.SuperKeyword;
-    // `super.value` and `super['value']` are equivalent; a computed `super[key]` cannot be
-    // resolved statically and is intentionally skipped.
+    const propertyName = (node) => {
+        const computed = ts.isComputedPropertyName(node);
+        if (computed) node = node.expression;
+        if ((!computed && ts.isIdentifier(node)) || ts.isStringLiteralLike(node)) return node.text;
+        if (ts.isNumericLiteral(node)) return String(Number(node.text));
+        return null;
+    };
     const superAccess = (n) => {
         if (ts.isPropertyAccessExpression(n) && n.expression.kind === SUPER) {
-            return { name: n.name.getText(), symbolNode: n.name };
+            return { name: n.name.text, symbolNode: n.name };
         }
-        if (ts.isElementAccessExpression(n) && n.expression.kind === SUPER && ts.isStringLiteralLike(n.argumentExpression)) {
-            return { name: n.argumentExpression.text, symbolNode: n.argumentExpression };
+        if (ts.isElementAccessExpression(n) && n.expression.kind === SUPER) {
+            const key = n.argumentExpression;
+            if (ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)) {
+                return { name: propertyName(key), symbolNode: key };
+            }
         }
         return null;
     };
     const hasModifier = (node, kind) => !!(node.modifiers
         && node.modifiers.some((m) => m.kind === kind));
     const hasStaticModifier = (node) => hasModifier(node, ts.SyntaxKind.StaticKeyword);
-    // TS 4.9 `accessor x = 1` is a PropertyDeclaration with an `accessor` modifier; tsc emits a
-    // real getter/setter for it, so it has to be treated like a get/set declaration. A
-    // `declare`/`abstract` accessor has no runtime implementation of its own, so it is skipped.
     const isAutoAccessor = (decl) => ts.isPropertyDeclaration(decl)
         && hasModifier(decl, ts.SyntaxKind.AccessorKeyword);
     const isAccessorDecl = (decl) => ts.isGetAccessorDeclaration(decl)
         || ts.isSetAccessorDeclaration(decl)
-        || (isAutoAccessor(decl)
-            && !hasModifier(decl, ts.SyntaxKind.DeclareKeyword)
-            && !hasModifier(decl, ts.SyntaxKind.AbstractKeyword));
-    // Hints must reference a value that exists at runtime. An interface, or an anonymous class
-    // expression, has no runtime binding of its own; prefer the expression used in `extends`.
-    const enclosingClass = (start) => {
-        let p = start.parent;
-        while (p && !ts.isClassLike(p)) p = p.parent;
-        return p || null;
-    };
-    const extendsExpressionText = (classNode) => {
-        if (!classNode) return null;
-        for (const clause of classNode.heritageClauses || []) {
-            if (clause.token === ts.SyntaxKind.ExtendsKeyword && clause.types[0]) {
-                return clause.types[0].expression.getText();
-            }
+        || isAutoAccessor(decl);
+    const hasAccessorImplementation = (decl) => ts.isClassLike(decl.parent)
+        && !decl.getSourceFile().isDeclarationFile
+        && !(decl.flags & ts.NodeFlags.Ambient)
+        && !hasModifier(decl, ts.SyntaxKind.AbstractKeyword)
+        && (isAutoAccessor(decl) || !!decl.body);
+    const enclosingClassMember = (node) => {
+        for (let p = node.parent; p; p = p.parent) {
+            if (p.parent && ts.isClassLike(p.parent)) return ts.isClassElement(p) ? p : null;
+            if (ts.isFunctionLike(p) && !ts.isArrowFunction(p)) break;
         }
         return null;
     };
-    // The engine runs `@cocos/rollup-plugin-typescript` (tsc) before babel, so `!`, `as`, type
-    // assertions and (usually) redundant parentheses are already gone when babel sees the code.
-    // Treat them as transparent when deciding whether a call is a `super` call.
-    const unwrapExpression = (expr) => {
-        let e = expr;
-        while (e && (ts.isParenthesizedExpression(e)
-            || ts.isNonNullExpression(e)
-            || ts.isAsExpression(e)
-            || ts.isTypeAssertionExpression(e)
-            || (typeof ts.isSatisfiesExpression === 'function' && ts.isSatisfiesExpression(e)))) {
-            e = e.expression;
-        }
-        return e;
+    const skipParentheses = (node) => {
+        while (ts.isParenthesizedExpression(node)) node = node.expression;
+        return node;
     };
+    // ccbuild sets skipBuiltinTransformers. Babel sees these wrappers and its loose class
+    // transform can lose the super receiver or emit a stray type argument.
+    const isTypeWrapper = (node) => ts.isNonNullExpression(node)
+        || ts.isAsExpression(node)
+        || ts.isTypeAssertionExpression(node)
+        || ts.isSatisfiesExpression(node)
+        || ts.isExpressionWithTypeArguments(node);
+    const unwrapExpression = (node) => {
+        node = skipParentheses(node);
+        while (isTypeWrapper(node)) node = skipParentheses(node.expression);
+        return node;
+    };
+    const isSuperCallee = (node) => node.kind === SUPER
+        || ((ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && node.expression.kind === SUPER);
+
+    function reflectSuggestion (node, classMember, isStatic, name, role) {
+        const heritage = classMember?.parent.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword);
+        const base = heritage?.types[0]?.expression;
+        const method = role === 'write' ? 'Reflect.set' : role === 'readwrite' ? 'Reflect.get and Reflect.set' : 'Reflect.get';
+        // Re-evaluating an extends expression may create a different class or repeat side effects.
+        const reference = base && skipParentheses(base);
+        const binding = reference && ts.isIdentifier(reference) && checker.getSymbolAtLocation(reference);
+        if (!binding || checker.resolveName(reference.text, node, ts.SymbolFlags.Value, false) !== binding) {
+            return `capture the base class once and use ${method} with the original receiver`;
+        }
+        const receiver = isStatic ? reference.getText() : `${reference.getText()}.prototype`;
+        const key = JSON.stringify(name);
+        const get = `Reflect.get(${receiver}, ${key}, this)`;
+        const set = `Reflect.set(${receiver}, ${key}, value, this)`;
+        if (role === 'write') return `use ${set}`;
+        if (role === 'readwrite') return `use ${get} and ${set}`;
+        return `use ${get}${role === 'call' ? ' and call the result with this' : ''}`;
+    }
 
     function useRole (n) {
+        while (n.parent && (ts.isParenthesizedExpression(n.parent) || isTypeWrapper(n.parent))) n = n.parent;
         const p = n.parent;
         if (!p) return 'read';
         if (ts.isAssignmentExpression(p) && p.left === n) return p.operatorToken.kind === ts.SyntaxKind.EqualsToken ? 'write' : 'readwrite';
-        if (ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p)) return 'readwrite';
+        if ((ts.isPrefixUnaryExpression(p) || ts.isPostfixUnaryExpression(p))
+            && (p.operator === ts.SyntaxKind.PlusPlusToken || p.operator === ts.SyntaxKind.MinusMinusToken)) return 'readwrite';
         if (ts.isCallExpression(p) && p.expression === n) return 'call';
         return 'read';
     }
@@ -189,18 +213,34 @@ function analyze (options = {}) {
     for (const sf of program.getSourceFiles()) {
         if (!inEngine(sf)) continue;
         (function visit (node) {
+            if (ts.isCallExpression(node)) {
+                const callee = skipParentheses(node.expression);
+                if (isTypeWrapper(callee) && isSuperCallee(unwrapExpression(callee))) {
+                    addDiagnostic(sf, node, 'super-call',
+                        'A TypeScript wrapper around the super callee can lose the receiver or leave invalid JavaScript in the loose build.',
+                        'call the super method directly and apply any type assertion to its result');
+                }
+            }
             const access = superAccess(node);
             if (access) {
                 const name = access.name;
                 const role = useRole(node);
                 const accessText = node.getText();
-                const sym = checker.getSymbolAtLocation(access.symbolNode);
-                if (!sym) {
+                const classMember = enclosingClassMember(node);
+                const isStatic = !!classMember && (hasStaticModifier(classMember) || ts.isClassStaticBlockDeclaration(classMember));
+                const isWrite = role === 'write' || role === 'readwrite';
+                const localSetter = isWrite && classMember?.parent.members.find((decl) =>
+                    (ts.isSetAccessorDeclaration(decl) || isAutoAccessor(decl)) && hasAccessorImplementation(decl)
+                    && hasStaticModifier(decl) === isStatic && propertyName(decl.name) === name);
+                const baseType = checker.getTypeAtLocation(node.expression);
+                const sym = checker.getSymbolAtLocation(access.symbolNode) || checker.getPropertyOfType(baseType, name);
+                if (localSetter) {
+                    addDiagnostic(sf, node, 'super-accessor',
+                        `Writing through \`${accessText}\` writes to \`this\` in a loose build and invokes the same-named setter in this class${localSetter === classMember ? ' recursively' : ''}.`,
+                        reflectSuggestion(node, classMember, isStatic, name, role));
+                } else if (!sym) {
                     // An `any`-typed base (e.g. a native binding) is unchecked by design, like
                     // the other rules; only warn when the base itself could be resolved.
-                    const baseType = (() => {
-                        try { return checker.getTypeAtLocation(node.expression); } catch (e) { return null; }
-                    })();
                     const baseIsAny = !baseType
                         || (baseType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
                     if (!baseIsAny) {
@@ -210,57 +250,28 @@ function analyze (options = {}) {
                     }
                 } else {
                     const declarations = sym.declarations || [];
-                    const accessor = declarations.find(isAccessorDecl);
+                    const accessors = declarations.filter(isAccessorDecl);
+                    const accessor = accessors.find(hasAccessorImplementation) || accessors[0];
                     if (accessor) {
-                        const isStatic = hasStaticModifier(accessor);
                         const ownerDecl = accessor.parent;
-                        const ownerIsClass = !!ownerDecl && ts.isClassLike(ownerDecl);
-                        // A class declaration is only proof of a runtime accessor when the
-                        // accessor itself has an implementation. `.d.ts` declarations and
-                        // `declare class` only promise the shape; the runtime base may use a data
-                        // property. An abstract class can still contain a concrete getter/setter,
-                        // so class abstractness alone is not a reason to downgrade.
-                        const ownerHasImplementation = ownerIsClass
-                            && !ownerDecl.getSourceFile().isDeclarationFile
-                            && !hasModifier(ownerDecl, ts.SyntaxKind.DeclareKeyword)
-                            && (isAutoAccessor(accessor) || !!accessor.body);
+                        const ownerIsClass = ts.isClassLike(ownerDecl);
                         const owner = ownerDecl && ownerDecl.name
                             ? ownerDecl.name.getText()
                             : (ownerIsClass ? 'the base class' : 'the base type');
-                        // Never suggest `IValue.prototype` / `the base class.prototype`: use the
-                        // expression after `extends`, which is a runtime value.
-                        const baseExpr = extendsExpressionText(enclosingClass(node));
-                        const receiverBase = baseExpr
-                            || (ownerHasImplementation && ownerDecl && ownerDecl.name ? owner : null);
-                        const receiverExprText = receiverBase
-                            ? (/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(receiverBase) ? receiverBase : `(${receiverBase})`)
-                            : null;
-                        const receiver = receiverExprText
-                            ? (isStatic ? receiverExprText : `${receiverExprText}.prototype`)
-                            : null;
-                        const receiverText = receiver || 'the base prototype';
                         const kind = isStatic ? 'static accessor' : 'accessor';
+                        const suggestion = reflectSuggestion(node, classMember, isStatic, name, role);
                         let message;
-                        let suggestion;
                         if (role === 'read' || role === 'call') {
                             message = `\`${accessText}\` ${role === 'call' ? 'reads and calls' : 'reads'} the ${kind} of ${owner}.`
-                                + ` The base getter would run with \`${receiverText}\` as \`this\` and may return undefined.`;
-                            suggestion = receiver
-                                ? `use Reflect.get(${receiver}, '${name}', this)${role === 'call' ? ' and call the result with this' : ''}`
-                                : '';
+                                + ` The base getter would run with ${isStatic ? 'the base class' : 'the base prototype'} as \`this\`.`;
                         } else if (role === 'write') {
                             message = `\`${accessText}\` writes the ${kind} of ${owner}.`
-                                + ` It compiles to \`this.${name} = ...\`${isStatic ? ' (with the class as `this`)' : ''},`
-                                + ' which re-enters this override or bypasses the base setter.';
-                            suggestion = receiver ? `use Reflect.set(${receiver}, '${name}', value, this)` : '';
+                                + ' The loose build writes to `this` and can bypass the base setter.';
                         } else {
                             message = `\`${accessText}\` reads and writes the ${kind} of ${owner}.`
-                                + ' It compiles to receiver-less property access, so the base getter/setter runs with the wrong `this`.';
-                            suggestion = receiver
-                                ? `use Reflect.get(${receiver}, '${name}', this) and Reflect.set(${receiver}, '${name}', value, this)`
-                                : '';
+                                + ' The loose build reads from the base and writes to `this`.';
                         }
-                        if (ownerHasImplementation) {
+                        if (hasAccessorImplementation(accessor)) {
                             addDiagnostic(sf, node, 'super-accessor', message, suggestion);
                         } else {
                             // A declaration without an implementation does not prove the runtime
@@ -276,7 +287,7 @@ function analyze (options = {}) {
                         // signature: it may be implemented as a getter at runtime, so it cannot be
                         // checked statically. Warn instead of silently ignoring it.
                         addWarning(sf, node, 'super-accessor',
-                            `\`${accessText}\` resolves to an interface property signature; the checker cannot tell whether the runtime base implements it as an accessor. If it does, reading it through \`super\` is unsafe. Verify manually.`,
+                            `\`${accessText}\` resolves to an interface property signature; verify whether the runtime base implements it as an accessor.`,
                             '');
                     }
                 }
@@ -286,172 +297,250 @@ function analyze (options = {}) {
     }
 
     // -------------------------------------------------- spread & array destructuring
-    const typeOf = (node) => { try { return checker.getTypeAtLocation(node); } catch (e) { return null; } };
-    // A generic parameter is not `any`: `T extends string` has all the hazards of `string`.
-    // Resolve its base constraint (recursively) before classifying; an unconstrained parameter
-    // stays a TypeParameter and is skipped by isAnyLike.
-    const resolveType = (t) => {
-        let cur = t;
-        const seen = new Set();
-        while (cur && (cur.flags & ts.TypeFlags.TypeParameter) && !seen.has(cur)) {
-            seen.add(cur);
-            let constraint = null;
-            try {
-                constraint = checker.getBaseConstraintOfType(cur);
-            } catch (e) {
-                constraint = null;
-            }
-            if (!constraint) break;
-            cur = constraint;
-        }
-        return cur;
-    };
+    const typeOf = (node) => node && checker.getTypeAtLocation(node);
     const isAnyLike = (t) => !t || (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never | ts.TypeFlags.TypeParameter)) !== 0;
-    const baseTypesOf = (t) => {
-        if (!t || !t.symbol) return [];
-        try { return checker.getBaseTypes(t) || []; } catch (e) { return []; }
-    };
-    const isDefaultLibSymbol = (sym) => (sym.declarations || [])
-        .some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile()));
-    const matchesHierarchy = (t, predicate, seen = new Set()) => {
-        if (!t || seen.has(t)) return false;
+    const isDefaultLib = (decl) => program.isSourceFileDefaultLibrary(decl.getSourceFile());
+    const hasLength = (t) => !!checker.getPropertyOfType(t, 'length');
+
+    function resolveType (t) {
+        const seen = new Set();
+        while (t && (t.flags & ts.TypeFlags.TypeParameter) && !seen.has(t)) {
+            seen.add(t);
+            const constraint = checker.getBaseConstraintOfType(t);
+            if (!constraint) break;
+            t = constraint;
+        }
+        return t;
+    }
+
+    function typeAlternatives (t) {
+        t = resolveType(t);
+        if (isAnyLike(t)) return [];
+        return t.isUnion() ? t.types.flatMap(typeAlternatives) : [t];
+    }
+
+    function matchesHierarchy (t, predicate, seen = new Set()) {
+        t = resolveType(t);
+        if (isAnyLike(t) || seen.has(t)) return false;
         seen.add(t);
         if (predicate(t)) return true;
-        return baseTypesOf(t).some((base) => matchesHierarchy(base, predicate, seen));
-    };
-    const isArrayType = (t) => {
-        if (!t) return false;
-        if (checker.isArrayType(t) || checker.isTupleType(t)) return true;
-        if (t.isUnion && t.isUnion()) {
-            return t.types.every((x) => isArrayType(x) || (x.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)) !== 0);
-        }
-        // A branded array (`number[] & { __brand }`) is still a real array at runtime.
-        if (t.isIntersection && t.isIntersection()) {
-            return t.types.some((x) => isArrayType(x));
-        }
-        // `checker.isArrayType()` is only true for `Array` itself; an `Array` subclass is still
-        // a real array at runtime and `[].concat()` spreads it correctly.
-        return matchesHierarchy(t, (x) => checker.isArrayType(x) || checker.isTupleType(x));
-    };
-    const hasLength = (t) => !!t && !!checker.getPropertyOfType(t, 'length');
+        if (t.isIntersection()) return t.types.some((part) => matchesHierarchy(part, predicate, seen));
+        // Generic class/interface instances carry the ClassOrInterface flags on their target.
+        const target = t.target || t;
+        return !!(target.objectFlags & ts.ObjectFlags.ClassOrInterface)
+            && checker.getBaseTypes(t).some((base) => matchesHierarchy(base, predicate, seen));
+    }
 
-    // Only report iterables whose type is *definitely* a non-array at compile time (Set, Map,
-    // iterators, generators, string, typed arrays). A generic `Iterable<T>` is deliberately NOT
-    // reported: it may well be backed by an array at runtime (`stashes()` returns
-    // `Object.entries()`), and for this rule a false negative is preferable to a false positive.
-    //
-    // The check resolves the declaration (and its bases) against the TypeScript default library
-    // instead of matching the type name. Matching the name treated every `class FooArray extends
-    // Array` as a typed array, and missed typed-array subclasses whose name does not end in
-    // `Array`.
+    const isArrayType = (t) => matchesHierarchy(t, (part) => checker.isArrayType(part) || checker.isTupleType(part));
+    const isPrimitiveString = (t) => matchesHierarchy(t, (part) => !!(part.flags & ts.TypeFlags.StringLike));
+    const isClassType = (t) => t.symbol?.valueDeclaration && ts.isClassLike(t.symbol.valueDeclaration);
+
+    // An unconstrained Iterable may be backed by an array. Recognize known non-array types
+    // through their declarations, and examine local constructions when the type is structural.
     const KNOWN_NON_ARRAY_ITERABLES = new Set([
         'Set', 'ReadonlySet', 'Map', 'ReadonlyMap', 'WeakSet', 'WeakMap',
         'Iterator', 'IterableIterator', 'Generator',
         'AsyncIterator', 'AsyncIterableIterator',
         'ArrayIterator', 'MapIterator', 'SetIterator', 'StringIterator',
         'String',
-        // Typed arrays. Their subclasses resolve to one of these through their base chain.
         'Int8Array', 'Uint8Array', 'Uint8ClampedArray',
         'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
         'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array',
     ]);
-    const isPrimitiveString = (t) => {
-        if (!t) return false;
-        if (t.isUnion && t.isUnion()) return t.types.some((x) => isPrimitiveString(x));
-        // A branded string (`string & { __brand }`) is still a primitive string at runtime.
-        if (t.isIntersection && t.isIntersection()) return t.types.some((x) => isPrimitiveString(x));
-        return (t.flags & ts.TypeFlags.StringLike) !== 0;
-    };
-    function isKnownNonArrayIterable (t) {
-        if (!t) return false;
-        if (t.isUnion && t.isUnion()) return t.types.some((x) => isKnownNonArrayIterable(x));
-        if (t.isIntersection && t.isIntersection()) return t.types.some((x) => isKnownNonArrayIterable(x));
-        if (isPrimitiveString(t)) return true;
-        return matchesHierarchy(t, (x) => {
-            const sym = x.symbol;
-            return !!sym && KNOWN_NON_ARRAY_ITERABLES.has(sym.name) && isDefaultLibSymbol(sym);
-        });
+    const isKnownNonArrayIterable = (t) => isPrimitiveString(t) || matchesHierarchy(t, (part) =>
+        !!part.symbol && KNOWN_NON_ARRAY_ITERABLES.has(part.symbol.name) && part.symbol.declarations?.some(isDefaultLib));
+
+    const globalSymbol = checker.resolveName('Symbol', undefined, ts.SymbolFlags.Value, false);
+    const symbolConstructor = globalSymbol?.valueDeclaration && checker.getTypeOfSymbolAtLocation(globalSymbol, globalSymbol.valueDeclaration);
+    const wellKnownKeys = new Map(['iterator', 'isConcatSpreadable', 'species'].map((name) => {
+        const symbol = symbolConstructor && checker.getPropertyOfType(symbolConstructor, name);
+        const type = symbol?.valueDeclaration && checker.getTypeOfSymbolAtLocation(symbol, symbol.valueDeclaration);
+        return [name, type?.escapedName];
+    }));
+    const wellKnownProperty = (t, name) => checker.getPropertiesOfType(t).find((prop) => prop.escapedName === wellKnownKeys.get(name));
+
+    const customMember = (decl) => !isDefaultLib(decl) && !(decl.flags & ts.NodeFlags.Ambient)
+        && ((ts.isMethodDeclaration(decl) && !!decl.body) || (ts.isGetAccessorDeclaration(decl) && !!decl.body)
+            || (ts.isPropertyDeclaration(decl) && !!decl.initializer) || ts.isPropertyAssignment(decl));
+    const hasCustomIterator = (t) => wellKnownProperty(t, 'iterator')?.declarations?.some(customMember);
+
+    function memberValue (decl) {
+        if (ts.isPropertyDeclaration(decl) || ts.isPropertyAssignment(decl)) return decl.initializer;
+        if (ts.isGetAccessorDeclaration(decl) && decl.body?.statements.length === 1
+            && ts.isReturnStatement(decl.body.statements[0])) return decl.body.statements[0].expression;
+        return undefined;
     }
-    const typeText = (node) => {
-        const t = typeOf(node);
-        return t ? checker.typeToString(t, node, ts.TypeFormatFlags.NoTruncation) : '?';
+
+    const optsOutOfConcat = (t) => wellKnownProperty(t, 'isConcatSpreadable')?.declarations?.some((decl) => {
+        const value = memberValue(decl);
+        return value && unwrapExpression(value).kind === ts.SyntaxKind.FalseKeyword;
+    });
+
+    function usesSubclassSlice (t) {
+        if (checker.getPropertyOfType(t, 'slice')?.declarations?.some(customMember)) return true;
+        if (t.isIntersection()) return t.types.some((part) => usesSubclassSlice(resolveType(part)));
+        if (!isClassType(t) || !isArrayType(t)) return false;
+        // The default Array species getter returns the derived constructor. A subclass can
+        // opt back in to ordinary arrays by explicitly returning the built-in Array.
+        const constructorType = checker.getTypeOfSymbolAtLocation(t.symbol, t.symbol.valueDeclaration);
+        const species = wellKnownProperty(constructorType, 'species');
+        const value = species?.declarations?.map(memberValue).find(Boolean);
+        if (!value) return true;
+        const expression = unwrapExpression(value);
+        return !ts.isIdentifier(expression) || !checker.getSymbolAtLocation(expression)?.declarations?.some(isDefaultLib)
+            || expression.text !== 'Array';
+    }
+
+    function isConstructedNonArrayIterable (expression, seen = new Set()) {
+        if (!expression || seen.has(expression)) return false;
+        seen.add(expression);
+        expression = unwrapExpression(expression);
+        if (ts.isIdentifier(expression)) {
+            const declaration = checker.getSymbolAtLocation(expression)?.valueDeclaration;
+            return declaration && ts.isVariableDeclaration(declaration) && !!(declaration.parent.flags & ts.NodeFlags.Const)
+                && isConstructedNonArrayIterable(declaration.initializer, seen);
+        }
+        if (!ts.isNewExpression(expression)) return false;
+        const t = typeOf(expression);
+        if (isArrayType(t) || !isClassType(t) || !wellKnownProperty(t, 'iterator')) return false;
+        const declaration = t.symbol.valueDeclaration;
+        // An ambient or inherited constructor may return a different object. An explicit
+        // constructor in a local class can also replace the instance by returning a value.
+        return !(declaration.flags & ts.NodeFlags.Ambient)
+            && !declaration.heritageClauses?.some((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
+            && !declaration.members.some((member) => ts.isConstructorDeclaration(member)
+                && member.body && ts.forEachChild(member.body, returnsValue));
+    }
+
+    function returnsValue (node) {
+        if (ts.isReturnStatement(node)) return !!node.expression;
+        if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+        return ts.forEachChild(node, returnsValue);
+    }
+
+    function spreadRisk (t, expression, concat) {
+        if (isArrayType(t)) {
+            if (hasCustomIterator(t)) return 'the build skips the custom array iterator';
+            if (concat && optsOutOfConcat(t)) return 'the array opts out of concat spreading';
+            return null;
+        }
+        if (!isKnownNonArrayIterable(t) && !isConstructedNonArrayIterable(expression)) return null;
+        if (concat) return 'concat cannot expand the iterable into elements';
+        if (isPrimitiveString(t)) return 'a primitive string is invalid as an array-like argument list';
+        if (!hasLength(t)) return 'the iterable has no length for array-like expansion';
+        return null;
+    }
+
+    function destructureRisk (t, hasRest, expression) {
+        if (isArrayType(t)) {
+            if (hasCustomIterator(t)) return 'the build skips the custom array iterator';
+            if (hasRest && usesSubclassSlice(t)) return 'the array uses a custom slice or Array species';
+            return null;
+        }
+        if (!isKnownNonArrayIterable(t) && !isConstructedNonArrayIterable(expression)) return null;
+        if (hasRest) return 'slice can return a non-array or throw instead of collecting the remaining elements';
+        if (!hasLength(t)) return 'index access skips iteration and can yield undefined';
+        return null;
+    }
+
+    const getPropertyType = (t, key, location) => {
+        const member = checker.getPropertyOfType(t, key);
+        return member && checker.getTypeOfSymbolAtLocation(member, location);
     };
-    // `const [a, ...rest] = x` compiles the rest to a slice, not to iteration. A slice of a
-    // typed array/string returns the same type, so the rest is not the array its TS type says.
-    const patternHasRest = (pattern) => {
-        if (ts.isArrayBindingPattern(pattern)) return pattern.elements.some((e) => ts.isBindingElement(e) && !!e.dotDotDotToken);
-        if (ts.isArrayLiteralExpression(pattern)) return pattern.elements.some((e) => ts.isSpreadElement(e));
-        return false;
-    };
+    const returnTypes = (t) => t ? checker.getSignaturesOfType(t, ts.SignatureKind.Call).map((signature) => signature.getReturnType()) : [];
+
+    function iterationTypes (t, location) {
+        const indexed = checker.getIndexTypeOfType(t, ts.IndexKind.Number);
+        if (indexed) return [indexed];
+        const method = wellKnownProperty(t, 'iterator');
+        if (!method) return [];
+        const iterators = returnTypes(checker.getTypeOfSymbolAtLocation(method, location));
+        return iterators.flatMap((iterator) => returnTypes(getPropertyType(iterator, 'next', location)))
+            .flatMap(typeAlternatives)
+            .filter((result) => {
+                const done = getPropertyType(result, 'done', location);
+                return !(done?.flags & ts.TypeFlags.BooleanLiteral) || done.intrinsicName !== 'true';
+            })
+            .flatMap((result) => typeAlternatives(getPropertyType(result, 'value', location)));
+    }
+
+    // For bindings, TypeScript already gives the pattern its input type. Assignment patterns
+    // have the type of their targets instead, so follow the enclosing pattern to the source.
+    // null means an ordinary expression, while [] means an assignment with no known input type.
+    function assignmentInputs (node) {
+        const parent = node.parent;
+        if (!parent) return null;
+        if (ts.isParenthesizedExpression(parent)) return assignmentInputs(parent);
+        if (ts.isBinaryExpression(parent) && parent.left === node && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+            const enclosing = assignmentInputs(parent);
+            const rhs = typeAlternatives(typeOf(parent.right));
+            if (!enclosing?.length) return rhs;
+            const defined = enclosing.filter((t) => !(t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)));
+            return defined.length === enclosing.length ? defined : [...defined, ...rhs];
+        }
+        if (ts.isForOfStatement(parent) && parent.initializer === node) {
+            return typeAlternatives(typeOf(parent.expression)).flatMap((t) => iterationTypes(t, node)).flatMap(typeAlternatives);
+        }
+        if (ts.isArrayLiteralExpression(parent)) {
+            const index = String(parent.elements.indexOf(node));
+            return assignmentInputs(parent)?.flatMap((t) => {
+                const element = getPropertyType(t, index, node);
+                return element ? typeAlternatives(element) : iterationTypes(t, node).flatMap(typeAlternatives);
+            }) ?? null;
+        }
+        if (ts.isPropertyAssignment(parent) && parent.initializer === node) {
+            const key = propertyName(parent.name);
+            return assignmentInputs(parent.parent)?.flatMap((t) => key === null ? []
+                : typeAlternatives(getPropertyType(t, key, node) || checker.getIndexTypeOfType(t, ts.IndexKind.String))) ?? null;
+        }
+        return null;
+    }
+
+    function checkDestructure (sf, node, inputs, expression) {
+        const hasRest = node.elements.some((element) =>
+            ts.isSpreadElement(element) || (ts.isBindingElement(element) && !!element.dotDotDotToken));
+        for (const t of inputs) {
+            const risk = destructureRisk(t, hasRest, expression);
+            if (!risk) continue;
+            const action = hasRest ? 'Array rest destructuring' : 'Array destructuring';
+            addDiagnostic(sf, node, 'array-destructure',
+                action + ' of ' + checker.typeToString(t) + ' is unsafe in a loose build: ' + risk + '.',
+                'use Array.from(...) on the input before destructuring');
+            return;
+        }
+    }
 
     for (const sf of program.getSourceFiles()) {
         if (!inEngine(sf)) continue;
         (function visit (node) {
             if (ts.isSpreadElement(node)) {
-                const t = resolveType(typeOf(node.expression));
                 const parent = node.parent;
-                if (ts.isArrayLiteralExpression(parent)) {
-                    if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t)) {
-                        addDiagnostic(sf, node, 'array-spread',
-                            `\`[...${node.expression.getText().slice(0, 50)}]\` is compiled to \`[].concat(...)\`, which keeps a ${typeText(node.expression)} as a single element.`,
-                            'use Array.from(...)');
-                    }
-                } else if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) {
-                    // A `super(...)` / `super.f(...)` call always prepends `this`
-                    // (`[this].concat(x)`), so even a sole spread must be a real array. A `new`
-                    // expression is different: Babel emits `_construct(Ctor, x)`, which accepts
-                    // array-like arguments, so `new super.Factory(...u8)` must not be treated as a
-                    // super call.
-                    const isSuperCall = ts.isCallExpression(parent) && (() => {
-                        const callee = unwrapExpression(parent.expression);
-                        if (callee.kind === ts.SyntaxKind.SuperKeyword) return true;
-                        return (ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee))
-                            && callee.expression.kind === ts.SyntaxKind.SuperKeyword;
-                    })();
-                    // Babel only emits `f.apply(_, x)` for a normal call whose spread is the
-                    // *only* argument; everywhere else it builds a real array (`[a].concat(x)`),
-                    // which spreads only real arrays.
-                    const isSoleArgument = parent.arguments.length === 1 && parent.arguments[0] === node;
-                    if (isSuperCall || !isSoleArgument) {
-                        if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t)) {
-                            addDiagnostic(sf, node, 'call-spread',
-                                isSuperCall
-                                    ? `\`${parent.expression.getText()}(...${node.expression.getText().slice(0, 40)})\` is compiled to \`[this].concat(...)\`; only real arrays (or \`arguments\`) are spread, so a ${typeText(node.expression)} is passed as a single argument.`
-                                    : `\`f(..., ${node.expression.getText().slice(0, 40)})\` has other arguments, so Babel builds \`[a].concat(x)\` / \`x.concat(...)\`; only real arrays are spread, and a ${typeText(node.expression)} is passed as a single argument (or has no \`concat\`).`,
-                                'use Array.from(...) first');
-                        }
-                    } else if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t)
-                        && (!hasLength(t) || isPrimitiveString(t))) {
-                        // `apply` needs an object with a `length`; a primitive string has `length`
-                        // but CreateListFromArrayLike rejects it with a TypeError.
-                        addDiagnostic(sf, node, 'call-spread',
-                            `\`f(...${node.expression.getText().slice(0, 50)})\` is compiled to \`f.apply(_, ...)\`, which drops a ${typeText(node.expression)}${isPrimitiveString(t) ? ' (a primitive string is not a valid `apply` argument)' : ' (no length)'}.`,
-                            'use Array.from(...) first');
+                const inArray = ts.isArrayLiteralExpression(parent) && assignmentInputs(parent) === null;
+                const inCall = ts.isCallExpression(parent) || ts.isNewExpression(parent);
+                const callee = inCall && skipParentheses(parent.expression);
+                const wrappedSuper = ts.isCallExpression(parent) && isTypeWrapper(callee) && isSuperCallee(unwrapExpression(callee));
+                if (inArray || (inCall && !wrappedSuper)) {
+                    const isSuperCall = ts.isCallExpression(parent) && isSuperCallee(callee);
+                    const concat = inArray || isSuperCall || parent.arguments.length > 1;
+                    const inputs = typeAlternatives(typeOf(node.expression));
+                    for (const t of inputs) {
+                        const risk = spreadRisk(t, node.expression, concat);
+                        if (!risk) continue;
+                        const operation = concat ? 'concat' : ts.isNewExpression(parent) ? 'the constructor helper' : 'apply';
+                        addDiagnostic(sf, node, inArray ? 'array-spread' : 'call-spread',
+                            'Spreading ' + checker.typeToString(t) + ' via ' + operation + ' is unsafe: ' + risk + '.',
+                            'use Array.from(...) before spreading');
+                        break;
                     }
                 }
-            }
-            if (ts.isVariableDeclaration(node) && ts.isArrayBindingPattern(node.name) && node.initializer) {
-                const t = resolveType(typeOf(node.initializer));
-                const hasRest = patternHasRest(node.name);
-                if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t) && (hasRest || !hasLength(t))) {
-                    addDiagnostic(sf, node, 'array-destructure',
-                        hasRest
-                            ? `array rest destructuring of ${typeText(node.initializer)} is compiled to \`.slice(...)\`; the rest is still a ${typeText(node.initializer)}, not an array.`
-                            : `array destructuring of ${typeText(node.initializer)} is compiled to index access and yields undefined.`,
-                        'use Array.from(...) first');
-                }
-            }
-            if (ts.isBinaryExpression(node)
-                && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
-                && ts.isArrayLiteralExpression(node.left)) {
-                const t = resolveType(typeOf(node.right));
-                const hasRest = patternHasRest(node.left);
-                if (!isAnyLike(t) && !isArrayType(t) && isKnownNonArrayIterable(t) && (hasRest || !hasLength(t))) {
-                    addDiagnostic(sf, node, 'array-destructure',
-                        hasRest
-                            ? `array rest destructuring of ${typeText(node.right)} is compiled to \`.slice(...)\`; the rest is still a ${typeText(node.right)}, not an array.`
-                            : `array destructuring of ${typeText(node.right)} is compiled to index access and yields undefined.`,
-                        'use Array.from(...) first');
+            } else if (ts.isArrayBindingPattern(node)) {
+                checkDestructure(sf, node, typeAlternatives(typeOf(node)), node.parent.initializer);
+            } else if (ts.isArrayLiteralExpression(node)) {
+                const inputs = assignmentInputs(node);
+                if (inputs) {
+                    const parent = node.parent;
+                    const source = ts.isBinaryExpression(parent) && parent.left === node ? parent.right : undefined;
+                    checkDestructure(sf, node, inputs, source);
                 }
             }
             ts.forEachChild(node, visit);
