@@ -3329,6 +3329,15 @@ export function WebGL2CmdFuncBlitTexture (
         );
     }
 
+    // These blit FBOs are shared. A lingering multisampled depth attachment
+    // would make a subsequent single-sample color blit incomplete.
+    if (srcMask & WebGLConstants.DEPTH_BUFFER_BIT) {
+        gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, WebGLConstants.RENDERBUFFER, null);
+        if (!isSwapchain) {
+            gl.framebufferRenderbuffer(WebGLConstants.DRAW_FRAMEBUFFER, dstAttachment, WebGLConstants.RENDERBUFFER, null);
+        }
+    }
+
     // restore fbo state
     if (cache.glReadFramebuffer !== origReadFBO) {
         gl.bindFramebuffer(WebGLConstants.READ_FRAMEBUFFER, origReadFBO);

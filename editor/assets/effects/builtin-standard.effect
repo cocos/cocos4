@@ -4,7 +4,8 @@ CCEffect %{
   techniques:
   - name: opaque
     passes:
-    - vert: standard-vs
+    - &forward
+      vert: standard-vs
       frag: standard-fs
       properties: &props
         tilingOffset:                     { value: [1.0, 1.0, 0.0, 0.0] }
@@ -117,6 +118,29 @@ CCEffect %{
       propertyIndex: 0
       depthStencilState: *d1
       blendState: *b1
+  - name: opaque-ssr
+    passes:
+    - *forward
+    - *forward-add
+    - *shadow-caster
+    - *reflect-map
+    - *planar-shadow
+    - *deferred
+    # Check visibility against sampled opaque depth in the receiver shader.
+    - vert: standard-vs
+      frag: ssr-receiver-fs
+      phase: ssr-receiver
+      propertyIndex: 0
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: one
+          blendDst: zero
+          blendSrcAlpha: zero
+          blendDstAlpha: one
 }%
 
 CCProgram shared-ubos %{
@@ -468,5 +492,17 @@ CCProgram reflect-map-fs %{
   #include <lighting-models/includes/standard>
   #include <surfaces/includes/standard-fs>
   #include <shading-entries/main-functions/render-to-reflectmap/fs>
+}%
+
+CCProgram ssr-receiver-fs %{
+  precision highp float;
+  #include <macro-remapping>
+  #include <surfaces/effect-macros/common-macros>
+  #include <surfaces/includes/common-fs>
+  #include <shared-ubos>
+  #include <surface-fragment>
+  #include <lighting-models/includes/standard>
+  #include <surfaces/includes/standard-fs>
+  #include <shading-entries/main-functions/render-to-scene/pipeline/ssr-receiver-fs>
 }%
 

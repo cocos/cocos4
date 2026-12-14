@@ -54,6 +54,21 @@ export function fillRequiredMSAA(value: MSAA): void {
     }
 }
 
+export interface SSR {
+    enabled: boolean; /* false */
+    [name: string]: unknown;
+}
+
+export function makeSSR(): SSR {
+    return { enabled: false };
+}
+
+export function fillRequiredSSR(value: SSR): void {
+    if (value.enabled === undefined) {
+        value.enabled = false;
+    }
+}
+
 export interface ForwardPassConfigs {
     enableMainLightShadowMap: boolean; /* false */
     enableMainLightPlanarShadowMap: boolean; /* false */
@@ -268,6 +283,7 @@ export function fillRequiredToneMapping(value: ToneMapping): void {
 
 export interface PipelineSettings {
     readonly msaa: MSAA;
+    readonly ssr: SSR;
     enableShadingScale: boolean; /* false */
     shadingScale: number; /* 0.5 */
     readonly bloom: Bloom;
@@ -281,6 +297,7 @@ export interface PipelineSettings {
 export function makePipelineSettings(): PipelineSettings {
     return {
         msaa: makeMSAA(),
+        ssr: makeSSR(),
         enableShadingScale: false,
         shadingScale: 0.5,
         bloom: makeBloom(),
@@ -296,6 +313,11 @@ export function fillRequiredPipelineSettings(value: PipelineSettings): void {
         (value.msaa as MSAA) = makeMSAA();
     } else {
         fillRequiredMSAA(value.msaa);
+    }
+    if (!value.ssr) {
+        (value.ssr as SSR) = makeSSR();
+    } else {
+        fillRequiredSSR(value.ssr);
     }
     if (value.enableShadingScale === undefined) {
         value.enableShadingScale = false;

@@ -55,6 +55,7 @@ export class BuiltinPipelineSettings extends Component {
         const cameraComponent = this.getComponent(Camera)!;
         const camera = cameraComponent.camera;
         camera.pipelineSettings = this._settings;
+        this._resizeForMultisampleReflections();
 
         if (EDITOR) {
             this._tryEnableEditorPreview();
@@ -108,6 +109,14 @@ export class BuiltinPipelineSettings extends Component {
         }
     }
 
+    private _resizeForMultisampleReflections(): void {
+        // Toggling either option can switch the camera from canvas AA to offscreen MSAA.
+        // Register the multisample attachments before building the next frame.
+        if (this._settings.ssr?.enabled && this._settings.msaa.enabled) {
+            rendering?.forceResizeAllWindows();
+        }
+    }
+
     // MSAA
     @property({
         group: { id: 'MSAA', name: 'Multisample Anti-Aliasing' },
@@ -117,7 +126,11 @@ export class BuiltinPipelineSettings extends Component {
         return this._settings.msaa.enabled;
     }
     set MsaaEnable(value: boolean) {
+        if (this._settings.msaa.enabled === value) {
+            return;
+        }
         this._settings.msaa.enabled = value;
+        this._resizeForMultisampleReflections();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -131,7 +144,11 @@ export class BuiltinPipelineSettings extends Component {
     set msaaSampleCount(value: number) {
         value = 2 ** Math.ceil(Math.log2(Math.max(value, 2)));
         value = Math.min(value, 4);
+        if (this._settings.msaa.sampleCount === value) {
+            return;
+        }
         this._settings.msaa.sampleCount = value;
+        this._resizeForMultisampleReflections();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -170,6 +187,28 @@ export class BuiltinPipelineSettings extends Component {
     }
     get shadingScale(): number {
         return this._settings.shadingScale;
+    }
+
+    @property({
+        displayName: 'Enable',
+        group: { id: 'SSR', name: 'Screen Space Reflections (SSR)', style: 'section' },
+        type: CCBoolean,
+    })
+    set ssrEnable(value: boolean) {
+        if (!this._settings.ssr) {
+            fillRequiredPipelineSettings(this._settings);
+        }
+        if (this._settings.ssr.enabled === value) {
+            return;
+        }
+        this._settings.ssr.enabled = value;
+        this._resizeForMultisampleReflections();
+        if (EDITOR) {
+            this._tryEnableEditorPreview();
+        }
+    }
+    get ssrEnable(): boolean {
+        return this._settings.ssr?.enabled ?? false;
     }
 
     // Bloom

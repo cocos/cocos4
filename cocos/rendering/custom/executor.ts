@@ -34,6 +34,7 @@ import intersect from '../../core/geometry/intersect';
 import { Sphere } from '../../core/geometry/sphere';
 import {
     AccessFlagBit,
+    API,
     Attribute,
     Buffer,
     BufferInfo,
@@ -61,6 +62,7 @@ import {
     Rect,
     RenderPass,
     RenderPassInfo,
+    ResolveMode,
     SamplerInfo,
     StoreOp,
     SurfaceTransform,
@@ -122,7 +124,7 @@ import {
     AccessType,
     AttachmentType,
     QueueHint,
-    ResolvePair,
+    ResolveFlags,
     ResourceDimension,
     ResourceFlags,
     ResourceResidency,
@@ -757,13 +759,13 @@ class RenderPassLayoutInfo {
 const profilerViewport = new Viewport();
 const renderPassArea = new Rect();
 const resourceVisitor = new ResourceVisitor();
-const textureBlit = new TextureBlit();
+const depthBlitRegions = [new TextureBlit()];
 class DeviceRenderPass implements RecordingInterface {
     protected _renderPass: RenderPass;
     protected _framebuffer!: Framebuffer;
     protected _clearColor: Color[] = [];
     protected _deviceQueues: Map<number, DeviceRenderQueue> = new Map();
-    protected _resolveTextures: Map<string, DeviceTexture> = new Map();
+    private _depthStencilResolve: Texture | null = null;
     protected _clearDepth = 1;
     protected _clearStencil = 0;
     protected _passID: number;
@@ -772,17 +774,6 @@ class DeviceRenderPass implements RecordingInterface {
     protected _layoutName: string;
     protected _viewport: Viewport | null = null;
     private _layout: RenderPassLayoutInfo | null = null;
-
-    private _traversalResolves (callback: (resolvePair: ResolvePair) => void): void {
-        const subpassGraph = this._rasterPass.subpassGraph;
-        const subpasses = subpassGraph._subpasses;
-        for (const subpass of subpasses) {
-            const resolvePairs = subpass.resolvePairs;
-            for (const resolve of resolvePairs) {
-                callback(resolve);
-            }
-        }
-    }
 
     private _getOrCreateDeviceTex (resName: string): DeviceTexture {
         let resTex = context.deviceTextures.get(resName);
@@ -806,19 +797,24 @@ class DeviceRenderPass implements RecordingInterface {
     }
 
     private _applyResolve (srcName: string, srcTex: Texture | null): void {
-        if (!srcTex) {
+        if (!srcTex || srcTex.samples <= 1) {
             return;
         }
-        const resolvedTexes = this._resolveTextures;
-        // resolve msaa
-        this._traversalResolves((resolvePair: ResolvePair) => {
-            const resolvedTex = this._getOrCreateDeviceTex(resolvePair.target);
-            resolvedTexes.set(resolvePair.source, resolvedTex);
-        });
-        const currResolved = resolvedTexes.get(srcName);
-        if (currResolved) {
-            const gpuTex = (srcTex as any).gpuTexture;
-            gpuTex.resolveTex = (currResolved.getGPUTexture() as any).gpuTexture;
+        // Cached passes may reuse the same attachments with different resolve targets.
+        const gpuTex = (srcTex as any).gpuTexture;
+        gpuTex.resolveTex = null;
+        for (const subpass of this._rasterPass.subpassGraph._subpasses) {
+            for (const pair of subpass.resolvePairs) {
+                if (pair.source !== srcName) continue;
+                const dst = this._getOrCreateDeviceTex(pair.target);
+                if (pair.resolveFlags === ResolveFlags.COLOR) {
+                    gpuTex.resolveTex = (dst.getGPUTexture() as any).gpuTexture;
+                } else if (context.device.gfxAPI === API.WEBGL2
+                    && pair.resolveFlags === (ResolveFlags.DEPTH | ResolveFlags.STENCIL)
+                    && pair.mode === ResolveMode.SAMPLE_ZERO && pair.mode1 === ResolveMode.SAMPLE_ZERO) {
+                    this._depthStencilResolve = dst.texture;
+                }
+            }
         }
     }
 
@@ -990,6 +986,15 @@ class DeviceRenderPass implements RecordingInterface {
         if (!this.passMergeInfo.needEndRP) return;
         const cmdBuff = context.commandBuffer;
         cmdBuff.endRenderPass();
+        // WebGL2 resolves color at endRenderPass. Packed depth/stencil requires
+        // a same-size NEAREST blit before the next pass can sample the result.
+        if (this._depthStencilResolve && this.framebuffer.depthStencilTexture) {
+            const depth = this.framebuffer.depthStencilTexture;
+            const { srcExtent, dstExtent } = depthBlitRegions[0];
+            srcExtent.width = dstExtent.width = depth.width;
+            srcExtent.height = dstExtent.height = depth.height;
+            cmdBuff.blitTexture(depth, this._depthStencilResolve, depthBlitRegions, Filter.POINT);
+        }
     }
     // record common buffer
     record (): void {
@@ -1029,6 +1034,7 @@ class DeviceRenderPass implements RecordingInterface {
     resetResource (id: number, pass: RasterPass): void {
         this._rasterID = id;
         this._rasterPass = pass;
+        this._depthStencilResolve = null;
         this._layoutName = context.renderGraph.getLayout(id);
         this._passID = cclegacy.rendering.getPassID(this._layoutName);
         this._deviceQueues.clear();
@@ -1685,6 +1691,15 @@ export class Executor {
         for (const [name, dTex] of deviceTexs) {
             const resId = context.resourceGraph.vertex(name);
             const trait = context.resourceGraph.getTraits(resId);
+            // Resize cannot change an attachment's format or sample count. Recreate
+            // incompatible targets before resolving after a change to HDR or MSAA.
+            if (dTex.texture && (trait.residency === ResourceResidency.MEMORYLESS || trait.residency === ResourceResidency.MANAGED)) {
+                const desc = context.resourceGraph.getDesc(resId);
+                if (dTex.texture.format !== desc.format || dTex.texture.samples !== desc.sampleCount) {
+                    deletes.push(name);
+                    continue;
+                }
+            }
             if (!resourceUses.includes(name)) {
                 switch (trait.residency) {
                 case ResourceResidency.MANAGED:
@@ -1874,13 +1889,10 @@ class PreRenderVisitor extends BaseRenderVisitor implements RenderGraphVisitor {
             this.currQueue = deviceQueue;
             this.currPass!.addQueue(deviceQueue);
         }
-        const layoutName = this.rg.getLayout(this.queueID);
-        if (layoutName) {
-            const layoutGraph = context.layoutGraph;
-            if (this.currPass!.renderLayout) {
-                const layoutId = layoutGraph.locateChild(this.currPass!.renderLayout.layoutID, layoutName);
-                this.currQueue.layoutID = layoutId;
-            }
+        // The cached attachment layout may still belong to a previous pass.
+        // Queue initialization already resolved the phase against the current pass ID.
+        if (this.rg.getLayout(this.queueID) && this.currPass!.renderLayout && deviceQueue.phaseID !== 0xFFFFFFFF) {
+            deviceQueue.layoutID = deviceQueue.phaseID;
         }
         this.currQueue.preRecord();
     }
