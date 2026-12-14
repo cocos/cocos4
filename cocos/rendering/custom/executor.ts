@@ -157,12 +157,12 @@ class ResourceVisitor implements ResourceGraphVisitor {
     set resName (value: string) {
         this.name = value;
     }
-    checkTexture (name: string): boolean {
+    checkTexture(name: string): boolean {
         const dTex = context.deviceTextures.get(name);
         if (!dTex) return false;
-        const { width: descWidth, height: descHeight } = context.resourceGraph.getDesc(context.resourceGraph.vertex(name));
+        const { width: descWidth, height: descHeight, format: descFormat } = context.resourceGraph.getDesc(context.resourceGraph.vertex(name));
         const checkDimensions = (actualWidth: number, actualHeight: number): boolean => actualWidth === descWidth && actualHeight === descHeight;
-        return (dTex.texture ? checkDimensions(dTex.texture.width, dTex.texture.height)
+        return (dTex.texture ? checkDimensions(dTex.texture.width, dTex.texture.height) && dTex.texture.format === descFormat
             : dTex.swapchain ? checkDimensions(dTex.swapchain.width, dTex.swapchain.height)
                 : false);
     }
