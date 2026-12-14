@@ -38,9 +38,11 @@ module.exports = {
         probeVolume: {
             range: '范围',
             advanced: '高级',
+            showPositions: '显示探针位置',
         },
         geometryProbeVolume: {
             rangeHint: '在场景视图移动或缩放节点即可调整范围盒。',
+            showPositionsTip: '选中此节点时显示正在使用或已保存的探针布局。自动布点完成后即可查看，也可以先生成探针布局。',
             startEditorPreview: '启动场景视图预览',
             stopEditorPreview: '停止场景视图预览',
             editorPreviewTip: '在场景视图中预览间接光照。将高级设置中的 Editor Realtime Preview 设为 0 即可关闭。',
@@ -55,6 +57,7 @@ module.exports = {
         },
         neuralProbeVolume: {
             experimental: '实验功能',
+            showPositionsTip: '选中此节点时显示正在使用的探针布局，或绑定模型中保存的探针位置。',
             startEditorPreview: '启动场景视图预览',
             stopEditorPreview: '停止场景视图预览',
             editorPreviewTip: '在场景视图预览模型。将高级设置中的 Editor Realtime Preview 设为 0 即可关闭。',
@@ -63,6 +66,12 @@ module.exports = {
             actionPending: '正在训练探针模型…',
             actionComplete: '训练完成。保存场景时写入并绑定模型。',
             actionFailed: '未能训练模型，请检查场景和 Creator 控制台。',
+            correctionBake: '烘焙局部光照校正',
+            correctionBakeTip: '从当前场景自动采样灯位并验证漏光校正。通过后生成独立 JSON 资产。',
+            correctionPending: '正在离线烘焙光照校正…',
+            correctionComplete: '校正已生成。将该资产拖入 Local Probe Correction Asset 即可应用。',
+            correctionEmpty: '本次采样没有找到通过独立验证的校正。',
+            correctionFailed: '校正烘焙失败，请检查 Creator 控制台。',
             none: '尚未绑定探针模型。',
             current: '已保存的模型与当前训练输入一致。',
             preview: '场景视图使用当前模型响应灯光变化。修改参与训练的几何或材质后请重新训练。',

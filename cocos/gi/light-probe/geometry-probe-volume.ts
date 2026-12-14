@@ -25,6 +25,7 @@
 import { EDITOR_NOT_IN_PREVIEW, NODEJS } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
+import { BufferAsset } from '../../asset/assets/buffer-asset';
 import { CCFloat, CCInteger, Color, Enum, Vec3, cclegacy, geometry, warn } from '../../core';
 import { Director, director } from '../../game/director';
 import { CameraUsage } from '../../render-scene/scene/camera';
@@ -35,7 +36,9 @@ import type { LightProbesData } from './light-probe';
 import { GeometryProbeController } from './geometry-probe-controller';
 import type { GeometryProbeInputs, GeometryProbeRuntimeState } from './geometry-probe-controller';
 import { getEditorTrainingInputRevision } from './neural-scene';
-import type { ProbePoint } from './neural/types';
+import type { ProbeGeometryBackendPreference } from './neural/geometry-gpu-contract';
+import type { ProbeBounds, ProbePoint } from './neural/types';
+import { drawProbePositionGizmos } from './probe-position-gizmo';
 
 export enum GeometryProbeQuality {
     Balanced,
@@ -149,12 +152,87 @@ export class GeometryProbeVolume extends Component {
 
     @serializable
     @editable
+    @type(BufferAsset)
+    @displayName('Surface Cache Asset')
+    @tooltip('Optional baked visibility and receiver paths for the same scene and light domain.')
+    public surfaceCacheAsset: BufferAsset | null = null;
+
+    @serializable
+    @editable
+    @type(BufferAsset)
+    @displayName('Receiver Visibility Cache')
+    @tooltip('Optional baked static receiver visibility. Used only when its geometry and probe layout match exactly.')
+    public receiverVisibilityCacheAsset: BufferAsset | null = null;
+
+    private _useSharedReceiverSH = false;
+
+    /** @experimental Shares the light field's SH buffer on compatible WebGL2 receivers. */
+    public get useSharedReceiverSH (): boolean { return this._useSharedReceiverSH; }
+
+    public set useSharedReceiverSH (value: boolean) {
+        this._useSharedReceiverSH = value;
+        if (this._field) this._field.data.useSharedReceiverSH = value;
+    }
+
+    @serializable
+    private _useSurfaceCache = true;
+
+    @editable
+    @displayName('Use Surface Cache')
+    @tooltip('Use a saved Surface Cache Asset when preparing geometry lighting.')
+    public get useSurfaceCache (): boolean { return this._useSurfaceCache; }
+
+    public set useSurfaceCache (enabled: boolean) {
+        this.setSurfaceCacheEnabled(enabled).catch(warn);
+    }
+
+    /** Changes cache use while retaining the current field until its replacement is evaluated. */
+    public async setSurfaceCacheEnabled (enabled: boolean): Promise<boolean> {
+        if (enabled === this._useSurfaceCache) return false;
+        this._useSurfaceCache = enabled;
+        if (!this.enabledInHierarchy || !this.surfaceCacheAsset?.validate()) return false;
+        return this._controller?.refreshSurfaceCache() ?? false;
+    }
+
+    /** Optional transport domain for sharing a scene capture with a NeuralProbeVolume. */
+    public lightDomain: ProbeBounds | null = null;
+
+    /** File packaged under the Worker directory in a mini-game build. */
+    @serializable
+    @editable
+    @displayName('Mini-game Probe Worker Script')
+    public workerScriptPath = 'workers/neural-probe.js';
+
+    /** @engineInternal Selects the experimental evaluator on the next refresh. */
+    public experimentalGeometryBackend: ProbeGeometryBackendPreference = 'worker';
+
+    @serializable
+    @editable
+    @displayName('Experimental Progressive Bounces')
+    @tooltip('In Creator Web preview or the WeChat CPU Worker, draw one indirect bounce before refining the other bounces.')
+    public experimentalProgressiveBounces = false;
+
+    @serializable
+    @editable
     @type(CCInteger)
     @displayName('Probe Priority')
     public priority = 0;
 
     @serializable
     private _editorPreview = 0;
+
+    @serializable
+    private _showProbePositions = false;
+
+    @editable
+    @displayName('i18n:ENGINE.components.probeVolume.showPositions')
+    @tooltip('i18n:ENGINE.components.geometryProbeVolume.showPositionsTip')
+    public get showProbePositions (): boolean { return this._showProbePositions; }
+    public set showProbePositions (value: boolean) {
+        if (value === this._showProbePositions) return;
+        this._showProbePositions = value;
+        if (isSceneView()) this.repaintSceneView();
+    }
 
     @editable
     @type(CCInteger)
@@ -260,6 +338,7 @@ export class GeometryProbeVolume extends Component {
         if (this._probeInfo && this._probeInfo !== probeInfo) this._probeInfo.clearNeuralProbeField(this);
         this._probeInfo = probeInfo;
         const { min, max } = bounds;
+        data.useSharedReceiverSH = this._useSharedReceiverSH;
         this._field = { owner: this, id: this.uuid, priority: this.priority | 0, data, min: new Vec3(...min), max: new Vec3(...max) };
         probeInfo.setNeuralProbeField(this._field);
     }
@@ -269,16 +348,22 @@ export class GeometryProbeVolume extends Component {
         this.scheduleRuntimeStart();
     }
 
+    protected onLoad (): void {
+        if (isSceneView()) director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+    }
+
+    protected onDestroy (): void {
+        if (isSceneView()) director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+    }
+
     protected onEnable (): void {
         if (isSceneView()) {
-            director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
             if (this.editorPreview) this.startEditorPreview();
         } else if (this._started) this.scheduleRuntimeStart();
     }
 
     protected onDisable (): void {
         director.off(Director.EVENT_AFTER_DRAW, this.startRuntimeField, this);
-        director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
         this.stopEditorPreview();
     }
 
@@ -385,8 +470,20 @@ export class GeometryProbeVolume extends Component {
         });
     }
 
+    private getEditorProbePositions (): Vec3[] {
+        const installed = this.runtimeProbeData;
+        if (installed) return installed.probes.map(({ position }) => position);
+        if (!this.layoutPositions.length) return [];
+        try {
+            return this.getGeometryInputs().positions.map((point) => new Vec3(...point));
+        } catch {
+            return [];
+        }
+    }
+
     private drawEditorBounds (): void {
         if (!EDITOR_NOT_IN_PREVIEW || !isSceneView() || !editorBounds || !boundsColor
+            || !this.node.activeInHierarchy || (!this.enabledInHierarchy && !this.showProbePositions)
             || Editor.Selection.getLastSelected('node') !== this.node.uuid) return;
         const scene = this.node.scene?.renderScene;
         const root = director.root;
@@ -394,12 +491,16 @@ export class GeometryProbeVolume extends Component {
         const { min, max } = this.getWorldVolume();
         if (!finiteVolume(min, max)) return;
         geometry.AABB.fromPoints(editorBounds, new Vec3(...min), new Vec3(...max));
+        const positions = this.showProbePositions ? this.getEditorProbePositions() : [];
         for (const window of root.windows) {
             for (const camera of window.cameras) {
                 if (!camera.enabled || camera.scene !== scene
                     || (camera.cameraUsage !== CameraUsage.SCENE_VIEW && camera.cameraUsage !== CameraUsage.EDITOR)) continue;
                 camera.initGeometryRenderer();
-                camera.geometryRenderer?.addBoundingBox(editorBounds, boundsColor, true, false);
+                const renderer = camera.geometryRenderer;
+                if (!renderer) continue;
+                if (this.enabledInHierarchy) renderer.addBoundingBox(editorBounds, boundsColor, true, false);
+                if (positions.length) drawProbePositionGizmos(renderer, positions, boundsColor, editorBounds.halfExtents.length() * 2);
             }
         }
     }

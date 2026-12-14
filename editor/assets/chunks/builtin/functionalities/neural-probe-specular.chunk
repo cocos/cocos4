@@ -23,10 +23,30 @@ vec3 SHNeuralProbeRadiance(vec3 direction, float roughness)
         cc_sh_quadratic_r, cc_sh_quadratic_g, cc_sh_quadratic_b, cc_sh_quadratic_a.rgb);
 }
 
+#if CC_USE_NEURAL_SURFACE_SH && (CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH)
+vec3 SHNeuralSurfaceRadiance(vec3 direction, float roughness, float geometricContactAO, CCNeuralSurfaceBands bands, highp vec4 local)
+{
+    vec3 radiance = SHNeuralProbeRadianceFromBands(direction, roughness, bands.linearR, bands.linearG, bands.linearB,
+        bands.quadraticR, bands.quadraticG, bands.quadraticB, bands.quadraticA.rgb);
+    float blend = clamp(local.w, 0.0, 1.0) * smoothstep(0.45, 0.8, roughness);
+    if (blend > 0.0) {
+        // A broad lobe has limited contrast relative to the local hemispherical
+        // average. Keep its direction while bounding energy borrowed from distant probes.
+        vec3 ceiling = 2.0 * local.rgb / max(local.w, 1e-5);
+        return mix(radiance * geometricContactAO, min(radiance, ceiling), blend);
+    }
+    return radiance * geometricContactAO;
+}
+#endif
+
 vec3 SHNeuralProbeRadiance(vec3 direction, float roughness, highp vec3 worldPosition, float geometricContactAO)
 {
 #if CC_USE_NEURAL_SURFACE_SH
     CCNeuralSurfaceCell cell = SHNeuralSurfaceCell(worldPosition);
+  #if CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+    return SHNeuralSurfaceRadiance(direction, roughness, geometricContactAO,
+        SHNeuralSurfaceSampleBands(cell), SHNeuralSurfacePlanarSample(cell));
+  #else
     vec3 radiance = SHNeuralProbeRadianceFromBands(direction, roughness, SHNeuralSurfaceBand(cell, 0),
         SHNeuralSurfaceBand(cell, 1), SHNeuralSurfaceBand(cell, 2), SHNeuralSurfaceBand(cell, 3),
         SHNeuralSurfaceBand(cell, 4), SHNeuralSurfaceBand(cell, 5), SHNeuralSurfaceBand(cell, 6).rgb);
@@ -39,6 +59,7 @@ vec3 SHNeuralProbeRadiance(vec3 direction, float roughness, highp vec3 worldPosi
         return mix(radiance * geometricContactAO, min(radiance, ceiling), blend);
     }
     return radiance * geometricContactAO;
+  #endif
 #else
     return SHNeuralProbeRadiance(direction, roughness) * geometricContactAO;
 #endif

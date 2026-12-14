@@ -1,4 +1,5 @@
 import type { Vec3 } from '../../../core';
+import type { BakedReceiverLookup } from './receiver-visibility-cache';
 
 /**
  * Receiver-to-probe visibility for one fixed probe layout and one static scene.
@@ -6,14 +7,28 @@ import type { Vec3 } from '../../../core';
  */
 export interface RuntimeProbeVisibility {
     (probeIndex: number, receiver: Readonly<Vec3>): boolean;
+    readBakedReceiver?: BakedReceiverLookup;
     /** Static blockers in normalized coordinates on the receiver plane. */
     getSurfaceBlockers?(
         origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, maxSegments: number,
     ): readonly number[] | null;
+    getSurfaceBlockerSteps?(
+        origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, maxSegments: number,
+    ): Generator<void, readonly number[] | null, undefined>;
     /** Row-major blocked-texel bits. Rows hold one word at 32 or two words at 64. */
     getSurfaceProbeMask?(
         origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, probeIndex: number, resolution?: 32 | 64,
     ): Uint32Array | null;
+    getSurfaceProbeMaskSteps?(
+        origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, probeIndex: number, resolution?: 32 | 64,
+    ): Generator<void, Uint32Array | null, undefined>;
+}
+
+/** Reuse the same deterministic solver in the synchronous Web path. */
+export function finishProbeVisibilityWork<T> (work: Generator<void, T, undefined>): T {
+    let result = work.next();
+    while (!result.done) result = work.next();
+    return result.value;
 }
 
 export interface RuntimeProbeWeights {

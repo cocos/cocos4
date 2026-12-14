@@ -23,13 +23,15 @@
 */
 
 import { isProbeModel } from './cache';
-import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement } from './types';
+import { decodeProbeFloats, encodeProbeFloats } from './model-float-storage';
+import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint } from './types';
 
-const assetFormat = 'cocos-neural-probe-models-v1';
+const legacyAssetFormat = 'cocos-neural-probe-models-v1';
+const assetFormat = 'cocos-neural-probe-models-v2';
 
 type SerializedProbeModel = Omit<ProbeModel, 'weights' | 'validation'> & {
-    weights: number[];
-    validation: { position: number[]; expected: number[] }[];
+    weights: string;
+    validation: { position: number[]; expected: string }[];
 };
 
 export interface NeuralProbeModelAssetData {
@@ -55,8 +57,8 @@ export function serializeProbeModels (models: readonly ProbeModel[]): NeuralProb
             geometry: { ...model.geometry },
             metrics: { ...model.metrics },
             timings: { ...model.timings },
-            weights: Array.from(model.weights),
-            validation: model.validation.map(({ position, expected }) => ({ position: [...position], expected: Array.from(expected) })),
+            weights: encodeProbeFloats(model.weights),
+            validation: model.validation.map(({ position, expected }) => ({ position: [...position], expected: encodeProbeFloats(expected) })),
         })),
     };
 }
@@ -65,9 +67,13 @@ function isRecord (value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function isModelAsset (value: unknown): value is { format: typeof assetFormat | typeof legacyAssetFormat; models: unknown[] } {
+    return isRecord(value) && (value.format === assetFormat || value.format === legacyAssetFormat) && Array.isArray(value.models);
+}
+
 /** Read the training identity even when the target volume's bounds have changed. */
 export function readTrainingSourceKeys (value: unknown): Map<ProbeLightKind, string> | null {
-    if (!isRecord(value) || value.format !== assetFormat || !Array.isArray(value.models)
+    if (!isModelAsset(value)
         || value.models.length < 1 || value.models.length > 3) return null;
     const keys = new Map<ProbeLightKind, string>();
     for (const model of value.models) {
@@ -94,7 +100,7 @@ function hasNumbersIn (value: unknown, fields: readonly string[]): boolean {
     return isRecord(value) && fields.every((field) => Number.isFinite(value[field]));
 }
 
-function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: ProbeBounds): ProbeModel {
+function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: ProbeBounds, compact: boolean): ProbeModel {
     if (!isRecord(value)) throw new Error('Invalid neural probe model entry.');
     const {
         lightKind = 'omni', layers, weights, validation, inputCenter, inputScale, activation, output, probeStride,
@@ -122,16 +128,17 @@ function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: Pr
         if (!hasNumbers(point, 3)) throw new Error('The saved neural probe positions are invalid.');
     }
     const weightCount = layers.slice(1).reduce((count, width, index) => count + width * (layers[index] + 1), 0);
-    if (!hasNumbers(weights, weightCount) || !Array.isArray(validation) || validation.length < 1 || validation.length > 3) {
+    const modelWeights = readFloats(weights, weightCount, compact);
+    if (!modelWeights || !Array.isArray(validation) || validation.length < 1 || validation.length > 3) {
         throw new Error('The saved neural probe weights or inference fixtures are invalid.');
     }
     const fixtures = [] as ProbeModel['validation'];
     for (const sample of validation) {
-        if (!isRecord(sample) || !hasNumbers(sample.position, layers[0]) || !hasNumbers(sample.expected, layers[3])) {
+        if (!isRecord(sample) || !hasNumbers(sample.position, layers[0])) {
             throw new Error('The saved neural probe inference fixtures are invalid.');
         }
-        const expected = Float32Array.from(sample.expected);
-        if (!expected.every(Number.isFinite)) throw new Error('The saved neural probe inference fixtures are out of range.');
+        const expected = readFloats(sample.expected, layers[3], compact);
+        if (!expected) throw new Error('The saved neural probe inference fixtures are out of range.');
         fixtures.push({ position: sample.position, expected });
     }
     if (!Number.isFinite(trainedPlacement.placementMs)
@@ -143,20 +150,27 @@ function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: Pr
         throw new Error('The saved neural probe model metadata is invalid.');
     }
 
-    const decoded = { ...value, weights: Float32Array.from(weights), validation: fixtures } as unknown as ProbeModel;
+    const decoded = { ...value, weights: modelWeights, validation: fixtures } as unknown as ProbeModel;
     if (!isProbeModel(decoded, placement, lightKind)) throw new Error('The saved neural probe model does not match this volume.');
     return decoded;
 }
 
+function readFloats (value: unknown, count: number, compact: boolean): Float32Array | null {
+    if (compact) return decodeProbeFloats(value, count);
+    if (!hasNumbers(value, count)) return null;
+    const floats = Float32Array.from(value);
+    return floats.every(Number.isFinite) ? floats : null;
+}
+
 export function deserializeProbeModels (value: unknown, placement: ProbePlacement, lightDomain: ProbeBounds): Map<ProbeLightKind, ProbeModel> {
-    if (!isRecord(value) || value.format !== assetFormat || !Array.isArray(value.models)
+    if (!isModelAsset(value)
         || value.models.length < 1 || value.models.length > 3) {
         throw new Error('Unrecognized neural probe model asset.');
     }
     const models = new Map<ProbeLightKind, ProbeModel>();
     let positions: ProbeModel['placement']['positions'] | undefined;
     for (const entry of value.models) {
-        const model = decodeModel(entry, placement, lightDomain);
+        const model = decodeModel(entry, placement, lightDomain, value.format === assetFormat);
         const kind = model.lightKind ?? 'omni';
         if (models.has(kind)) throw new Error('Duplicate light kind in neural probe model asset.');
         const current = model.placement.positions;
@@ -167,4 +181,17 @@ export function deserializeProbeModels (value: unknown, placement: ProbePlacemen
         models.set(kind, model);
     }
     return models;
+}
+
+/** Validates the layout carried by a saved model, independently of the count selected for new training. */
+export function readSavedProbeLayout (value: unknown, bounds: ProbeBounds, lightDomain: ProbeBounds): readonly ProbePoint[] {
+    const first = isModelAsset(value) ? value.models[0] : null;
+    const count = isRecord(first) ? first.probeCount : null;
+    const { min, max } = bounds;
+    if (typeof count !== 'number' || !Number.isInteger(count) || count < 8 || count > 128
+        || !hasNumbers(min, 3) || !hasNumbers(max, 3) || !min.every((coordinate, axis) => coordinate < max[axis])) {
+        throw new Error('Invalid saved probe layout or bounds.');
+    }
+    const [model] = deserializeProbeModels(value, { min, max, count }, lightDomain).values();
+    return model.placement.positions;
 }

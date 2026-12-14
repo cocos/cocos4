@@ -1,7 +1,11 @@
 import type { Vec3 } from '../../../core';
-import { findSurfaceBlockers } from './surface-blockers';
-import { findSurfaceProbeMask } from './probe-surface-mask';
+import { findSurfaceBlockers, findSurfaceBlockerSteps } from './surface-blockers';
+import { findSurfaceProbeMask, findSurfaceProbeMaskSteps } from './probe-surface-mask';
+import { finishProbeVisibilityWork } from './probe-visibility';
+import { readReceiverVisibilityCache } from './receiver-visibility-cache';
 import type { RuntimeProbeVisibility } from './probe-visibility';
+
+const maxCachedSurfaceMasks = 4096;
 
 export interface ProbeReceiverOccluders {
     /** Minimum and maximum coordinates for each BVH node. */
@@ -17,6 +21,7 @@ export interface ProbeReceiverOccluders {
 export function createExactProbeVisibility (
     positions: readonly Readonly<Vec3>[],
     geometry: ProbeReceiverOccluders,
+    receiverCache?: ArrayBuffer,
 ): RuntimeProbeVisibility {
     const { bounds, links, triangles, surfaceBias } = geometry;
     if (!(bounds instanceof Float32Array) || !(links instanceof Int32Array) || !(triangles instanceof Float32Array)
@@ -26,6 +31,7 @@ export function createExactProbeVisibility (
     }
 
     const stack: number[] = [];
+    const surfaceMasks = new Map<string, Uint32Array | null>();
     const query: RuntimeProbeVisibility = (probeIndex, receiver): boolean => {
         const probe = positions[probeIndex];
         if (!probe) return false;
@@ -56,19 +62,43 @@ export function createExactProbeVisibility (
     query.getSurfaceBlockers = (origin, edgeU, edgeV, maxSegments): readonly number[] | null => (
         findSurfaceBlockers(bounds, links, triangles, origin, edgeU, edgeV, maxSegments)
     );
-    query.getSurfaceProbeMask = (origin, edgeU, edgeV, probeIndex, resolution: 32 | 64 = 32): Uint32Array | null => {
+    query.getSurfaceBlockerSteps = (origin, edgeU, edgeV, maxSegments) => findSurfaceBlockerSteps(
+        bounds, links, triangles, origin, edgeU, edgeV, maxSegments,
+    );
+    function* prepareMask (
+        origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, probeIndex: number, resolution: 32 | 64, cooperative: boolean,
+    ): Generator<void, Uint32Array | null, undefined> {
         const probe = positions[probeIndex];
         if (!probe) return null;
+        // A visibility query belongs to one immutable capture and probe layout. Keep the exact masks
+        // when a receiver is recreated, including when a volume temporarily disables occlusion.
+        const key = [probeIndex, resolution, probe.x, probe.y, probe.z,
+            origin.x, origin.y, origin.z, edgeU.x, edgeU.y, edgeU.z, edgeV.x, edgeV.y, edgeV.z].join(',');
+        const cached = surfaceMasks.get(key);
+        if (cached !== undefined) return cached?.slice() ?? null;
         const from = [probe.x, probe.y, probe.z];
         const direction = [0, 0, 0];
-        return findSurfaceProbeMask(geometry, origin, edgeU, edgeV, probe, (triangle, point) => {
+        const triangleOccludes = (triangle: number, point: Readonly<Vec3>): boolean => {
             direction[0] = point.x - probe.x;
             direction[1] = point.y - probe.y;
             direction[2] = point.z - probe.z;
             const distance = Math.hypot(direction[0], direction[1], direction[2]);
             return distance > surfaceBias && crossesTriangle(triangles, triangle * 9, from, direction, 0.5 * surfaceBias / distance);
-        }, (point) => query(probeIndex, point), resolution);
-    };
+        };
+        const visible = (point: Readonly<Vec3>): boolean => query(probeIndex, point);
+        const args = [geometry, origin, edgeU, edgeV, probe, triangleOccludes, visible, resolution] as const;
+        const mask = cooperative ? yield* findSurfaceProbeMaskSteps(...args) : findSurfaceProbeMask(...args);
+        if (surfaceMasks.size >= maxCachedSurfaceMasks) surfaceMasks.delete(surfaceMasks.keys().next().value!);
+        surfaceMasks.set(key, mask?.slice() ?? null);
+        return mask;
+    }
+    query.getSurfaceProbeMask = (origin, edgeU, edgeV, probeIndex, resolution = 32): Uint32Array | null => (
+        finishProbeVisibilityWork(prepareMask(origin, edgeU, edgeV, probeIndex, resolution, false))
+    );
+    query.getSurfaceProbeMaskSteps = (origin, edgeU, edgeV, probeIndex, resolution = 32) => (
+        prepareMask(origin, edgeU, edgeV, probeIndex, resolution, true)
+    );
+    query.readBakedReceiver = readReceiverVisibilityCache(receiverCache, positions, geometry);
     return query;
 }
 

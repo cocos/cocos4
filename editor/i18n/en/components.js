@@ -42,9 +42,11 @@ module.exports = {
         probeVolume: {
             range: 'Range',
             advanced: 'Advanced',
+            showPositions: 'Show Probe Positions',
         },
         geometryProbeVolume: {
             rangeHint: 'Move or scale the node to adjust the bounds in Scene View.',
+            showPositionsTip: 'Show the active or saved probe layout while this node is selected. Generate a layout or start Scene View Preview to see automatically placed probes.',
             startEditorPreview: 'Start Scene View Preview',
             stopEditorPreview: 'Stop Scene View Preview',
             editorPreviewTip: 'Preview indirect lighting in Scene View. To stop it, set Editor Realtime Preview to 0 in Advanced.',
@@ -59,6 +61,7 @@ module.exports = {
         },
         neuralProbeVolume: {
             experimental: 'Experimental',
+            showPositionsTip: 'Show the active probe layout or the positions stored in the bound model while this node is selected.',
             startEditorPreview: 'Start Scene View Preview',
             stopEditorPreview: 'Stop Scene View Preview',
             editorPreviewTip: 'Preview the model in Scene View. To stop it, set Editor Realtime Preview to 0 in Advanced.',
@@ -67,6 +70,12 @@ module.exports = {
             actionPending: 'Training the probe model…',
             actionComplete: 'Training complete. Save the scene to store and bind the model.',
             actionFailed: 'The model could not be trained. Check the scene and Creator Console.',
+            correctionBake: 'Bake Local Lighting Correction',
+            correctionBakeTip: 'Sample light poses in the current scene and validate leak corrections. Save accepted corrections to a separate JSON asset.',
+            correctionPending: 'Baking lighting correction offline…',
+            correctionComplete: 'Correction saved. Assign it to Local Probe Correction Asset to apply it.',
+            correctionEmpty: 'No sampled correction passed independent validation.',
+            correctionFailed: 'The correction bake failed. Check Creator Console.',
             none: 'No probe model is bound.',
             current: 'The saved model matches the current training inputs.',
             preview: 'Scene View uses the active model. Train again after changing geometry or materials used for training.',

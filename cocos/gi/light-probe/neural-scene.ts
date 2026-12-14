@@ -196,6 +196,13 @@ function readMaterial (material: Material | null, textures: Map<Texture2D, Textu
     return { albedo, cullMode, approximate };
 }
 
+function readOccluderMaterial (material: Material | null): SurfaceMaterial | null {
+    const pass = material?.passes[0];
+    if (!pass || !pass.depthStencilState.depthTest || !pass.depthStencilState.depthWrite
+        || pass.defines.USE_ALPHA_TEST || pass.blendState.targets.some((target) => target.blend)) return null;
+    return { albedo: [0, 0, 0], cullMode: pass.rasterizerState.cullMode, approximate: false };
+}
+
 function getTrainingMesh (renderer: MeshRenderer): Mesh | null {
     const { mesh, node } = renderer;
     // Exclude skinning and renderer subclasses without pulling optional engine modules into this feature.
@@ -314,7 +321,12 @@ export function getEditorTrainingInputRevision (root: Node): string {
 
 /* eslint-disable no-await-in-loop -- Yield bounded main-thread slices while sequentially copying geometry. */
 /** Capture the supported static diffuse scene as transferable, independent triangle buffers. */
-export async function captureNeuralScene (root: Node, lightDomain: ProbeBounds, interrupted: () => boolean): Promise<NeuralSceneCapture> {
+export async function captureNeuralScene (
+    root: Node,
+    lightDomain: ProbeBounds,
+    interrupted: () => boolean,
+    options?: { occlusionOnly: boolean },
+): Promise<NeuralSceneCapture> {
     const diagnostics: NeuralSceneDiagnostics = {
         meshRenderers: 0,
         sourceSubMeshes: 0,
@@ -374,7 +386,10 @@ export async function captureNeuralScene (root: Node, lightDomain: ProbeBounds, 
             }
 
             const renderMaterial = renderer.getRenderMaterial(slot) ?? null;
-            if (!materialCache.has(renderMaterial)) materialCache.set(renderMaterial, readMaterial(renderMaterial, textures));
+            if (!materialCache.has(renderMaterial)) {
+                const material = options?.occlusionOnly ? readOccluderMaterial(renderMaterial) : readMaterial(renderMaterial, textures);
+                materialCache.set(renderMaterial, material);
+            }
             const material = materialCache.get(renderMaterial);
             if (!material) {
                 ++diagnostics.unsupportedMaterials;

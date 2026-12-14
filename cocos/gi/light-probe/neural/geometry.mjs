@@ -1,3 +1,5 @@
+import { unpackSurfaceHierarchy } from './geometry-surface-cache.mjs';
+
 export const triangleProxyVersion = 'static-triangle-diffuse-proxy-v1';
 
 const leafSize = 8;
@@ -83,7 +85,9 @@ export function buildTriangleProxy(snapshot, options = {}) {
     }
     if (!validCount) throw new Error('The static scene contains no nondegenerate triangles.');
 
-    const nodes = [];
+    const surfaceCache = options.surfaceCache?.matchesSnapshot(snapshot) ? options.surfaceCache : undefined;
+    const restored = surfaceCache && unpackSurfaceHierarchy(surfaceCache.hierarchy, order, validCount, triangleBounds, leafSize);
+    const nodes = restored || [];
     function subdivide(start, end) {
         const bounds = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
         const centersMin = [Infinity, Infinity, Infinity];
@@ -123,7 +127,22 @@ export function buildTriangleProxy(snapshot, options = {}) {
         return index;
     }
 
-    subdivide(0, validCount);
+    if (restored) {
+        order.set(surfaceCache.hierarchy.order);
+        ++surfaceCache.bvhHits;
+    } else {
+        subdivide(0, validCount);
+        if (surfaceCache) {
+            if (surfaceCache.hierarchy) surfaceCache.discardPaths();
+            const bounds = new Float32Array(nodes.length * 6);
+            const links = new Int32Array(nodes.length * 4);
+            for (const [index, node] of nodes.entries()) {
+                bounds.set(node.bounds, index * 6);
+                links.set([node.start, node.end, node.left, node.right], index * 4);
+            }
+            surfaceCache.hierarchy = { order: order.slice(0, validCount), bounds, links };
+        }
+    }
     const dimensions = lightDomain.max.map((value, axis) => value - lightDomain.min[axis]);
     const diagonal = Math.hypot(...dimensions);
     const surfaceBias = Math.max(1e-6, Math.min(0.01, diagonal * 2e-5));
@@ -141,12 +160,6 @@ export function buildTriangleProxy(snapshot, options = {}) {
         return 1 / (1 + outsideSquared / (influence * influence));
     }
 
-    // The pair stratum represents twice the physical area in oriented samples.
-    const weights = [0, 0];
-    for (let i = 0; i < validCount; ++i) {
-        const triangle = order[i];
-        weights[twoSided?.[triangle] ? 1 : 0] += areas[triangle] * importance(triangle);
-    }
     function samplePatches(requestedPatches, maximum) {
         if (!Number.isInteger(requestedPatches) || requestedPatches < 2 || requestedPatches > maximum) {
             throw new Error('Invalid diffuse patch budget.');
@@ -204,26 +217,55 @@ export function buildTriangleProxy(snapshot, options = {}) {
     }
 
     const stack = [];
-    function occluded(origin, end) {
+    const rayDirection = [0, 0, 0];
+    const inverseDirection = [0, 0, 0];
+    const directionalEnd = [0, 0, 0];
+
+    function setInverseDirection(dx, dy, dz) {
+        inverseDirection[0] = dx ? 1 / dx : 0;
+        inverseDirection[1] = dy ? 1 / dy : 0;
+        inverseDirection[2] = dz ? 1 / dz : 0;
+    }
+
+    // Adjacent cone rays often reach patches behind the same wall. Keep just a
+    // triangle hint per probe on this immutable proxy, never a visibility bit.
+    const recentBlockers = [];
+    function occluded(origin, end, probe = -1) {
         const dx = end[0] - origin[0];
         const dy = end[1] - origin[1];
         const dz = end[2] - origin[2];
         const distance = Math.hypot(dx, dy, dz);
         if (distance <= surfaceBias) return false;
         const epsilon = 0.5 * surfaceBias / distance;
-        const direction = [dx, dy, dz];
-        const inverse = direction.map((axis) => axis ? 1 / axis : 0);
+        rayDirection[0] = dx;
+        rayDirection[1] = dy;
+        rayDirection[2] = dz;
+        setInverseDirection(dx, dy, dz);
+        if (probe >= 0) {
+            const hint = recentBlockers[probe];
+            // Repeat both tests with this segment and its own endpoint bias. A
+            // miss (including a ray through a doorway) always traverses the BVH.
+            if (hint && crossesBox(origin, inverseDirection, hint.bounds, epsilon)
+                && crossesTriangle(origin, rayDirection, positions, edges, hint.triangle, epsilon)) return true;
+        }
         let queued = 1;
         stack[0] = 0;
         while (queued) {
             const node = nodes[stack[--queued]];
-            if (!crossesBox(origin, inverse, node.bounds, epsilon)) continue;
+            if (!crossesBox(origin, inverseDirection, node.bounds, epsilon)) continue;
             if (node.left >= 0) {
                 stack[queued++] = node.right;
                 stack[queued++] = node.left;
             } else {
                 for (let i = node.start; i < node.end; ++i) {
-                    if (crossesTriangle(origin, direction, positions, edges, order[i], epsilon)) return true;
+                    if (crossesTriangle(origin, rayDirection, positions, edges, order[i], epsilon)) {
+                        if (probe >= 0) {
+                            const hint = recentBlockers[probe] ??= {};
+                            hint.bounds = node.bounds;
+                            hint.triangle = order[i];
+                        }
+                        return true;
+                    }
                 }
             }
         }
@@ -250,14 +292,14 @@ export function buildTriangleProxy(snapshot, options = {}) {
     }
 
     function firstHitDistance(origin, direction, limit, hit) {
-        const inverse = direction.map(axis => axis ? 1 / axis : 0);
+        setInverseDirection(direction[0], direction[1], direction[2]);
         const epsilon = 0.5 * surfaceBias;
         let closest = limit;
         let queued = 1;
         stack[0] = 0;
         while (queued) {
             const node = nodes[stack[--queued]];
-            if (!crossesBox(origin, inverse, node.bounds, epsilon, closest)) continue;
+            if (!crossesBox(origin, inverseDirection, node.bounds, epsilon, closest)) continue;
             if (node.left >= 0) {
                 stack[queued++] = node.right;
                 stack[queued++] = node.left;
@@ -275,20 +317,28 @@ export function buildTriangleProxy(snapshot, options = {}) {
         return closest;
     }
 
+    function surfaceHitAt(triangle, direction, distance) {
+        const address = triangle * 3;
+        const normal = [normals[address], normals[address + 1], normals[address + 2]];
+        const front = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2] < 0;
+        if (!front && !twoSided?.[triangle]) return { distance, normal, albedo: null, triangle };
+        if (!front) for (let axis = 0; axis < 3; ++axis) normal[axis] = -normal[axis];
+        return { distance, normal, albedo: albedos.subarray(address, address + 3), triangle };
+    }
+
+    function replaySurfaceHit(origin, direction, triangle) {
+        const distance = triangleIntersection(origin, direction, positions, edges, triangle);
+        return Number.isFinite(distance) && distance > 0.5 * surfaceBias ? surfaceHitAt(triangle, direction, distance) : null;
+    }
+
     /** A back face can block the ray even when the material does not reflect from that side. */
     function firstSurfaceHit(origin, direction, limit = Infinity) {
         const hit = { triangle: -1 };
         const distance = firstHitDistance(origin, direction, limit, hit);
-        if (hit.triangle < 0) return null;
-        const address = hit.triangle * 3;
-        const normal = [normals[address], normals[address + 1], normals[address + 2]];
-        const front = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2] < 0;
-        if (!front && !twoSided?.[hit.triangle]) return { distance, normal, albedo: null };
-        if (!front) for (let axis = 0; axis < 3; ++axis) normal[axis] = -normal[axis];
-        return { distance, normal, albedo: albedos.subarray(address, address + 3) };
+        return hit.triangle < 0 ? null : surfaceHitAt(hit.triangle, direction, distance);
     }
 
-    function packReceiverOccluders() {
+    function packReceiverOccluders(includeMaterials = false) {
         // Keep the main-thread copy bounded. Large scenes still have the depth atlas.
         if (validCount > 16_384) return undefined;
         const bounds = new Float32Array(nodes.length * 6);
@@ -298,12 +348,18 @@ export function buildTriangleProxy(snapshot, options = {}) {
             links.set([node.start, node.end, node.left, node.right], index * 4);
         }
         const triangles = new Float32Array(validCount * 9);
+        const materials = includeMaterials ? new Float32Array(validCount * 7) : undefined;
         for (let i = 0; i < validCount; ++i) {
             const triangle = order[i];
             triangles.set(positions.subarray(triangle * 9, triangle * 9 + 3), i * 9);
             triangles.set(edges.subarray(triangle * 6, triangle * 6 + 6), i * 9 + 3);
+            if (materials) {
+                materials.set(normals.subarray(triangle * 3, triangle * 3 + 3), i * 7);
+                materials.set(albedos.subarray(triangle * 3, triangle * 3 + 3), i * 7 + 3);
+                materials[i * 7 + 6] = twoSided?.[triangle] ?? 0;
+            }
         }
-        return { bounds, links, triangles, surfaceBias };
+        return { bounds, links, triangles, surfaceBias, ...(materials ? { materials } : {}) };
     }
 
     const worldBounds = nodes[0].bounds;
@@ -318,18 +374,31 @@ export function buildTriangleProxy(snapshot, options = {}) {
     let spotlightProxy;
     const shared = {
         lightDomain,
+        surfaceCache,
         triangleCount: validCount,
         surfaceBias,
         occluded,
         firstHitDistance,
         firstSurfaceHit,
+        replaySurfaceHit,
         packReceiverOccluders,
         // Unit direction from a surface sample toward a distant light. A
         // segment longer than the mesh diagonal reaches past every blocker.
-        occludedDirection: (point, direction) => occluded(point, point.map((x, axis) => x + direction[axis] * rayLength)),
+        occludedDirection: (point, direction) => {
+            for (let axis = 0; axis < 3; ++axis) directionalEnd[axis] = point[axis] + direction[axis] * rayLength;
+            return occluded(point, directionalEnd);
+        },
         surfaceDistance,
         nearSurface: (point, clearance) => surfaceDistance(point, clearance) < clearance,
     };
+    if (options.occlusionOnly) return shared;
+
+    // The pair stratum represents twice the physical area in oriented samples.
+    const weights = [0, 0];
+    for (let i = 0; i < validCount; ++i) {
+        const triangle = order[i];
+        weights[twoSided?.[triangle] ? 1 : 0] += areas[triangle] * importance(triangle);
+    }
     return {
         ...shared,
         patches: samplePatches(options.patchBudget ?? defaultPatchBudget, maxPatchBudget),
@@ -373,7 +442,9 @@ function triangleIntersection(origin, direction, positions, edges, triangle) {
     const vx = edges[edgeOffset + 3];
     const vy = edges[edgeOffset + 4];
     const vz = edges[edgeOffset + 5];
-    const [dx, dy, dz] = direction;
+    const dx = direction[0];
+    const dy = direction[1];
+    const dz = direction[2];
     const hx = dy * vz - dz * vy;
     const hy = dz * vx - dx * vz;
     const hz = dx * vy - dy * vx;

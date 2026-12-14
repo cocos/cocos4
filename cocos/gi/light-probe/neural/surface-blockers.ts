@@ -1,4 +1,5 @@
 import { Vec3 } from '../../../core/math/vec3';
+import { finishProbeVisibilityWork } from './probe-visibility';
 
 type Segment = [number, number, number, number];
 
@@ -17,6 +18,19 @@ export function findSurfaceBlockers (
     edgeV: Readonly<Vec3>,
     maxSegments: number,
 ): readonly number[] | null {
+    return finishProbeVisibilityWork(findSurfaceBlockerSteps(bounds, links, triangles, origin, edgeU, edgeV, maxSegments, false));
+}
+
+export function* findSurfaceBlockerSteps (
+    bounds: Float32Array,
+    links: Int32Array,
+    triangles: Float32Array,
+    origin: Readonly<Vec3>,
+    edgeU: Readonly<Vec3>,
+    edgeV: Readonly<Vec3>,
+    maxSegments: number,
+    cooperative = true,
+): Generator<void, readonly number[] | null, undefined> {
     const normal = Vec3.cross(new Vec3(), edgeU, edgeV);
     const area = normal.length();
     if (!Number.isFinite(origin.x) || !Number.isFinite(origin.y) || !Number.isFinite(origin.z)
@@ -43,6 +57,7 @@ export function findSurfaceBlockers (
     let testedTriangles = 0;
     while (stack.length) {
         if (++visitedNodes > maxVisitedNodes) return null;
+        if (cooperative && (visitedNodes & 31) === 0) yield;
         const node = stack.pop()!;
         const offset = node * 6;
         if (!overlapsPlane(bounds, offset, origin, normal, absNormal, lower, upper)) continue;
@@ -53,6 +68,7 @@ export function findSurfaceBlockers (
         }
         for (let triangle = links[link]; triangle < links[link + 1]; ++triangle) {
             if (++testedTriangles > maxTestedTriangles) return null;
+            if (cooperative && (testedTriangles & 15) === 0) yield;
             const start = triangle * 9;
             const first = vertices[0].set(triangles[start] - origin.x, triangles[start + 1] - origin.y, triangles[start + 2] - origin.z);
             vertices[1].set(first.x + triangles[start + 3], first.y + triangles[start + 4], first.z + triangles[start + 5]);

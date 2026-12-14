@@ -4,7 +4,7 @@ const preview = require('./neural-probe-volume-footer');
 const rangeFields = ['boundsCenter', 'boundsSize'];
 const rangeLimits = ['minPosition', 'maxPosition'];
 const lightingFields = ['lights', 'indirectIntensity'];
-const modelFields = ['modelAsset'];
+const surfaceCacheFields = ['useSurfaceCache', 'surfaceCacheAsset'];
 const internalFields = ['uuid', 'enabled', '__scriptAsset'];
 
 exports.template = `
@@ -50,9 +50,9 @@ exports.close = preview.close;
 exports.update = function(dump) {
     const values = dump?.value || {};
     const geometry = dump?.type === 'cc.GeometryProbeVolume';
-    const mainRangeFields = rangeFields.every((name) => values[name]?.visible) ? rangeFields : rangeLimits;
+    const mainRangeFields = [...(rangeFields.every((name) => values[name]?.visible) ? rangeFields : rangeLimits), 'showProbePositions'];
     const primaryLightingFields = geometry ? [...lightingFields, 'geometryQuality'] : lightingFields;
-    const primaryModelFields = geometry ? [] : modelFields;
+    const primaryModelFields = geometry ? surfaceCacheFields : ['modelAsset', ...surfaceCacheFields, 'bakeSurfaceCacheOnSave'];
     const primary = new Set([...internalFields, ...mainRangeFields, ...primaryLightingFields, ...primaryModelFields]);
     this.$.experimental.hidden = geometry;
     this.$.rangeHint.hidden = !geometry;

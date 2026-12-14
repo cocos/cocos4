@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { JSB } from 'internal:constants';
+import { JSB, MINIGAME, PREVIEW, WECHAT } from 'internal:constants';
 import { Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { SubModel } from '../render-scene/scene/submodel';
@@ -159,11 +159,16 @@ export enum ModelLocalBindings {
     // Keep existing local bindings identical to the native layouts. These optional buffers are Web-only.
     UBO_NEURAL_SURFACE_SH,
     UBO_NEURAL_POINT_SHADOW,
+    UBO_NEURAL_VOLUME_SH,
     COUNT,
 }
-const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + (JSB ? 0 : 2);
+// Ordinary Creator previews keep their layout unless the WebGL2 probe experiment is requested at startup.
+const previewNeuralVolumeSH = PREVIEW && typeof location !== 'undefined'
+    && new URLSearchParams(location.search).get('neuralProbeSharedSH') === '1';
+export const HAS_NEURAL_VOLUME_SH_LAYOUT = !JSB && ((MINIGAME && WECHAT) || previewNeuralVolumeSH);
+const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + (JSB ? 0 : 2) + Number(HAS_NEURAL_VOLUME_SH_LAYOUT);
 const LOCAL_SAMPLER_COUNT = ModelLocalBindings.UBO_NEURAL_SURFACE_SH - ModelLocalBindings.SAMPLER_JOINTS;
-const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - ModelLocalBindings.UBO_NEURAL_POINT_SHADOW - 1;
+const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - ModelLocalBindings.UBO_NEURAL_VOLUME_SH - 1;
 
 export enum SetIndex {
     GLOBAL,
@@ -812,6 +817,8 @@ export class UBONeuralSurfaceSH {
     public static readonly GRID_POINTS = UBONeuralSurfaceSH.GRID_SIZE ** 2;
     public static readonly COEFFICIENT_VECTORS = UBOSHEnum.COUNT / 4;
     public static readonly GRID_VECTORS = UBONeuralSurfaceSH.GRID_POINTS * UBONeuralSurfaceSH.COEFFICIENT_VECTORS;
+    /** The shared variant reuses the start of the receiver SH array for per-site mask slots. */
+    public static readonly SHARED_MASK_SLOTS_OFFSET = 8;
     public static readonly MAX_BLOCKERS = 32;
     public static readonly BLOCKER_COUNT_OFFSET = 8 + UBONeuralSurfaceSH.GRID_VECTORS * 4;
     public static readonly BLOCKERS_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 4;
@@ -883,6 +890,31 @@ export class UBONeuralPointShadow {
 if (!JSB) {
     localDescriptorSetLayout.layouts[UBONeuralPointShadow.NAME] = UBONeuralPointShadow.LAYOUT;
     localDescriptorSetLayout.bindings[UBONeuralPointShadow.BINDING] = UBONeuralPointShadow.DESCRIPTOR;
+}
+
+/** A single table of packed SH coefficients shared by the receivers of one runtime field. */
+export class UBONeuralVolumeSH {
+    public static readonly MAX_PROBES = 128;
+    public static readonly VECTORS = UBONeuralVolumeSH.MAX_PROBES * UBONeuralSurfaceSH.COEFFICIENT_VECTORS;
+    public static readonly COUNT = UBONeuralVolumeSH.MAX_PROBES * UBOSHEnum.COUNT;
+    public static readonly SIZE = UBONeuralVolumeSH.COUNT * Float32Array.BYTES_PER_ELEMENT;
+    public static readonly NAME = 'CCNeuralVolumeSH';
+    public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_VOLUME_SH;
+    public static readonly DESCRIPTOR = new DescriptorSetLayoutBinding(
+        UBONeuralVolumeSH.BINDING,
+        DescriptorType.UNIFORM_BUFFER,
+        1,
+        ShaderStageFlagBit.FRAGMENT,
+        MemoryAccessBit.READ_ONLY,
+        ViewDimension.BUFFER,
+    );
+    public static readonly LAYOUT = new UniformBlock(SetIndex.LOCAL, UBONeuralVolumeSH.BINDING, UBONeuralVolumeSH.NAME, [
+        new Uniform('cc_neural_volume_probe_sh', Type.FLOAT4, UBONeuralVolumeSH.VECTORS),
+    ], 1);
+}
+if (HAS_NEURAL_VOLUME_SH_LAYOUT) {
+    localDescriptorSetLayout.layouts[UBONeuralVolumeSH.NAME] = UBONeuralVolumeSH.LAYOUT;
+    localDescriptorSetLayout.bindings[UBONeuralVolumeSH.BINDING] = UBONeuralVolumeSH.DESCRIPTOR;
 }
 
 /**

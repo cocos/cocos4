@@ -6,6 +6,7 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const test = require('node:test');
 const { runNeuralProbeBuildPreflight } = require('../../editor/extensions/neural-probe-model/build-preflight');
+const { validateModelStructure } = require('../../editor/extensions/neural-probe-model/validation');
 const neuralProbeVolumeFooter = require('../../editor/inspector/components/neural-probe-volume-footer');
 
 const stageScript = path.resolve(__dirname, '../../scripts/stage-creator-neural-probe-extension.cjs');
@@ -59,6 +60,25 @@ async function callRoute(route, body, token) {
     await route.handle(req, res);
     return res;
 }
+
+test('build validation accepts stored Float32 models and rejects invalid weights', () => {
+    const asset = modelAsset(1);
+    const model = asset.models[0];
+    const pack = (values) => {
+        const bytes = Buffer.alloc(values.length * 4);
+        for (const [index, value] of values.entries()) bytes.writeFloatLE(value, index * 4);
+        return bytes.toString('base64');
+    };
+    assert.ok(validateModelStructure(asset));
+    asset.format = 'cocos-neural-probe-models-v2';
+    model.weights = pack(model.weights);
+    model.validation[0].expected = pack(model.validation[0].expected);
+    assert.ok(validateModelStructure(asset));
+    const weights = Buffer.from(model.weights, 'base64');
+    weights.writeFloatLE(Infinity, 0);
+    model.weights = weights.toString('base64');
+    assert.equal(validateModelStructure(asset), false);
+});
 
 test('Scene View preview button edits the numeric property while the model check is pending', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -118,6 +138,57 @@ test('Scene View preview button edits the numeric property while the model check
         ]);
     } finally {
         completeCheck('current');
+        neuralProbeVolumeFooter.close.call(panel);
+    }
+});
+
+test('Scene View correction bake reports its AssetDB result without binding it', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const previousEditor = global.Editor;
+    t.after(() => {
+        if (previousEditor) global.Editor = previousEditor;
+        else delete global.Editor;
+    });
+    const url = 'db://assets/NeuralProbeModels/local-correction-fixture.json';
+    let finishBake;
+    const bake = new Promise((resolve) => { finishBake = resolve; });
+    const requests = [];
+    global.Editor = {
+        I18n: { t: (key) => key },
+        Message: {
+            addBroadcastListener() {},
+            removeBroadcastListener() {},
+            request(module, method, data) { requests.push([module, method, data]); return bake; },
+        },
+    };
+    function button() {
+        const attrs = new Set();
+        return {
+            attrs,
+            setAttribute(name) { attrs.add(name); },
+            removeAttribute(name) { attrs.delete(name); },
+            addEventListener(name, callback) { this.confirm = callback; },
+            removeEventListener() {},
+        };
+    }
+    const panel = { $: { preview: button(), correction: button(), status: {}, correctionStatus: {} } };
+    const model = { value: 'trained-model' };
+    const correction = { value: null };
+    const dump = { value: { uuid: { value: 'volume' }, modelAsset: model, localProbeCorrectionAsset: correction, editorPreview: { value: 0 } } };
+    neuralProbeVolumeFooter.ready.call(panel);
+    try {
+        neuralProbeVolumeFooter.update.call(panel, dump);
+        const pending = panel.$.correction.confirm();
+        await panel.$.correction.confirm();
+        assert.deepEqual(requests, [['scene', 'execute-component-method', { uuid: 'volume', name: 'bakeAutomaticProbeCorrectionInEditor', args: [] }]]);
+        assert.ok(panel.$.correction.attrs.has('disabled'));
+        finishBake({ count: 2, url });
+        await pending;
+        assert.match(panel.$.correctionStatus.textContent, /correctionComplete.*local-correction-fixture\.json/);
+        assert.equal(correction.value, null);
+        assert.equal(model.value, 'trained-model');
+    } finally {
+        finishBake({ count: 0 });
         neuralProbeVolumeFooter.close.call(panel);
     }
 });
@@ -326,4 +397,127 @@ test('build preflight checks saved model references and distinguishes authoritat
     await fs.writeFile(packageFile, JSON.stringify({ version: '3.8.8' }));
     const skipped = await runNeuralProbeBuildPreflight({ ...context, getScenes: () => assert.fail('Cocos3 must not inspect assets') });
     assert.deepEqual(skipped, { status: 'skipped', checkedVolumes: 0, unverifiedFingerprints: 0, warnings: [] });
+});
+
+test('Scene View saves persist and reuse a binary Surface Cache alongside a one-shot model save', async () => {
+    const ts = require('typescript');
+    const vm = require('node:vm');
+    const { webcrypto } = require('node:crypto');
+    const file = path.resolve(__dirname, '../../cocos/gi/light-probe/neural/scene-view-model-asset.ts');
+    const { outputText } = ts.transpileModule(await fs.readFile(file, 'utf8'), {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    });
+    class BufferAsset {
+        constructor(bytes, uuid) {
+            this.bytes = Uint8Array.from(bytes).buffer;
+            this.uuid = uuid;
+        }
+        buffer() { return this.bytes; }
+        validate() { return true; }
+    }
+    const scene = { uuid: 'fixture-scene' };
+    const facade = { modeName: 'general' };
+    const created = new Map();
+    const loaded = new Map();
+    const saves = [];
+    const warnings = [];
+    let succeeds = false;
+    let prepared = 0;
+    let modelPrepared = 0;
+    let model = null;
+    let cache = null;
+    let latest = Uint8Array.of(0x4e, 0x50, 0, 0xff).buffer;
+    let failImport = false;
+    let revision = 0;
+    let invalidateDuringImport = false;
+    const manager = {
+        getCurrentFacade() { return facade; },
+        async saveScene() { saves.push({ model, cache }); return succeeds; },
+    };
+    const mockModules = {
+        'internal:constants': { EDITOR_NOT_IN_PREVIEW: true },
+        '../../../asset/asset-manager/asset-manager': { default: { loadAny: (uuid, cb) => cb(null, loaded.get(uuid)) } },
+        '../../../asset/assets/buffer-asset': { BufferAsset },
+        '../../../core': { warn: (error) => warnings.push(String(error)) },
+        '../../../game/director': { director: { getScene: () => scene } },
+        './model-asset': {},
+    };
+    const exports = {};
+    vm.runInNewContext(outputText, {
+        exports, require: (name) => mockModules[name], Buffer, crypto: webcrypto, TextEncoder,
+        cce: { SceneFacadeManager: manager },
+        Editor: { Message: {
+            async request(packageName, message, url, contents) {
+                assert.equal(packageName, 'asset-db');
+                if (message === 'query-asset-info') {
+                    if (url === scene.uuid) return { url: 'db://assets/fixture.scene' };
+                    if (url === 'db://assets/NeuralProbeModels') return { uuid: 'folder' };
+                    return created.get(url);
+                }
+                assert.equal(message, 'create-asset');
+                assert.match(url, /surface-cache-fixture-scene-fixture-volume-[a-f0-9]{64}\.bin$/);
+                assert.ok(Buffer.isBuffer(contents));
+                assert.deepEqual(Array.from(contents), Array.from(new Uint8Array(latest)));
+                if (failImport) throw new Error('test AssetDB failure');
+                const asset = new BufferAsset(contents, `fixture-asset-${created.size}`);
+                created.set(url, asset);
+                loaded.set(asset.uuid, asset);
+                if (invalidateDuringImport) ++revision;
+                return asset;
+            },
+        } },
+    });
+    const cancel = exports.deferSceneViewProbeSurfaceCacheSave({
+        scene, componentUuid: 'fixture-volume',
+        async prepare() {
+            ++prepared;
+            const captured = revision;
+            return { cache: latest, current: () => captured === revision };
+        },
+        getAsset: () => cache, bind: (value) => { cache = value; },
+    });
+    exports.deferSceneViewProbeSave({
+        scene,
+        async prepare() {
+            ++modelPrepared;
+            return { current: () => true, bind() { model = 'model-bound'; return () => { model = null; }; } };
+        },
+    });
+
+    assert.equal(await manager.saveScene(), false);
+    assert.equal(saves[0].model, 'model-bound');
+    assert.ok(saves[0].cache instanceof BufferAsset);
+    assert.equal(cache, null);
+    assert.equal(model, null);
+    assert.equal(created.size, 1);
+
+    succeeds = true;
+    assert.equal(await manager.saveScene(), true);
+    assert.equal(cache, saves[0].cache);
+    assert.equal(model, 'model-bound');
+
+    latest = latest.slice(0);
+    assert.equal(await manager.saveScene(), true);
+    assert.equal(cache, saves[0].cache);
+    assert.equal(created.size, 1);
+    assert.equal(prepared, 3);
+
+    latest = Uint8Array.of(0x4e, 0x50, 0, 0xfe).buffer;
+    failImport = true;
+    assert.equal(await manager.saveScene(), true);
+    assert.equal(cache, saves[0].cache);
+    assert.match(warnings[0], /test AssetDB failure/);
+    failImport = false;
+    invalidateDuringImport = true;
+    assert.equal(await manager.saveScene(), true);
+    assert.equal(cache, saves[0].cache, 'An edited scene must not bind a stale save candidate');
+    invalidateDuringImport = false;
+    assert.equal(await manager.saveScene(), true);
+    assert.notEqual(cache, saves[0].cache);
+    assert.equal(created.size, 2);
+    assert.equal(modelPrepared, 2, 'The one-shot model save was not re-prepared on later scene saves');
+
+    cancel();
+    await manager.saveScene();
+    assert.equal(prepared, 6);
 });

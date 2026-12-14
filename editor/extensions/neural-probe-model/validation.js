@@ -15,6 +15,18 @@ function numbers(value, count) {
         && value.every((number) => Number.isFinite(Math.fround(typeof number === 'number' ? number : NaN)));
 }
 
+function storedFloats(value, count, compact) {
+    if (!compact) return numbers(value, count);
+    const byteLength = 4 * count;
+    if (typeof value !== 'string' || value.length !== Math.ceil(byteLength / 3) * 4) return false;
+    const bytes = Buffer.from(value, 'base64');
+    if (bytes.length !== byteLength || bytes.toString('base64') !== value) return false;
+    for (let offset = 0; offset < byteLength; offset += 4) {
+        if (!Number.isFinite(bytes.readFloatLE(offset))) return false;
+    }
+    return true;
+}
+
 function fields(value, names) {
     return record(value) && names.every((name) => Number.isFinite(value[name]));
 }
@@ -37,7 +49,9 @@ function matchesVolume(value, target) {
 }
 
 function validateModelStructure(value) {
-    if (!record(value) || value.format !== 'cocos-neural-probe-models-v1' || !Array.isArray(value.models)
+    if (!record(value)) return false;
+    const compact = value.format === 'cocos-neural-probe-models-v2';
+    if ((!compact && value.format !== 'cocos-neural-probe-models-v1') || !Array.isArray(value.models)
         || value.models.length < 1 || value.models.length > 3) { return false; }
     const probeCount = value.models[0]?.probeCount;
     if (!Number.isSafeInteger(probeCount) || probeCount <= 0) { return false; }
@@ -63,8 +77,9 @@ function validateModelStructure(value) {
             || !model.lightDomain.min.every((point, axis) => point < model.lightDomain.max[axis])) { return false; }
 
         const weightCount = layers.slice(1).reduce((count, width, index) => count + width * (layers[index] + 1), 0);
-        if (!numbers(model.weights, weightCount) || !Array.isArray(validation) || validation.length < 1 || validation.length > 3
-            || !validation.every((sample) => record(sample) && numbers(sample.position, layers[0]) && numbers(sample.expected, layers[3]))
+        if (!storedFloats(model.weights, weightCount, compact) || !Array.isArray(validation) || validation.length < 1 || validation.length > 3
+            || !validation.every((sample) => record(sample) && numbers(sample.position, layers[0])
+                && storedFloats(sample.expected, layers[3], compact))
             || !Number.isFinite(placement.placementMs)
             || !fields(placement.stats, ['candidates', 'pilotCount', 'validation', 'learnedError', 'baselineError'])
             || !fields(model.training, ['samples', 'heldout', 'epochs', 'patchCount'])

@@ -4,13 +4,17 @@ import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-v
 import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/neural/probe-worker';
 import type { NeuralSceneCapture } from '../../cocos/gi/light-probe/neural-scene';
 import { Vec3 } from '../../cocos/core';
+import { director, Director } from '../../cocos/game/director';
 import type { IWorker } from '../../cocos/misc/worker';
 import { Node } from '../../cocos/scene-graph/node';
 import { Scene } from '../../cocos/scene-graph/scene';
 
+jest.mock('internal:constants', () => ({ ...jest.requireActual('internal:constants'), PREVIEW: false, MINIGAME: false }));
+
 jest.mock('../../cocos/gi/light-probe/neural/probe-worker', () => ({
     openProbeWorker: jest.fn(),
     supportsGeometryProbeWorker: jest.fn(),
+    usesPackagedGeometryWorker: true,
 }));
 jest.mock('../../cocos/gi/light-probe/neural-scene', () => ({
     captureNeuralScene: (): Promise<NeuralSceneCapture> => Promise.resolve({
@@ -40,21 +44,35 @@ const occluders = {
 class FakeGeometryWorker implements IWorker {
     public terminated = false;
     public failEvaluation = false;
+    public holdFirst = false;
+    public deferredBounces = true;
+    public holdContinuation = false;
     private receive: ((data: any) => void) | null = null;
 
     public onMessage (listener: (message: any) => void): void { this.receive = listener; }
     public onError (): void { /* Tests return an explicit geometry error. */ }
     public terminate (): void { this.terminated = true; }
+    public reply (id: number, coefficient: number, first = false): void {
+        this.receive?.({
+            type: first ? 'geometry-guide-first-bounce' : 'geometry-guide-result',
+            id,
+            values: [new Float32Array(8 * 27).fill(coefficient)],
+        });
+    }
 
-    public postMessage = jest.fn(({ type, id, poses, positions: custom, options }: any): void => {
+    public postMessage = jest.fn(({ type, id, poses, positions: custom, options, progressive, resume }: any): void => {
         if (type === 'geometry-guide-init') {
             const { min, max } = options.placement;
             const selected = custom ?? positions.map((point) => point.map((value, i) => min[i] + (0.5 + value * 0.1) * (max[i] - min[i])));
-            this.receive?.({ type: 'geometry-guide-ready', id, positions: selected, statistics: { probeCount: 8 }, occluders });
+            this.receive?.({ type: 'geometry-guide-ready', id, positions: selected, deferredBounces: this.deferredBounces, statistics: { probeCount: 8 }, occluders });
         } else if (type === 'geometry-guide-evaluate') {
-            const values = poses.map(() => new Float32Array(8 * 27).fill(1));
+            const values = poses.map(() => new Float32Array(8 * 27).fill(progressive ? 0.25 : 1));
             if (this.failEvaluation) this.receive?.({ type: 'geometry-guide-error', id, message: 'test failure' });
-            else this.receive?.({ type: 'geometry-guide-result', id, values });
+            else if (!progressive || !this.holdFirst) this.receive?.({ type: progressive ? 'geometry-guide-first-bounce' : 'geometry-guide-result', id, values });
+        } else if (type === 'geometry-guide-continue-bounces') {
+            if (this.holdContinuation) return;
+            if (resume) this.reply(id, 1);
+            else this.receive?.({ type: 'geometry-guide-cancelled', id });
         } else throw new Error(`Unexpected geometry message ${type}`);
     });
 }
@@ -80,6 +98,11 @@ async function settleUpdate (): Promise<void> {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
+function useBrowserPreview (): void {
+    jest.requireMock('internal:constants').PREVIEW = true;
+    jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker').usesPackagedGeometryWorker = false;
+}
+
 let controller: GeometryProbeController | undefined;
 let worker: FakeGeometryWorker;
 beforeEach(() => {
@@ -90,6 +113,8 @@ beforeEach(() => {
 afterEach(() => {
     controller?.dispose();
     controller = undefined;
+    jest.requireMock('internal:constants').PREVIEW = false;
+    jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker').usesPackagedGeometryWorker = true;
     jest.clearAllMocks();
 });
 
@@ -140,6 +165,114 @@ test('authoring returns probe offsets without installing lighting or changing th
     expect(volume.runtimeProbeData).toBeNull();
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
     expect(worker.terminated).toBe(true);
+});
+
+test.each(['packaged', 'legacy', 'preview'])('%s worker draws one bounce before full geometry and cancels stale higher bounces', async (mode) => {
+    if (mode === 'preview') useBrowserPreview();
+    if (mode === 'legacy') worker.deferredBounces = false;
+    const { volume, lampNode } = fixture();
+    controller = new GeometryProbeController(volume);
+    volume.experimentalProgressiveBounces = true;
+    await expect(controller.refresh()).resolves.toBe(true);
+    const coefficient = (): number => {
+        const values: Vec3[] = [];
+        expect(volume.runtimeProbeData!.getVisibleRuntimeSHCoefficients({ indices: [0], weights: [1] }, values)).toBe(true);
+        return values[0].x;
+    };
+    const full = coefficient();
+    lampNode.setPosition(1, 0, 0);
+    controller.update();
+    expect(coefficient()).toBeCloseTo(full * 0.25);
+    expect(worker.postMessage).toHaveBeenCalledTimes(3);
+
+    lampNode.setPosition(2, 0, 0);
+    director.emit(Director.EVENT_AFTER_DRAW);
+    await settleUpdate();
+    expect(worker.postMessage.mock.calls[3][0]).toMatchObject({ type: 'geometry-guide-continue-bounces', resume: false });
+    expect(coefficient()).toBeCloseTo(full * 0.25);
+
+    controller.update();
+    expect(worker.postMessage.mock.calls[4][0]).toMatchObject({ poses: [{ input: [2, 0, 0] }], progressive: true });
+    director.emit(Director.EVENT_AFTER_DRAW);
+    await settleUpdate();
+    expect(worker.postMessage.mock.calls[5][0]).toMatchObject({ type: 'geometry-guide-continue-bounces', resume: true });
+    expect(coefficient()).toBeCloseTo(full);
+});
+
+test.each(['preview', 'packaged'])('%s dispatches the latest pose while an older refinement is in flight and ignores its late reply', async (mode) => {
+    if (mode === 'preview') useBrowserPreview();
+    const { volume, lampNode } = fixture();
+    controller = new GeometryProbeController(volume);
+    volume.experimentalProgressiveBounces = true;
+    await controller.refresh();
+    worker.holdContinuation = true;
+    lampNode.setPosition(1, 0, 0);
+    controller.update();
+    const [old] = worker.postMessage.mock.lastCall!;
+    director.emit(Director.EVENT_AFTER_DRAW);
+    await settleUpdate();
+    expect(worker.postMessage.mock.lastCall![0]).toMatchObject({ id: old.id, resume: true });
+
+    lampNode.setPosition(2, 0, 0);
+    controller.update();
+    expect(worker.postMessage.mock.calls.slice(-2).map(([message]) => message)).toEqual([
+        { type: 'geometry-guide-continue-bounces', id: old.id, resume: false, interrupt: true, ...(mode === 'packaged' && { packaged: true }) },
+        expect.objectContaining({ deferRefinement: true, poses: [expect.objectContaining({ input: [2, 0, 0] })] }),
+    ]);
+    lampNode.setPosition(1, 0, 0);
+    controller.update();
+    const [latest] = worker.postMessage.mock.lastCall!;
+    expect(latest).toMatchObject({ poses: [{ input: [1, 0, 0] }] });
+    const field = volume.runtimeProbeData!;
+    const firstRevision = field.revision;
+    worker.reply(old.id, 100);
+    await settleUpdate();
+    expect(field.revision).toBe(firstRevision);
+
+    director.emit(Director.EVENT_AFTER_DRAW);
+    await settleUpdate();
+    expect(worker.postMessage.mock.lastCall![0]).toMatchObject({ id: latest.id, resume: true });
+    worker.reply(latest.id, 1);
+    await settleUpdate();
+    expect(field.revision).toBe(firstRevision + 1);
+});
+
+test.each(['preview', 'packaged'])('%s only retains the latest target while a first bounce is computing', async (mode) => {
+    if (mode === 'preview') useBrowserPreview();
+    const { volume, lampNode } = fixture();
+    controller = new GeometryProbeController(volume);
+    volume.experimentalProgressiveBounces = true;
+    await controller.refresh();
+    worker.holdFirst = true;
+    for (const x of [1, 2, 3]) {
+        lampNode.setPosition(x, 0, 0);
+        controller.update();
+    }
+    expect(worker.postMessage).toHaveBeenCalledTimes(3);
+    const [old] = worker.postMessage.mock.lastCall!;
+    worker.reply(old.id, 0.25, true);
+    controller.update();
+    expect(worker.postMessage.mock.lastCall![0]).toMatchObject({ poses: [{ input: [3, 0, 0] }] });
+});
+
+test('preview opts out of staged bounces without publishing a former request after the draw', async () => {
+    useBrowserPreview();
+    const { volume, lampNode } = fixture();
+    controller = new GeometryProbeController(volume);
+    volume.experimentalProgressiveBounces = true;
+    await controller.refresh();
+    lampNode.setPosition(1, 0, 0);
+    controller.update();
+    const [stage] = worker.postMessage.mock.lastCall!;
+    volume.experimentalProgressiveBounces = false;
+    controller.update();
+    director.emit(Director.EVENT_AFTER_DRAW);
+    await settleUpdate();
+    expect(worker.postMessage.mock.calls.slice(-2).map(([message]) => message)).toEqual([
+        { type: 'geometry-guide-continue-bounces', id: stage.id, resume: false, interrupt: true },
+        expect.objectContaining({ type: 'geometry-guide-evaluate', poses: [expect.objectContaining({ input: [1, 0, 0] })] }),
+    ]);
+    expect(controller.state.phase).toBe('ready');
 });
 
 test('unsupported platforms and Worker evaluation failure restore ordinary lighting', async () => {

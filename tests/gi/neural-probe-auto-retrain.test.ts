@@ -1,5 +1,6 @@
 import { webcrypto } from 'node:crypto';
 import { TextEncoder } from 'node:util';
+import { director, Director } from '../../cocos/game/director';
 import { SphereLight } from '../../cocos/3d/lights/sphere-light-component';
 import JsonAsset from '../../cocos/asset/assets/json-asset';
 import { Node } from '../../cocos/scene-graph/node';
@@ -11,11 +12,12 @@ import * as cache from '../../cocos/gi/light-probe/neural/cache';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { saveProbeModelsInCreator } from '../../cocos/gi/light-probe/neural/creator-preview';
-import { serializeProbeModels } from '../../cocos/gi/light-probe/neural/model-asset';
+import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from '../../cocos/gi/light-probe/neural/model-asset';
 import type { ProbeModel, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/neural/types';
 import { neuralProbeModelFormat } from '../../cocos/gi/light-probe/neural/worker-source';
 
 jest.mock('internal:constants', () => ({ ...jest.requireActual('internal:constants'), PREVIEW: true, JSB: false }));
+jest.mock('../../cocos/gi/light-probe/neural/probe-worker', () => ({ ...jest.requireActual('../../cocos/gi/light-probe/neural/probe-worker') }));
 jest.mock('../../cocos/gi/light-probe/neural/creator-preview', () => ({
     isLocalCreatorPreview: () => true,
     saveProbeModelsInCreator: jest.fn().mockResolvedValue(null),
@@ -156,6 +158,33 @@ async function fixture () {
     return { volume, state, snapshot, sourceKeyFor, makeModel, capture, clear, apply, read, light, lightNode, cameraNode };
 }
 
+test('scene save bakes the bound model positions before a different requested probe count is trained', async () => {
+    const { volume } = await fixture();
+    Object.defineProperty(volume, 'enabledInHierarchy', { value: true });
+    const saved = volume.modelAsset!.json;
+    const positions = saved.models[0].placement.positions;
+    volume.probeCount = 128;
+    const { min, max } = volume.getProbePlacement();
+    expect(() => readSavedProbeLayout(saved, { min, max: [Infinity, max[1], max[2]] }, volume.getLightDomain())).toThrow();
+    expect(() => readSavedProbeLayout(saved, { min: [0, min[1], min[2]], max }, volume.getLightDomain())).toThrow();
+    expect(() => readSavedProbeLayout(saved, { min, max }, { min, max: [max[0] + 1, max[1], max[2]] })).toThrow();
+
+    const workers = mockTrainingWorkers();
+    try {
+        const next = workers.next();
+        const pending = volume.bakeSurfaceCache();
+        const worker = await Promise.race([next, pending.then(() => { throw Error('Surface Cache Worker not started'); })]);
+        const [request] = worker.postMessage.mock.calls[0];
+        expect(request).toMatchObject({ type: 'geometry-guide-bake-surface-cache', positions });
+        const statistics = { bvhHits: 0, probeHits: 0, planarHits: 0, entryCount: positions.length, pathBytes: 0 };
+        worker.onmessage?.({ data: { id: request.id, type: 'geometry-guide-surface-cache-ready', cache: null, statistics } });
+        await expect(pending).resolves.toMatchObject({ statistics });
+        expect(volume.probeCount).toBe(128);
+    } finally {
+        workers.restore();
+    }
+});
+
 test('Scene View automatic startup only runs a bound model', async () => {
     const { volume, capture, apply, read } = await fixture();
     volume.autoTrain = true;
@@ -212,6 +241,27 @@ test('Scene View can explicitly train its first model and leave it in memory for
     } finally {
         workers.restore();
     }
+});
+
+test('compact model assets preserve the exact inference floats and reject malformed stored floats', async () => {
+    const { volume, snapshot, sourceKeyFor, makeModel } = await fixture();
+    const model = makeModel(await sourceKeyFor(snapshot));
+    model.weights.set([-0, -0.3, Math.fround(2 ** -149), 1.7]);
+    model.validation[0].expected.set([0.3, -0, -0.5]);
+    const asset = serializeProbeModels([model]);
+    const read = (value: unknown) => deserializeProbeModels(value, volume.getProbePlacement(), volume.getLightDomain());
+    const loaded = read(asset).get('omni')!;
+    expect(new Uint8Array(loaded.weights.buffer)).toEqual(new Uint8Array(model.weights.buffer));
+    expect(new Uint8Array(loaded.validation[0].expected.buffer)).toEqual(new Uint8Array(model.validation[0].expected.buffer));
+    expect(read({
+        ...asset,
+        format: 'cocos-neural-probe-models-v1',
+        models: [{ ...asset.models[0], weights: Array.from(model.weights), validation: [{
+            ...model.validation[0], expected: Array.from(model.validation[0].expected),
+        }] }],
+    }).get('omni')?.weights).toEqual(model.weights);
+    asset.models[0].weights = `!${asset.models[0].weights.slice(1)}`;
+    expect(() => read(asset)).toThrow('saved neural probe weights');
 });
 
 test('light path keeps new labels and only activates a candidate that passes held-out validation', async () => {
@@ -608,6 +658,94 @@ test('only the final settled edit captures, clears a stale field and reuses a ma
     expect(state.state.model?.sourceKey).toBe(lastKey);
     expect(state.state.trainingRuns).toBe(0);
     expect(saveProbeModelsInCreator).toHaveBeenCalledTimes(1);
+});
+
+test.each([true, false])('packaged hybrid keeps the latest lamp and handles Worker deferred-bounce support %s', async (supported) => {
+    const { state, volume, apply, light, lightNode } = await fixture();
+    Object.defineProperty(light, 'enabledInHierarchy', { value: true });
+    jest.spyOn(light, 'luminousFlux', 'get').mockReturnValue(100);
+    volume.geometryGuidedIndirect = true;
+    const values: number[] = [];
+    apply.mockReturnValue({
+        setRuntimeCoefficients: (sh: Float32Array): void => { values.push(sh[0]); },
+        setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
+        setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
+    } as unknown as LightProbesData);
+    const workers = mockTrainingWorkers();
+    const bridge = jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker');
+    bridge.usesPackagedGeometryWorker = true;
+    const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+        const created = workers.next();
+        const startup = state.start();
+        const worker = await Promise.race([created, startup.then(() => { throw Error(state.state.error); })]);
+        const [init] = worker.postMessage.mock.calls[0];
+        expect(init.type).toBe('geometry-guide-init');
+        const reply = (id: number, scalar: number, first = false): void => worker.onmessage?.({
+            data: {
+                id, type: first ? 'geometry-guide-first-bounce' : 'geometry-guide-result',
+                values: [new Float32Array(8 * 27).fill(scalar).buffer],
+            },
+        });
+        worker.onmessage?.({ data: {
+            type: 'geometry-guide-ready', id: init.id, deferredBounces: supported, statistics: { probeCount: 8 },
+            visibility: { depths: new Uint16Array(8).fill(0xffff).buffer, resolution: 1, maxDistance: 30 },
+        } });
+        await flush();
+        const last = () => worker.postMessage.mock.lastCall![0];
+        expect(last()).toMatchObject({ type: 'geometry-guide-evaluate', packaged: true });
+        expect(last().progressive).toBeUndefined();
+        reply(last().id, 1);
+        await startup;
+        expect(state.state.phase).toBe('ready');
+        expect(state.state.geometryGuidance?.status).toBe('ready');
+        const base = values[0];
+        expect(base).toBeGreaterThan(0);
+
+        lightNode.setPosition(0.1, 0, 0);
+        state.update();
+        await flush();
+        const moved = last();
+        expect(moved.poses[0].prediction).toBeInstanceOf(ArrayBuffer);
+        if (!supported) {
+            expect(moved.progressive).toBeUndefined();
+            reply(moved.id, 0.6);
+            await flush();
+            expect(values[values.length - 1]).toBeCloseTo(base * 0.6);
+            return;
+        }
+        expect(moved).toMatchObject({ progressive: true, deferRefinement: true });
+        reply(moved.id, 0.25, true);
+        expect(state.state.firstBouncePublications).toBe(1);
+        expect(state.state.inference?.position).toEqual([0.1, 0, 0]);
+        expect(state.state.inference?.milliseconds).toBe(state.state.firstBounceMs);
+        expect(values[values.length - 1]).toBeCloseTo(base * 0.25);
+        director.emit(Director.EVENT_AFTER_DRAW);
+        await flush();
+        expect(last()).toMatchObject({ id: moved.id, resume: true });
+        lightNode.setPosition(0.2, 0, 0);
+        state.update();
+        expect(last()).toMatchObject({ id: moved.id, resume: false, interrupt: true, packaged: true });
+        await flush();
+        const latest = last();
+        expect(latest.poses[0].input).toEqual([0.2, 0, 0]);
+        reply(moved.id, 999);
+        await flush();
+        expect(values[values.length - 1]).toBeCloseTo(base * 0.25);
+        reply(latest.id, 0.4, true);
+        director.emit(Director.EVENT_AFTER_DRAW);
+        await flush();
+        reply(latest.id, 0.8);
+        await flush();
+        expect(values[values.length - 1]).toBeCloseTo(base * 0.8);
+        const requests = worker.postMessage.mock.calls.length;
+        state.update();
+        await flush();
+        expect(worker.postMessage).toHaveBeenCalledTimes(requests);
+    } finally {
+        bridge.usesPackagedGeometryWorker = false;
+        workers.restore();
+    }
 });
 
 test('camera and lamp movement keep the saved model without starting a replacement job', async () => {

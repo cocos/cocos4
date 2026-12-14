@@ -28,6 +28,10 @@ const planarQualitySettings = [
     { receiverBudget: 48, floorBudget: 16, raysPerSite: 96 },
 ] as const;
 
+export function getProbePlanarRayCount (quality: NeuralProbeSurfaceQuality): ProbePlanarRayCount {
+    return (planarQualitySettings[quality] ?? planarQualitySettings[NeuralProbeSurfaceQuality.Balanced]).raysPerSite;
+}
+
 export function accumulateProbeLighting (target: Float32Array, radiance: Float32Array, tint: readonly number[]): void {
     for (let i = 0; i < target.length; ++i) {
         target[i] += radiance[i] * bandGains[Math.floor(i / 3) % 9] * tint[i % 3];
@@ -91,18 +95,34 @@ export class ProbeLocalReceivers {
     private boxCount = 0;
     private solveMs = 0;
     private nextUpdate = 0;
+    private motionResumeAt = 0;
     private pending = false;
     private dirty = false;
     private disposed = false;
+    private guideFailed = false;
 
     constructor (
-        private readonly guide: ReceiverGuide,
+        private guide: ReceiverGuide,
         private readonly center: Vec3,
         private readonly onUpdated: (surfaces: number, milliseconds: number) => void,
-        private readonly disposeGuide?: () => void,
+        private disposeGuide?: () => void,
         private readonly planar: boolean | 'coarse' = false,
         private readonly minimumPlanarArea = 0,
+        private readonly settleDuringMotion = false,
     ) {}
+
+    /** Reprepare static paths and keep the last local lighting until the new guide publishes. */
+    public replaceGuide (guide: ReceiverGuide, disposeGuide: () => void): void {
+        if (this.disposed) return;
+        this.disposeGuide?.();
+        this.guide = guide;
+        this.disposeGuide = disposeGuide;
+        this.guideFailed = false;
+        this.prepared = [];
+        this.preparedQuality = undefined;
+        ++this.epoch;
+        this.schedule();
+    }
 
     public setPlanarQuality (value: NeuralProbeSurfaceQuality): void {
         const quality = planarQualitySettings[value] ?? planarQualitySettings[NeuralProbeSurfaceQuality.Balanced];
@@ -165,11 +185,26 @@ export class ProbeLocalReceivers {
         })) return;
         this.lights = lights;
         if (!sameSources) {
+            this.motionResumeAt = 0;
             ++this.epoch;
             for (const box of this.receivers) this.clear(box);
             this.boxCount = 0;
             this.solveMs = 0;
             this.onUpdated(0, 0);
+        } else if (this.settleDuringMotion && lights.length) {
+            // While a mobile light moves, the primary field follows it without competing with all three local solves.
+            const now = performance.now();
+            this.motionResumeAt = now + 180;
+            ++this.epoch;
+            for (const box of this.receivers) {
+                if (box.transition?.to !== null) this.retarget(box, null, now);
+            }
+            if (this.boxCount) {
+                this.boxCount = 0;
+                this.solveMs = 0;
+                this.onUpdated(0, 0);
+                this.scheduleRepaint();
+            }
         }
         this.schedule();
     }
@@ -236,16 +271,26 @@ export class ProbeLocalReceivers {
 
     private schedule (changed = true): void {
         this.dirty ||= changed;
-        if (this.disposed || this.pending || this.timer !== null || !this.dirty || !this.lights.length || !this.receivers.size) return;
+        if (this.disposed || this.guideFailed || this.pending || this.timer !== null || !this.dirty || !this.lights.length || !this.receivers.size) return;
         this.timer = setTimeout(() => {
             this.timer = null;
-            this.evaluate().catch((error: unknown) => {
-                if (this.disposed) return;
-                this.dispose();
+            if (performance.now() < this.motionResumeAt) {
+                this.schedule(false);
+                return;
+            }
+            const guide = this.guide;
+            this.evaluate(guide).catch((error: unknown) => {
+                if (this.disposed || this.guide !== guide) return;
+                this.guideFailed = true;
+                if (this.timer !== null) clearTimeout(this.timer);
+                this.timer = null;
+                for (const box of this.receivers) this.clear(box);
+                this.disposeGuide?.();
+                this.disposeGuide = undefined;
                 this.onUpdated(0, 0);
                 warn(`Local indirect lighting for ${this.planar ? 'planes' : 'box faces'} reverted to the probe field. ${String(error)}`);
             });
-        }, Math.max(0, this.nextUpdate - performance.now()));
+        }, Math.max(0, Math.max(this.nextUpdate, this.motionResumeAt) - performance.now()));
     }
 
     private select (lights: readonly LocalReceiverLight[]): { box: Receiver; weight: number }[] {
@@ -304,7 +349,7 @@ export class ProbeLocalReceivers {
         }).sort((a, b) => a.box.id - b.box.id);
     }
 
-    private async evaluate (): Promise<void> {
+    private async evaluate (guide: ReceiverGuide): Promise<void> {
         this.pending = true;
         this.dirty = false;
         const started = performance.now();
@@ -324,8 +369,8 @@ export class ProbeLocalReceivers {
                         for (const point of box.points) sites.push([...point, ...box.normal]);
                     } else points.push(...box.points);
                 }
-                await this.guide.prepareReceivers(points, sites, this.planar === 'coarse' ? 32 : quality.raysPerSite);
-                if (this.disposed) return;
+                await guide.prepareReceivers(points, sites, this.planar === 'coarse' ? 32 : quality.raysPerSite);
+                if (this.disposed || this.guide !== guide) return;
                 this.prepared = boxes;
                 this.preparedQuality = quality;
                 if (epoch !== this.epoch) return;
@@ -336,7 +381,7 @@ export class ProbeLocalReceivers {
             for (let i = 0; i < lights.length; i += lightsPerBatch) {
                 const batch = lights.slice(i, i + lightsPerBatch);
                 // eslint-disable-next-line no-await-in-loop -- Keep a single local solver request in flight.
-                const values = await this.guide.evaluateReceivers(batch, coefficients.length);
+                const values = await guide.evaluateReceivers(batch, coefficients.length);
                 if (this.disposed || epoch !== this.epoch) return;
                 for (const [j, radiance] of values.entries()) {
                     if (this.planar) {

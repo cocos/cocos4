@@ -100,6 +100,78 @@ test('only one solve is in flight and turning the light off invalidates its late
     }
 });
 
+test('mobile receivers retire stale local light and solve the final pose after movement pauses', async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async () => {});
+    const evaluate = jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]);
+    const receivers = new ProbeLocalReceivers(
+        { prepareReceivers: prepare, evaluateReceivers: evaluate }, new Vec3(), () => {}, undefined, false, 0, true,
+    );
+    try {
+        const box = receivers.register(boxAt(0))!;
+        receivers.setLights([lightAt(0)]);
+        await advance(1);
+        await advance(250);
+        expect(box.result?.weight).toBe(1);
+        for (let x = 1; x <= 6; ++x) {
+            receivers.setLights([lightAt(x)]);
+            await advance(50);
+        }
+        expect(box.result).toBeNull();
+        expect(evaluate).toHaveBeenCalledTimes(1);
+        await advance(140);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(evaluate).toHaveBeenCalledTimes(2);
+        expect(evaluate.mock.calls[1][0]).toEqual([lightAt(6)]);
+        await advance(250);
+        expect(box.result?.weight).toBe(1);
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
+test('switches the local solver without clearing its current lighting or accepting obsolete replies', async () => {
+    jest.useFakeTimers();
+    const obsolete = deferredResult();
+    const oldGuide = {
+        prepareReceivers: jest.fn(async () => {}),
+        evaluateReceivers: jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]),
+    };
+    const closeOldGuide = jest.fn(() => obsolete.resolve([new Float32Array(162).fill(9)]));
+    const newGuide = {
+        prepareReceivers: jest.fn(async () => {}),
+        evaluateReceivers: jest.fn(async (_, count: number) => [new Float32Array(count).fill(2)]),
+    };
+    const receivers = new ProbeLocalReceivers(oldGuide, new Vec3(), () => {}, closeOldGuide);
+    try {
+        const box = receivers.register(boxAt(0))!;
+        receivers.setLights([lightAt(0)]);
+        await advance(1);
+        await advance(250);
+        const previous = box.result;
+        expect(previous?.coefficients[0]).toBeCloseTo(2 * Math.PI);
+
+        oldGuide.evaluateReceivers.mockImplementationOnce(() => obsolete.promise);
+        receivers.setLights([lightAt(1)]);
+        await advance(1);
+        expect(oldGuide.evaluateReceivers).toHaveBeenCalledTimes(2);
+        receivers.replaceGuide(newGuide, () => {});
+        expect(closeOldGuide).toHaveBeenCalledTimes(1);
+        expect(box.result).toBe(previous);
+        await advance(1);
+        expect(box.result).toBe(previous);
+        await advance(101);
+        expect(newGuide.prepareReceivers).toHaveBeenCalledTimes(1);
+        expect(newGuide.evaluateReceivers).toHaveBeenCalledTimes(1);
+        await advance(250);
+        expect(box.result?.coefficients[0]).toBeCloseTo(4 * Math.PI);
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
 test('limits planar sites while reserving wall coverage and uses already integrated diffuse RGB', async () => {
     jest.useFakeTimers();
     const prepare = jest.fn(async (_points: readonly ProbePoint[], _sites: readonly ProbePlanarSite[], _raysPerSite: ProbePlanarRayCount) => {});

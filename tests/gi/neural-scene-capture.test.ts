@@ -68,7 +68,7 @@ function makeCaptureFixture (unaligned: boolean, triangleCount: number) {
         }],
     } as unknown as Material;
     jest.spyOn(renderer, 'getRenderMaterial').mockReturnValue(material);
-    return { root, node, mesh, components, cullMode };
+    return { root, node, mesh, renderer, components, cullMode };
 }
 
 afterEach(() => {
@@ -118,6 +118,33 @@ test('capture checks for cancellation between geometry batches', async () => {
         const capture = captureNeuralScene(root, lightDomain, () => stop);
         expect(indices).toHaveBeenCalledTimes(1);
         await expect(capture).rejects.toThrow('Neural probe scene capture was cancelled.');
+    } finally {
+        root.destroy();
+        mesh.destroy();
+    }
+});
+
+test('receiver occlusion captures an opaque custom effect while preserving the training material filter', async () => {
+    const { root, mesh, renderer } = makeCaptureFixture(false, 1);
+    try {
+        const pass = {
+            depthStencilState: { depthTest: true, depthWrite: true },
+            blendState: { targets: [{ blend: false }] },
+            rasterizerState: { cullMode: CullMode.BACK },
+            defines: { USE_ALPHA_TEST: false },
+        };
+        const custom = { effectAsset: { name: 'custom-probe-receiver' }, passes: [pass] } as unknown as Material;
+        jest.mocked(renderer.getRenderMaterial).mockReturnValue(custom);
+        const training = await captureNeuralScene(root, lightDomain, () => false);
+        expect(training.diagnostics.sourceTriangles).toBe(0);
+
+        const occlusion = await captureNeuralScene(root, lightDomain, () => false, { occlusionOnly: true });
+        expect(occlusion.diagnostics.sourceTriangles).toBe(1);
+        expect(occlusion.snapshot.albedos).toEqual(new Float32Array(3));
+
+        pass.defines.USE_ALPHA_TEST = true;
+        const cutout = await captureNeuralScene(root, lightDomain, () => false, { occlusionOnly: true });
+        expect(cutout.diagnostics.sourceTriangles).toBe(0);
     } finally {
         root.destroy();
         mesh.destroy();

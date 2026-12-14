@@ -37,20 +37,24 @@ import { createCPUProbeInference } from './cpu-inference';
 import { createDynamicProbeBounce } from './dynamic-bounce';
 import type { DynamicProbeBounce, DynamicProbeBounceStats } from './dynamic-bounce';
 import { createExactProbeVisibility } from './exact-probe-visibility';
-import { ProbeGeometryGuideClient } from './geometry-guide-client';
+import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './geometry-guide-client';
 import type { ProbeGeometryStatistics } from './geometry-guide-client';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
 import { isProbeLight, lightKind, sampleLight } from './light-sources';
 import type { ProbeLight } from './light-sources';
+import { readLocalProbeCorrections } from './local-probe-correction';
+import type { LocalProbeCorrection } from './local-probe-correction';
 import { accumulateProbeLighting, ProbeLocalReceivers } from './local-receivers';
 import type { LocalReceiverLight } from './local-receivers';
 import { deserializeProbeModels, readTrainingSourceKeys } from './model-asset';
 import { createPointShadowSolver } from './point-shadow';
 import type { NeuralPointShadow } from './point-shadow';
+import { ProbeBounceStage } from './probe-bounce-stage';
 import { createProbeDepthVisibility } from './probe-visibility';
+import { decodeReceiverVisibilityPayload } from './receiver-visibility-cache';
 import type { RuntimeProbeVisibility } from './probe-visibility';
-import { openProbeWorker, supportsGeometryProbeWorker } from './probe-worker';
+import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from './probe-worker';
 import { getSceneViewSubtleCrypto } from './scene-view-model-asset';
 import type {
     ProbeLightKind, ProbeLightTrainingPath, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeTrainingSampleCache,
@@ -69,6 +73,8 @@ export interface NeuralProbeRuntimeState {
     workerMs: number;
     activationMs: number;
     totalMs: number;
+    firstBounceMs?: number;
+    firstBouncePublications?: number;
     captureDiagnostics?: unknown;
     model?: ProbeModel;
     models?: readonly ProbeModel[];
@@ -81,6 +87,7 @@ export interface NeuralProbeRuntimeState {
     inference?: { position: ProbePoint; kind: ProbeLightKind; lights: number; milliseconds: number; backend: ProbeInference['backend'] };
     dynamicIndirect?: Readonly<DynamicProbeBounceStats>;
     geometryGuidance?: ({ status: 'ready' } & ProbeGeometryStatistics) | { status: 'fallback'; reason: string };
+    localProbeCorrection?: { phase: 'ready' | 'fallback'; correctedLights: number; reason?: string };
     localReceivers?: { boxes: number; milliseconds: number };
     planarReceivers?: { surfaces: number; milliseconds: number };
     coarsePlanarReceivers?: { surfaces: number; milliseconds: number };
@@ -105,14 +112,17 @@ export interface NeuralProbeController {
     refineLightPath(poses: ProbeLightTrainingPath): Promise<boolean>;
     refreshEditorTraining(isCurrent: () => boolean, confirmCurrent?: () => boolean, force?: boolean): Promise<void>;
     cancelEditorTraining(): void;
+    refreshLocalProbeCorrection(): void;
+    refreshSurfaceCache(): Promise<boolean>;
     update(): void;
     dispose(): void;
 }
 
 interface LightSample {
     current: ReturnType<typeof sampleLight>;
-    predicted?: { input: number[]; range?: number; radiance: Float32Array };
+    predicted?: { input: number[]; range?: number; radiance: Float32Array; partial?: boolean };
     epoch: number;
+    correctionRange?: number;
 }
 
 interface ProbeEvaluation extends Pick<NonNullable<LightSample['current']>, 'input' | 'range' | 'outsideModel'> {
@@ -124,7 +134,8 @@ interface ProbeEvaluation extends Pick<NonNullable<LightSample['current']>, 'inp
 interface ActiveModel {
     model: ProbeModel;
     inference: ProbeInference;
-    pending: boolean;
+    pending?: ProbeEvaluation[];
+    refinement?: { request: ProbeEvaluation; stage: ProbeBounceStage };
     failed: boolean;
 }
 
@@ -141,6 +152,14 @@ interface ActiveField {
     coefficients: Float32Array;
     positions: readonly ProbePoint[];
     geometryGuide?: ProbeGeometryGuideClient;
+    receiverSnapshot?: ProbeSceneSnapshot;
+    localCorrectionAsset?: NeuralProbeVolume['localProbeCorrectionAsset'];
+    localCorrection?: {
+        entries: ReadonlyMap<ProbeLightKind, LocalProbeCorrection>;
+        scratch: Float32Array;
+        correctedLights: number;
+    };
+    localCorrectionError?: string;
     localReceivers?: ProbeLocalReceivers;
     planarReceivers?: ProbeLocalReceivers;
     coarsePlanarReceivers?: ProbeLocalReceivers;
@@ -181,13 +200,21 @@ function same (a: readonly number[], b: readonly number[]): boolean {
 }
 
 function calculateCoefficients (field: ActiveField): Float32Array | null {
-    const { coefficients } = field;
+    const { coefficients, localCorrection } = field;
     coefficients.fill(0);
     let hasLight = false;
-    for (const { current, predicted } of field.samples.values()) {
+    if (localCorrection) localCorrection.correctedLights = 0;
+    for (const [light, { current, predicted }] of field.samples) {
         if (!current || !predicted) continue;
         hasLight = true;
-        accumulateProbeLighting(coefficients, predicted.radiance, current.tint);
+        const correction = localCorrection?.entries.get(lightKind(light));
+        let { radiance } = predicted;
+        if (localCorrection && correction && 'range' in light && light.range === correction.range
+            && correction.apply(predicted.input, radiance, localCorrection.scratch)) {
+            radiance = localCorrection.scratch;
+            ++localCorrection.correctedLights;
+        }
+        accumulateProbeLighting(coefficients, radiance, current.tint);
     }
     field.hasBaseLight = hasLight;
     const dynamic = field.dynamic;
@@ -207,7 +234,11 @@ function publish (field: ActiveField): boolean {
 }
 
 function destroyModels (models: Map<ProbeLightKind, ActiveModel> | undefined): void {
-    if (models) for (const item of models.values()) item.inference.destroy();
+    if (!models) return;
+    for (const item of models.values()) {
+        item.refinement?.stage.abort();
+        item.inference.destroy();
+    }
 }
 
 function destroyField (field: ActiveField | null): void {
@@ -239,10 +270,6 @@ function destroyLocalReceivers (field: ActiveField): void {
     }
 }
 
-function copyReceiverScene (snapshot: ProbeSceneSnapshot): ProbeSceneSnapshot {
-    return { ...snapshot, positions: snapshot.positions.slice(), albedos: snapshot.albedos.slice(), twoSided: snapshot.twoSided.slice() };
-}
-
 export function createNeuralProbeController (volume: NeuralProbeVolume, onScenePreviewUpdated?: () => void): NeuralProbeController {
     const scenePreview = !!onScenePreviewUpdated;
     let state: NeuralProbeRuntimeState = {
@@ -267,11 +294,43 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     let generation = 0;
     let disposed = false;
     const pendingGuides = new Set<ProbeGeometryGuideClient>();
+    let surfaceCacheRevision = 0;
+    let pendingSurfaceCacheGuide: ProbeGeometryGuideClient | undefined;
 
     const change = (patch: Partial<NeuralProbeRuntimeState>): void => { state = { ...state, ...patch }; };
 
+    function modelCorrectionState (field: ActiveField): NeuralProbeRuntimeState['localProbeCorrection'] {
+        if (field.localCorrection) return { phase: 'ready', correctedLights: field.localCorrection.correctedLights };
+        if (field.localCorrectionError) return { phase: 'fallback', correctedLights: 0, reason: field.localCorrectionError };
+        return undefined;
+    }
+
+    function configureLocalProbeCorrection (field: ActiveField): void {
+        const asset = volume.geometryGuidedIndirect ? null : volume.localProbeCorrectionAsset;
+        if ((field.localCorrectionAsset ?? null) === asset) return;
+        field.localCorrectionAsset = asset;
+        field.localCorrection = undefined;
+        field.localCorrectionError = undefined;
+        field.dirty = true;
+        if (!asset) return;
+        try {
+            const entries = readLocalProbeCorrections(asset.json, Array.from(field.models.values(), ({ model }) => model));
+            field.localCorrection = { entries, scratch: new Float32Array(field.coefficients.length), correctedLights: 0 };
+        } catch (error) {
+            field.localCorrectionError = String(error);
+            warn(`[NeuralProbe] Local probe correction unavailable. ${String(error)}`);
+        }
+    }
+
     function publishField (field: ActiveField): void {
-        if (publish(field)) onScenePreviewUpdated?.();
+        if (!publish(field)) return;
+        if (field === active) {
+            const localProbeCorrection = modelCorrectionState(field);
+            const before = state.localProbeCorrection;
+            if (localProbeCorrection?.phase !== before?.phase || localProbeCorrection?.correctedLights !== before?.correctedLights
+                || localProbeCorrection?.reason !== before?.reason) change({ localProbeCorrection });
+        }
+        onScenePreviewUpdated?.();
     }
 
     function updateDynamicField (field: ActiveField, lights: readonly ProbeLight[]): void {
@@ -336,9 +395,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             remaining.delete(light);
             const intensity = volume.indirectIntensity * lightIndirectScale(light);
             const next = sampleLight(light, item.model.lightDomain, intensity, !!field.geometryGuide, volume.matchSceneExposure);
+            const correctionRange = field.localCorrection && 'range' in light ? light.range : undefined;
             const existing = field.samples.get(light);
             if (!existing) {
-                if (next) field.samples.set(light, { current: next, epoch: 0 });
+                if (next) field.samples.set(light, { current: next, epoch: 0, correctionRange });
                 continue;
             }
             if (!next) {
@@ -353,7 +413,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 && (!same(existing.predicted.input, next.input) || existing.predicted.range !== next.range)) {
                 existing.predicted = undefined;
             }
-            if (!existing.current || !same(existing.current.tint, next.tint)) field.dirty = true;
+            if (!existing.current || !same(existing.current.tint, next.tint) || existing.correctionRange !== correctionRange) field.dirty = true;
+            existing.correctionRange = correctionRange;
             existing.current = next;
         }
         for (const light of remaining) {
@@ -362,12 +423,19 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         }
     }
 
+    function matchesPose (field: ActiveField, request: ProbeEvaluation): boolean {
+        const { sample, light, epoch, input, range } = request;
+        return field.samples.get(light) === sample && sample.epoch === epoch && !!sample.current
+            && sample.current.range === range && same(sample.current.input, input);
+    }
+
     async function evaluateGroup (
         field: ActiveField,
         kind: ProbeLightKind,
         item: ActiveModel,
         group: ProbeEvaluation[],
         current: () => boolean,
+        report: (firstBounce: boolean) => void,
     ): Promise<Array<Float32Array | undefined>> {
         const guide = field.geometryGuide;
         if (!guide) return item.inference.run(group.map(({ input }) => input));
@@ -391,8 +459,52 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         }
         if (!current()) return [];
         try {
-            return await guide.evaluate(poses, field.coefficients.length);
+            // Activation and multi-lamp batches keep one complete result. During motion the
+            // packaged Worker can instead refine one moving lamp per model kind after drawing.
+            let values: Float32Array[];
+            if (usesPackagedGeometryWorker && guide.supportsDeferredBounces && field.data && item.pending?.length === 1) {
+                const request = group[0];
+                const { sample, light, epoch, range, input } = request;
+                const stage = new ProbeBounceStage();
+                const publishFirst = async (radiance: Float32Array): Promise<boolean> => {
+                    if (!current() || field.geometryGuide !== guide) return false;
+                    syncSamples(field, sources());
+                    if (field.samples.get(light) !== sample || !sample.current || sample.epoch !== epoch) return false;
+                    const matched = matchesPose(field, request);
+                    const last = sample.predicted;
+                    if (!matched && last && last.range === sample.current.range && same(last.input, sample.current.input)) return false;
+                    // Accept a completed first bounce even on a slow device. A moving lamp can
+                    // otherwise invalidate every result before a single one reaches the screen.
+                    sample.predicted = { input, range, radiance, partial: true };
+                    field.dirty = true;
+                    item.refinement = { request, stage };
+                    report(true);
+                    publishField(field);
+                    if (!matched) {
+                        stage.abort();
+                        return false;
+                    }
+                    await stage.waitForDraw();
+                    if (!current() || field.geometryGuide !== guide) return false;
+                    syncSamples(field, sources());
+                    return matchesPose(field, request);
+                };
+                const result = await guide.evaluateProgressively(poses[0], field.coefficients.length, publishFirst, stage);
+                if (!result || !current() || field.geometryGuide !== guide) return [];
+                syncSamples(field, sources());
+                if (item.refinement && !matchesPose(field, request)) return [];
+                values = [result];
+            } else {
+                values = await guide.evaluate(poses, field.coefficients.length);
+            }
+            if (field.geometryGuide !== guide) return [];
+            const status = state.geometryGuidance;
+            if (current() && field === active && status?.status === 'ready' && status.backend !== guide.backend) {
+                change({ geometryGuidance: { ...status, backend: guide.backend, backendReason: guide.backendReason } });
+            }
+            return values;
         } catch (error) {
+            if (field.geometryGuide !== guide) return [];
             if (current() && field.geometryGuide === guide) {
                 field.geometryGuide = undefined;
                 destroyLocalReceivers(field);
@@ -412,24 +524,39 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     async function infer (field: ActiveField, kind: ProbeLightKind, item: ActiveModel, current: () => boolean): Promise<void> {
-        if (item.pending || (item.failed && !field.geometryGuide)) return;
+        if (item.pending) {
+            if (!item.refinement || matchesPose(field, item.refinement.request)) return;
+            item.refinement.stage.abort();
+            item.refinement = undefined;
+            item.pending = undefined;
+        }
+        if (item.failed && !field.geometryGuide) return;
         const batch: ProbeEvaluation[] = [];
         for (const [light, sample] of field.samples) {
             const { current, predicted } = sample;
             if (current && lightKind(light) === kind
-                && (!predicted || !same(predicted.input, current.input) || predicted.range !== current.range)) {
+                && (!predicted || predicted.partial || !same(predicted.input, current.input) || predicted.range !== current.range)) {
                 batch.push({ light, sample, input: current.input, range: current.range, outsideModel: current.outsideModel, epoch: sample.epoch });
             }
         }
         if (!batch.length) return;
-        item.pending = true;
+        item.pending = batch;
+        const isCurrent = (): boolean => item.pending === batch && current();
         const started = performance.now();
+        const report = (firstBounce: boolean): void => {
+            const [x, y, z] = batch[0].input;
+            const milliseconds = performance.now() - started;
+            change({
+                inference: { position: [x, y, z], kind, lights: batch.length, milliseconds, backend: item.inference.backend },
+                ...(firstBounce && { firstBounceMs: milliseconds, firstBouncePublications: (state.firstBouncePublications ?? 0) + 1 }),
+            });
+        };
         try {
             for (let i = 0; i < batch.length; i += probeInferenceBatchSize) {
                 const group = batch.slice(i, i + probeInferenceBatchSize);
                 // eslint-disable-next-line no-await-in-loop -- Reuse inference resources across batches.
-                const values = await evaluateGroup(field, kind, item, group, current);
-                if (!current()) return;
+                const values = await evaluateGroup(field, kind, item, group, isCurrent, report);
+                if (!isCurrent() || !values.length) return;
                 // The lamp can be disabled or leave the domain while results are in flight.
                 syncSamples(field, sources());
                 for (const [index, { light, sample, input, range, epoch }] of group.entries()) {
@@ -442,18 +569,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 }
                 publishField(field);
             }
-            const [x, y, z] = batch[0].input;
-            change({
-                inference: {
-                    position: [x, y, z],
-                    kind,
-                    lights: batch.length,
-                    milliseconds: performance.now() - started,
-                    backend: item.inference.backend,
-                },
-            });
+            report(false);
         } catch (error) {
-            if (current()) {
+            if (isCurrent()) {
                 if (!field.data) throw error;
                 item.failed = true;
                 for (const [light, sample] of field.samples) {
@@ -465,7 +583,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 change({ error: String(error), phase: allFailed && !preparing ? 'error' : state.phase });
             }
         } finally {
-            item.pending = false;
+            if (item.pending === batch) {
+                item.refinement = undefined;
+                item.pending = undefined;
+            }
         }
     }
 
@@ -860,7 +981,12 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         await activate(loaded, current, started);
     }
 
-    async function prepareGeometryGuide (positions: readonly ProbePoint[], current: () => boolean): Promise<{
+    async function prepareGeometryGuide (
+        positions: readonly ProbePoint[],
+        current: () => boolean,
+        previous?: ProbeSceneSnapshot,
+        opened?: (client: ProbeGeometryGuideClient) => void,
+    ): Promise<{
         client?: ProbeGeometryGuideClient;
         visibility?: RuntimeProbeVisibility;
         receiverSnapshot?: ProbeSceneSnapshot;
@@ -868,27 +994,36 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }> {
         if (!volume.geometryGuidedIndirect) return {};
         if (!supportsGeometryProbeWorker()) {
-            return { status: { status: 'fallback', reason: 'Geometry-guided indirect lighting requires a Web Worker.' } };
+            return { status: { status: 'fallback', reason: 'Geometry-guided indirect lighting requires a supported Worker.' } };
         }
         let client: ProbeGeometryGuideClient | undefined;
         try {
-            const { snapshot, diagnostics } = await volume.captureScene(() => !current());
+            const snapshot = previous ? copyProbeSceneSnapshot(previous) : (await volume.captureScene(() => !current())).snapshot;
             if (!current()) return {};
-            if (!diagnostics.sourceTriangles) throw new Error('No static training geometry is available.');
+            if (!snapshot.positions.length) throw new Error('No static training geometry is available.');
             client = new ProbeGeometryGuideClient(openProbeWorker(volume.workerScriptPath));
             pendingGuides.add(client);
+            opened?.(client);
             const { min, max } = volume.getWorldBounds();
             const receiverDistance = Vec3.distance(min, max) * 1.001;
             // The primary guide takes ownership of the captured buffers. Keep a copy for the lazy box solver.
-            const receiverSnapshot = copyReceiverScene(snapshot);
-            const { statistics, visibility, occluders } = await client.prepare(snapshot, positions, receiverDistance);
+            const receiverSnapshot = previous ?? copyProbeSceneSnapshot(snapshot);
+            const surfaceCache = volume.copySurfaceCacheBytes() ?? null;
+            const { statistics, visibility, occluders } = await client.prepare(snapshot, positions, receiverDistance, { surfaceCache });
             if (!current()) {
                 client.destroy();
                 return {};
             }
             const worldPositions = positions.map(([x, y, z]) => new Vec3(x, y, z));
+            const receiverAsset = volume.receiverVisibilityCacheAsset;
+            const receiverCache = receiverAsset?.validate()
+                ? await decodeReceiverVisibilityPayload(receiverAsset.buffer(), client.decodeReceiverVisibilityCache.bind(client)) : undefined;
+            if (!current()) {
+                client.destroy();
+                return {};
+            }
             const query = occluders
-                ? createExactProbeVisibility(worldPositions, occluders)
+                ? createExactProbeVisibility(worldPositions, occluders, receiverCache)
                 : createProbeDepthVisibility(worldPositions, visibility);
             const receiverVisibility = occluders ? 'triangles' : 'depth';
             return { client, visibility: query, receiverSnapshot, status: { status: 'ready', ...statistics, receiverVisibility } };
@@ -903,25 +1038,83 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         }
     }
 
-    function createLocalReceiverSolver (
+    function createLocalReceiverGuide (
         snapshot: ProbeSceneSnapshot,
         planar: boolean | 'coarse',
-        onUpdated: (surfaces: number, milliseconds: number) => void,
-    ): ProbeLocalReceivers {
+        cached: boolean,
+    ): ConstructorParameters<typeof ProbeLocalReceivers>[0] & { dispose(): void } {
         let client: ProbeGeometryGuideClient | undefined;
-        const { min, max } = volume.getWorldBounds();
-        return new ProbeLocalReceivers({
+        return {
             async prepareReceivers (positions, sites, raysPerSite): Promise<void> {
                 if (!client) {
                     client = new ProbeGeometryGuideClient(openProbeWorker(volume.workerScriptPath));
-                    await client.prepareReceiverScene(snapshot);
+                    // WeChat's logical sessions can borrow a compatible cache already decoded by the primary guide.
+                    const cache = cached ? (usesPackagedGeometryWorker ? undefined : volume.copySurfaceCacheBytes(true)) : null;
+                    await client.prepareReceiverScene(copyProbeSceneSnapshot(snapshot), cache);
                 }
                 if (planar) await client.preparePlanarReceivers(sites, raysPerSite);
                 else await client.prepareReceivers(positions);
             },
             evaluateReceivers: (poses, coefficientCount) => (planar
                 ? client!.evaluatePlanarReceivers(poses, coefficientCount) : client!.evaluateReceivers(poses, coefficientCount)),
-        }, Vec3.lerp(new Vec3(), min, max, 0.5), onUpdated, () => client?.destroy(), planar, (Vec3.distance(min, max) * 0.02) ** 2);
+            dispose: () => client?.destroy(),
+        };
+    }
+
+    function createLocalReceiverSolver (
+        snapshot: ProbeSceneSnapshot,
+        planar: boolean | 'coarse',
+        cached: boolean,
+        onUpdated: (surfaces: number, milliseconds: number) => void,
+    ): ProbeLocalReceivers {
+        const { min, max } = volume.getWorldBounds();
+        const guide = createLocalReceiverGuide(snapshot, planar, cached);
+        const center = Vec3.lerp(new Vec3(), min, max, 0.5);
+        const area = (Vec3.distance(min, max) * 0.02) ** 2;
+        return new ProbeLocalReceivers(guide, center, onUpdated, guide.dispose, planar, area, usesPackagedGeometryWorker);
+    }
+
+    async function refreshSurfaceCache (): Promise<boolean> {
+        if (disposed || !volume.geometryGuidedIndirect) return false;
+        const revision = ++surfaceCacheRevision;
+        pendingSurfaceCacheGuide?.destroy();
+        pendingSurfaceCacheGuide = undefined;
+        const field = active;
+        if (!field?.geometryGuide) {
+            // Restart the bound-model initialization if its first capture was still running.
+            if (!field && preparing && !editorTraining && volume.modelAsset) await start();
+            return revision === surfaceCacheRevision && state.geometryGuidance?.status === 'ready';
+        }
+        const current = (): boolean => !disposed && active === field && revision === surfaceCacheRevision;
+        const savedSnapshot = scenePreview ? undefined : field.receiverSnapshot;
+        const prepared = await prepareGeometryGuide(field.positions, current, savedSnapshot, (client) => {
+            pendingSurfaceCacheGuide = client;
+        });
+        if (!current()) {
+            prepared.client?.destroy();
+            return false;
+        }
+        pendingSurfaceCacheGuide = undefined;
+        const { client, visibility, receiverSnapshot, status } = prepared;
+        if (!client || !visibility || !receiverSnapshot || status?.status !== 'ready') return false;
+        const previous = field.geometryGuide;
+        field.geometryGuide = client;
+        field.receiverSnapshot = receiverSnapshot;
+        // A cache switch on the same triangles leaves interpolation and local receiver registrations intact.
+        if (!savedSnapshot) field.data?.setRuntimeMovableVisibility(visibility);
+        const cached = !!status.surfaceCache;
+        for (const [receiver, planar] of [
+            [field.localReceivers, false], [field.planarReceivers, true], [field.coarsePlanarReceivers, 'coarse'],
+        ] as const) {
+            if (receiver) {
+                const guide = createLocalReceiverGuide(receiverSnapshot, planar, cached);
+                receiver.replaceGuide(guide, guide.dispose);
+            }
+        }
+        previous?.destroy();
+        change({ geometryGuidance: status });
+        onScenePreviewUpdated?.();
+        return true;
     }
 
     async function activate (
@@ -946,7 +1139,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     throw new Error('Neural probe models must share the same probe positions.');
                 }
                 const inference = scenePreview ? createCPUProbeInference(artifact) : createProbeInference(artifact);
-                models.set(artifact.lightKind ?? 'omni', { model: artifact, inference, pending: false, failed: false });
+                models.set(artifact.lightKind ?? 'omni', { model: artifact, inference, failed: false });
             }
             if (!scenePreview && volume.verifyInference) {
                 let maxError = 0;
@@ -985,9 +1178,11 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 coefficients: new Float32Array(model.layers[3]),
                 positions,
                 geometryGuide: preparedGuide.client,
+                receiverSnapshot: volume.surfaceCacheAsset?.validate() ? preparedGuide.receiverSnapshot : undefined,
                 hasBaseLight: false,
                 dirty: true,
             };
+            configureLocalProbeCorrection(next);
             // Keep the old field live while the replacement's first GPU results are pending.
             await Promise.all(tick(next, sources(), () => initializing && current()));
             if (!current()) return;
@@ -1019,27 +1214,27 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 next.data.setRuntimeMovableVisibility(preparedGuide.visibility);
             }
             if (next.geometryGuide && preparedGuide.receiverSnapshot) {
-                next.localReceivers = createLocalReceiverSolver(preparedGuide.receiverSnapshot, false, (boxes, milliseconds) => {
+                const { receiverSnapshot, status } = preparedGuide;
+                const cached = status?.status === 'ready' && !!status.surfaceCache;
+                next.localReceivers = createLocalReceiverSolver(receiverSnapshot, false, cached, (boxes, milliseconds) => {
                     if (disposed || active !== next) return;
                     change({ localReceivers: { boxes, milliseconds } });
                     onScenePreviewUpdated?.();
                 });
                 next.data.setRuntimeLocalReceivers(next.localReceivers);
-                const planarSnapshot = copyReceiverScene(preparedGuide.receiverSnapshot);
-                next.planarReceivers = createLocalReceiverSolver(planarSnapshot, true, (surfaces, milliseconds) => {
+                next.planarReceivers = createLocalReceiverSolver(receiverSnapshot, true, cached, (surfaces, milliseconds) => {
                     if (disposed || active !== next) return;
                     change({ planarReceivers: { surfaces, milliseconds } });
                     onScenePreviewUpdated?.();
                 });
                 next.data.setRuntimePlanarReceivers(next.planarReceivers);
-                const coarseSnapshot = copyReceiverScene(preparedGuide.receiverSnapshot);
-                next.coarsePlanarReceivers = createLocalReceiverSolver(coarseSnapshot, 'coarse', (surfaces, milliseconds) => {
+                next.coarsePlanarReceivers = createLocalReceiverSolver(receiverSnapshot, 'coarse', cached, (surfaces, milliseconds) => {
                     if (disposed || active !== next) return;
                     change({ coarsePlanarReceivers: { surfaces, milliseconds } });
                     onScenePreviewUpdated?.();
                 });
                 next.data.setRuntimeCoarsePlaneReceivers(next.coarsePlanarReceivers);
-                next.pointShadow = createPointShadowSolver(copyReceiverScene(preparedGuide.receiverSnapshot), (pose, milliseconds) => {
+                next.pointShadow = createPointShadowSolver(copyProbeSceneSnapshot(receiverSnapshot), (pose, milliseconds) => {
                     if (disposed || active !== next) return;
                     change({ pointShadow: pose ? { position: pose.position, milliseconds } : undefined });
                     onScenePreviewUpdated?.();
@@ -1047,6 +1242,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             }
             destroyField(active);
             active = next;
+            // Asset selection may change while the initial inference is pending.
+            configureLocalProbeCorrection(next);
+            publishField(next);
             installed = true;
             change({ localReceivers: undefined, planarReceivers: undefined, coarsePlanarReceivers: undefined, pointShadow: undefined });
             updateLocalReceivers(next);
@@ -1064,7 +1262,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 model,
                 models: ordered,
                 modelSource: source,
-                geometryGuidance: preparedGuide.client && !next.geometryGuide ? state.geometryGuidance : preparedGuide.status,
+                localProbeCorrection: modelCorrectionState(next),
+                geometryGuidance: next.geometryGuide && preparedGuide.status?.status === 'ready'
+                    ? { ...preparedGuide.status, backend: next.geometryGuide.backend, backendReason: next.geometryGuide.backendReason }
+                    : preparedGuide.client ? state.geometryGuidance : preparedGuide.status,
                 phase: 'ready',
                 activationMs: performance.now() - activationStarted,
                 totalMs: performance.now() - started,
@@ -1264,6 +1465,12 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         refineLightPath,
         refreshEditorTraining,
         cancelEditorTraining,
+        refreshLocalProbeCorrection (): void {
+            if (!active || disposed) return;
+            configureLocalProbeCorrection(active);
+            publishField(active);
+        },
+        refreshSurfaceCache,
         update (): void {
             if (disposed) return;
             const lights = sources();

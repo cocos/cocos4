@@ -1,5 +1,6 @@
 import { Vec3 } from '../../../core/math/vec3';
 import type { ProbeReceiverOccluders } from './exact-probe-visibility';
+import { finishProbeVisibilityWork } from './probe-visibility';
 
 const tolerance = 1e-7;
 const bitsPerWord = 32;
@@ -21,7 +22,7 @@ const clipDistances: ReadonlyArray<(point: Homogeneous) => number> = [
 
 /** Rasterize triangle footprints on the receiver. Test each covered texel center with the exact scene ray convention. */
 export function findSurfaceProbeMask (
-    { bounds, links, triangles }: ProbeReceiverOccluders,
+    geometry: ProbeReceiverOccluders,
     origin: Readonly<Vec3>,
     edgeU: Readonly<Vec3>,
     edgeV: Readonly<Vec3>,
@@ -30,6 +31,20 @@ export function findSurfaceProbeMask (
     pointIsVisible: (point: Readonly<Vec3>) => boolean,
     resolution: 32 | 64,
 ): Uint32Array | null {
+    return finishProbeVisibilityWork(findSurfaceProbeMaskSteps(geometry, origin, edgeU, edgeV, probe, triangleOccludes, pointIsVisible, resolution, false));
+}
+
+export function* findSurfaceProbeMaskSteps (
+    { bounds, links, triangles }: ProbeReceiverOccluders,
+    origin: Readonly<Vec3>,
+    edgeU: Readonly<Vec3>,
+    edgeV: Readonly<Vec3>,
+    probe: Readonly<Vec3>,
+    triangleOccludes: TriangleQuery,
+    pointIsVisible: (point: Readonly<Vec3>) => boolean,
+    resolution: 32 | 64,
+    cooperative = true,
+): Generator<void, Uint32Array | null, undefined> {
     if (resolution !== 32 && resolution !== 64) return null;
     const normal = Vec3.cross(new Vec3(), edgeU, edgeV);
     const area = normal.length();
@@ -52,6 +67,7 @@ export function findSurfaceProbeMask (
         if (triangles.length / 9 * texelCount > maxCoplanarTriangleRayTests) return null;
         for (let row = 0; row < resolution; ++row) {
             for (let column = 0; column < resolution; ++column) {
+                if (cooperative && (column & 7) === 0) yield;
                 if (!pointIsVisible(atTexel(column, row))) mask[row * wordsPerRow + (column >> 5)] |= 1 << (column & 31);
             }
         }
@@ -75,7 +91,9 @@ export function findSurfaceProbeMask (
     const maxTriangleRayTests = maxTriangleTestsPerTexel * texelCount;
     let remaining = texelCount;
     let rayTests = 0;
+    let geometrySteps = 0;
     while (stack.length) {
+        if (cooperative && (++geometrySteps & 31) === 0) yield;
         const node = stack.pop()!;
         if (!intersectsFrustum(bounds, node * 6, origin, frustum)) continue;
         const link = node * 4;
@@ -84,6 +102,7 @@ export function findSurfaceProbeMask (
             continue;
         }
         for (let triangle = links[link]; triangle < links[link + 1]; ++triangle) {
+            if (cooperative && (++geometrySteps & 31) === 0) yield;
             const start = triangle * 9;
             first.set(triangles[start] - origin.x, triangles[start + 1] - origin.y, triangles[start + 2] - origin.z);
             const a = project(first);
@@ -93,6 +112,7 @@ export function findSurfaceProbeMask (
             if (!rect) continue;
             const [startColumn, startRow, endColumn, endRow] = rect;
             for (let row = startRow; row <= endRow; ++row) {
+                if (cooperative && ((row - startRow) & 7) === 0) yield;
                 const rowWord = row * wordsPerRow;
                 if (mask[rowWord] === fullWord && (wordsPerRow === 1 || mask[rowWord + 1] === fullWord)) continue;
                 for (let column = startColumn; column <= endColumn; ++column) {
@@ -100,6 +120,7 @@ export function findSurfaceProbeMask (
                     const bit = 1 << (column & 31);
                     if (mask[word] & bit) continue;
                     if (++rayTests > maxTriangleRayTests) return null;
+                    if (cooperative && (rayTests & 63) === 0) yield;
                     if (!triangleOccludes(triangle, atTexel(column, row))) continue;
                     mask[word] |= bit;
                     if (--remaining === 0) return mask;

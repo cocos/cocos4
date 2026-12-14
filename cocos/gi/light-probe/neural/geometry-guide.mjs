@@ -1,4 +1,5 @@
 import { buildTriangleProxy } from './geometry.mjs';
+import { boxReceiverRayCount, coarsePlanarRayCount, defaultProbeBounceCount, defaultProbeRayCount } from './geometry-surface-cache.mjs';
 import { cosineBandGain, evaluateSHBasis, probeStride, shBasisCount } from './model-format.mjs';
 import { bakePointDepthFromProxy, bakeProbeDepthVisibilityFromProxy } from './probe-visibility-bake.mjs';
 
@@ -7,13 +8,11 @@ const fourPi = 4 * Math.PI;
 const twoPi = 2 * Math.PI;
 const lightSofteningSquared = 0.18 ** 2;
 const vertexStride = 11;
-const defaultRayCount = 96;
 const maxRayCount = 512;
 const maxProbeCount = 128;
-const receiverRayCount = 256;
 const maxLocalReceiverCount = 120;
 const defaultPlanarRayCount = 64;
-const supportedPlanarRayCounts = new Set([32, defaultPlanarRayCount, 96]);
+const supportedPlanarRayCounts = new Set([coarsePlanarRayCount, defaultPlanarRayCount, 96]);
 const planarBounces = 2;
 const planarVertexStride = 10;
 const maxPlanarSiteCount = 768;
@@ -24,6 +23,13 @@ const maxAdditionalPlanarRays = 8 * 1024;
 const planarPathDominance = 0.30;
 const fullPlanarPathDominance = 0.55;
 const goldenRotation = 0.6180339887498949;
+
+// Drain the same work on dedicated Workers and in tools that need a synchronous result.
+export function finishGeometryWork(steps) {
+    for (let step = steps.next(); ; step = steps.next()) {
+        if (step.done) return step.value;
+    }
+}
 
 function normalized(vector) {
     const length = Math.hypot(...vector);
@@ -61,19 +67,28 @@ function spotConeWeight(cosine, outer, softness) {
 }
 
 // Convert solid-angle sample densities at both endpoints into area densities for the same patch.
-function spotFirstBounceWeights(patch, normal, probe, probeDensity, lightDensity, lightFacing, lightDistanceSquared) {
-    const towardPatch = patch.map((value, i) => value - probe[i]);
-    const distanceSquared = towardPatch.reduce((sum, axis) => sum + axis * axis, 0);
-    if (distanceSquared <= 1e-8) return { probeWeight: 1, contribution: 0 };
+function spotFirstBounceWeights(patch, nx, ny, nz, probe, probeDensity, lightDensity, lightFacing, lightDistanceSquared, result) {
+    const dx = patch[0] - probe[0];
+    const dy = patch[1] - probe[1];
+    const dz = patch[2] - probe[2];
+    const distanceSquared = dx * dx + dy * dy + dz * dz;
+    result.probeWeight = 1;
+    result.contribution = 0;
+    if (distanceSquared <= 1e-8) return;
     const distance = Math.sqrt(distanceSquared);
-    const facing = -towardPatch.reduce((dot, axis, i) => dot + axis * normal[i], 0) / distance;
-    if (facing <= 0) return { probeWeight: 1, contribution: 0 };
+    const facing = -(dx * nx + dy * ny + dz * nz) / distance;
+    if (facing <= 0) return;
     const projectedArea = facing / distanceSquared;
     const fromProbe = probeDensity * projectedArea;
     const fromLight = lightDensity * lightFacing / lightDistanceSquared;
     const total = fromProbe + fromLight;
-    return { probeWeight: fromProbe / total, contribution: projectedArea * fromLight / total,
-        direction: towardPatch.map(axis => axis / distance) };
+    result.probeWeight = fromProbe / total;
+    result.contribution = projectedArea * fromLight / total;
+    if (result.direction) {
+        result.direction[0] = dx / distance;
+        result.direction[1] = dy / distance;
+        result.direction[2] = dz / distance;
+    }
 }
 
 /** Prepare sampled probe-to-surface paths through the unchanged, opaque static geometry.
@@ -82,14 +97,18 @@ function spotFirstBounceWeights(patch, normal, probe, probeDensity, lightDensity
  * convolution in the controller. Finite paths approximate diffuse transport.
  */
 export function createProbeGeometryGuide(snapshot, positions, options = {}) {
-    return createProbeGeometryGuideFromProxy(buildTriangleProxy(snapshot), positions, options);
+    return createProbeGeometryGuideFromProxy(buildTriangleProxy(snapshot, { surfaceCache: options.surfaceCache }), positions, options);
 }
 
 export function createProbeGeometryGuideFromProxy(proxy, positions, options = {}) {
-    const field = createGeometryGuide(proxy, positions, options);
+    return finishGeometryWork(createProbeGeometryGuideSteps(proxy, positions, options));
+}
+
+export function* createProbeGeometryGuideSteps(proxy, positions, options = {}) {
+    const field = yield* createGeometryGuideSteps(proxy, positions, options);
     return {
         ...field,
-        ...createReceiverGeometry(proxy),
+        ...createReceiverGeometryFromProxy(proxy),
         receiverOccluders: proxy.packReceiverOccluders,
         receiverVisibility: maxDistance => bakeProbeDepthVisibilityFromProxy(proxy, positions, maxDistance),
     };
@@ -97,12 +116,12 @@ export function createProbeGeometryGuideFromProxy(proxy, positions, options = {}
 
 /** Prepare only the static geometry for a dedicated local receiver Worker. */
 export function createReceiverGeometryScene(snapshot) {
-    return createReceiverGeometry(buildTriangleProxy(snapshot));
+    return createReceiverGeometryFromProxy(buildTriangleProxy(snapshot));
 }
 
-function createReceiverGeometry(proxy) {
+export function createReceiverGeometryFromProxy(proxy) {
     return {
-        createReceiverGuide: makeReceiverGuideFactory(proxy),
+        createReceiverGuideSteps: makeReceiverGuideFactory(proxy),
         planarGuide: createPlanarGeometryGuide(proxy),
         pointDepth: (position, range, resolution) => bakePointDepthFromProxy(proxy, position, range, resolution),
     };
@@ -113,11 +132,11 @@ function makeReceiverGuideFactory(proxy) {
         if (!Array.isArray(receiverPositions) || receiverPositions.length > maxLocalReceiverCount) {
             throw new RangeError('Geometry guide local receiver layout exceeds its path budget.');
         }
-        return createGeometryGuide(proxy, receiverPositions, { raysPerProbe: receiverRayCount });
+        return createGeometryGuideSteps(proxy, receiverPositions, { raysPerProbe: boxReceiverRayCount });
     };
 }
 
-function preparePlanarPaths(proxy, origin, normal, raysPerSite, firstRay, endRay, offsets, pathOffset = 0) {
+function preparePlanarPaths(proxy, origin, normal, raysPerSite, firstRay, endRay, offsets, pathOffset = 0, trace) {
     const paths = [];
     for (let ray = firstRay; ray < endRay; ++ray) {
         // Keep the original samples and fill their radial strata with independently rotated passes.
@@ -134,7 +153,7 @@ function preparePlanarPaths(proxy, origin, normal, raysPerSite, firstRay, endRay
         let g = 1;
         let b = 1;
         for (let bounce = 0; bounce < planarBounces; ++bounce) {
-            const hit = proxy.firstSurfaceHit(point, direction);
+            const hit = trace ? trace.cast(point, direction, ray) : proxy.firstSurfaceHit(point, direction);
             if (!hit?.albedo) break;
             const { distance, normal: surfaceNormal, albedo } = hit;
             point = point.map((value, axis) => value + direction[axis] * distance + surfaceNormal[axis] * proxy.surfaceBias);
@@ -142,6 +161,7 @@ function preparePlanarPaths(proxy, origin, normal, raysPerSite, firstRay, endRay
             g *= albedo[1];
             b *= albedo[2];
             if (Math.max(r, g, b) < 1e-5) break;
+            trace?.record(ray, hit);
             paths.push(...point, ...surfaceNormal, r, g, b, bounce === 0 ? receiverCosine : 0);
             direction = cosineHemisphere(surfaceNormal, radicalInverse(sequenceIndex + 1, 3), radicalInverse(sequenceIndex + 1, 5));
         }
@@ -152,6 +172,7 @@ function preparePlanarPaths(proxy, origin, normal, raysPerSite, firstRay, endRay
 
 function createPlanarGeometryGuide(proxy) {
     const cache = new Map();
+    const { surfaceCache } = proxy;
     let active = [];
     let raysPerSite = defaultPlanarRayCount;
     let cachedPathBytes = 0;
@@ -170,7 +191,7 @@ function createPlanarGeometryGuide(proxy) {
         }
     }
 
-    function ensureRefinement(receiver, count) {
+    function* ensureRefinement(receiver, count) {
         let pathsAdded = 0;
         let refinement = receiver.refinement;
         if (!refinement) {
@@ -181,9 +202,16 @@ function createPlanarGeometryGuide(proxy) {
         if (refinement.count < count) {
             const start = refinement.offsets[refinement.count];
             const end = refinement.offsets.length - 1;
-            const extra = preparePlanarPaths(proxy, receiver.origin, receiver.normal, raysPerSite, raysPerSite + refinement.count,
-                raysPerSite + count, refinement.offsets, start);
-            const used = start + extra.length;
+            const pathChunks = [];
+            let used = start;
+            for (let ray = refinement.count; ray < count; ray += 64) {
+                yield;
+                const endRay = Math.min(ray + 64, count);
+                const next = preparePlanarPaths(proxy, receiver.origin, receiver.normal, raysPerSite,
+                    raysPerSite + ray, raysPerSite + endRay, refinement.offsets, used);
+                pathChunks.push(next);
+                used += next.length;
+            }
             if (used > refinement.paths.length) {
                 const capacity = Math.min(end * planarBounces * planarVertexStride, Math.max(used, refinement.paths.length * 2));
                 const storage = new Float64Array(capacity);
@@ -191,7 +219,11 @@ function createPlanarGeometryGuide(proxy) {
                 pathsAdded += storage.byteLength - refinement.paths.byteLength;
                 refinement.paths = storage;
             }
-            refinement.paths.set(extra, start);
+            let offset = start;
+            for (const chunk of pathChunks) {
+                refinement.paths.set(chunk, offset);
+                offset += chunk.length;
+            }
             refinement.count = count;
         }
         if (!cache.delete(receiver.key)) pathsAdded += receiver.paths.byteLength;
@@ -200,7 +232,7 @@ function createPlanarGeometryGuide(proxy) {
         return refinement;
     }
 
-    function prepare(sites, requestedRayCount = defaultPlanarRayCount) {
+    function* prepareSteps(sites, requestedRayCount = defaultPlanarRayCount) {
         if (!supportedPlanarRayCounts.has(requestedRayCount)) {
             throw new RangeError('Geometry guide planar quality must use 32, 64 or 96 rays per site.');
         }
@@ -216,7 +248,9 @@ function createPlanarGeometryGuide(proxy) {
             raysPerSite = requestedRayCount;
         }
         let cachedSites = 0;
-        active = sites.map(site => {
+        const prepared = [];
+        for (const site of sites) {
+            yield;
             const key = site.join(',');
             const found = cache.get(key);
             if (found) {
@@ -227,18 +261,24 @@ function createPlanarGeometryGuide(proxy) {
             if (!entry) {
                 const normal = normalized(site.slice(3));
                 const origin = site.slice(0, 3).map((value, axis) => value + normal[axis] * proxy.surfaceBias);
-                entry = { key, origin, normal, paths: preparePlanarPaths(proxy, origin, normal, raysPerSite, 0, raysPerSite) };
+                const cached = surfaceCache?.findPlanar(site, raysPerSite);
+                const trace = surfaceCache?.trace(proxy, cached);
+                const paths = preparePlanarPaths(proxy, origin, normal, raysPerSite, 0, raysPerSite, undefined, 0, trace);
+                if (cached) ++cachedSites;
+                else if (trace) surfaceCache.rememberPlanar(site, raysPerSite, trace.finish());
+                entry = { key, origin, normal, paths };
             }
             if (!found) cachedPathBytes += entry.paths.byteLength;
             cache.set(key, entry);
-            return entry;
-        });
+            prepared.push(entry);
+        }
+        active = prepared;
         trimCache();
         const pathVertices = active.reduce((count, item) => count + item.paths.length / planarVertexStride, 0);
         return { siteCount: active.length, raysPerSite, pathVertices, cachedSites };
     }
 
-    function evaluate(input, kind, range = Infinity) {
+    function* evaluateSteps(input, kind, range = Infinity) {
         const directional = kind === 'directional';
         const spot = kind === 'spot';
         if (!active.length || (kind !== 'omni' && !directional && !spot) || input?.length !== (spot ? 8 : 3)
@@ -258,13 +298,15 @@ function createPlanarGeometryGuide(proxy) {
         const lightDensity = emitting && solidAngle > 1e-8 ? raysPerSite / solidAngle : 0;
         const inverseRangeSquared = 1 / (range * range);
         const point = [0, 0, 0];
+        const spotSample = { probeWeight: 1, contribution: 0 };
 
-        function summarize(paths, origin, receiverRayCount, first = 0, end = paths.length) {
+        function* summarize(paths, origin, receiverRayCount, first = 0, end = paths.length) {
             let r = 0;
             let g = 0;
             let b = 0;
             let peak = 0;
             for (let i = first; i < end; i += planarVertexStride) {
+                if (i > first && (i - first) % (48 * planarVertexStride) === 0) yield;
                 point[0] = paths[i];
                 point[1] = paths[i + 1];
                 point[2] = paths[i + 2];
@@ -290,8 +332,9 @@ function createPlanarGeometryGuide(proxy) {
                     illumination = angular * rangeFade * rangeFade * facing / (distance * (distanceSquared + lightSofteningSquared));
                     const receiverCosine = paths[i + 9];
                     if (lightDensity && receiverCosine > 0) {
-                        illumination *= spotFirstBounceWeights(point, [nx, ny, nz], origin, receiverRayCount * receiverCosine * reciprocalPi,
-                            lightDensity, facing / distance, distanceSquared).probeWeight;
+                        spotFirstBounceWeights(point, nx, ny, nz, origin, receiverRayCount * receiverCosine * reciprocalPi,
+                            lightDensity, facing / distance, distanceSquared, spotSample);
+                        illumination *= spotSample.probeWeight;
                     }
                 }
                 const red = paths[i + 6] * illumination;
@@ -308,9 +351,10 @@ function createPlanarGeometryGuide(proxy) {
         const samples = new Map();
         const candidates = [];
         for (const receiver of active) {
+            yield;
             if (samples.has(receiver)) continue;
             const { origin, paths } = receiver;
-            const result = { ...summarize(paths, origin, raysPerSite), rayCount: raysPerSite };
+            const result = { ...(yield* summarize(paths, origin, raysPerSite)), rayCount: raysPerSite };
             samples.set(receiver, result);
             const total = result.r + result.g + result.b;
             const dominance = result.peak / total;
@@ -337,6 +381,7 @@ function createPlanarGeometryGuide(proxy) {
         // Reserve one ray per location to cover the fractionally weighted tail.
         let budgetLeft = maxAdditionalPlanarRays - weighted.length;
         for (const { receiver, maximum, weight } of weighted) {
+            yield;
             const count = Math.max(0, Math.min(maximum, budgetLeft * (weight / weightLeft),
                 maxAdditionalPlanarRays - statistics.additionalRays));
             weightLeft -= weight;
@@ -346,11 +391,11 @@ function createPlanarGeometryGuide(proxy) {
             const whole = Math.floor(count);
             const traced = Math.ceil(count);
             const rayCount = raysPerSite + count;
-            const { paths: extraPaths, offsets } = ensureRefinement(receiver, traced);
-            const initial = lightDensity ? summarize(paths, origin, rayCount) : samples.get(receiver);
+            const { paths: extraPaths, offsets } = yield* ensureRefinement(receiver, traced);
+            const initial = lightDensity ? (yield* summarize(paths, origin, rayCount)) : samples.get(receiver);
             const continuousEnd = offsets[whole];
-            const extra = summarize(extraPaths, origin, rayCount, 0, continuousEnd);
-            const tail = summarize(extraPaths, origin, rayCount, continuousEnd, offsets[traced]);
+            const extra = yield* summarize(extraPaths, origin, rayCount, 0, continuousEnd);
+            const tail = yield* summarize(extraPaths, origin, rayCount, continuousEnd, offsets[traced]);
             const fraction = count - whole;
             samples.set(receiver, {
                 r: initial.r + extra.r + fraction * tail.r,
@@ -374,6 +419,7 @@ function createPlanarGeometryGuide(proxy) {
         if (lightDensity) {
             // Sample narrow spot footprints from the light as well as from the receivers.
             for (let ray = 0; ray < raysPerSite; ++ray) {
+                yield;
                 const axial = 1 - (1 - outer) * (ray + 0.5) / raysPerSite;
                 const beam = fromAxis(emitting, axial, Math.sqrt(1 - axial * axial), radicalInverse(ray + 1, 2));
                 const hit = proxy.firstSurfaceHit(light, beam, range);
@@ -387,16 +433,19 @@ function createPlanarGeometryGuide(proxy) {
                     * distanceSquared / (distanceSquared + lightSofteningSquared) / lightDensity;
                 const patch = light.map((value, axis) => value + distance * beam[axis] + proxy.surfaceBias * normal[axis]);
                 for (const [site, receiver] of active.entries()) {
-                    const direction = patch.map((value, axis) => value - receiver.origin[axis]);
-                    const length = Math.hypot(...direction);
-                    const facing = receiver.normal.reduce((sum, value, axis) => sum + value * direction[axis], 0);
+                    if (site > 0 && site % 32 === 0) yield;
+                    const dx = patch[0] - receiver.origin[0];
+                    const dy = patch[1] - receiver.origin[1];
+                    const dz = patch[2] - receiver.origin[2];
+                    const length = Math.hypot(dx, dy, dz);
+                    const facing = receiver.normal[0] * dx + receiver.normal[1] * dy + receiver.normal[2] * dz;
                     if (!(length > 1e-4 && facing > 0)) continue;
                     const cosine = facing / length;
                     const { rayCount } = samples.get(receiver);
-                    const sample = spotFirstBounceWeights(patch, normal, receiver.origin, rayCount * cosine * reciprocalPi,
-                        lightDensity, lightFacing, distanceSquared);
-                    if (!(sample.contribution > 0) || proxy.occluded(patch, receiver.origin)) continue;
-                    const scale = weight * sample.contribution * cosine;
+                    spotFirstBounceWeights(patch, normal[0], normal[1], normal[2], receiver.origin, rayCount * cosine * reciprocalPi,
+                        lightDensity, lightFacing, distanceSquared, spotSample);
+                    if (!(spotSample.contribution > 0) || proxy.occluded(patch, receiver.origin)) continue;
+                    const scale = weight * spotSample.contribution * cosine;
                     for (let channel = 0; channel < 3; ++channel) output[site * 3 + channel] += scale * albedo[channel];
                 }
             }
@@ -404,11 +453,18 @@ function createPlanarGeometryGuide(proxy) {
         return output;
     }
 
-    return { prepare, evaluate, get statistics() { return statistics; } };
+    return {
+        prepare: (sites, rays) => finishGeometryWork(prepareSteps(sites, rays)),
+        evaluate: (input, kind, range) => finishGeometryWork(evaluateSteps(input, kind, range)),
+        prepareSteps,
+        evaluateSteps,
+        get statistics() { return statistics; },
+    };
 }
 
-function createGeometryGuide(proxy, positions, options) {
-    const { raysPerProbe = defaultRayCount, maximumBounces = 3, spotRays } = options;
+function* createGeometryGuideSteps(proxy, positions, options) {
+    const { raysPerProbe = defaultProbeRayCount, maximumBounces = defaultProbeBounceCount, spotRays } = options;
+    const { surfaceCache } = proxy;
     if (!Array.isArray(positions) || !positions.length || positions.length > maxProbeCount
         || !positions.every(point => point?.length === 3 && Array.from(point).every(Number.isFinite))
         || !Number.isInteger(raysPerProbe) || raysPerProbe < 12 || raysPerProbe > maxRayCount
@@ -432,15 +488,19 @@ function createGeometryGuide(proxy, positions, options) {
     const offsets = new Uint32Array(positions.length + 1);
     const vertices = [];
     for (let index = 0; index < positions.length; ++index) {
+        yield;
         offsets[index] = vertices.length;
+        const cached = surfaceCache?.findProbe(positions[index], raysPerProbe, maximumBounces);
+        const trace = surfaceCache?.trace(proxy, cached);
         for (let ray = 0; ray < raysPerProbe; ++ray) {
+            if (ray > 0 && ray % 32 === 0) yield;
             let point = Array.from(positions[index]);
             let direction = directions[ray];
             let r = 1;
             let g = 1;
             let b = 1;
             for (let bounce = 0; bounce < maximumBounces; ++bounce) {
-                const hit = proxy.firstSurfaceHit(point, direction, Infinity);
+                const hit = trace ? trace.cast(point, direction, ray) : proxy.firstSurfaceHit(point, direction, Infinity);
                 if (!hit?.albedo) break;
                 const { normal, distance, albedo } = hit;
                 point = point.map((component, axis) => component + direction[axis] * distance + normal[axis] * proxy.surfaceBias);
@@ -448,6 +508,7 @@ function createGeometryGuide(proxy, positions, options) {
                 g *= albedo[1];
                 b *= albedo[2];
                 if (Math.max(r, g, b) < 1e-5) break;
+                trace?.record(ray, hit);
                 vertices.push(...point, ...normal, r, g, b, ray * shBasisCount, bounce);
                 if (bounce + 1 === maximumBounces) break;
                 const radiusBase = bounce === 0 ? 2 : 5;
@@ -455,16 +516,17 @@ function createGeometryGuide(proxy, positions, options) {
                 direction = cosineHemisphere(normal, radicalInverse(ray + 1, radiusBase), radicalInverse(ray + 1, azimuthBase));
             }
         }
+        if (trace && !cached) surfaceCache.rememberProbe(positions[index], raysPerProbe, maximumBounces, trace.finish());
     }
     offsets[positions.length] = vertices.length;
     // Keep the surface-normal bias even when source meshes are far from the world origin.
     const paths = Float64Array.from(vertices);
     const outputLength = positions.length * probeStride;
-    const coneRayCount = spotRays ?? Math.min(256, Math.max(defaultRayCount, raysPerProbe));
+    const coneRayCount = spotRays ?? Math.min(256, Math.max(defaultProbeRayCount, raysPerProbe));
     const statistics = { probeCount: positions.length, raysPerProbe, maximumBounces, pathVertices: paths.length / vertexStride,
         ...(spotRays === undefined ? {} : { spotRays }) };
 
-    function evaluate(input, kind, range = Infinity, output = new Float32Array(outputLength)) {
+    function* evaluateSteps(input, kind, range = Infinity, output = new Float32Array(outputLength), progressive = false) {
         const directional = kind === 'directional';
         const spot = kind === 'spot';
         if ((kind !== 'omni' && !directional && !spot) || input?.length !== (spot ? 8 : 3)
@@ -486,11 +548,13 @@ function createGeometryGuide(proxy, positions, options) {
         const coneSolidAngle = twoPi * (1 - outer);
         const spotDensity = emitting && coneSolidAngle > 1e-8 ? coneRayCount / coneSolidAngle : 0;
         const probeDensity = raysPerProbe / fourPi;
+        const spotSample = { probeWeight: 1, contribution: 0, direction: [0, 0, 0] };
 
         if (spotDensity) {
             // Sample small illuminated patches from the lamp as well as from the probes.
             // Combine the two estimates of the first bounce. Later bounces use the cached paths.
             for (let ray = 0; ray < coneRayCount; ++ray) {
+                yield;
                 const axial = 1 - (1 - outer) * (ray + 0.5) / coneRayCount;
                 const beam = fromAxis(emitting, axial, Math.sqrt(1 - axial * axial), radicalInverse(ray + 1, 2));
                 const hit = proxy.firstSurfaceHit(origin, beam, range);
@@ -504,73 +568,115 @@ function createGeometryGuide(proxy, positions, options) {
                     * distanceSquared / (distanceSquared + lightSofteningSquared) / spotDensity;
                 const patch = origin.map((axis, i) => axis + distance * beam[i] + proxy.surfaceBias * normal[i]);
                 for (let probe = 0; probe < positions.length; ++probe) {
-                    const sample = spotFirstBounceWeights(patch, normal, positions[probe], probeDensity, spotDensity, lightFacing, distanceSquared);
-                    if (!(sample.contribution > 0) || proxy.occluded(patch, positions[probe])) continue;
-                    const basis = evaluateSHBasis(sample.direction);
+                    if (probe > 0 && probe % 24 === 0) yield;
+                    spotFirstBounceWeights(patch, normal[0], normal[1], normal[2], positions[probe], probeDensity,
+                        spotDensity, lightFacing, distanceSquared, spotSample);
+                    if (!(spotSample.contribution > 0) || proxy.occluded(patch, positions[probe], probe)) continue;
+                    const basis = evaluateSHBasis(spotSample.direction);
                     for (let band = 0; band < shBasisCount; ++band) {
                         const address = probe * probeStride + band * 3;
-                        const projection = weight * sample.contribution * basis[band];
+                        const projection = weight * spotSample.contribution * basis[band];
                         for (let channel = 0; channel < 3; ++channel) output[address + channel] += projection * albedo[channel];
                     }
                 }
             }
         }
 
-        for (let probe = 0; probe < positions.length; ++probe) {
-            const target = probe * probeStride;
-            for (let vertex = offsets[probe]; vertex < offsets[probe + 1]; vertex += vertexStride) {
-                point[0] = paths[vertex];
-                point[1] = paths[vertex + 1];
-                point[2] = paths[vertex + 2];
-                const nx = paths[vertex + 3];
-                const ny = paths[vertex + 4];
-                const nz = paths[vertex + 5];
-                let illumination;
-                if (incoming) {
-                    const facing = nx * incoming[0] + ny * incoming[1] + nz * incoming[2];
-                    if (facing <= 0 || proxy.occludedDirection(point, incoming)) continue;
-                    illumination = facing * reciprocalPi;
-                } else {
-                    const dx = lx - point[0];
-                    const dy = ly - point[1];
-                    const dz = lz - point[2];
-                    const facing = nx * dx + ny * dy + nz * dz;
-                    const distanceSquared = dx * dx + dy * dy + dz * dz;
-                    const rangeFraction = distanceSquared * inverseRangeSquared;
-                    if (facing <= 0 || distanceSquared <= 1e-7 || rangeFraction >= 1) continue;
-                    const distance = Math.sqrt(distanceSquared);
-                    let angular = 1;
-                    if (emitting) {
-                        const cone = -(emitting[0] * dx + emitting[1] * dy + emitting[2] * dz) / distance;
-                        angular = spotConeWeight(cone, outer, softness);
-                        if (!angular) continue;
-                    }
-                    if (proxy.occluded(point, origin)) continue;
-                    const rangeFade = 1 - rangeFraction * rangeFraction;
-                    illumination = reciprocalPi * angular * rangeFade * rangeFade * facing / (distance * (distanceSquared + lightSofteningSquared));
-                    if (spotDensity && paths[vertex + 10] === 0) {
-                        illumination *= spotFirstBounceWeights(point, [nx, ny, nz], positions[probe], probeDensity, spotDensity,
-                            facing / distance, distanceSquared).probeWeight;
-                    }
-                }
+        function pathIllumination(vertex, probe, firstBounce) {
+            point[0] = paths[vertex];
+            point[1] = paths[vertex + 1];
+            point[2] = paths[vertex + 2];
+            const nx = paths[vertex + 3];
+            const ny = paths[vertex + 4];
+            const nz = paths[vertex + 5];
+            if (incoming) {
+                const facing = nx * incoming[0] + ny * incoming[1] + nz * incoming[2];
+                return facing <= 0 || proxy.occludedDirection(point, incoming) ? NaN : facing * reciprocalPi;
+            }
+            const dx = lx - point[0];
+            const dy = ly - point[1];
+            const dz = lz - point[2];
+            const facing = nx * dx + ny * dy + nz * dz;
+            const distanceSquared = dx * dx + dy * dy + dz * dz;
+            const rangeFraction = distanceSquared * inverseRangeSquared;
+            if (facing <= 0 || distanceSquared <= 1e-7 || rangeFraction >= 1) return NaN;
+            const distance = Math.sqrt(distanceSquared);
+            let angular = 1;
+            if (emitting) {
+                const cone = -(emitting[0] * dx + emitting[1] * dy + emitting[2] * dz) / distance;
+                angular = spotConeWeight(cone, outer, softness);
+                if (!angular) return NaN;
+            }
+            if (proxy.occluded(point, origin)) return NaN;
+            const rangeFade = 1 - rangeFraction * rangeFraction;
+            let illumination = reciprocalPi * angular * rangeFade * rangeFade * facing / (distance * (distanceSquared + lightSofteningSquared));
+            if (spotDensity && firstBounce) {
+                spotFirstBounceWeights(point, nx, ny, nz, positions[probe], probeDensity, spotDensity,
+                    facing / distance, distanceSquared, spotSample);
+                illumination *= spotSample.probeWeight;
+            }
+            return illumination;
+        }
 
-                const r = illumination * paths[vertex + 6];
-                const g = illumination * paths[vertex + 7];
-                const b = illumination * paths[vertex + 8];
-                const weight = paths[vertex + 9];
-                for (let basis = 0; basis < shBasisCount; ++basis) {
-                    const address = target + basis * 3;
-                    const projection = weights[weight + basis];
-                    output[address] += projection * r;
-                    output[address + 1] += projection * g;
-                    output[address + 2] += projection * b;
+        function* evaluatePaths(firstIllumination, firstBounceOnly = false) {
+            for (let probe = 0; probe < positions.length; ++probe) {
+                yield;
+                const target = probe * probeStride;
+                const first = offsets[probe];
+                for (let vertex = first; vertex < offsets[probe + 1]; vertex += vertexStride) {
+                    if (vertex > first && (vertex - first) % (48 * vertexStride) === 0) yield;
+                    const firstBounce = paths[vertex + 10] === 0;
+                    if (firstBounceOnly && !firstBounce) continue;
+                    const illumination = firstIllumination && firstBounce && !firstBounceOnly
+                        ? firstIllumination[vertex / vertexStride] : pathIllumination(vertex, probe, firstBounce);
+                    if (firstBounceOnly) firstIllumination[vertex / vertexStride] = illumination;
+                    if (Number.isNaN(illumination)) continue;
+                    const r = illumination * paths[vertex + 6];
+                    const g = illumination * paths[vertex + 7];
+                    const b = illumination * paths[vertex + 8];
+                    const weight = paths[vertex + 9];
+                    for (let basis = 0; basis < shBasisCount; ++basis) {
+                        const address = target + basis * 3;
+                        const projection = weights[weight + basis];
+                        output[address] += projection * r;
+                        output[address + 1] += projection * g;
+                        output[address + 2] += projection * b;
+                    }
                 }
             }
+        }
+
+        if (progressive && maximumBounces > 1) {
+            const cone = output.slice();
+            const firstIllumination = new Float64Array(paths.length / vertexStride);
+            yield* evaluatePaths(firstIllumination, true);
+            yield output.slice();
+            // Repeat only the cheap SH additions in path order, retaining the original Float32 rounding.
+            output.set(cone);
+            yield* evaluatePaths(firstIllumination);
+        } else {
+            yield* evaluatePaths();
         }
         return output;
     }
 
-    return { evaluate, statistics };
+    function packGPUPaths() {
+        return {
+            paths: Float32Array.from(paths),
+            offsets: offsets.slice(),
+            weights: weights.slice(),
+            positions: Float32Array.from(positions.flat()),
+            raysPerProbe,
+            spotRays: coneRayCount,
+        };
+    }
+
+    return {
+        evaluate: (input, kind, range, output) => finishGeometryWork(evaluateSteps(input, kind, range, output)),
+        evaluateSteps,
+        statistics,
+        packGPUPaths,
+    };
 }
 
 const envelope = [];

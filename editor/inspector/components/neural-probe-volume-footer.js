@@ -7,15 +7,18 @@ exports.template = `
 <div class="probe-actions">
     <ui-button class="editor-preview" hidden></ui-button>
     <ui-button class="probe-action" hidden></ui-button>
+    <ui-button class="probe-correction" hidden></ui-button>
 </div>
 <div class="model-status" role="status" hidden></div>
+<div class="correction-status" role="status" hidden></div>
 `;
 exports.style = `
 .probe-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .probe-actions > ui-button { flex: 1 0 auto; max-width: 100%; }
-.model-status { margin-top: 6px; white-space: normal; }
+.model-status, .correction-status { margin-top: 6px; white-space: normal; overflow-wrap: anywhere; }
 `;
-exports.$ = { preview: '.editor-preview', action: '.probe-action', status: '.model-status' };
+exports.$ = { preview: '.editor-preview', action: '.probe-action', status: '.model-status',
+    correction: '.probe-correction', correctionStatus: '.correction-status' };
 
 function translate(panel, key) {
     const component = panel.isGeometry ? 'geometryProbeVolume' : 'neuralProbeVolume';
@@ -50,8 +53,27 @@ function updateActionButton(panel) {
     button.setAttribute('tooltip', translate(panel, 'actionTip'));
     const dump = panel.layoutDump;
     setHidden(panel.isGeometry && (!dump || dump.visible === false), button);
-    setDisabled(!panel.modelComponentUuid || !!panel.actionPending || panel.$.preview.dump?.readonly === true
+    setDisabled(!panel.modelComponentUuid || !!panel.actionPending || !!panel.correctionPending || panel.$.preview.dump?.readonly === true
         || (panel.isGeometry && dump?.readonly === true), button);
+}
+
+function updateCorrectionButton(panel) {
+    const button = panel.$.correction;
+    if (!button) return;
+    setHidden(panel.isGeometry, button);
+    setDisabled(!panel.modelComponentUuid || !panel.modelAssetUuid || !!panel.correctionPending || !!panel.actionPending
+        || panel.$.preview.dump?.readonly === true, button);
+    if (!panel.isGeometry) {
+        button.textContent = translate(panel, 'correctionBake');
+        button.setAttribute('tooltip', translate(panel, 'correctionBakeTip'));
+    }
+}
+
+function showCorrectionStatus(panel, key, detail) {
+    const status = panel.$.correctionStatus;
+    if (!status) return;
+    status.hidden = !key;
+    status.textContent = key ? translate(panel, key) + (detail ? ` (${detail})` : '') : '';
 }
 
 function showStatus(panel, key, reason) {
@@ -176,12 +198,13 @@ exports.ready = function() {
     this.$.preview.addEventListener('confirm', this.onEditorPreviewConfirm);
     this.onActionConfirm = async () => {
         const uuid = this.modelComponentUuid;
-        if (!uuid || this.actionPending || this.$.preview.dump?.readonly === true) return;
+        if (!uuid || this.actionPending || this.correctionPending || this.$.preview.dump?.readonly === true) return;
         const isGeometry = this.isGeometry;
         const action = { uuid };
         this.actionPending = action;
         this.actionStatus = null;
         updateActionButton(this);
+        updateCorrectionButton(this);
         scheduleCheck(this);
         let success = false;
         try {
@@ -201,11 +224,34 @@ exports.ready = function() {
                 this.actionPending = null;
                 if (this.modelComponentUuid === uuid) this.actionStatus = success ? 'actionComplete' : 'actionFailed';
                 updateActionButton(this);
+                updateCorrectionButton(this);
                 scheduleCheck(this);
             }
         }
     };
     this.$.action?.addEventListener('confirm', this.onActionConfirm);
+    this.onCorrectionConfirm = async () => {
+        const uuid = this.modelComponentUuid;
+        const asset = this.modelAssetUuid;
+        if (this.isGeometry || !uuid || !asset || this.correctionPending || this.actionPending || this.$.preview.dump?.readonly === true) return;
+        const job = { uuid, asset };
+        const current = () => this.correctionPending === job && this.modelComponentUuid === uuid && this.modelAssetUuid === asset;
+        this.correctionPending = job;
+        updateActionButton(this);
+        updateCorrectionButton(this);
+        showCorrectionStatus(this, 'correctionPending');
+        try {
+            const result = await requestComponent(this, uuid, 'bakeAutomaticProbeCorrectionInEditor');
+            if (current()) showCorrectionStatus(this, result?.url ? 'correctionComplete' : 'correctionEmpty', result?.url);
+        } catch (error) {
+            if (current()) showCorrectionStatus(this, 'correctionFailed', error?.message);
+        } finally {
+            if (this.correctionPending === job) this.correctionPending = null;
+            updateActionButton(this);
+            updateCorrectionButton(this);
+        }
+    };
+    this.$.correction?.addEventListener('confirm', this.onCorrectionConfirm);
     this.onModelSourceChange = () => scheduleCheck(this);
     for (const event of changes) Editor.Message.addBroadcastListener(event, this.onModelSourceChange);
 };
@@ -222,11 +268,13 @@ exports.update = function(dump) {
     if (this.modelComponentUuid !== selected || this.modelAssetUuid !== assetUuid) {
         this.actionStatus = null;
         showStatus(this);
+        showCorrectionStatus(this);
     }
     this.modelComponentUuid = selected;
     this.modelAssetUuid = assetUuid;
     this.layoutDump = dump?.value?.layoutPositions;
     updateActionButton(this);
+    updateCorrectionButton(this);
     scheduleCheck(this);
 };
 
@@ -234,8 +282,10 @@ exports.close = function() {
     ++this.modelRevision;
     this.modelComponentUuid = null;
     this.actionPending = null;
+    this.correctionPending = null;
     clearTimeout(this.modelCheckTimer);
     this.$.preview.removeEventListener('confirm', this.onEditorPreviewConfirm);
     this.$.action?.removeEventListener('confirm', this.onActionConfirm);
+    this.$.correction?.removeEventListener('confirm', this.onCorrectionConfirm);
     for (const event of changes) Editor.Message.removeBroadcastListener(event, this.onModelSourceChange);
 };

@@ -24,7 +24,8 @@
 
 import * as env from 'internal:constants';
 import { EffectAsset } from '../../asset/assets/effect-asset';
-import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, localDescriptorSetLayout } from '../../rendering/define';
+import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, HAS_NEURAL_VOLUME_SH_LAYOUT, localDescriptorSetLayout,
+    UBONeuralSurfaceSH, UBONeuralPointShadow, UBONeuralVolumeSH } from '../../rendering/define';
 import { PipelineRuntime } from '../../rendering/custom/pipeline';
 import { MacroRecord } from './pass-utils';
 import {
@@ -39,6 +40,10 @@ import { genHandles, getActiveAttributes, getShaderInstanceName, getSize,
 import { debug, cclegacy, errorID, warnID } from '../../core';
 
 const _dsLayoutInfo = new DescriptorSetLayoutInfo();
+
+function isAdvancedNeuralProbeBlock (block: UniformBlock): boolean {
+    return block.name === UBONeuralSurfaceSH.NAME || block.name === UBONeuralPointShadow.NAME || block.name === UBONeuralVolumeSH.NAME;
+}
 
 export interface IDefineRecord extends EffectAsset.IDefineInfo {
     _map: (value: any) => number;
@@ -74,6 +79,7 @@ function insertBuiltinBindings (
     const tempBlocks: UniformBlock[] = [];
     for (let i = 0; i < target.blocks.length; i++) {
         const b = target.blocks[i];
+        if (!HAS_NEURAL_VOLUME_SH_LAYOUT && b.name === UBONeuralVolumeSH.NAME) continue;
         const info = source.layouts[b.name] as UniformBlock | undefined;
         const binding = info && source.bindings.find((bd): boolean => bd.binding === info.binding);
         if (!info || !binding || !(binding.descriptorType & DESCRIPTOR_BUFFER_TYPE)) {
@@ -578,11 +584,15 @@ export class ProgramLib {
         tmplInfo.shaderInfo.name = getShaderInstanceName(name, macroArray);
 
         let shaderInfo = tmplInfo.shaderInfo;
-        if (env.WEBGPU) {
-            // keep 'tmplInfo.shaderInfo' originally
-            shaderInfo = new ShaderInfo();
-            shaderInfo.copy(tmplInfo.shaderInfo);
-            processShaderInfo(tmpl, macroArray, shaderInfo);
+        const filterProbeBlocks = device.gfxAPI === API.WEBGL && shaderInfo.blocks.some(isAdvancedNeuralProbeBlock);
+        if (env.WEBGPU || filterProbeBlocks) {
+            // Keep the shared template metadata for the backends that use these blocks.
+            shaderInfo = new ShaderInfo().copy(shaderInfo);
+            if (filterProbeBlocks) {
+                // The WebGL 1 shaders cannot use the uint-vector depth and visibility blocks.
+                shaderInfo.blocks = shaderInfo.blocks.filter((block) => !isAdvancedNeuralProbeBlock(block));
+            }
+            if (env.WEBGPU) processShaderInfo(tmpl, macroArray, shaderInfo);
         }
 
         return this._cache[key] = device.createShader(shaderInfo);

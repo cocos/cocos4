@@ -8,6 +8,21 @@ const vm = require('node:vm');
 
 const source = '../../cocos/gi/light-probe/neural/';
 
+test('spot occluder hints re-test each ray through doors, across walls and at segment endpoints', async () => {
+    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const proxy = buildTriangleProxy(roomWithDoor());
+    const probe = [0, 1, -1];
+    for (const [x, z, expected] of [[-2, 1, true], [-2.1, 1, true], [0, 1, false],
+        [2, 1, true], [2, -0.5, false], [2, 0, false], [-2, 1, true], [0, 1, false]]) {
+        assert.equal(proxy.occluded([x, 1, z], probe, 0), expected);
+    }
+    for (let i = 0; i < 2048; ++i) {
+        const from = [3 * Math.sin(i * 0.03), 1.2 + Math.cos(i * 0.11), 2 * Math.cos(i * 0.07)];
+        const to = [2 * Math.sin(i * 0.23), Math.cos(i * 0.05), -1.5];
+        assert.equal(proxy.occluded(from, to, i % 4), proxy.occluded(from, to));
+    }
+});
+
 function roomWithDoor() {
     const positions = [];
     function quad(a, b, c, d) {
@@ -467,6 +482,241 @@ test('browser geometry Worker reuses the scene for a light range change', async 
     assert.equal(result.type, 'geometry-guide-result');
     assert.equal(result.values[0].length, placement.count * 27);
     assert.ok(result.values[0].some(value => value !== 0));
+
+    // Transferring cache copies to a GPU client must keep the original Worker solver usable.
+    receive({ data: { id: 6, type: 'geometry-guide-init', snapshot, positions, receiverDistance: 6 } });
+    receive({ data: { id: 7, type: 'geometry-guide-evaluate', poses: [pose] } });
+    const reference = Array.from(result.values[0]);
+    self.postMessage = (message, transfer) => { result = structuredClone(message, { transfer: Array.from(transfer) }); };
+    receive({ data: { id: 8, type: 'geometry-guide-init', snapshot, positions, receiverDistance: 6, gpuData: true } });
+    assert.equal(result.type, 'geometry-guide-ready');
+    assert.equal(result.gpuData.materials.byteLength, snapshot.positions.length / 9 * 7 * Float32Array.BYTES_PER_ELEMENT);
+    assert.equal(new Uint32Array(result.gpuData.offsets).at(-1), new Float32Array(result.gpuData.paths).length);
+    assert.equal(result.gpuData.bounds, result.occluders.bounds.buffer);
+    receive({ data: { id: 9, type: 'geometry-guide-evaluate', poses: [pose] } });
+    assert.equal(result.type, 'geometry-guide-result');
+    assert.deepEqual(Array.from(result.values[0]), reference);
+});
+
+test('browser geometry Worker yields the first bounce and waits for the draw acknowledgment', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    class WorkerGlobalScope {}
+    const self = new WorkerGlobalScope();
+    const pendingSlices = [];
+    const replies = new Map();
+    let receive;
+    self.addEventListener = (_, listener) => { receive = listener; };
+    self.postMessage = (message, transfer) => {
+        if (message.type !== 'geometry-guide-progress') replies.set(message.id, structuredClone(message, { transfer: Array.from(transfer) }));
+    };
+    vm.runInNewContext(bundled, { self, WorkerGlobalScope, Float32Array, Uint8Array, setTimeout: (callback) => pendingSlices.push(callback) });
+    const drain = () => {
+        for (let count = 0; pendingSlices.length; ++count) {
+            assert.ok(count < 1_000, 'the Worker scheduler must become idle');
+            pendingSlices.shift()();
+        }
+    };
+    const snapshot = roomWithDoor();
+    const positions = [[0, 0.4, -1], [1, 0.7, 1]];
+    const pose = { input: [0, 1, -1], kind: 'omni', range: 6 };
+    receive({ data: { id: 1, type: 'geometry-guide-init', snapshot, positions, receiverDistance: 6 } });
+    assert.equal(replies.get(1).type, 'geometry-guide-ready');
+    receive({ data: { id: 2, type: 'geometry-guide-evaluate', poses: [pose] } });
+
+    const evaluate = { type: 'geometry-guide-evaluate', poses: [pose], cooperative: true, progressive: true };
+    const resume = { type: 'geometry-guide-continue-bounces', resume: true };
+    receive({ data: { ...evaluate, id: 3 } });
+    assert.equal(replies.has(3), false);
+    drain();
+    const first = replies.get(3);
+    assert.equal(first.type, 'geometry-guide-first-bounce');
+    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const direct = createProbeGeometryGuide(snapshot, positions, { maximumBounces: 1 });
+    assert.deepEqual(first.values[0], direct.evaluate(pose.input, pose.kind, pose.range));
+    receive({ data: { ...resume, id: 99 } });
+    drain();
+    assert.equal(replies.get(3), first, 'unrelated requests must not resume a waiting geometry solve');
+    receive({ data: { ...resume, id: 3 } });
+    drain();
+    assert.equal(replies.get(3).type, 'geometry-guide-result');
+    assert.deepEqual(replies.get(3).values[0], replies.get(2).values[0]);
+
+    receive({ data: { ...evaluate, id: 4 } });
+    drain();
+    assert.equal(replies.get(4).type, 'geometry-guide-first-bounce');
+    receive({ data: { ...resume, id: 4, resume: false } });
+    drain();
+    assert.equal(replies.get(4).type, 'geometry-guide-cancelled');
+});
+
+test('browser geometry Worker prioritizes first bounces and interrupts deferred work between slices', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    class WorkerGlobalScope {}
+    const self = new WorkerGlobalScope();
+    const pendingSlices = [];
+    const replies = new Map();
+    let receive;
+    let now = 0;
+    self.addEventListener = (_, listener) => { receive = listener; };
+    self.postMessage = (message, transfer) => {
+        if (message.type !== 'geometry-guide-progress') replies.set(message.id, structuredClone(message, { transfer: Array.from(transfer) }));
+    };
+    vm.runInNewContext(bundled, { self, WorkerGlobalScope, Float32Array, Uint8Array,
+        Date: { now: () => (now += 10) }, setTimeout: (callback) => pendingSlices.push(callback) });
+    const runSlice = () => {
+        const callback = pendingSlices.shift();
+        assert.ok(callback, 'expected a scheduled geometry slice');
+        callback();
+    };
+    const drain = (done = () => !pendingSlices.length) => {
+        for (let count = 0; !done(); ++count) {
+            assert.ok(count < 1_000, 'the Worker scheduler must reach the requested stage');
+            runSlice();
+        }
+    };
+    const send = (data) => receive({ data });
+    const snapshot = roomWithDoor();
+    const positions = [[0, 0.4, -1], [1, 0.7, 1]];
+    const pose = { input: [0, 1, -1], kind: 'omni', range: 6 };
+    const move = { input: [0.5, 1, -1], kind: 'omni', range: 6 };
+    const evaluate = { type: 'geometry-guide-evaluate' };
+    const deferred = { ...evaluate, poses: [pose], cooperative: true, progressive: true, deferRefinement: true };
+    const acknowledge = { type: 'geometry-guide-continue-bounces', resume: true };
+    const interrupt = { ...acknowledge, resume: false, interrupt: true };
+    const responseType = (id) => replies.get(id)?.type;
+    send({ id: 1, type: 'geometry-guide-init', snapshot, positions, receiverDistance: 6 });
+    assert.equal(responseType(1), 'geometry-guide-ready');
+    send({ ...evaluate, id: 2, poses: [pose] });
+    assert.equal(responseType(2), 'geometry-guide-result');
+
+    send({ ...deferred, id: 3 });
+    drain();
+    assert.equal(responseType(3), 'geometry-guide-first-bounce');
+    send({ ...acknowledge, id: 3 });
+    runSlice();
+    assert.equal(responseType(3), 'geometry-guide-first-bounce', 'refinement must still be in progress');
+    send({ ...deferred, id: 4, poses: [move] });
+    drain(() => replies.has(4));
+    assert.equal(responseType(4), 'geometry-guide-first-bounce');
+    assert.equal(responseType(3), 'geometry-guide-first-bounce', 'new first work must preempt incomplete refinement');
+    send({ ...interrupt, id: 4 });
+    drain();
+    assert.equal(responseType(4), 'geometry-guide-cancelled', 'interrupt must dismiss a first result awaiting draw');
+    assert.equal(responseType(3), 'geometry-guide-result');
+    assert.deepEqual(new Uint8Array(replies.get(3).values[0].buffer), new Uint8Array(replies.get(2).values[0].buffer));
+
+    send({ ...deferred, id: 5 });
+    runSlice();
+    send({ ...interrupt, id: 95 });
+    assert.equal(responseType(95), undefined);
+    send({ ...interrupt, id: 5 });
+    drain();
+    assert.equal(responseType(5), 'geometry-guide-cancelled', 'interrupt must dismiss an incomplete first solve');
+
+    send({ ...deferred, id: 6 });
+    drain();
+    assert.equal(responseType(6), 'geometry-guide-first-bounce');
+    send({ ...acknowledge, id: 6 });
+    runSlice();
+    send({ ...interrupt, id: 6 });
+    drain();
+    assert.equal(responseType(6), 'geometry-guide-cancelled', 'interrupt must dismiss a resumed refinement');
+
+    send({ ...deferred, id: 7, deferRefinement: false });
+    drain();
+    send({ ...interrupt, id: 7 });
+    assert.equal(responseType(7), 'geometry-guide-first-bounce', 'interrupt applies only to opted-in preview jobs');
+    send({ ...acknowledge, id: 7, resume: false });
+    assert.equal(responseType(7), 'geometry-guide-cancelled');
+});
+
+test('browser Worker decodes optional compressed receiver visibility without initializing a geometry field', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    class WorkerGlobalScope {}
+    const self = new WorkerGlobalScope();
+    let receive;
+    let reply;
+    self.addEventListener = (_, listener) => { receive = listener; };
+    self.postMessage = (message, transfer) => { reply = structuredClone(message, { transfer: Array.from(transfer) }); };
+    vm.runInNewContext(bundled, { self, WorkerGlobalScope, ArrayBuffer });
+
+    const { compressGeometrySurfaceCachePayload } = await import(source + 'geometry-surface-cache-compression.mjs');
+    const raw = new ArrayBuffer(8_192);
+    new Uint8Array(raw).fill(11, 40);
+    const header = new DataView(raw);
+    header.setUint32(0, 0x5253504e, true);
+    header.setUint32(4, 1, true);
+    const compressed = compressGeometrySurfaceCachePayload(raw);
+    assert.ok(compressed.byteLength < raw.byteLength);
+    const request = { id: 1, type: 'geometry-guide-decode-receiver-cache' };
+    receive({ data: { ...request, source: compressed } });
+    assert.equal(reply.type, 'geometry-guide-receiver-cache-decoded');
+    assert.deepEqual(new Uint8Array(reply.payload), new Uint8Array(raw));
+
+    const corrupt = compressed.slice(0, -1);
+    receive({ data: { ...request, id: 2, source: corrupt } });
+    assert.equal(reply.type, 'geometry-guide-receiver-cache-decoded');
+    assert.equal(reply.id, 2);
+    assert.equal(reply.payload, undefined);
+});
+
+test('one-shot browser probe occlusion transfers exact blockers or a depth atlas without preparing light transport', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    class WorkerGlobalScope {}
+    const self = new WorkerGlobalScope();
+    let receive;
+    let reply;
+    let transfers;
+    self.addEventListener = (_, listener) => { receive = listener; };
+    self.postMessage = (message, transfer) => { reply = message; transfers = Array.from(transfer); };
+    vm.runInNewContext(bundled, { self, WorkerGlobalScope, Float32Array, Int32Array, Uint8Array, Uint16Array });
+    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const snapshot = roomWithDoor();
+    const positions = [[0, 0.4, -1], [1, 0.7, 1]];
+    const prepare = { id: 1, type: 'geometry-guide-prepare-occlusion', snapshot, positions, receiverDistance: 6 };
+    receive({ data: prepare });
+    assert.equal(reply.type, 'geometry-guide-occlusion-ready');
+    assert.equal(reply.id, 1);
+    const proxy = buildTriangleProxy(snapshot, { occlusionOnly: true });
+    assert.equal('patches' in proxy, false);
+    assert.equal('statistics' in reply, false);
+    const expected = buildTriangleProxy(snapshot).packReceiverOccluders();
+    const { bounds, links, triangles, surfaceBias } = reply.occluders;
+    assert.deepEqual(bounds, expected.bounds);
+    assert.deepEqual(links, expected.links);
+    assert.deepEqual(triangles, expected.triangles);
+    assert.equal(surfaceBias, expected.surfaceBias);
+    assert.deepEqual(transfers, [bounds.buffer, links.buffer, triangles.buffer]);
+    receive({ data: { id: 2, type: 'geometry-guide-evaluate', poses: [{ input: [0, 1, -1], kind: 'omni', range: 6 }] } });
+    assert.equal(reply.type, 'geometry-guide-error');
+    assert.match(reply.message, /requires an initialized field/);
+
+    // Exceed the exact-BVH copy bound using distant triangles outside the requested atlas range.
+    const originalCount = snapshot.positions.length / 9;
+    const triangleCount = 16_385;
+    const expanded = { ...snapshot, positions: new Float32Array(triangleCount * 9),
+        albedos: new Float32Array(triangleCount * 3), twoSided: new Uint8Array(triangleCount) };
+    expanded.positions.set(snapshot.positions);
+    expanded.albedos.set(snapshot.albedos);
+    expanded.twoSided.set(snapshot.twoSided);
+    for (let triangle = originalCount; triangle < triangleCount; ++triangle) {
+        const x = triangle + 20;
+        expanded.positions.set([x, 0, 20, x + 1, 0, 20, x, 1, 20], triangle * 9);
+    }
+    receive({ data: { ...prepare, id: 3, snapshot: expanded } });
+    assert.equal(reply.type, 'geometry-guide-occlusion-ready');
+    assert.equal(reply.occluders, undefined);
+    const { resolution, maxDistance, depths } = reply.visibility;
+    assert.equal(maxDistance, 6);
+    assert.equal(depths.length, positions.length * resolution * resolution);
+    assert.ok(depths.some(depth => depth < 65535));
+    assert.deepEqual(transfers, [depths.buffer]);
+    receive({ data: { ...prepare, id: 4, positions: [[0, NaN, 0]] } });
+    assert.equal(reply.type, 'geometry-guide-error');
 });
 
 test('browser Worker evaluates ordered physical receiver sites independently of model probes', async () => {
@@ -805,4 +1055,247 @@ test('finished WeChat and Douyin builds can load a standalone neural probe Worke
             assert.ok(replies.length && replies.every(({ type }) => type === 'progress'));
         });
     }
+});
+
+test('packaged WeChat Worker solves both lighting paths in isolated sessions on one host', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    const { createProbeGeometryGuide, createReceiverGeometryScene, constrainProbePrediction } = await import(source + 'geometry-guide.mjs');
+    const snapshot = roomWithDoor();
+    const { positions, albedos, twoSided, lightDomain } = snapshot;
+    const packed = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };
+    const point = [0, 0.4, -1];
+    const pose = { input: [0, 1, -1], kind: 'omni', range: 6 };
+    let receive;
+    const replies = [];
+    function cloneLegacyMessage(value) {
+        function check(item) {
+            assert.equal(ArrayBuffer.isView(item), false, 'legacy packaged Worker cannot send typed-array views');
+            if (item && typeof item === 'object' && !(item instanceof ArrayBuffer)) Object.values(item).forEach(check);
+        }
+        const copy = structuredClone(value);
+        check(copy);
+        return copy;
+    }
+    const resumes = [];
+    let now = 0;
+    let tick = 4;
+    vm.runInNewContext(bundled, {
+        ArrayBuffer,
+        Date: { now: () => (now += tick) },
+        worker: {
+            onMessage(listener) { receive = listener; },
+            postMessage(message) {
+                if (message.probeGeometrySlice) resumes.push(message);
+                else if (message.payload?.type !== 'geometry-guide-progress') replies.push(cloneLegacyMessage(message));
+            },
+        },
+    });
+    function dispatch(probeSession, data) {
+        receive(cloneLegacyMessage({ probeSession, payload: { id: 1, packaged: true, ...data } }));
+    }
+    function send(probeSession, data) {
+        dispatch(probeSession, data);
+        const reply = replies.pop();
+        assert.equal(reply.probeSession, probeSession);
+        assert.equal(reply.payload.id, 1);
+        return reply.payload;
+    }
+
+    const init = { type: 'geometry-guide-init', snapshot: packed, receiverDistance: 6 };
+    let reply = send(1, { ...init, positions: [point] });
+    assert.equal(reply.type, 'geometry-guide-ready');
+    assert.equal(reply.deferredBounces, true);
+    assert.ok(reply.occluders.bounds instanceof ArrayBuffer);
+    assert.ok(reply.occluders.links instanceof ArrayBuffer);
+    assert.equal(new Float32Array(reply.occluders.triangles).length, positions.length);
+    // Two sessions intentionally reuse the same request ID and different probe layouts.
+    reply = send(2, { ...init, positions: [point, [1, 0.7, 1]] });
+    assert.equal(reply.statistics.probeCount, 2);
+    const expected = createProbeGeometryGuide(snapshot, [point]).evaluate(pose.input, pose.kind, pose.range);
+    const evaluate = { type: 'geometry-guide-evaluate', poses: [pose] };
+    const pure = send(1, evaluate);
+    assert.equal(pure.type, 'geometry-guide-result');
+    assert.deepEqual(new Float32Array(pure.values[0]), expected);
+    assert.ok(expected.some(value => value > 0));
+    assert.equal(new Float32Array(send(2, evaluate).values[0]).length, 54);
+    const predict = { prediction: new Float32Array(expected.length).buffer };
+    const guided = send(1, { ...evaluate, poses: [{ ...pose, ...predict }] });
+    assert.deepEqual(new Float32Array(guided.values[0]), constrainProbePrediction(new Float32Array(predict.prediction), expected));
+    assert.notDeepEqual(new Float32Array(guided.values[0]), expected);
+    const moved = send(1, { ...evaluate, poses: [{ ...pose, input: [1, 1, -1] }] });
+    assert.notDeepEqual(new Float32Array(moved.values[0]), expected);
+
+    const occlusion = send(4, { ...init, type: 'geometry-guide-prepare-occlusion', positions: [point] });
+    assert.equal(occlusion.type, 'geometry-guide-occlusion-ready');
+    assert.ok(occlusion.occluders.bounds instanceof ArrayBuffer);
+    assert.ok(occlusion.occluders.links instanceof ArrayBuffer);
+    assert.equal(new Float32Array(occlusion.occluders.triangles).length, positions.length);
+    assert.equal(send(4, evaluate).type, 'geometry-guide-error');
+    assert.deepEqual(new Float32Array(send(1, evaluate).values[0]), expected);
+
+    assert.equal(send(3, { type: 'geometry-guide-init-receiver-scene', snapshot: packed }).type, 'geometry-guide-receivers-ready');
+    const pointDepth = send(3, { type: 'geometry-guide-point-depth', position: pose.input, range: 6, resolution: 32 });
+    assert.equal(new Uint16Array(pointDepth.depth).length, 32 * 32);
+    const sites = [[0, 0.02, -1, 0, 1, 0], [1, 0.02, 1, 0, 1, 0]];
+    const receiverInit = { type: 'geometry-guide-init-receiver-scene', snapshot: packed };
+    for (const session of [5, 6, 7]) send(session, receiverInit);
+    const boxPoints = Array.from({ length: 12 }, (_, i) => [point[0] + i / 12, point[1], point[2]]);
+    dispatch(3, { type: 'geometry-guide-prepare-receivers', positions: boxPoints });
+    dispatch(5, { type: 'geometry-guide-prepare-planar', sites, raysPerSite: 96 });
+    dispatch(6, { type: 'geometry-guide-prepare-planar', sites, raysPerSite: 32 });
+    dispatch(7, { type: 'geometry-guide-prepare-planar', sites, raysPerSite: 64 });
+    receive(resumes.shift());
+    assert.equal(replies.length, 0, 'local preparation has not published a partial result');
+    dispatch(1, { ...evaluate, cooperative: true });
+    assert.equal(replies.length, 0, 'mobile primary request also yields between slices');
+    while (!replies.length && resumes.length) receive(resumes.shift());
+    const first = replies.shift();
+    assert.equal(first.probeSession, 1, 'main request overtakes in-progress receiver work');
+    assert.deepEqual(new Float32Array(first.payload.values[0]), expected);
+    receive({ probeSession: 7, release: true });
+    while (resumes.length) receive(resumes.shift());
+    assert.deepEqual(replies.splice(0).map(({ probeSession, payload }) => [probeSession, payload.type]), [
+        [5, 'geometry-guide-planar-ready'], [6, 'geometry-guide-planar-ready'], [3, 'geometry-guide-receivers-ready'],
+    ]);
+    const spot = { ...pose, input: [0, 1, -1, 0, -1, 0, 0.85, 0.25], kind: 'spot' };
+    const oneBounce = createProbeGeometryGuide(snapshot, [point], { maximumBounces: 1 });
+    const allBounces = createProbeGeometryGuide(snapshot, [point]);
+    for (const [id, light] of [pose, spot].entries()) {
+        dispatch(1, { ...evaluate, id, poses: [light], cooperative: true, progressive: true });
+        while (resumes.length) receive(resumes.shift());
+        const preview = replies.shift();
+        assert.equal(preview.payload.type, 'geometry-guide-first-bounce');
+        assert.deepEqual(new Float32Array(preview.payload.values[0]), oneBounce.evaluate(light.input, light.kind, light.range));
+        assert.equal(replies.length, 0, 'later bounces wait for a continuation after draw');
+        dispatch(1, { id, type: 'geometry-guide-continue-bounces', resume: true });
+        while (resumes.length) receive(resumes.shift());
+        const full = replies.shift();
+        assert.equal(full.payload.type, 'geometry-guide-result');
+        assert.deepEqual(new Float32Array(full.payload.values[0]), allBounces.evaluate(light.input, light.kind, light.range));
+    }
+    dispatch(1, { ...evaluate, id: 8, cooperative: true, progressive: true });
+    while (resumes.length) receive(resumes.shift());
+    assert.equal(replies.shift().payload.type, 'geometry-guide-first-bounce');
+    assert.deepEqual(send(1, evaluate).values.map(value => new Float32Array(value)), [expected]);
+    dispatch(1, { id: 8, type: 'geometry-guide-continue-bounces', resume: false });
+    assert.equal(replies.shift().payload.type, 'geometry-guide-cancelled');
+    assert.equal(resumes.length, 0);
+
+    // A sub-budget first bounce needs no Worker -> host timer -> Worker trip.
+    tick = 0;
+    const deferred = { ...evaluate, cooperative: true, progressive: true, deferRefinement: true };
+    const resume = { type: 'geometry-guide-continue-bounces', resume: true };
+    const interrupt = { ...resume, resume: false, interrupt: true };
+    for (const [id, light] of [pose, spot].entries()) {
+        const predicted = new Float32Array(27).fill(0.02);
+        const hybrid = { ...light, prediction: predicted.buffer };
+        dispatch(1, { ...deferred, id, poses: [hybrid] });
+        assert.equal(resumes.length, 0);
+        const first = replies.shift().payload;
+        assert.equal(first.type, 'geometry-guide-first-bounce');
+        const reference = oneBounce.evaluate(light.input, light.kind, light.range);
+        assert.deepEqual(new Float32Array(first.values[0]), constrainProbePrediction(predicted, reference));
+        dispatch(1, { ...resume, id });
+        assert.equal(resumes.length, 1, 'higher bounces still run in a separate cooperative slice');
+        receive(resumes.shift());
+        const full = replies.shift().payload;
+        const baseline = send(1, { ...evaluate, poses: [hybrid] });
+        assert.deepEqual(full.values[0], baseline.values[0], 'hybrid converges to the original Float32 SH');
+    }
+    dispatch(1, { ...deferred, id: 20 });
+    assert.equal(replies.shift().payload.type, 'geometry-guide-first-bounce');
+    dispatch(1, { ...resume, id: 20 });
+    tick = 4;
+    receive(resumes.shift());
+    assert.equal(replies.length, 0);
+    dispatch(2, { ...interrupt, id: 20 });
+    assert.equal(replies.length, 0, 'a stale session must not cancel another volume');
+    dispatch(1, { ...interrupt, id: 20 });
+    assert.equal(replies.shift().payload.type, 'geometry-guide-cancelled');
+    while (resumes.length) receive(resumes.shift());
+    assert.equal(replies.length, 0, 'cancelled refinements cannot publish');
+    dispatch(1, { ...deferred, id: 21, poses: [spot] });
+    assert.equal(resumes.length, 1);
+    dispatch(1, { ...interrupt, id: 21 });
+    while (resumes.length) receive(resumes.shift());
+    assert.equal(replies.shift().payload.type, 'geometry-guide-cancelled');
+
+    dispatch(3, { type: 'geometry-guide-evaluate-receivers', poses: [pose, spot] });
+    for (const session of [5, 6]) dispatch(session, { type: 'geometry-guide-evaluate-planar', poses: [pose, spot] });
+    while (resumes.length) receive(resumes.shift());
+    assert.equal(replies.length, 3);
+    for (const { probeSession, payload } of replies.splice(0)) {
+        let local;
+        if (probeSession === 3) local = createProbeGeometryGuide(snapshot, boxPoints, { raysPerProbe: 256 });
+        else {
+            local = createReceiverGeometryScene(snapshot).planarGuide;
+            local.prepare(sites, probeSession === 5 ? 96 : 32);
+        }
+        assert.equal(payload.type, 'geometry-guide-result');
+        assert.deepEqual(payload.values.map(value => new Float32Array(value)),
+            [pose, spot].map(({ input, kind, range }) => local.evaluate(input, kind, range)));
+    }
+
+    const bake = send(8, {
+        type: 'geometry-guide-bake-surface-cache',
+        snapshot: packed,
+        positions: [point],
+        sites: { boxes: [point], fine: sites, coarse: sites },
+        fineRayCount: 96,
+    });
+    assert.equal(bake.type, 'geometry-guide-surface-cache-ready');
+    assert.ok(bake.cache instanceof ArrayBuffer);
+    const rebaked = send(8, {
+        type: 'geometry-guide-bake-surface-cache',
+        snapshot: packed,
+        positions: [point],
+        sites: { boxes: [point], fine: sites, coarse: sites },
+        fineRayCount: 96,
+        surfaceCache: bake.cache,
+    });
+    assert.equal(rebaked.statistics.probeHits, 2);
+    assert.equal(rebaked.statistics.planarHits, 4);
+    assert.deepEqual(new Uint8Array(rebaked.cache), new Uint8Array(bake.cache));
+    const cached = send(9, { ...init, positions: [point], surfaceCache: bake.cache });
+    assert.equal(cached.statistics.surfaceCache.bvhHits, 1);
+    assert.equal(cached.statistics.surfaceCache.probeHits, 1);
+    assert.deepEqual(new Float32Array(send(9, evaluate).values[0]), expected);
+    send(10, receiverInit);
+    dispatch(10, { type: 'geometry-guide-prepare-receivers', positions: [point] });
+    while (resumes.length) receive(resumes.shift());
+    assert.equal(replies.pop().payload.surfaceCacheHits, 1);
+
+    // Switching off must bypass the asset even while the old cached sessions are still alive.
+    const uncached = send(11, { ...init, positions: [point], surfaceCache: null });
+    assert.equal(uncached.statistics.surfaceCache, undefined);
+    assert.deepEqual(new Float32Array(send(11, evaluate).values[0]), expected);
+    send(12, { ...receiverInit, surfaceCache: null });
+    dispatch(12, { type: 'geometry-guide-prepare-receivers', positions: [point] });
+    dispatch(12, { type: 'geometry-guide-prepare-planar', sites, raysPerSite: 96 });
+    while (resumes.length) receive(resumes.shift());
+    assert.deepEqual(replies.splice(0).map(({ payload }) => payload.surfaceCacheHits), [0, 0]);
+    const darkAlbedos = new Float32Array(albedos.length);
+    const occlusionInit = {
+        ...init, type: 'geometry-guide-prepare-occlusion', positions: [point],
+        snapshot: { ...packed, albedos: darkAlbedos.buffer },
+    };
+    const uncachedOcclusion = send(13, occlusionInit);
+    const cachedOcclusion = send(13, {
+        ...occlusionInit, surfaceCache: bake.cache,
+    });
+    assert.equal(uncachedOcclusion.surfaceCache, undefined);
+    assert.equal(cachedOcclusion.surfaceCache.bvhHits, 1);
+    assert.equal(cachedOcclusion.surfaceCache.entryCount, 0);
+    assert.deepEqual(cachedOcclusion.occluders, uncachedOcclusion.occluders);
+
+    // A material edit must not reuse transport captured with the old reflectance.
+    const stale = send(8, { ...init, snapshot: { ...packed, albedos: darkAlbedos.buffer }, positions: [point], surfaceCache: bake.cache });
+    assert.equal(stale.statistics.surfaceCache, undefined);
+    assert.deepEqual(new Float32Array(send(8, evaluate).values[0]), new Float32Array(expected.length));
+    assert.deepEqual(new Float32Array(send(1, evaluate).values[0]), expected);
+
+    receive({ probeSession: 1, release: true });
+    assert.equal(send(1, evaluate).type, 'geometry-guide-error');
+    assert.equal(new Float32Array(send(2, evaluate).values[0]).length, 54);
 });

@@ -298,9 +298,20 @@ vec4 CCStandardShadingBase (StandardSurface s, vec4 shadowPos, float geometricCo
 
 
 #if CC_USE_LIGHT_PROBE
+#if (CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH) && CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
+  CCNeuralSurfaceCell probeCell = SHNeuralSurfaceCell(s.position);
+  CCNeuralSurfaceBands probeBands = SHNeuralSurfaceSampleBands(probeCell);
+  highp vec4 localProbeDiffuse = SHNeuralSurfacePlanarSample(probeCell);
+  finalColor += SHEvaluateSurface(N, geometricContactAO, probeBands, localProbeDiffuse) * diffuse * s.occlusion;
+#else
   finalColor += SHEvaluate(N, s.position, geometricContactAO) * diffuse * s.occlusion;
+#endif
   #if !USE_INSTANCING
-    vec3 probeSpecular = SHNeuralProbeRadiance(normalize(reflect(-V, N)), s.roughness, s.position, geometricContactAO);
+    #if CC_USE_NEURAL_SURFACE_SH && (CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH)
+      vec3 probeSpecular = SHNeuralSurfaceRadiance(normalize(reflect(-V, N)), s.roughness, geometricContactAO, probeBands, localProbeDiffuse);
+    #else
+      vec3 probeSpecular = SHNeuralProbeRadiance(normalize(reflect(-V, N)), s.roughness, s.position, geometricContactAO);
+    #endif
     #if CC_USE_HDR
       probeSpecular *= cc_exposure.w * cc_exposure.x;
     #endif

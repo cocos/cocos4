@@ -1,5 +1,6 @@
 import { Vec3 } from '../../cocos/core';
 import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
+import * as maskModule from '../../cocos/gi/light-probe/neural/probe-surface-mask';
 
 const size = 32;
 
@@ -72,6 +73,34 @@ test('clips geometry at both endpoints for a nonorthogonal receiver', () => {
     expect(mask.some((row) => row !== 0xffffffff)).toBe(true);
 });
 
+test('shares only the mask for the same capture, receiver, probe and resolution', () => {
+    const probe = new Vec3(0, 2, 0);
+    const origin = new Vec3(-2, 0, -2);
+    const edgeU = new Vec3(4, 0, 0);
+    const edgeV = new Vec3(0, 0, 4);
+    const blocker = [-4, 1, -4, 8, 0, 0, 4, 0, 8];
+    const raster = jest.spyOn(maskModule, 'findSurfaceProbeMask');
+    try {
+        const query = makeQuery(probe, blocker).getSurfaceProbeMask!;
+        const mask = query(origin, edgeU, edgeV, 0)!;
+        expect(mask.some((word) => word !== 0)).toBe(true);
+        const saved = mask.slice();
+        mask.fill(0);
+        expect(query(origin, edgeU, edgeV, 0)).toEqual(saved);
+        expect(raster).toHaveBeenCalledTimes(1);
+        expect(query(origin, edgeU, edgeV, 0, 64)).toHaveLength(128);
+        const moved = new Vec3(8, 0, 8);
+        expect(query(moved, edgeU, edgeV, 0)).not.toEqual(saved);
+        const changed = makeQuery(probe, [8, 1, 8, 4, 0, 0, 4, 0, 4]).getSurfaceProbeMask!;
+        expect(changed(origin, edgeU, edgeV, 0)).not.toEqual(saved);
+        probe.set(12, 2, 12);
+        expect(query(origin, edgeU, edgeV, 0)).not.toEqual(saved);
+        expect(raster).toHaveBeenCalledTimes(5);
+    } finally {
+        raster.mockRestore();
+    }
+});
+
 test('allows an explicit 32 fallback when 64 coplanar rays exceed the work budget', () => {
     const triangle = [-1, 3, -1, 2, 0, 0, 1, 0, 2];
     const positions: number[] = [];
@@ -82,4 +111,25 @@ test('allows an explicit 32 fallback when 64 coplanar rays exceed the work budge
     const edgeV = new Vec3(0, 0, 4);
     expect(query.getSurfaceProbeMask!(origin, edgeU, edgeV, 0, 64)).toBeNull();
     expect(Array.from(query.getSurfaceProbeMask!(origin, edgeU, edgeV, 0, 32)!)).toEqual(new Array<number>(32).fill(0));
+});
+
+test('cooperative exact masks yield inside raster and coplanar rays without changing the result', () => {
+    const origin = new Vec3(-2, 0, -2);
+    const edgeU = new Vec3(4, 0, 0);
+    const edgeV = new Vec3(0, 0, 4);
+    for (const [probe, blockers] of [
+        [new Vec3(0, 2, 0), [-4, 1, -4, 8, 0, 0, 4, 0, 8]],
+        [new Vec3(0, 0, 0), [-2, -1, 1, 4, 0, 0, 2, 2, 0]],
+    ] as const) {
+        const sync = makeQuery(probe, blockers).getSurfaceProbeMask!(origin, edgeU, edgeV, 0, 64);
+        const work = makeQuery(probe, blockers).getSurfaceProbeMaskSteps!(origin, edgeU, edgeV, 0, 64);
+        let slices = 0;
+        let step = work.next();
+        while (!step.done) {
+            step = work.next();
+            ++slices;
+        }
+        expect(slices).toBeGreaterThan(30);
+        expect(step.value).toEqual(sync);
+    }
 });

@@ -1,10 +1,13 @@
 import { Vec3, Vec4 } from '../../cocos/core';
-import { director } from '../../cocos/game/director';
+import { Director, director } from '../../cocos/game/director';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
 import { NeuralPointShadow } from '../../cocos/gi/light-probe/neural/point-shadow';
 import { createProbeDepthVisibility } from '../../cocos/gi/light-probe/neural/probe-visibility';
+import { API } from '../../cocos/gfx';
+import type { Device } from '../../cocos/gfx';
 import { Model } from '../../cocos/render-scene/scene/model';
+import type { SubModel } from '../../cocos/render-scene/scene/submodel';
 import { UBOSHEnum } from '../../cocos/rendering/define';
 import { Node } from '../../cocos/scene-graph/node';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
@@ -130,6 +133,73 @@ test('model sampling reacts to mobility changes at an unchanged receiver center'
     model.updateSHUBOs();
     expect(model.coefficients[constantRed]).toBeGreaterThan(0);
     expect(query).toHaveBeenCalledTimes(4);
+});
+
+test('a queued WeChat plane contributes no center SH before its occlusion data is complete', () => {
+    class ReceiverModel extends Model {
+        public readonly coefficients = new Float32Array(UBOSHEnum.COUNT);
+
+        constructor (node: Node) {
+            super();
+            this.node = node;
+            this.allowNeuralProbe = true;
+            this._localSHData = this.coefficients;
+            this._device = { gfxAPI: API.WEBGL2 } as Device;
+            this._subModels.push({
+                subMesh: { subMeshIdx: 0, mesh: { readAttribute: () => new Float32Array([0, 1, 0]) } },
+            } as unknown as SubModel);
+            this.createBoundingShape(new Vec3(0, 1, 0), new Vec3(2, 1, 2));
+        }
+
+        public onMacroPatchesStateChanged (): void {}
+        protected _updateAttributesAndBinding (): void {}
+    }
+
+    const flags = jest.requireMock('internal:constants');
+    const previous = { MINIGAME: flags.MINIGAME, WECHAT: flags.WECHAT };
+    Object.assign(flags, { MINIGAME: true, WECHAT: true });
+    const scene = new Scene('visibility-pending-test');
+    const node = new Node('receiver');
+    node.mobility = MobilityMode.Static;
+    scene.addChild(node);
+    director.runSceneImmediate(scene);
+    const model = new ReceiverModel(node);
+    const data = createField();
+    scene.globals.lightProbeInfo.setNeuralProbeField({
+        data, owner: model, id: 'test', priority: 0, min: new Vec3(), max: new Vec3(4, 4, 4),
+    });
+    let time = 0;
+    const clock = jest.spyOn(performance, 'now').mockImplementation(() => ++time);
+    try {
+        model.updateSHUBOs();
+        const red = UBOSHEnum.SH_LINEAR_CONST_R_OFFSET + 3;
+        expect(model.coefficients[red]).toBeGreaterThan(0);
+        const visibility = jest.fn(() => false);
+        data.setRuntimeMovableVisibility(visibility);
+        model.updateSHUBOs();
+        expect(visibility).not.toHaveBeenCalled();
+        expect(model.coefficients.every((value) => value === 0)).toBe(true);
+        director.emit(Director.EVENT_AFTER_DRAW);
+        model.updateSHUBOs();
+        expect(model.coefficients.every((value) => value === 0)).toBe(true);
+        expect(model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_NEURAL_SURFACE_SH')).toBe(false);
+        // A collapsed transform has no receiving plane. A completed preparation
+        // with no result resumes the usual center SH and does not enqueue again.
+        node.setScale(1, 0, 1);
+        model.updateSHUBOs();
+        director.emit(Director.EVENT_AFTER_DRAW);
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeGreaterThan(0);
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeGreaterThan(0);
+        data.setRuntimeMovableVisibility(null);
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeGreaterThan(0);
+    } finally {
+        model.detachFromScene();
+        clock.mockRestore();
+        Object.assign(flags, previous);
+    }
 });
 
 test('selects a point shadow volume independently of indirect coefficients', () => {

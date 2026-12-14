@@ -26,7 +26,9 @@ import { EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, NODEJS, PREVIEW, RUNTIME_BASED } 
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
+import { SpotLight } from '../../3d/lights/spot-light-component';
 import assetManager from '../../asset/asset-manager/asset-manager';
+import { BufferAsset } from '../../asset/assets/buffer-asset';
 import JsonAsset from '../../asset/assets/json-asset';
 import { CCFloat, CCInteger, Color, Enum, Vec3, cclegacy, geometry, warn } from '../../core';
 import { Director, director } from '../../game/director';
@@ -38,30 +40,67 @@ import type { LightProbeInfo, NeuralProbeField } from '../../scene-graph/scene-g
 import { LightProbesData } from './light-probe';
 import { captureNeuralScene, getEditorTrainingInputRevision } from './neural-scene';
 import type { NeuralSceneCapture } from './neural-scene';
+import { bakeProbeCorrectionInWorker } from './neural/automatic-probe-correction';
+import type {
+    AutomaticProbeCorrectionLight, AutomaticProbeCorrectionOptions, AutomaticProbeCorrectionProgress, AutomaticProbeCorrectionResult,
+} from './neural/automatic-probe-correction';
 import { getProbeTrainingRecipes, maxNeuralProbeTrainingPoses, NeuralProbeTrainingQuality, sceneModelKeys } from './neural/cache';
 import type { ProbeTrainingRecipes } from './neural/cache';
 import { createNeuralProbeController } from './neural/controller';
 import type { NeuralProbeController, NeuralProbeRuntimeState } from './neural/controller';
-import { getProbeLightTint, isProbeLight, sampleTrainingLightPath } from './neural/light-sources';
-import { NeuralProbeSurfaceQuality } from './neural/local-receivers';
-import { deserializeProbeModels, serializeProbeModels } from './neural/model-asset';
+import { createExactProbeVisibility } from './neural/exact-probe-visibility';
+import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './neural/geometry-guide-client';
+import type { ProbeSurfaceCacheStatistics } from './neural/geometry-guide-client';
+import { getProbeLightTint, isProbeLight, lightKind, sampleTrainingLightPath } from './neural/light-sources';
+import { getProbePlanarRayCount, NeuralProbeSurfaceQuality } from './neural/local-receivers';
+import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from './neural/model-asset';
 import { drawProbeDiagnostics, removeProbeDiagnostics } from './neural/preview-diagnostics';
-import { supportsGeometryProbeWorker } from './neural/probe-worker';
+import { openProbeWorker, supportsGeometryProbeWorker } from './neural/probe-worker';
+import { createProbeDepthVisibility } from './neural/probe-visibility';
+import { decodeReceiverVisibilityPayload } from './neural/receiver-visibility-cache';
+import type { RuntimeProbeVisibility } from './neural/probe-visibility';
 import { bakeVisibilityInWorker, readProbeVisibility } from './neural/probe-visibility-asset';
 import type { NeuralProbeVisibilityAssetData } from './neural/probe-visibility-asset';
-import { deferSceneViewProbeSave, getSceneViewSubtleCrypto, importSceneViewProbeAsset } from './neural/scene-view-model-asset';
+import {
+    deferSceneViewProbeSave, deferSceneViewProbeSurfaceCacheSave, getSceneViewSubtleCrypto,
+    importSceneViewProbeAsset, importSceneViewProbeCorrection,
+} from './neural/scene-view-model-asset';
 import type { SceneViewProbeBinding } from './neural/scene-view-model-asset';
-import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint } from './neural/types';
+import { collectProbeSurfaceCacheSites } from './neural/surface-cache-receivers';
+import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './neural/types';
+import { drawProbePositionGizmos } from './probe-position-gizmo';
 import { createRuntimeProbeData } from './runtime-probe-field';
 
 const probeBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(65, 225, 209, 255) : null;
 const lightBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(255, 183, 74, 255) : null;
+const probePositionsColor = EDITOR_NOT_IN_PREVIEW ? new Color(255, 221, 110, 255) : null;
 const editorBounds = EDITOR_NOT_IN_PREVIEW ? new geometry.AABB() : null;
 const editorPreviewIntervalMs = 1000 / 15;
 const editorTrainingPollMs = 200;
 const editorTrainingQuietMs = 750;
 
 export { NeuralProbeTrainingQuality, NeuralProbeSurfaceQuality };
+
+interface ModelProbeOcclusionState {
+    readonly phase: 'off' | 'preparing' | 'ready' | 'fallback';
+    readonly method?: 'triangles' | 'depth';
+    readonly milliseconds?: number;
+    readonly reason?: string;
+    readonly surfaceCache?: ProbeSurfaceCacheStatistics;
+}
+
+interface ModelProbeOcclusionPreparation {
+    readonly source: Node | null;
+    readonly cacheEnabled: boolean;
+    readonly result: Promise<{
+        query: RuntimeProbeVisibility;
+        method: 'triangles' | 'depth';
+        milliseconds: number;
+        surfaceCache?: ProbeSurfaceCacheStatistics;
+    }>;
+    snapshot?: ProbeSceneSnapshot;
+    client?: ProbeGeometryGuideClient;
+}
 
 function isEditorSceneView (): boolean {
     return EDITOR_NOT_IN_PREVIEW && !NODEJS && !cclegacy.GAME_VIEW;
@@ -223,8 +262,81 @@ export class NeuralProbeVolume extends Component {
     @serializable
     @editable
     @displayName('Geometry-Guided Indirect Lighting')
-    @tooltip('Prepare geometry visibility in a Web Worker when the volume starts. Uses the existing model as a bounded correction.')
+    @tooltip('Prepare geometry visibility in a Worker when the volume starts. Uses the existing model as a bounded correction.')
     public geometryGuidedIndirect = false;
+
+    @serializable
+    @editable
+    @type(BufferAsset)
+    @displayName('Surface Cache Asset')
+    @tooltip('Baked, scene-specific visibility and static receiver paths. Stale data is ignored.')
+    public surfaceCacheAsset: BufferAsset | null = null;
+
+    @serializable
+    @editable
+    @type(BufferAsset)
+    @displayName('Receiver Visibility Cache')
+    @tooltip('Optional baked static receiver visibility. Used only when its geometry and probe layout match exactly.')
+    public receiverVisibilityCacheAsset: BufferAsset | null = null;
+
+    private _useSharedReceiverSH = false;
+
+    /** @experimental Shares the light field's SH buffer on compatible WebGL2 receivers. */
+    public get useSharedReceiverSH (): boolean { return this._useSharedReceiverSH; }
+
+    public set useSharedReceiverSH (value: boolean) {
+        this._useSharedReceiverSH = value;
+        if (this._runtimeProbeField) this._runtimeProbeField.data.useSharedReceiverSH = value;
+    }
+
+    @serializable
+    private _useSurfaceCache = true;
+
+    @editable
+    @displayName('Use Surface Cache')
+    @tooltip('Use a saved Surface Cache Asset when preparing geometry lighting or model visibility.')
+    public get useSurfaceCache (): boolean { return this._useSurfaceCache; }
+
+    public set useSurfaceCache (enabled: boolean) {
+        this.setSurfaceCacheEnabled(enabled).catch(warn);
+    }
+
+    /** Switches static surface preparation without retraining or changing the bound asset. */
+    public async setSurfaceCacheEnabled (enabled: boolean): Promise<boolean> {
+        if (enabled === this._useSurfaceCache) return false;
+        this._useSurfaceCache = enabled;
+        if (!this.enabledInHierarchy || !this.surfaceCacheAsset?.validate()) return false;
+        if (this.geometryGuidedIndirect) return this._controller?.refreshSurfaceCache() ?? false;
+        return this._modelProbeOcclusion ? this.setModelProbeOcclusion(true) : false;
+    }
+
+    @serializable
+    private _bakeSurfaceCacheOnSave = false;
+
+    @editable
+    @displayName('Bake Surface Cache on Save')
+    @tooltip('Updates the optional Surface Cache Asset when saving the scene in Creator.')
+    public get bakeSurfaceCacheOnSave (): boolean { return this._bakeSurfaceCacheOnSave; }
+
+    public set bakeSurfaceCacheOnSave (value: boolean) {
+        this._bakeSurfaceCacheOnSave = value;
+        if (isEditorSceneView() && this.enabledInHierarchy) this.registerSurfaceCacheSave();
+    }
+
+    private _cancelSurfaceCacheSave: (() => void) | null = null;
+
+    @serializable
+    private _modelProbeOcclusion = false;
+
+    @editable
+    @displayName('Model Probe Occlusion')
+    @tooltip('Filter the trained model’s probe interpolation by static geometry. Reuses the existing model and does not solve light transport.')
+    @visible(function usesModelOcclusion (this: NeuralProbeVolume) { return !this.geometryGuidedIndirect; })
+    public get modelProbeOcclusion (): boolean { return this._modelProbeOcclusion; }
+
+    public set modelProbeOcclusion (value: boolean) {
+        this.setModelProbeOcclusion(value).catch(warn);
+    }
 
     @serializable
     @editable
@@ -271,6 +383,19 @@ export class NeuralProbeVolume extends Component {
 
     @serializable
     private _editorPreview = 0;
+
+    @serializable
+    private _showProbePositions = false;
+
+    @editable
+    @displayName('i18n:ENGINE.components.probeVolume.showPositions')
+    @tooltip('i18n:ENGINE.components.neuralProbeVolume.showPositionsTip')
+    public get showProbePositions (): boolean { return this._showProbePositions; }
+    public set showProbePositions (value: boolean) {
+        if (value === this._showProbePositions) return;
+        this._showProbePositions = value;
+        if (isEditorSceneView()) this.repaintSceneView();
+    }
 
     /** Use the bound model for live lighting in Creator's Scene View. */
     @editable
@@ -330,7 +455,7 @@ export class NeuralProbeVolume extends Component {
     /** File packaged under the Worker directory in a mini-game build. */
     @serializable
     @editable
-    @displayName('Mini-game Training Worker Script')
+    @displayName('Mini-game Probe Worker Script')
     public workerScriptPath = 'workers/neural-probe.js';
 
     /** A pre-trained model resource saved for this scene. Takes precedence over runtime training. */
@@ -339,6 +464,22 @@ export class NeuralProbeVolume extends Component {
     @type(JsonAsset)
     @displayName('Probe Model Asset')
     public modelAsset: JsonAsset | null = null;
+
+    @serializable
+    private _localProbeCorrectionAsset: JsonAsset | null = null;
+
+    @editable
+    @type(JsonAsset)
+    @displayName('Local Probe Correction Asset (Experimental)')
+    @tooltip('Optional calibration for the saved probe model. Applies only to matching pure-model light poses.')
+    @visible(function usesLocalCorrection (this: NeuralProbeVolume) { return !this.geometryGuidedIndirect; })
+    public get localProbeCorrectionAsset (): JsonAsset | null { return this._localProbeCorrectionAsset; }
+
+    public set localProbeCorrectionAsset (value: JsonAsset | null) {
+        if (this._localProbeCorrectionAsset === value) return;
+        this._localProbeCorrectionAsset = value;
+        this._controller?.refreshLocalProbeCorrection();
+    }
 
     @serializable
     private _probeVisibilityAsset: JsonAsset | null = null;
@@ -359,6 +500,9 @@ export class NeuralProbeVolume extends Component {
     }
 
     private _probeVisibilitySourceKeys: readonly string[] = [];
+    private _automaticProbeBake: AbortController | null = null;
+    private _modelOcclusion: ModelProbeOcclusionPreparation | null = null;
+    private _modelOcclusionState: ModelProbeOcclusionState = { phase: 'off' };
 
     public verifyInference = false;
 
@@ -381,6 +525,9 @@ export class NeuralProbeVolume extends Component {
     private _editorTrainingPendingAt: number | null = null;
     private _cancelEditorModelSave: (() => void) | null = null;
     private _editorRecipeCheckedModels: readonly ProbeModel[] | null = null;
+    private _probeGizmoModel: unknown;
+    private _probeGizmoSettings = '';
+    private _probeGizmoPositions: Vec3[] = [];
 
     public get runtimeState (): Readonly<NeuralProbeRuntimeState> | null {
         return this._controller?.state ?? null;
@@ -388,6 +535,103 @@ export class NeuralProbeVolume extends Component {
 
     public get runtimeProbeData (): LightProbesData | null {
         return this._runtimeProbeField?.data ?? null;
+    }
+
+    public get modelProbeOcclusionState (): ModelProbeOcclusionState {
+        return this._modelOcclusionState;
+    }
+
+    /** Toggle receiver visibility on the installed model without replacing its SH or probe layout. */
+    public async setModelProbeOcclusion (enabled: boolean): Promise<boolean> {
+        this._modelProbeOcclusion = enabled;
+        const field = this._runtimeProbeField;
+        if (!field || this.geometryGuidedIndirect || typeof field.data.setRuntimeMovableVisibility !== 'function') return false;
+        if (!enabled) {
+            field.data.setRuntimeMovableVisibility(null);
+            this._modelOcclusionState = { phase: 'off' };
+            if (isEditorSceneView()) this.repaintSceneView();
+            return false;
+        }
+        if (this._modelOcclusion && this._modelOcclusion.source !== this.sourceRoot) {
+            field.data.setRuntimeMovableVisibility(null);
+            this.clearModelProbeOcclusion();
+        }
+        if (!this._modelOcclusion || this._modelOcclusion.cacheEnabled !== this.useSurfaceCache) {
+            const previous = this._modelOcclusion;
+            previous?.client?.destroy();
+            this._modelOcclusionState = { phase: 'preparing' };
+            const preparation = this.prepareModelProbeOcclusion(field, isEditorSceneView() ? undefined : previous?.snapshot);
+            this._modelOcclusion = preparation;
+        }
+        const preparation = this._modelOcclusion;
+        try {
+            const { query, method, milliseconds, surfaceCache } = await preparation.result;
+            if (this._modelOcclusion !== preparation || this._runtimeProbeField !== field
+                || !this._modelProbeOcclusion || !this.enabledInHierarchy || this.geometryGuidedIndirect) return false;
+            field.data.setRuntimeMovableVisibility(query);
+            this._modelOcclusionState = { phase: 'ready', method, milliseconds, surfaceCache };
+            if (isEditorSceneView()) this.repaintSceneView();
+            return true;
+        } catch (error) {
+            if (this._modelOcclusion === preparation) {
+                this._modelOcclusion = null;
+                if (this._modelProbeOcclusion) {
+                    this._modelOcclusionState = { phase: 'fallback', reason: String(error) };
+                    warn(`[NeuralProbe] Model probe occlusion unavailable. ${String(error)}`);
+                }
+            }
+            return false;
+        }
+    }
+
+    private prepareModelProbeOcclusion (field: NeuralProbeField, previous?: ProbeSceneSnapshot): ModelProbeOcclusionPreparation {
+        const source = this.sourceRoot;
+        const cacheEnabled = this.useSurfaceCache;
+        const active = (): boolean => this._runtimeProbeField === field && this.sourceRoot === source
+            && this.enabledInHierarchy && !this.geometryGuidedIndirect;
+        const started = performance.now();
+        const result = async (): Promise<Awaited<ModelProbeOcclusionPreparation['result']>> => {
+            if (!supportsGeometryProbeWorker()) throw new Error('Model probe occlusion requires a supported Worker.');
+            const hasCache = this.surfaceCacheAsset?.validate();
+            const surfaceCache = this.copySurfaceCacheBytes();
+            const snapshot = previous ? copyProbeSceneSnapshot(previous) : (await this.captureScene(
+                () => !active() || this.useSurfaceCache !== cacheEnabled,
+                { occlusionOnly: true },
+            )).snapshot;
+            // Yield even when reusing the capture so the preparation is registered before opening its Worker.
+            await Promise.resolve();
+            if (!active()) throw new Error('The active model or capture root changed.');
+            if (this._modelOcclusion !== preparation) throw new Error('Model probe occlusion preparation was superseded.');
+            if (!snapshot.positions.length) throw new Error('No opaque static geometry was captured.');
+            preparation.snapshot = previous ?? (hasCache ? copyProbeSceneSnapshot(snapshot) : undefined);
+            const positions = field.data.probes.map(({ position }) => position);
+            const points: ProbePoint[] = positions.map(({ x, y, z }) => [x, y, z]);
+            const client = new ProbeGeometryGuideClient(openProbeWorker(this.workerScriptPath));
+            preparation.client = client;
+            try {
+                const receiverDistance = Vec3.distance(field.min, field.max) * 1.001;
+                const { occluders, visibility, surfaceCache: statistics } = await client.prepareProbeOcclusion(snapshot, points, receiverDistance, surfaceCache);
+                if (!active()) throw new Error('The active model or capture root changed.');
+                const asset = this.receiverVisibilityCacheAsset;
+                const cached = asset?.validate()
+                    ? await decodeReceiverVisibilityPayload(asset.buffer(), client.decodeReceiverVisibilityCache.bind(client)) : undefined;
+                if (!active()) throw new Error('The active model or capture root changed.');
+                const query = occluders ? createExactProbeVisibility(positions, occluders, cached) : createProbeDepthVisibility(positions, visibility);
+                return { query, method: occluders ? 'triangles' : 'depth', milliseconds: performance.now() - started, surfaceCache: statistics };
+            } finally {
+                client.destroy();
+                preparation.client = undefined;
+            }
+        };
+        const preparation: ModelProbeOcclusionPreparation = { source, cacheEnabled, snapshot: previous, result: result() };
+        return preparation;
+    }
+
+    private clearModelProbeOcclusion (): void {
+        const pending = this._modelOcclusion;
+        this._modelOcclusion = null;
+        this._modelOcclusionState = { phase: 'off' };
+        pending?.client?.destroy();
     }
 
     /** Lights contributing to this volume's current inferred SH. */
@@ -400,17 +644,30 @@ export class NeuralProbeVolume extends Component {
         this.scheduleTraining();
     }
 
+    protected onLoad (): void {
+        if (isEditorSceneView()) director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+    }
+
+    protected onDestroy (): void {
+        this._cancelSurfaceCacheSave?.();
+        this._cancelSurfaceCacheSave = null;
+        this.cancelAutomaticProbeCorrectionBake();
+        if (isEditorSceneView()) director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+    }
+
     protected onEnable (): void {
         if (isEditorSceneView()) {
-            director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
+            this.registerSurfaceCacheSave();
             if (this.editorPreview) this.startEditorPreview();
         }
         if (this._started) this.scheduleTraining();
     }
 
     protected onDisable (): void {
+        this._cancelSurfaceCacheSave?.();
+        this._cancelSurfaceCacheSave = null;
+        this.cancelAutomaticProbeCorrectionBake();
         if (EDITOR_NOT_IN_PREVIEW) {
-            director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
             this.stopEditorPreview();
         } else this.disposeController();
         director.off(Director.EVENT_AFTER_DRAW, this.startTraining, this);
@@ -498,6 +755,150 @@ export class NeuralProbeVolume extends Component {
         return state?.phase === 'ready' && state.models?.length ? serializeProbeModels(state.models) : null;
     }
 
+    /** Produce an optional calibration asset without changing the model, active probe field or scene. */
+    public async bakeAutomaticProbeCorrection (
+        options: AutomaticProbeCorrectionOptions = {},
+        onProgress: AutomaticProbeCorrectionProgress = (): void => {},
+    ): Promise<AutomaticProbeCorrectionResult> {
+        if (JSB || MINIGAME || NODEJS || RUNTIME_BASED || typeof Worker !== 'function') {
+            throw new Error('Bake automatic probe correction in Creator or desktop Web Preview.');
+        }
+        if (this._automaticProbeBake) throw new Error('Automatic probe correction is already baking for this volume.');
+        const scene = this.node.scene;
+        const source = this.sourceRoot;
+        const root = source ?? scene;
+        if (!scene || !root || root.scene !== scene) throw new Error('Automatic probe correction requires a source in the same scene.');
+        const modelAsset = this.modelAsset;
+        const modelContents = modelAsset?.json;
+        const models = modelAsset
+            ? Array.from(deserializeProbeModels(modelContents, this.getProbePlacement(), this.getLightDomain()).values())
+            : this.runtimeState?.phase === 'ready' ? this.runtimeState.models : undefined;
+        if (!models?.length || models.some((model) => !model.sourceKey)) throw new Error('Bake a saved neural probe model before calibrating it.');
+        const kinds = new Set(models.map((model) => model.lightKind ?? 'omni'));
+        const configured = this.lights.length ? this.lights : this.light ? [this.light] : scene.getComponentsInChildren(Light);
+        const lights: AutomaticProbeCorrectionLight[] = [];
+        for (const light of new Set(configured)) {
+            if (!isProbeLight(light) || !light.isValid || light.node.scene !== scene || !('range' in light)
+                || !kinds.has(lightKind(light)) || !(light.range > 0) || !Number.isFinite(light.range)) continue;
+            lights.push(light instanceof SpotLight
+                ? {
+                    kind: 'spot',
+                    range: light.range,
+                    coneCosine: Math.max(0, Math.cos(light.spotAngle * Math.PI / 360)),
+                    softness: light.angleAttenuationStrength,
+                }
+                : { kind: 'omni', range: light.range });
+        }
+        if (!lights.length) throw new Error('Automatic correction needs a supported point or spot light for the saved model.');
+
+        const job = new AbortController();
+        const started = performance.now();
+        const editorScene = isEditorSceneView();
+        const placementRevision = this.getEditorPlacementRevision();
+        const inputRevision = editorScene ? this.getEditorInputRevision(root, placementRevision) : undefined;
+        const current = (): boolean => !job.signal.aborted && this.isValid && this.node.scene === scene && this.sourceRoot === source
+            && this.modelAsset === modelAsset && this.modelAsset?.json === modelContents;
+        this._automaticProbeBake = job;
+        try {
+            onProgress('capture', 0);
+            const { snapshot, diagnostics } = await captureNeuralScene(root, this.getLightDomain(), () => !current());
+            if (!current() || !diagnostics.sourceTriangles) throw new Error('No current opaque static geometry was captured.');
+            const captureMs = performance.now() - started;
+            onProgress('capture', 1);
+            const result = await bakeProbeCorrectionInWorker(snapshot, models, lights, options, job.signal, onProgress);
+            if (!current() || this.getEditorPlacementRevision() !== placementRevision
+                || (inputRevision !== undefined && this.getEditorInputRevision(root) !== inputRevision)) {
+                throw new Error('The model or static scene changed during the automatic probe correction bake.');
+            }
+            return { asset: result.asset, report: { ...result.report, captureMs, totalMs: performance.now() - started } };
+        } finally {
+            if (this._automaticProbeBake === job) this._automaticProbeBake = null;
+        }
+    }
+
+    public cancelAutomaticProbeCorrectionBake (): void {
+        this._automaticProbeBake?.abort();
+    }
+
+    /** AssetDB import is explicit. Assigning the generated calibration and saving the scene are separate edits. */
+    public async bakeAutomaticProbeCorrectionInEditor (): Promise<{ count: number; url?: string }> {
+        const scene = this.node.scene;
+        if (!scene || !isEditorSceneView()) return { count: 0 };
+        const asset = this.modelAsset;
+        const modelContents = asset?.json;
+        const root = this.sourceRoot ?? scene;
+        const revision = this.getEditorInputRevision(root);
+        const result = await this.bakeAutomaticProbeCorrection();
+        const count = result.asset.models.length;
+        const owner = { sceneUuid: scene.uuid, componentUuid: this.uuid };
+        const current = (): boolean => this.isValid && this.node.scene === scene && this.modelAsset === asset && asset?.json === modelContents
+            && (this.sourceRoot ?? scene) === root && this.getEditorInputRevision(root) === revision;
+        const imported = await importSceneViewProbeCorrection(owner, result.asset, current);
+        return imported ? { count, url: imported.url } : { count: 0 };
+    }
+
+    private registerSurfaceCacheSave (): void {
+        this._cancelSurfaceCacheSave?.();
+        this._cancelSurfaceCacheSave = null;
+        const scene = this.node.scene;
+        if (!this.bakeSurfaceCacheOnSave || !scene) return;
+        this._cancelSurfaceCacheSave = deferSceneViewProbeSurfaceCacheSave({
+            scene,
+            componentUuid: this.uuid,
+            prepare: async () => {
+                const baked = await this.bakeSurfaceCache();
+                return baked.cache ? { cache: baked.cache, current: baked.current } : null;
+            },
+            getAsset: () => this.surfaceCacheAsset,
+            bind: (asset) => { this.surfaceCacheAsset = asset; },
+        });
+    }
+
+    /** @engineInternal Makes a transferable copy without detaching the bound asset. */
+    public copySurfaceCacheBytes (enabled = this.useSurfaceCache): ArrayBuffer | undefined {
+        const asset = this.surfaceCacheAsset;
+        return enabled && asset?.validate() ? asset.buffer().slice(0) : undefined;
+    }
+
+    /** @engineInternal Bakes static transport in a Worker and reuses matching previously saved paths. */
+    public async bakeSurfaceCache (): Promise<{ cache: ArrayBuffer | null; statistics: ProbeSurfaceCacheStatistics; current(): boolean }> {
+        const scene = this.node.scene;
+        const root = this.sourceRoot ?? scene;
+        if (!scene || !root || !this.enabledInHierarchy || !supportsGeometryProbeWorker()) {
+            throw new Error('Surface Cache requires an active scene and a supported Worker.');
+        }
+        const { min, max } = this.getWorldBounds();
+        const layout = collectProbeSurfaceCacheSites(scene, min, max);
+        const layoutRevision = JSON.stringify(layout);
+        const materialRevision = this.getEditorInputRevision(root);
+        const modelAsset = this.modelAsset;
+        const modelContents = modelAsset?.json;
+        const fineRayCount = getProbePlanarRayCount(this.surfaceLightingQuality);
+        const active = (): boolean => this.isValid && this.enabledInHierarchy && this.node.scene === scene
+            && (this.sourceRoot ?? scene) === root && this.modelAsset === modelAsset && this.modelAsset?.json === modelContents;
+        const current = (): boolean => active() && this.getEditorInputRevision(root) === materialRevision
+            && getProbePlanarRayCount(this.surfaceLightingQuality) === fineRayCount
+            && JSON.stringify(collectProbeSurfaceCacheSites(scene, min, max)) === layoutRevision;
+        const { snapshot, diagnostics } = await this.captureScene(() => !active());
+        if (!active() || !diagnostics.sourceTriangles) throw new Error('Surface Cache requires captured static geometry.');
+        let points: readonly ProbePoint[] = [];
+        if (modelAsset) {
+            try {
+                points = readSavedProbeLayout(modelContents, this.getProbePlacement(), this.getLightDomain());
+            } catch {
+                // A stale model can still use the independently baked static receiver paths after retraining.
+            }
+        }
+        const client = new ProbeGeometryGuideClient(openProbeWorker(this.workerScriptPath));
+        try {
+            const baked = await client.bakeSurfaceCache(snapshot, points, layout, fineRayCount, this.copySurfaceCacheBytes(true));
+            if (!current()) throw new Error('The static scene or receiver layout changed while baking Surface Cache.');
+            return { ...baked, current };
+        } finally {
+            client.destroy();
+        }
+    }
+
     /** Bakes reusable receiver-to-probe visibility for the active model in Web Preview. */
     public async bakeProbeVisibility (): Promise<NeuralProbeVisibilityAssetData> {
         if (JSB || MINIGAME || NODEJS || RUNTIME_BASED || isEditorSceneView()) {
@@ -532,7 +933,7 @@ export class NeuralProbeVolume extends Component {
         };
     }
 
-    public async captureScene (interrupted?: () => boolean): Promise<NeuralSceneCapture> {
+    public async captureScene (interrupted?: () => boolean, options?: { occlusionOnly: boolean }): Promise<NeuralSceneCapture> {
         const scene = this.node.scene;
         const root = this.sourceRoot ?? scene;
         if (!scene || !root || root.scene !== scene) {
@@ -540,7 +941,7 @@ export class NeuralProbeVolume extends Component {
         }
         return captureNeuralScene(root, this.getLightDomain(), () => (
             !!interrupted?.() || !this.enabledInHierarchy || this.node.scene !== scene
-        ));
+        ), options);
     }
 
     /** @engineInternal */
@@ -597,7 +998,7 @@ export class NeuralProbeVolume extends Component {
         }
     }
 
-    /** @engineInternal */
+    /** World-space light bounds to pass to a GeometryProbeVolume that shares this Surface Cache. */
     public getLightDomain (): ProbeBounds {
         const { min, max } = this.getWorldLightBounds();
         const lightMin: ProbeBounds['min'] = [min.x, min.y, min.z];
@@ -630,14 +1031,17 @@ export class NeuralProbeVolume extends Component {
         }
 
         const data = createRuntimeProbeData(positions, initialCoefficients);
+        data.useSharedReceiverSH = this._useSharedReceiverSH;
         this.applyProbeVisibility(data, sourceKeys);
         this._probeVisibilitySourceKeys = sourceKeys;
         const probeInfo = scene.globals.lightProbeInfo;
         const field = { owner: this, id: this.uuid, priority: this.priority | 0, data, min, max };
+        this.clearModelProbeOcclusion();
         probeInfo.setNeuralProbeField(field);
         if (this._probeInfo !== probeInfo) this._probeInfo?.clearNeuralProbeField(this);
         this._probeInfo = probeInfo;
         this._runtimeProbeField = field;
+        if (this._modelProbeOcclusion) this.setModelProbeOcclusion(true).catch(warn);
         return data;
     }
 
@@ -657,6 +1061,7 @@ export class NeuralProbeVolume extends Component {
 
     /** @engineInternal */
     public clearRuntimeProbeField (): void {
+        this.clearModelProbeOcclusion();
         this._probeInfo?.clearNeuralProbeField(this);
         this._probeInfo = null;
         this._runtimeProbeField = null;
@@ -947,26 +1352,54 @@ export class NeuralProbeVolume extends Component {
         };
     }
 
+    private getEditorProbePositions (): readonly Vec3[] {
+        const installed = this.runtimeProbeData;
+        if (installed) return installed.probes.map(({ position }) => position);
+        const model = this.modelAsset?.json;
+        const settings = this.getEditorPlacementRevision();
+        if (model === this._probeGizmoModel && settings === this._probeGizmoSettings) return this._probeGizmoPositions;
+        this._probeGizmoModel = model;
+        this._probeGizmoSettings = settings;
+        this._probeGizmoPositions = [];
+        if (model) {
+            try {
+                const models = deserializeProbeModels(model, this.getProbePlacement(), this.getLightDomain());
+                const first = models.values().next().value as ProbeModel | undefined;
+                this._probeGizmoPositions = first?.placement.positions.map((position) => new Vec3(...position)) ?? [];
+            } catch {
+                // The bound model cannot provide locations for this volume.
+            }
+        }
+        return this._probeGizmoPositions;
+    }
+
     private drawEditorBounds (): void {
-        if (!EDITOR_NOT_IN_PREVIEW || NODEJS || cclegacy.GAME_VIEW
-            || !editorBounds || !probeBoundsColor || !lightBoundsColor
+        if (!isEditorSceneView() || !editorBounds || !probeBoundsColor || !lightBoundsColor || !probePositionsColor
+            || !this.node.activeInHierarchy || (!this.enabledInHierarchy && !this.showProbePositions)
             || Editor.Selection.getLastSelected('node') !== this.node.uuid) return;
         const scene = this.node.scene?.renderScene;
         const root = director.root;
         if (!scene || !root) return;
-        const volumes = [{ ...this.getWorldBounds(), color: probeBoundsColor }];
+        const bounds = this.getWorldBounds();
+        const volumes = [{ ...bounds, color: probeBoundsColor }];
         if (!this.useProbeBoundsForLight) volumes.push({ ...this.getWorldLightBounds(), color: lightBoundsColor });
+        const positions = this.showProbePositions ? this.getEditorProbePositions() : [];
         for (const window of root.windows) {
             for (const camera of window.cameras) {
                 if (!camera.enabled || camera.scene !== scene
                     || (camera.cameraUsage !== CameraUsage.SCENE_VIEW && camera.cameraUsage !== CameraUsage.EDITOR)) continue;
                 camera.initGeometryRenderer();
-                for (const { min, max, color } of volumes) {
-                    if (!(min.x < max.x && min.y < max.y && min.z < max.z)
-                        || ![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite)) continue;
-                    geometry.AABB.fromPoints(editorBounds, min, max);
-                    camera.geometryRenderer?.addBoundingBox(editorBounds, color, true, false);
+                const renderer = camera.geometryRenderer;
+                if (!renderer) continue;
+                if (this.enabledInHierarchy) {
+                    for (const { min, max, color } of volumes) {
+                        if (!(min.x < max.x && min.y < max.y && min.z < max.z)
+                            || ![min.x, min.y, min.z, max.x, max.y, max.z].every(Number.isFinite)) continue;
+                        geometry.AABB.fromPoints(editorBounds, min, max);
+                        renderer.addBoundingBox(editorBounds, color, true, false);
+                    }
                 }
+                if (positions.length) drawProbePositionGizmos(renderer, positions, probePositionsColor, Vec3.distance(bounds.min, bounds.max));
             }
         }
     }

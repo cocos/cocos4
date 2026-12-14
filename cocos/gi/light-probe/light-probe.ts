@@ -28,9 +28,12 @@ import { PolynomialSolver } from './polynomial-solver';
 import { LightProbeInfo } from '../../scene-graph/scene-globals';
 import { Vec3, Vec4, cclegacy, clamp01, EPSILON } from '../../core';
 import { SH } from './sh';
+import { finishProbeVisibilityWork } from './neural/probe-visibility';
 import type { RuntimeProbeVisibility, RuntimeProbeWeights } from './neural/probe-visibility';
+import type { BakedReceiverVisibility, ReceiverVisibilityShape } from './neural/receiver-visibility-cache';
 import type { LocalReceiverLighting, ProbeLocalReceivers } from './neural/local-receivers';
 import type { NeuralPointShadow } from './neural/point-shadow';
+import type { RuntimeProbeGPUCoefficients } from './neural/runtime-gpu-coefficients';
 
 const _v1 = new Vec3(0.0, 0.0, 0.0);
 const _v2 = new Vec3(0.0, 0.0, 0.0);
@@ -56,7 +59,11 @@ const _pointOnEdge = new Vec3();
 
 @ccclass('cc.LightProbesData')
 export class LightProbesData {
+    /** @engineInternal Opts static receivers into shared, shader-side SH interpolation. */
+    public useSharedReceiverSH = false;
+
     private _runtimeCoefficients: Vec3[][] | null = null;
+    private _runtimeGPUCoefficients: RuntimeProbeGPUCoefficients | null = null;
     private _runtimeVisibility: RuntimeProbeVisibility | null = null;
     private _runtimeMovableVisibility: RuntimeProbeVisibility | null = null;
     private _runtimeLocalReceivers: ProbeLocalReceivers | null = null;
@@ -82,7 +89,18 @@ export class LightProbesData {
 
     /** @engineInternal Whether a runtime coefficient set is ready to sample. */
     public get hasRuntimeCoefficients (): boolean {
-        return this._runtimeCoefficients !== null;
+        return this._runtimeCoefficients !== null || this._runtimeGPUCoefficients !== null;
+    }
+
+    /** @engineInternal Renderer-owned storage for an experimental resident GPU field. */
+    public get runtimeGPUCoefficients (): RuntimeProbeGPUCoefficients | null {
+        return this._runtimeGPUCoefficients;
+    }
+
+    public setRuntimeGPUCoefficients (value: RuntimeProbeGPUCoefficients | null): void {
+        if (value === this._runtimeGPUCoefficients) return;
+        this._runtimeGPUCoefficients = value;
+        ++this._revision;
     }
 
     /** @engineInternal Whether the runtime probe field supplies receiver visibility. */
@@ -93,6 +111,21 @@ export class LightProbesData {
     /** @engineInternal Whether the field supplies automatic visibility for movable receivers. */
     public get hasRuntimeMovableVisibility (): boolean {
         return this._runtimeMovableVisibility !== null;
+    }
+
+    /** @engineInternal Precompiled receivers use the exact automatic query without a separate depth override. */
+    public get hasBakedReceiverVisibility (): boolean {
+        return !this._runtimeVisibility && !!this._runtimeMovableVisibility?.readBakedReceiver;
+    }
+
+    /** @engineInternal Lookup counts for this visibility revision, independent of the Worker path cache. */
+    public readonly receiverCacheStats = { hits: 0, misses: 0, pending: 0 };
+
+    public getBakedReceiverVisibility (shape: ReceiverVisibilityShape): BakedReceiverVisibility | undefined {
+        const record = this.hasBakedReceiverVisibility ? this._runtimeMovableVisibility?.readBakedReceiver?.(shape, this._tetrahedrons) : undefined;
+        if (record) ++this.receiverCacheStats.hits;
+        else ++this.receiverCacheStats.misses;
+        return record;
     }
 
     /** @engineInternal Used to invalidate receiver weights independently of SH uploads. */
@@ -134,6 +167,7 @@ export class LightProbesData {
     public setRuntimeVisibility (query: RuntimeProbeVisibility | null): void {
         if (query === this._runtimeVisibility) return;
         this._runtimeVisibility = query;
+        this.receiverCacheStats.hits = this.receiverCacheStats.misses = 0;
         ++this._runtimeVisibilityRevision;
         ++this._revision;
     }
@@ -142,6 +176,7 @@ export class LightProbesData {
     public setRuntimeMovableVisibility (query: RuntimeProbeVisibility | null): void {
         if (query === this._runtimeMovableVisibility) return;
         this._runtimeMovableVisibility = query;
+        this.receiverCacheStats.hits = this.receiverCacheStats.misses = 0;
         ++this._runtimeVisibilityRevision;
         ++this._revision;
     }
@@ -149,6 +184,17 @@ export class LightProbesData {
     /** @engineInternal Geometry cuts between SH samples on a static plane. */
     public getRuntimeSurfaceBlockers (origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, maxSegments: number): readonly number[] {
         return this._runtimeMovableVisibility?.getSurfaceBlockers?.(origin, edgeU, edgeV, maxSegments) ?? [];
+    }
+
+    /** @engineInternal Same signed geometry, cooperatively prepared for a game frame budget. */
+    public* getRuntimeSurfaceBlockerSteps (
+        origin: Readonly<Vec3>,
+        edgeU: Readonly<Vec3>,
+        edgeV: Readonly<Vec3>,
+        maxSegments: number,
+    ): Generator<void, readonly number[], undefined> {
+        const work = this._runtimeMovableVisibility?.getSurfaceBlockerSteps?.(origin, edgeU, edgeV, maxSegments);
+        return work ? (yield* work) ?? [] : this.getRuntimeSurfaceBlockers(origin, edgeU, edgeV, maxSegments);
     }
 
     /** @engineInternal Visibility of one probe at the receiver's fragment locations. */
@@ -160,6 +206,18 @@ export class LightProbesData {
         resolution: 32 | 64 = 32,
     ): Uint32Array | null {
         return this._runtimeMovableVisibility?.getSurfaceProbeMask?.(origin, edgeU, edgeV, probeIndex, resolution) ?? null;
+    }
+
+    /** @engineInternal Same exact mask produced in bounded geometry batches. */
+    public* getRuntimeSurfaceProbeMaskSteps (
+        origin: Readonly<Vec3>,
+        edgeU: Readonly<Vec3>,
+        edgeV: Readonly<Vec3>,
+        probeIndex: number,
+        resolution: 32 | 64,
+    ): Generator<void, Uint32Array | null, undefined> {
+        const work = this._runtimeMovableVisibility?.getSurfaceProbeMaskSteps?.(origin, edgeU, edgeV, probeIndex, resolution);
+        return work ? yield* work : this.getRuntimeSurfaceProbeMask(origin, edgeU, edgeV, probeIndex, resolution);
     }
 
     /**
@@ -232,6 +290,7 @@ export class LightProbesData {
         this._probes.length = 0;
         this._tetrahedrons.length = 0;
         this._runtimeCoefficients = null;
+        this._runtimeGPUCoefficients = null;
         this.setRuntimeVisibility(null);
         this.setRuntimeMovableVisibility(null);
         ++this._revision;
@@ -239,6 +298,7 @@ export class LightProbesData {
 
     public updateProbes (points: Vec3[]): void {
         this._runtimeCoefficients = null;
+        this._runtimeGPUCoefficients = null;
         this.setRuntimeVisibility(null);
         this.setRuntimeMovableVisibility(null);
         ++this._revision;
@@ -310,8 +370,20 @@ export class LightProbesData {
         weights: Readonly<Vec4>,
         movable = false,
     ): RuntimeProbeWeights | null {
+        return finishProbeVisibilityWork(this.getVisibleRuntimeProbeWeightSteps(position, tetIndex, weights, movable, false));
+    }
+
+    /** @engineInternal Yield between exact visibility rays, including the nearest-donor search. */
+    public* getVisibleRuntimeProbeWeightSteps (
+        position: Readonly<Vec3>,
+        tetIndex: number,
+        weights: Readonly<Vec4>,
+        movable: boolean,
+        cooperative = true,
+    ): Generator<void, RuntimeProbeWeights | null, undefined> {
         const query = this._runtimeVisibility ?? (movable ? this._runtimeMovableVisibility : null);
-        if (!query || !this._runtimeCoefficients) return null;
+        // Positions and visibility remain valid even while the runtime SH field is empty.
+        if (!query) return null;
 
         const tetrahedron = this._tetrahedrons[tetIndex];
         const indices: number[] = [];
@@ -322,7 +394,9 @@ export class LightProbesData {
             const interpolationWeights = [weights.x, weights.y, weights.z, weights.w];
             for (const [i, weight] of interpolationWeights.entries()) {
                 const index = candidates[i];
-                if (index >= 0 && weight > 0 && query(index, position)) {
+                if (index < 0 || !(weight > 0)) continue;
+                if (cooperative) yield;
+                if (query(index, position)) {
                     indices.push(index);
                     visibleWeights.push(weight);
                     weightSum += weight;
@@ -338,7 +412,9 @@ export class LightProbesData {
         let distance = Infinity;
         for (const [index, probe] of this._probes.entries()) {
             const candidateDistance = Vec3.squaredDistance(probe.position, position);
-            if (candidateDistance < distance && query(index, position)) {
+            if (!(candidateDistance < distance)) continue;
+            if (cooperative) yield;
+            if (query(index, position)) {
                 nearest = index;
                 distance = candidateDistance;
             }
@@ -369,9 +445,22 @@ export class LightProbesData {
         return true;
     }
 
+    /** @engineInternal The same tetrahedron sample used for CPU interpolation, for a resident GPU field. */
+    public getRuntimeInterpolationSample (tetIndex: number, weights: Readonly<Vec4>): RuntimeProbeWeights | null {
+        const tetrahedron = this._tetrahedrons[tetIndex];
+        if (!tetrahedron) return null;
+        const indices = [tetrahedron.vertex0, tetrahedron.vertex1, tetrahedron.vertex2];
+        const values = [weights.x, weights.y, weights.z];
+        if (tetrahedron.vertex3 >= 0) {
+            indices.push(tetrahedron.vertex3);
+            values.push(weights.w);
+        }
+        return { indices, weights: values };
+    }
+
     public getInterpolationWeights (position: Vec3, tetIndex: number, weights: Vec4): number {
         const tetrahedronCount = this._tetrahedrons.length;
-        const runtime = this._runtimeCoefficients !== null;
+        const runtime = this.hasRuntimeCoefficients;
         if (tetIndex < 0 || tetIndex >= tetrahedronCount) {
             tetIndex = 0;
         }
