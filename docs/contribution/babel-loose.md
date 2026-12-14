@@ -69,7 +69,9 @@ declared only by an interface, another type-only construct, `.d.ts`, or a `decla
 **warning**: such a declaration does not prove that the runtime base implements it as an
 accessor — it may be a data property. If the runtime base really is an accessor,
 reading/writing it through `super` is unsafe; verify manually. An auto-accessor class field
-(`accessor value = 1`) is emitted as a getter/setter and is covered as a class accessor.
+(`accessor value = 1`) is emitted as a getter/setter and is covered as a class accessor. An abstract class with a concrete getter/setter still has a
+runtime implementation; the check looks at the accessor body, not at whether the class is
+abstract.
 
 ### 2. Do not spread a non-array into an array literal
 

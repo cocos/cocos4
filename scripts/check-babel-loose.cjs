@@ -215,14 +215,14 @@ function analyze (options = {}) {
                         const isStatic = hasStaticModifier(accessor);
                         const ownerDecl = accessor.parent;
                         const ownerIsClass = !!ownerDecl && ts.isClassLike(ownerDecl);
-                        // A class declaration is only proof of a runtime accessor when it has an
-                        // implementation. `.d.ts` declarations, `declare class` and abstract
-                        // accessors only promise the shape; the runtime base may use a data
-                        // property. Those stay warnings, like interface get/set signatures.
+                        // A class declaration is only proof of a runtime accessor when the
+                        // accessor itself has an implementation. `.d.ts` declarations and
+                        // `declare class` only promise the shape; the runtime base may use a data
+                        // property. An abstract class can still contain a concrete getter/setter,
+                        // so class abstractness alone is not a reason to downgrade.
                         const ownerHasImplementation = ownerIsClass
                             && !ownerDecl.getSourceFile().isDeclarationFile
                             && !hasModifier(ownerDecl, ts.SyntaxKind.DeclareKeyword)
-                            && !hasModifier(ownerDecl, ts.SyntaxKind.AbstractKeyword)
                             && (isAutoAccessor(accessor) || !!accessor.body);
                         const owner = ownerDecl && ownerDecl.name
                             ? ownerDecl.name.getText()
