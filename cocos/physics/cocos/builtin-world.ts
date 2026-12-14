@@ -220,8 +220,7 @@ export class BuiltInWorld implements IPhysicsWorld {
                 }
                 if (tmp_d > distance) {
                     tmp_d = distance;
-                    Vec3.normalize(hitPoint, worldRay.d);
-                    Vec3.scaleAndAdd(hitPoint, worldRay.o, hitPoint, distance);
+                    worldRay.computeHit(hitPoint, distance);
                     out._assign(hitPoint, distance, shape.collider, Vec3.ZERO);
                 }
             }

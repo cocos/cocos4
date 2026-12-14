@@ -1,3 +1,4 @@
+import { USE_PARTICLE_BATCH } from 'internal:constants';
 import { Mat4, RecyclePool, IVec4Like, IMat4Like, IVec2Like,
     Color as CoreColor, assert, cclegacy, Quat, Vec4, Vec2, Vec3, toRadian } from '../../core';
 import { Color, CommandBuffer, DescriptorSet, Buffer, Device, PipelineState, RenderPass,
@@ -10,6 +11,7 @@ import { SetIndex, supportsR32FloatTexture } from '../define';
 import { InstancedBuffer, instancingCompareFn } from '../instanced-buffer';
 import { PipelineStateManager } from '../pipeline-state-manager';
 import { LayoutGraphData } from './layout-graph';
+import { batchParticleDraws } from '../particle-instance-stream';
 import { RenderData } from './render-graph';
 import { SceneFlags, UpdateFrequency } from './types';
 import { Setter } from './pipeline';
@@ -688,6 +690,8 @@ export class WebSetter implements Setter {
             _uboVec.w = (light).luminance;
         }
         this.setVec4('cc_lightColor', _uboVec);
+        _uboVec.set(light.artisticSoftEdge, 0, 0, 0);
+        this.setVec4('cc_lightBoundingSizeVS', _uboVec);
     }
     public setBuiltinSpotLightConstants (light: SpotLight, camera: Camera): void {
         const director = cclegacy.director;
@@ -721,7 +725,7 @@ export class WebSetter implements Setter {
             _uboVec.w = (light).luminance;
         }
         this.setVec4('cc_lightColor', _uboVec);
-        _uboVec.set(0, 0, 0, light.angleAttenuationStrength);
+        _uboVec.set(light.artisticSoftEdge, 0, 0, light.angleAttenuationStrength);
         this.setVec4('cc_lightBoundingSizeVS', _uboVec);
     }
     public setBuiltinPointLightConstants (light: PointLight, camera: Camera): void {
@@ -747,6 +751,8 @@ export class WebSetter implements Setter {
         }
         _uboVec.set(light.color.x, light.color.y, light.color.z, 0);
         this.setVec4('cc_lightColor', _uboVec);
+        _uboVec.set(light.artisticSoftEdge, 0, 0, 0);
+        this.setVec4('cc_lightBoundingSizeVS', _uboVec);
     }
     public setBuiltinRangedDirectionalLightConstants (light: RangedDirectionalLight, camera: Camera): void {
         const director = cclegacy.director;
@@ -872,11 +878,14 @@ export class RenderDrawQueue {
         offset = 0,
         dynamicOffsets: number[] | null = null,
     ): void {
-        for (const instance of this.instances) {
+        for (let i = 0; i < this.instances.length; ++i) {
+            const instance = this.instances[i];
             const subModel = instance.subModel!;
 
             const passIdx = instance.passIndex;
-            const inputAssembler = subModel.inputAssembler;
+            const batch = USE_PARTICLE_BATCH && !dynamicOffsets ? batchParticleDraws(device, this.instances, i, this.instances.length) : null;
+            if (batch) i = batch.last;
+            const inputAssembler = batch?.ia ?? subModel.inputAssembler;
             const pass = subModel.passes[passIdx];
             const shader = subModel.shaders[passIdx];
             const pso = PipelineStateManager.getOrCreatePipelineState(device, pass, shader, renderPass, inputAssembler);

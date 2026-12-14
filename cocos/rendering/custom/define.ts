@@ -776,6 +776,10 @@ export function SetLightUBO (
 
     switch (light ? light.type : LightType.UNKNOWN) {
     case LightType.SPHERE:
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = (light as SphereLight).artisticSoftEdge;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 1] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
         break;
@@ -792,12 +796,16 @@ export function SetLightUBO (
         buffer[index++] = direction.y;
         buffer[index] = direction.z;
 
-        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = spotLight.artisticSoftEdge;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 1] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = spotLight.angleAttenuationStrength;
     } break;
     case LightType.POINT:
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = (light as PointLight).artisticSoftEdge;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 1] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
         break;
@@ -934,9 +942,8 @@ export function genHashValue (pass: RasterPass): void {
     }
 
     const subpassGraph = pass.subpassGraph;
-    const subpasses = subpassGraph._subpasses;
-    for (const subpass of subpasses) {
-        const resolvePairs = subpass.resolvePairs;
+    for (const v of subpassGraph.v()) {
+        const resolvePairs = subpassGraph.getSubpass(v).resolvePairs;
         for (const resolve of resolvePairs) {
             const commonParts = [
                 hashCombineKey(resolve.source),

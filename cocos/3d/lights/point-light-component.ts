@@ -23,7 +23,7 @@
 */
 
 import { ccclass, help, executeInEditMode, menu, tooltip, type, displayOrder,
-    serializable, formerlySerializedAs, editable, rangeMin, range } from 'cc.decorator';
+    serializable, formerlySerializedAs, editable, slide, rangeMin, range } from 'cc.decorator';
 import { scene } from '../../render-scene';
 import { Camera, LightType } from '../../render-scene/scene';
 import { Light, PhotometricTerm } from './light-component';
@@ -39,6 +39,24 @@ import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils'
 @menu('Light/PointLight')
 @executeInEditMode
 export class PointLight extends Light {
+    @serializable
+    private _artisticSoftEdge = 1;
+
+    @editable
+    @slide
+    @range([0, 1, 0.001])
+    @type(CCFloat)
+    @tooltip('i18n:lights.artistic_edge_attenuation')
+    get artisticSoftEdge (): number {
+        return this._artisticSoftEdge;
+    }
+    set artisticSoftEdge (value: number) {
+        this._artisticSoftEdge = Math.min(1, Math.max(0, value));
+        if (this._light) {
+            (this._light as scene.PointLight).artisticSoftEdge = this._artisticSoftEdge;
+        }
+    }
+
     @serializable
     @formerlySerializedAs('_luminance')
     private _luminanceHDR = 1700 / scene.nt2lm(0.15);
@@ -57,7 +75,6 @@ export class PointLight extends Light {
     @tooltip('i18n:lights.luminous_flux')
     @editable
     @range([0, Number.POSITIVE_INFINITY, 100])
-    @type(CCInteger)
     get luminousFlux (): number {
         const isHDR = getPipelineSceneData().isHDR;
         if (isHDR) {
@@ -88,7 +105,6 @@ export class PointLight extends Light {
     @tooltip('i18n:lights.luminance')
     @editable
     @range([0, Number.POSITIVE_INFINITY, 10])
-    @type(CCInteger)
     get luminance (): number {
         const isHDR = getPipelineSceneData().isHDR;
         if (isHDR) {
@@ -148,6 +164,7 @@ export class PointLight extends Light {
 
     protected _createLight (): void {
         super._createLight();
+        this.artisticSoftEdge = this._artisticSoftEdge;
         this._type = LightType.POINT;
         this.range = this._range;
 

@@ -48,6 +48,7 @@ SpotLight::~SpotLight() {
 
 void SpotLight::initialize() {
     Light::initialize();
+    _artisticSoftEdge = 1.F;
 
     _size = 0.15F;
     setLuminance(1700 / Light::nt2lm(_size));

@@ -297,8 +297,8 @@ export class NoiseModule extends ParticleModuleBase {
      * @param dt @en Update interval time @zh 粒子系统更新的间隔时间
      * @internal
      */
-    public animate (particle: Particle, dt: number): void {
-        this.noise.setTime(particle.particleSystem.time);
+    public animate (particle: Particle, dt: number, time = particle.particleSystem.time): void {
+        this.noise.setTime(time);
         this.noise.setSpeed(this.noiseSpeedX, this.noiseSpeedY, this.noiseSpeedZ);
         this.noise.setFrequency(this.noiseFrequency);
         this.noise.setAbs(this.remapX, this.remapY, this.remapZ);
