@@ -99,6 +99,64 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         expect(circleNode.worldPosition.y).toBe(128);
     });
 
+    test('a rotated child on a non-uniformly scaled body keeps its sheared outline and area', () => {
+        const owner = addNode(0, 0);
+        owner.setScale(4, 1, 1);
+        const body = owner.addComponent(RigidBody2D);
+        const child = addNode(0, 0, owner);
+        child.angle = 45;
+        const polygon = child.addComponent(PolygonCollider2D);
+        polygon.points = [new Vec2(-10, -5), new Vec2(10, -5), new Vec2(10, 5), new Vec2(-10, 5)];
+        polygon.attachedRigidBody = body;
+        expect(body.getMass()).toBeCloseTo(20 * 10 * 4 / 1024, 4);
+        const corner = Vec2.transformMat4(new Vec2(), polygon.points[0], child.worldMatrix);
+        expectPoint(polygon.worldPoints[0], corner.x, corner.y);
+
+        const box = child.addComponent(BoxCollider2D);
+        box.size.set(12, 6);
+        box.offset.set(60, 0);
+        box.attachedRigidBody = body;
+        const center = Vec2.transformMat4(new Vec2(), box.offset, child.worldMatrix);
+        const first = Vec2.transformMat4(new Vec2(), new Vec2(54, -3), child.worldMatrix);
+        expectPoint(box.worldPoints[0], first.x, first.y);
+        expect(system.testPoint(center)).toContain(box);
+        expect(body.getMass()).toBeCloseTo((20 * 10 + 12 * 6) * 4 / 1024, 4);
+
+        // Independent box rotation acts on the transformed shape around its transformed offset.
+        box.angle = 90;
+        box.apply();
+        const dx = first.x - center.x;
+        const dy = first.y - center.y;
+        expectPoint(box.worldPoints[0], center.x - dy, center.y + dx);
+        expect(system.testPoint(new Vec2(center.x - dy / 2, center.y + dx / 2))).toContain(box);
+        expect(system.testPoint(new Vec2(center.x + dx / 2, center.y + dy / 2))).not.toContain(box);
+        expect(body.getMass()).toBeCloseTo((20 * 10 + 12 * 6) * 4 / 1024, 4);
+    });
+
+    test('re-enabling an independent collider keeps its relative pose until apply is requested', () => {
+        const owner = addNode(0, 0);
+        const body = owner.addComponent(RigidBody2D);
+        const box = addNode(40, 0).addComponent(BoxCollider2D);
+        box.size.set(12, 6);
+        box.attachedRigidBody = body;
+        owner.setPosition(100, 0, 0);
+        advance(2);
+        const moved = new Vec2(140, 0);
+        const original = new Vec2(40, 0);
+        expect(system.testPoint(moved)).toContain(box);
+        box.enabled = false;
+        box.node.setScale(2, 1, 1);
+        box.enabled = true;
+        advance(2);
+        expect(system.testPoint(moved)).toContain(box);
+        expect(system.testPoint(original)).not.toContain(box);
+        expectPoint(box.worldPoints[0], 134, -3);
+        box.apply();
+        expect(system.testPoint(original)).toContain(box);
+        expect(system.testPoint(moved)).not.toContain(box);
+        expectPoint(box.worldPoints[0], 28, -3);
+    });
+
     test('rebinds without changing hierarchy, updates mass, and detaches safely when the target is destroyed', () => {
         const ownBody = addNode(64, 32).addComponent(RigidBody2D);
         const firstBody = addNode(0, 0).addComponent(RigidBody2D);
@@ -130,6 +188,8 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         secondBody.destroy();
         advance(2);
         expect(box.body).toBeNull();
+        const bounds = box.worldAABB;
+        expect([bounds.x, bounds.y, bounds.width, bounds.height]).toEqual([0, 0, 0, 0]);
         expect(system.testPoint(new Vec2(74, 36)).includes(box)).toBe(false);
         box.attachedRigidBody = null;
         expect(box.body === ownBody).toBe(true);
@@ -293,6 +353,30 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         expect(destination.getMass()).toBeCloseTo(2);
         expect(system.testPoint(new Vec2(0, 14)).includes(part)).toBe(true);
     });
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s keeps the original contact listener lookup when adding a late same-node body', (backend) => {
+    setup(backend);
+    const node = addNode(0, 0);
+    const box = node.addComponent(BoxCollider2D);
+    box.size.set(64, 32);
+    box.sensor = true;
+    const owner = node.addComponent(RigidBody2D);
+    owner.enabledContactListener = true;
+    box.apply();
+    const support = addNode(16, 0).addComponent(BoxCollider2D);
+    support.size.set(32, 32);
+    support.apply();
+    const onBegin = jest.fn();
+    box.on(Contact2DType.BEGIN_CONTACT, onBegin);
+    advance(2);
+    expect(box.body).toBeNull();
+    expect(onBegin).not.toHaveBeenCalled();
+
+    box.attachedRigidBody = owner;
+    advance(2);
+    expect(box.body).toBe(owner);
+    expect(onBegin).toHaveBeenCalledTimes(1);
 });
 
 test('the serialized attachment of an instantiated compound refers to its cloned body', () => {

@@ -219,8 +219,11 @@ test('debug draw submits active collider geometry and native AABBs in scene coor
         world.drawDebug();
         expect(graphics.circle).toHaveBeenCalledTimes(1);
         expect(graphics.rect).toHaveBeenCalledTimes(1);
-        system.debugDrawFlags = EPhysics2DDrawFlags.None;
+        system.debugDrawFlags = EPhysics2DDrawFlags.Joint;
+        world.drawDebug();
         expect(graphics.clear).toHaveBeenCalledTimes(3);
+        system.debugDrawFlags = EPhysics2DDrawFlags.None;
+        expect(graphics.clear).toHaveBeenCalledTimes(4);
     } finally {
         world._debugGraphics = null;
         system.debugDrawFlags = EPhysics2DDrawFlags.None;
@@ -431,4 +434,47 @@ test('shape cast filters collision groups and ignores initial overlap', () => {
     expect(system.shapeCast(shape, new Vec2(24, 0), end)[0]?.collider).toBe(farShape);
     expect(system.shapeCast(shape, start, start)).toHaveLength(0);
     expect(() => system.shapeCast({ type: 'circle', radius: -1 }, start, end)).toThrow(RangeError);
+});
+
+test('casts select the same closest fixture with both the original and mode-aware WASM exports', () => {
+    const system = PhysicsSystem2D.instance;
+    const world = system.physicsWorld as import('../../cocos/physics-2d/box2d-v3/physics-world').Box2D3World;
+    const boxes = Array.from({ length: 128 }, (_, i) => {
+        const node = new Node();
+        node.setPosition((i + 1) * 64, 0, 0);
+        scene.addChild(node);
+        const box = node.addComponent(BoxCollider2D);
+        box.size.set(10, 10);
+        box.apply();
+        return box;
+    });
+    const start = new Vec2();
+    const end = new Vec2(130 * 64, 0);
+    for (const mode of [ERaycast2DType.Any, ERaycast2DType.Closest, ERaycast2DType.All, ERaycast2DType.AllClosest]) {
+        const single = mode === ERaycast2DType.Any || mode === ERaycast2DType.Closest;
+        const ray = system.raycast(start, end, mode);
+        if (world.api.b2v3_worldRayWithMode) expect(world.api.b2v3_worldHitCount(world.impl)).toBe(single ? 1 : boxes.length);
+        const sweep = system.shapeCast({ type: 'circle', radius: 5 }, start, end, mode);
+        if (world.api.b2v3_worldShapeCastWithMode) expect(world.api.b2v3_worldHitCount(world.impl)).toBe(single ? 1 : boxes.length);
+        for (const hits of [ray, sweep]) {
+            expect(hits).toHaveLength(single ? 1 : boxes.length);
+            if (mode === ERaycast2DType.Closest) expect(hits[0].collider).toBe(boxes[0]);
+        }
+    }
+});
+
+test('shape cast skips initial overlap per fixture, matching raycast on split polygons', () => {
+    const system = PhysicsSystem2D.instance;
+    const body = addBody('Split polygon', 0, ERigidBody2DType.Static);
+    const polygon = body.node.addComponent(PolygonCollider2D);
+    polygon.points = Array.from({ length: 12 }, (_, i) => new Vec2(Math.cos(i * Math.PI / 6) * 100, Math.sin(i * Math.PI / 6) * 100));
+    polygon.apply();
+    const start = new Vec2();
+    const end = new Vec2(0, -50);
+    const [ray] = system.raycast(start, end);
+    const [hit] = system.shapeCast({ type: 'circle', radius: 4 }, start, end);
+    expect(hit.collider).toBe(polygon);
+    expect(hit.fixtureIndex).toBe(ray.fixtureIndex);
+    expect(hit.fraction).toBeGreaterThan(0);
+    expect(hit.fraction).toBeLessThan(ray.fraction);
 });

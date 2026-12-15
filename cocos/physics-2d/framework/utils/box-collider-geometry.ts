@@ -59,15 +59,17 @@ export function updateBoxWorldPoints (
     points: readonly Vec2[],
     attachedPose?: AttachedColliderPose | null,
 ): void {
-    const { node, offset, size } = collider;
-    const angle = boxAngleInRadians(collider);
-    bounds.set(offset.x - size.width / 2, offset.y - size.height / 2, size.width, size.height);
     if (attachedPose) {
-        attachedPose.toWorldBoxPoints(bounds, points, angle);
+        attachedPose.toWorldBoxPoints(collider, points);
         return;
     }
-
+    const { node, offset, size } = collider;
+    bounds.set(offset.x - size.width / 2, offset.y - size.height / 2, size.width, size.height);
     bounds.transformMat4ToPoints(node.worldMatrix, points[0], points[1], points[2], points[3]);
+    rotateBoxPoints(points, boxAngleInRadians(collider));
+}
+
+export function rotateBoxPoints (points: readonly Vec2[], angle: number): void {
     if (angle === 0) return;
 
     // Preserve the transformed offset and shape, including under nonuniform parent scaling.

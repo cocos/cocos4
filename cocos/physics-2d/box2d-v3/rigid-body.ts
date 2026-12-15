@@ -39,12 +39,19 @@ export function nodeAngle (node: Node): number {
     return toRadian(rotationEuler.z);
 }
 
+interface StoredVelocity extends IVec2Like {
+    angular: number;
+    awake: boolean;
+}
+
 export class Box2D3RigidBody implements IRigidBody2D {
     private _id = 0;
     private _component!: RigidBody2D;
     private _world!: Box2D3World;
     private _enabled = false;
     private _hasEnabled = false;
+    // Box2D v3 only stores velocity for awake bodies.
+    private _inactiveVelocity: StoredVelocity | null = null;
     private readonly _shapes = new Set<Box2D3Shape>();
     private readonly _joints = new Set<{ detach(): void }>();
     private readonly _position = new Vec2();
@@ -70,6 +77,9 @@ export class Box2D3RigidBody implements IRigidBody2D {
     initialize (component: RigidBody2D): void {
         this._component = component;
         this._world = PhysicsSystem2D.instance.physicsWorld as Box2D3World;
+        // Public velocity accessors already delegate to this body, even if creation is deferred.
+        const { _linearVelocity, _angularVelocity } = component as unknown as { _linearVelocity: Vec2; _angularVelocity: number };
+        this._inactiveVelocity = { x: _linearVelocity.x, y: _linearVelocity.y, angular: _angularVelocity, awake: component.awakeOnLoad };
         PhysicsSystem2D.instance._callAfterStep(this, this._create);
     }
 
@@ -96,10 +106,6 @@ export class Box2D3RigidBody implements IRigidBody2D {
             this.setTranslationLocks(component.lockPositionX, component.lockPositionY);
         }
         this._set(BodyProperty.Bullet, Number(component.bullet));
-        // The public velocity accessors already delegate to this body at this point.
-        const initialVelocity = component as unknown as { _linearVelocity: Vec2; _angularVelocity: number };
-        this.setLinearVelocity(initialVelocity._linearVelocity);
-        this.setAngularVelocity(initialVelocity._angularVelocity);
         this._updateEnabled();
     }
 
@@ -126,6 +132,7 @@ export class Box2D3RigidBody implements IRigidBody2D {
         this._world.api.b2v3_bodyDestroy(this._id);
         this._world.bodies.delete(this);
         this._id = 0;
+        this._world.flushRemovedContacts(this._component);
     }
 
     addShape (shape: Box2D3Shape): void {
@@ -190,6 +197,9 @@ export class Box2D3RigidBody implements IRigidBody2D {
     }
 
     animate (dt: number): void {
+        // A collision can wake the body and let it settle again without a single velocity read.
+        // Consume its staged velocity before the next step can put it back to sleep.
+        if (this._enabled && this._inactiveVelocity && this.isAwake) this._inactiveVelocity = null;
         if (this._component.type !== ERigidBody2DType.Animated || !this.isActive()) return;
         this._readTransform();
         const values = this._world.floats;
@@ -201,6 +211,9 @@ export class Box2D3RigidBody implements IRigidBody2D {
     }
 
     setType (value: ERigidBody2DType): void {
+        if (value === ERigidBody2DType.Static && this._inactiveVelocity) {
+            this._inactiveVelocity = { x: 0, y: 0, angular: 0, awake: true };
+        }
         if (!this._id) return;
         if (this._component.type === ERigidBody2DType.Animated) {
             this._readTransform();
@@ -214,18 +227,32 @@ export class Box2D3RigidBody implements IRigidBody2D {
     setLinearDamping (value: number): void { this._set(BodyProperty.LinearDamping, value); }
     setAngularDamping (value: number): void { this._set(BodyProperty.AngularDamping, value); }
     setGravityScale (value: number): void { this._set(BodyProperty.GravityScale, value); }
-    setFixedRotation (value: boolean): void { this._set(BodyProperty.FixedRotation, Number(value)); }
+    setFixedRotation (value: boolean): void {
+        if (value && this._inactiveVelocity) this._inactiveVelocity.angular = 0;
+        this._set(BodyProperty.FixedRotation, Number(value));
+    }
     setTranslationLocks (lockX: boolean, lockY: boolean): void {
         if (this._id) {
             this._world.api.b2v3_bodySetTranslationLocks(this._id, Number(lockX), Number(lockY));
         }
     }
-    setAllowSleep (value: boolean): void { this._set(BodyProperty.AllowSleep, Number(value)); }
+    setAllowSleep (value: boolean): void {
+        if (!value && this._hasEnabled && this._inactiveVelocity) this.wakeUp();
+        this._set(BodyProperty.AllowSleep, Number(value));
+    }
     setSleepThreshold (speed: number): void { this._set(BodyProperty.SleepThreshold, speed); }
     getSleepThreshold (): number { return this._get(BodyProperty.SleepThreshold); }
-    setAngularVelocity (value: number): void { this._set(BodyProperty.AngularVelocity, value); }
+    setAngularVelocity (value: number): void {
+        const velocity = this._getStoredVelocity();
+        if (velocity) {
+            velocity.angular = value;
+            if (value !== 0) this.wakeUp();
+        } else {
+            this._set(BodyProperty.AngularVelocity, value);
+        }
+    }
 
-    getAngularVelocity (): number { return this._get(BodyProperty.AngularVelocity); }
+    getAngularVelocity (): number { return this._getStoredVelocity()?.angular ?? this._get(BodyProperty.AngularVelocity); }
     getMass (): number { return this._get(BodyProperty.Mass); }
     getInertia (): number {
         if (!this._id) return 0;
@@ -236,8 +263,23 @@ export class Box2D3RigidBody implements IRigidBody2D {
         return this._get(BodyProperty.Inertia) + this.getMass() * centerDistanceSquared;
     }
     isActive (): boolean { return this._get(BodyProperty.Enabled) !== 0; }
-    wakeUp (): void { this._set(BodyProperty.Awake, 1); }
-    sleep (): void { this._set(BodyProperty.Awake, 0); }
+    wakeUp (): void {
+        const velocity = this._getStoredVelocity();
+        if (velocity) {
+            velocity.awake = true;
+            if (this.isActive()) this._restoreVelocity();
+        }
+        this._set(BodyProperty.Awake, 1);
+    }
+
+    sleep (): void {
+        if (this._inactiveVelocity) this._inactiveVelocity = { x: 0, y: 0, angular: 0, awake: false };
+        this._set(BodyProperty.Awake, 0);
+    }
+
+    beforeWorldWake (): void {
+        if (this._enabled && this._inactiveVelocity) this.wakeUp();
+    }
 
     setActive (value: boolean): void {
         this._enabled = value;
@@ -246,15 +288,45 @@ export class Box2D3RigidBody implements IRigidBody2D {
 
     private _updateEnabled (): void {
         if (!this._id) return;
-        this._set(BodyProperty.Enabled, Number(this._enabled));
-        if (this._enabled && !this._hasEnabled) {
-            // Box2D wakes a body on enable. Apply the authored awake state after that first enable.
-            this._hasEnabled = true;
-            this._set(BodyProperty.Awake, Number(this._component.awakeOnLoad));
+        if (!this._enabled) {
+            if (this._hasEnabled && !this._getStoredVelocity()) {
+                this._inactiveVelocity = this.getLinearVelocity({ x: 0, y: 0, angular: this.getAngularVelocity(), awake: this.isAwake });
+            }
+            this._set(BodyProperty.Enabled, 0);
+            return;
         }
+        if (this._hasEnabled && this.isActive()) return;
+        this._set(BodyProperty.Enabled, 1);
+        this._hasEnabled = true;
+        if (this._inactiveVelocity?.awake === false && this._component.type !== ERigidBody2DType.Static) {
+            // Applying non-zero velocity now would wake a body meant to remain asleep.
+            this._set(BodyProperty.Awake, 0);
+            if (this.isSleeping) {
+                const { x, y, angular } = this._inactiveVelocity;
+                if (!x && !y && !angular) this._inactiveVelocity = null;
+                return;
+            }
+        }
+        this._restoreVelocity();
+    }
+
+    private _getStoredVelocity (): StoredVelocity | null {
+        // If a collision already woke the body, use the resulting solver velocity.
+        if (this._inactiveVelocity && this.isAwake) this._inactiveVelocity = null;
+        return this._inactiveVelocity;
+    }
+
+    private _restoreVelocity (): void {
+        const velocity = this._inactiveVelocity;
+        if (!velocity) return;
+        this._inactiveVelocity = null;
+        this._world.api.b2v3_bodySetVelocity(this._id, velocity.x, velocity.y);
+        this._set(BodyProperty.AngularVelocity, velocity.angular);
     }
 
     getLinearVelocity<Out extends IVec2Like> (out: Out): Out {
+        const velocity = this._getStoredVelocity();
+        if (velocity) return assign(out, velocity.x, velocity.y);
         if (!this._id) return assign(out, 0, 0);
         this._world.api.b2v3_bodyReadVelocity(this._id, this._world.scratch);
         const values = this._world.floats;
@@ -262,7 +334,13 @@ export class Box2D3RigidBody implements IRigidBody2D {
     }
 
     setLinearVelocity (value: IVec2Like): void {
-        if (this._id) this._world.api.b2v3_bodySetVelocity(this._id, value.x, value.y);
+        const velocity = this._getStoredVelocity();
+        if (velocity) {
+            assign(velocity, value.x, value.y);
+            if (value.x || value.y) this.wakeUp();
+        } else if (this._id) {
+            this._world.api.b2v3_bodySetVelocity(this._id, value.x, value.y);
+        }
     }
 
     getLinearVelocityFromWorldPoint<Out extends IVec2Like> (point: IVec2Like, out: Out): Out {
@@ -321,10 +399,12 @@ export class Box2D3RigidBody implements IRigidBody2D {
     applyAngularImpulse (impulse: number, wake: boolean): void { this._applyTorque(1, impulse, wake); }
 
     private _applyVector (op: number, vector: IVec2Like, px: number, py: number, wake: boolean): void {
+        if (wake && this._inactiveVelocity) this.wakeUp();
         if (this._id) this._world.api.b2v3_bodyVector(this._id, op, vector.x, vector.y, px, py, Number(wake));
     }
 
     private _applyTorque (op: number, value: number, wake: boolean): void {
+        if (wake && this._inactiveVelocity) this.wakeUp();
         if (this._id) this._world.api.b2v3_bodyTorque(this._id, op, value, Number(wake));
     }
 

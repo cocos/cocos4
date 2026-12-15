@@ -49,6 +49,12 @@ export class b2BoxShape extends b2Shape2D implements IBoxShape {
         const width = comp.size.width / 2 / PHYSICS_2D_PTM_RATIO * scaleX;
         const height = comp.size.height / 2 / PHYSICS_2D_PTM_RATIO * scaleY;
         const pose = this._attachedPose;
+        const shape = new b2.PolygonShape();
+        if (pose?.sheared) {
+            const vertices = pose.getBoxVertices(comp).map((point) => new b2.Vec2(point.x, point.y));
+            shape.Set(vertices, vertices.length);
+            return [shape];
+        }
         const center = pose
             ? pose.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y)
             : bodyCenter.set(relativePositionX + comp.offset.x * scaleX, relativePositionY + comp.offset.y * scaleY);
@@ -56,7 +62,6 @@ export class b2BoxShape extends b2Shape2D implements IBoxShape {
         const offsetX = center.x / PHYSICS_2D_PTM_RATIO;
         const offsetY = center.y / PHYSICS_2D_PTM_RATIO;
 
-        const shape = new b2.PolygonShape();
         shape.SetAsBox(width, height, new b2.Vec2(offsetX, offsetY), fixtureAngle);
 
         return [shape];

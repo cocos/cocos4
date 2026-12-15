@@ -48,7 +48,7 @@ export const enum WorldProperty {
 }
 
 /** Internal ABI for the single-threaded Box2D v3 WASM build. Handles are scoped to this module. */
-export interface Box2D3Api extends WebAssembly.Exports {
+export type Box2D3Api = WebAssembly.Exports & {
     _initialize: () => void;
     memory: WebAssembly.Memory;
     b2v3_alloc (bytes: number): number;
@@ -69,6 +69,11 @@ export interface Box2D3Api extends WebAssembly.Exports {
     b2v3_worldRay (world: number, x: number, y: number, dx: number, dy: number, mask: number): void;
     b2v3_worldShapeCast (
         world: number, points: number, count: number, radius: number, x: number, y: number, dx: number, dy: number, mask: number,
+    ): void;
+    // Optional on external v4.0.0-11. The original entry points collect every hit.
+    b2v3_worldRayWithMode? (world: number, x: number, y: number, dx: number, dy: number, mask: number, mode: number): void;
+    b2v3_worldShapeCastWithMode? (
+        world: number, points: number, count: number, radius: number, x: number, y: number, dx: number, dy: number, mask: number, mode: number,
     ): void;
     b2v3_worldOverlap (world: number, minX: number, minY: number, maxX: number, maxY: number, mask: number): void;
     b2v3_worldHitCount (world: number): number;
@@ -115,7 +120,7 @@ export interface Box2D3Api extends WebAssembly.Exports {
     b2v3_jointSetCollideConnected (joint: number, collide: number): void;
     b2v3_jointSetBreakThresholds (joint: number, force: number, torque: number): void;
     b2v3_jointDestroy (joint: number): void;
-}
+};
 
 let api: Box2D3Api | undefined;
 

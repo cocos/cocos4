@@ -94,7 +94,7 @@ export class Box2D3World implements IPhysicsWorld {
     private readonly _shapes = new Map<number, Box2D3Shape>();
     private readonly _joints = new Map<number, Box2D3Joint>();
     private readonly _contacts = new Map<string, ContactPair>();
-    private readonly _pendingEnds: ContactPair[] = [];
+    private readonly _pendingEnds = new Set<ContactPair>();
     private _floats!: Float32Array;
     private _uints!: Uint32Array;
 
@@ -142,7 +142,7 @@ export class Box2D3World implements IPhysicsWorld {
     get debugDrawFlags (): number { return this._flags; }
     set debugDrawFlags (value: number) {
         this._flags = value;
-        if (!value) this._debugGraphics?.clear();
+        if (!(value & (EPhysics2DDrawFlags.Shape | EPhysics2DDrawFlags.Aabb))) this._debugGraphics?.clear();
     }
 
     destroy (): void {
@@ -163,7 +163,13 @@ export class Box2D3World implements IPhysicsWorld {
     }
 
     setGravity (v: IVec2Like): void { this.api.b2v3_worldGravity(this._worldId, v.x, v.y); }
-    setAllowSleep (v: boolean): void { this._tune(WorldProperty.AllowSleep, Number(v)); }
+    setAllowSleep (v: boolean): void {
+        // The native call wakes every island. Restore staged velocities before that transition.
+        if (!v) {
+            for (const body of this.bodies) body.beforeWorldWake();
+        }
+        this._tune(WorldProperty.AllowSleep, Number(v));
+    }
     setRestitutionThreshold (speed: number): void { this._tune(WorldProperty.RestitutionThreshold, speed); }
     setHitEventThreshold (speed: number): void { this._tune(WorldProperty.HitEventThreshold, speed); }
     setMaximumLinearSpeed (speed: number): void { this._tune(WorldProperty.MaximumLinearSpeed, speed); }
@@ -220,19 +226,30 @@ export class Box2D3World implements IPhysicsWorld {
         for (const [key, pair] of this._contacts) {
             if (pair.shapeA === id || pair.shapeB === id) {
                 this._contacts.delete(key);
-                this._pendingEnds.push(pair);
+                this._pendingEnds.add(pair);
             }
+        }
+    }
+
+    flushRemovedContacts (target: Collider2D | RigidBody2D): void {
+        // A rebuild can wait for the next step. A destroyed component loses its node before then.
+        // Remove the pair first so reentrant callbacks cannot emit the same END twice.
+        for (const pair of this._pendingEnds) {
+            if (pair.colliderA !== target && pair.colliderB !== target && pair.bodyA !== target && pair.bodyB !== target) continue;
+            this._pendingEnds.delete(pair);
+            this._emitContact({ pair, touching: false, manifold: emptyManifold() });
         }
     }
 
     clearContacts (): void {
         this._contacts.clear();
-        this._pendingEnds.length = 0;
+        this._pendingEnds.clear();
     }
 
     private _readContactEvents (): ContactEvent[] {
-        const events = this._pendingEnds.map((pair): ContactEvent => ({ pair, touching: false, manifold: emptyManifold() }));
-        this._pendingEnds.length = 0;
+        const events: ContactEvent[] = [];
+        for (const pair of this._pendingEnds) events.push({ pair, touching: false, manifold: emptyManifold() });
+        this._pendingEnds.clear();
         // Step overwrites the upstream event buffers. Snapshot the entire tick before invoking user callbacks.
         const eventCount = this.api.b2v3_worldEventCount(this._worldId);
         if (eventCount === 0) return events;
@@ -357,8 +374,9 @@ export class Box2D3World implements IPhysicsWorld {
 
     private _emitContact ({ pair, touching, manifold }: ContactEvent): void {
         const { colliderA, colliderB, bodyA, bodyB } = pair;
-        const hasListenerA = colliderA.isValid && bodyA?.enabledContactListener;
-        const hasListenerB = colliderB.isValid && bodyB?.enabledContactListener;
+        if (!colliderA.isValid || !colliderB.isValid) return;
+        const hasListenerA = bodyA?.enabledContactListener;
+        const hasListenerB = bodyB?.enabledContactListener;
         if (!hasListenerA && !hasListenerB) return;
         const type = touching ? Contact2DType.BEGIN_CONTACT : Contact2DType.END_CONTACT;
         const contact = new Box2D3Contact(colliderA, colliderB, touching, manifold, pair);
@@ -368,8 +386,9 @@ export class Box2D3World implements IPhysicsWorld {
     }
 
     raycast (p1: IVec2Like, p2: IVec2Like, type = ERaycast2DType.Closest, mask = ALL_GROUPS): RaycastResult2D[] {
-        if (Vec2.equals(p1, p2)) return [];
-        this.api.b2v3_worldRay(this._worldId, p1.x / PTM, p1.y / PTM, (p2.x - p1.x) / PTM, (p2.y - p1.y) / PTM, mask);
+        if (p1.x === p2.x && p1.y === p2.y) return [];
+        const ray = this.api.b2v3_worldRayWithMode ?? this.api.b2v3_worldRay;
+        ray(this._worldId, p1.x / PTM, p1.y / PTM, (p2.x - p1.x) / PTM, (p2.y - p1.y) / PTM, mask, type);
         return this._collectCastHits(type);
     }
 
@@ -434,42 +453,36 @@ export class Box2D3World implements IPhysicsWorld {
             values[i] = cosine * vertices[i] - sine * vertices[i + 1];
             values[i + 1] = sine * vertices[i] + cosine * vertices[i + 1];
         }
-        this.api.b2v3_worldShapeCast(this._worldId, this.scratch, vertices.length / 2, radius, x, y, dx, dy, mask);
+        const cast = this.api.b2v3_worldShapeCastWithMode ?? this.api.b2v3_worldShapeCast;
+        cast(this._worldId, this.scratch, vertices.length / 2, radius, x, y, dx, dy, mask, type);
         return this._collectCastHits(type);
     }
 
     private _collectCastHits (type: ERaycast2DType): RaycastResult2D[] {
         const results: RaycastResult2D[] = [];
         const count = this.api.b2v3_worldHitCount(this._worldId);
+        const byCollider = type === ERaycast2DType.AllClosest ? new Map<Collider2D, RaycastResult2D>() : null;
         for (let i = 0; i < count; ++i) {
             this.api.b2v3_worldHit(this._worldId, i, this.scratch);
             const id = this.uints[0];
             const shape = this._shapes.get(id);
             if (!shape) continue;
             const values = this.floats;
-            results.push({
-                collider: shape.collider,
-                fixtureIndex: shape.impl.indexOf(id),
-                point: new Vec2(values[1] * PTM, values[2] * PTM),
-                normal: new Vec2(values[3], values[4]),
-                fraction: values[5],
-            });
-            if (type === ERaycast2DType.Any) return results;
-        }
-        if (type === ERaycast2DType.Closest) {
-            let closest = results[0];
-            for (let i = 1; i < results.length; ++i) {
-                if (results[i].fraction < closest.fraction) closest = results[i];
+            const previous = type === ERaycast2DType.Closest ? results[0] : byCollider?.get(shape.collider);
+            if (previous && previous.fraction <= values[5]) continue;
+
+            // Reuse the winning result for split colliders and older WASM builds that return all hits.
+            const hit = previous ?? { collider: shape.collider, point: new Vec2(), normal: new Vec2(), fixtureIndex: 0, fraction: 0 };
+            hit.collider = shape.collider;
+            hit.fixtureIndex = shape.impl.indexOf(id);
+            hit.point.set(values[1] * PTM, values[2] * PTM);
+            hit.normal.set(values[3], values[4]);
+            hit.fraction = values[5];
+            if (!previous) {
+                results.push(hit);
+                byCollider?.set(hit.collider, hit);
             }
-            return closest ? [closest] : [];
-        }
-        if (type === ERaycast2DType.AllClosest) {
-            const closest = new Map<Collider2D, RaycastResult2D>();
-            for (const hit of results) {
-                const previous = closest.get(hit.collider);
-                if (!previous || hit.fraction < previous.fraction) closest.set(hit.collider, hit);
-            }
-            return Array.from(closest.values());
+            if (type === ERaycast2DType.Any) break;
         }
         return results;
     }

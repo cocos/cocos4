@@ -126,6 +126,30 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s contact reporting', (back
         expect(ends).toHaveBeenCalled();
     });
 
+    test.each(['node', 'sensor node', 'rigid body'])('ends contacts before a destroyed %s loses its references', (target) => {
+        const { body, collider, ground } = makeImpact();
+        body.gravityScale = 0;
+        body.linearVelocity = new Vec2();
+        body.node.setPosition(0, 12, 0);
+        ground.sensor = target === 'sensor node';
+        ground.apply();
+        const events: string[] = [];
+        collider.on(Contact2DType.BEGIN_CONTACT, () => events.push('begin'));
+        collider.on(Contact2DType.END_CONTACT, (_self: Collider2D, other: Collider2D) => {
+            expect(other).toBe(ground);
+            expect(other.isValid).toBe(true);
+            expect(other.body?.isValid).toBe(true);
+            expect(other.body?.node).toBe(other.node);
+            events.push(other.node.name);
+        });
+        advance(3);
+        expect(events).toEqual(['begin']);
+        (target === 'rigid body' ? ground.body! : ground.node).destroy();
+        advance(4);
+        expect(events).toEqual(['begin', 'Ground']);
+        expect(PhysicsSystem2D.instance.stepping).toBe(false);
+    });
+
     test('system events preserve collider identities and can be unsubscribed', () => {
         const { body, collider, ground } = makeImpact();
         const system = PhysicsSystem2D.instance;
@@ -275,6 +299,33 @@ describe.each(['box2d', 'box2d-wasm'])('%s legacy mutable contacts', (backend) =
         expect(postsolves).toBeGreaterThan(0);
         expect(body.node.worldPosition.y).toBeCloseTo(16.48, 0);
     });
+});
+
+test.each(['node', 'collider'])('v3 ends a contact once when its %s is destroyed during BEGIN', (target) => {
+    useBackend('box2d-v3');
+    const { collider, ground } = makeImpact();
+    const events: string[] = [];
+    const system = PhysicsSystem2D.instance;
+    const onEnd = jest.fn();
+    system.on(Contact2DType.END_CONTACT, onEnd);
+    collider.on(Contact2DType.BEGIN_CONTACT, () => {
+        events.push('begin');
+        (target === 'node' ? ground.node : ground).destroy();
+    });
+    collider.on(Contact2DType.END_CONTACT, (_self: Collider2D, other: Collider2D) => {
+        events.push(other.node.name);
+        collider.apply();
+    });
+    try {
+        advance(30);
+        expect(events).toEqual(['begin', 'Ground']);
+        expect(onEnd).toHaveBeenCalledTimes(1);
+        expect(ground.isValid).toBe(false);
+        expect(collider.impl!.impl).toHaveLength(1);
+        expect(system.stepping).toBe(false);
+    } finally {
+        system.off(Contact2DType.END_CONTACT, onEnd);
+    }
 });
 
 test('v3 contact snapshots reject unsupported mutable and local contact APIs', () => {

@@ -141,10 +141,9 @@ function switchTo (id: IPhysicsEngineId): void {
     // Keep the current world and its backend together until the next world is ready.
     const nextWorld = createPhysicsWorld(nextWrapper ?? selector.wrapper);
     const nextId = nextWrapper ? id : selector.id;
-    if (previousWorld && (selector.id === 'box2d-v3' || nextId === 'box2d-v3')) {
+    if (previousWorld) {
         try {
             initializeSwitchedWorld?.(nextWorld, nextId);
-            nextWorld.debugDrawFlags = previousWorld.debugDrawFlags;
         } catch (error) {
             nextWorld.destroy?.();
             throw error;
@@ -325,7 +324,16 @@ function initColliderProxy (): void {
 }
 
 // joints
-const CREATE_JOINT_PROXY = { INITED: false };
+const jointTypes = {
+    [EJoint2DType.DISTANCE]: 'DistanceJoint',
+    [EJoint2DType.SPRING]: 'SpringJoint',
+    [EJoint2DType.WHEEL]: 'WheelJoint',
+    [EJoint2DType.MOUSE]: 'MouseJoint',
+    [EJoint2DType.FIXED]: 'FixedJoint',
+    [EJoint2DType.SLIDER]: 'SliderJoint',
+    [EJoint2DType.RELATIVE]: 'RelativeJoint',
+    [EJoint2DType.HINGE]: 'HingeJoint',
+} as const;
 
 interface IEntireJoint extends IDistanceJoint, IFixedJoint, IMouseJoint, ISpringJoint, IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint { }
 const ENTIRE_JOINT: IEntireJoint = {
@@ -356,85 +364,10 @@ const ENTIRE_JOINT: IEntireJoint = {
 };
 
 export function createJoint (type: EJoint2DType): IJoint2D {
-    initJointProxy();
-    return CREATE_JOINT_PROXY[type]();
-}
-
-function initJointProxy (): void {
-    if (CREATE_JOINT_PROXY.INITED) return;
-    CREATE_JOINT_PROXY.INITED = true;
-
-    const PHYSICS_2D_BUILTIN = selector.id === 'builtin';
-
-    CREATE_JOINT_PROXY[EJoint2DType.SPRING] = function createSpringJoint (): ISpringJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.SpringJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.SpringJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.DISTANCE] = function createDistanceJoint (): IDistanceJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.DistanceJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.DistanceJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.FIXED] = function createFixedJoint (): IFixedJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.FixedJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.FixedJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.MOUSE] = function createMouseJoint (): IMouseJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.MouseJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.MouseJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.RELATIVE] = function createRelativeJoint (): IRelativeJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.RelativeJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.RelativeJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.SLIDER] = function createSliderJoint (): ISliderJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.SliderJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.SliderJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.WHEEL] = function createWheelJoint (): IWheelJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.WheelJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.WheelJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.HINGE] = function createHingeJoint (): IHingeJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.HingeJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.HingeJoint();
-        }
-    };
+    // The active backend can change between scenes. Only cache the type-to-wrapper mapping.
+    if (selector.id === 'builtin') return ENTIRE_JOINT;
+    if (type === EJoint2DType.None) throw new Error('Cannot create a joint without a joint type.');
+    const Joint = selector.wrapper[jointTypes[type]];
+    if (DEBUG && checkPhysicsModule(Joint)) return ENTIRE_JOINT;
+    return new Joint();
 }

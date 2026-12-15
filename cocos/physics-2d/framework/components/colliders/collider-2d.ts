@@ -212,10 +212,12 @@ export class Collider2D extends Eventify(Component) {
     /**
      * @en Explicit Box2D rigid body in the same scene. A null value uses the rigid body on this node, if present.
      * The collider's authored world pose is converted into body-local geometry on assignment and on `apply()`.
-     * The physical shape follows the target body. The collider node keeps its current parent and transform.
+     * The shape keeps this pose across disable and re-enable. Its node keeps the original hierarchy and transform.
+     * Attached boxes and polygons retain shear. Circles and capsules stay round, using the radius-axis scale.
      * @zh 显式指定同一场景中的 Box2D 刚体。为空则使用当前节点上的刚体。
      * 赋值和调用 `apply()` 时，将此碰撞体节点的世界姿态换算为目标刚体的局部几何。
-     * 之后碰撞形状随刚体移动，碰撞体节点沿用原有层级与变换。
+     * 之后形状随刚体移动，禁用后重新启用会保留绑定姿态。碰撞体节点沿用原有层级与变换。
+     * 绑定的盒形和多边形保留剪切变换。圆形和胶囊按半径方向的缩放计算半径，圆弧保持圆形。
      */
     @type(RigidBody2D)
     get attachedRigidBody (): RigidBody2D | null {

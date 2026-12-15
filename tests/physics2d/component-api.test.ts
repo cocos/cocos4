@@ -170,6 +170,108 @@ describe.each(backends)('%s public rigid body and collider APIs', (backend) => {
         expect(body.isAwake()).toBe(true);
     });
 
+    test.each([ERigidBody2DType.Dynamic, ERigidBody2DType.Kinematic])('keeps authored velocity on first activation of body type %d', (type) => {
+        const node = createNode();
+        node.active = false;
+        const body = node.addComponent(RigidBody2D);
+        body.type = type;
+        body.gravityScale = 0;
+        body.linearVelocity = new Vec2(3, 4);
+        body.angularVelocity = 2;
+        attachBox(node);
+
+        node.active = true;
+        expectXY(body.linearVelocity, 3, 4);
+        expect(body.angularVelocity).toBeCloseTo(2);
+        advance(11);
+        expect(node.worldPosition.x).toBeCloseTo(16, 3);
+    });
+
+    test.each(['wakeUp', 'body', 'world', 'impulse'])('keeps initial velocity through a sleeping pause and wakes via %s', (method) => {
+        const node = createNode();
+        node.active = false;
+        const body = node.addComponent(RigidBody2D);
+        body.gravityScale = 0;
+        body.awakeOnLoad = false;
+        body.linearVelocity = new Vec2(3, 4);
+        body.angularVelocity = 2;
+        attachBox(node);
+        node.active = true;
+        advance(5);
+        expect(body.isAwake()).toBe(false);
+        expect(node.worldPosition.x).toBe(0);
+        expectXY(body.linearVelocity, 3, 4);
+        expect(body.angularVelocity).toBeCloseTo(2);
+        body.enabled = false;
+        body.enabled = true;
+        advance(3);
+        expect(body.isAwake()).toBe(false);
+        expect(node.worldPosition.x).toBe(0);
+        if (method === 'world') PhysicsSystem2D.instance.allowSleep = false;
+        else if (method === 'body') body.allowSleep = false;
+        else if (method === 'impulse') body.applyLinearImpulseToCenter(new Vec2(1, 0), true);
+        else body.wakeUp();
+        const speed = method === 'impulse' ? 4 : 3;
+        expect(body.isAwake()).toBe(true);
+        expectXY(body.linearVelocity, speed, 4);
+        advance(10);
+        expect(node.worldPosition.x).toBeCloseTo(speed * 32 * dt * 10, 3);
+        expect(body.angularVelocity).toBeCloseTo(2);
+    });
+
+    test.each(['static', 'fixed rotation', 'sleep'])('updates paused velocity and wake state on %s', (change) => {
+        const node = createNode();
+        const body = node.addComponent(RigidBody2D);
+        body.gravityScale = 0;
+        attachBox(node);
+        body.linearVelocity = new Vec2(3, 4);
+        body.angularVelocity = 2;
+        body.enabled = false;
+        if (change === 'static') {
+            body.type = ERigidBody2DType.Static;
+            body.type = ERigidBody2DType.Dynamic;
+        } else if (change === 'fixed rotation') {
+            body.fixedRotation = true;
+            body.fixedRotation = false;
+        } else {
+            body.sleep();
+        }
+        body.enabled = true;
+        expect(body.isAwake()).toBe(change !== 'sleep');
+        const translating = change === 'fixed rotation';
+        expectXY(body.linearVelocity, translating ? 3 : 0, translating ? 4 : 0);
+        expect(body.angularVelocity).toBe(0);
+        advance(11);
+        expect(node.worldPosition.x).toBeCloseTo(translating ? 16 : 0, 3);
+    });
+
+    test('preserves simulated velocities across a pause and accepts replacements while disabled', () => {
+        const node = createNode();
+        const body = node.addComponent(RigidBody2D);
+        body.gravityScale = 0;
+        attachBox(node);
+        body.applyLinearImpulseToCenter(new Vec2(3, 4), true);
+        body.applyAngularImpulse(1 / 3, true);
+        body.enabled = false;
+        advance(3);
+        expectXY(body.linearVelocity, 3, 4);
+        expect(body.angularVelocity).toBeCloseTo(2);
+        body.enabled = true;
+        expectXY(body.linearVelocity, 3, 4);
+        expect(body.angularVelocity).toBeCloseTo(2);
+
+        body.enabled = false;
+        body.linearVelocity = new Vec2(-2, 1);
+        body.angularVelocity = -3;
+        expectXY(body.linearVelocity, -2, 1);
+        expect(body.angularVelocity).toBeCloseTo(-3);
+        body.enabled = true;
+        expectXY(body.linearVelocity, -2, 1);
+        expect(body.angularVelocity).toBeCloseTo(-3);
+        advance(15);
+        expect(node.worldPosition.x).toBeCloseTo(-16, 3);
+    });
+
     test('disables and re-enables simulation of an attached rigid body', () => {
         const node = createNode(0, 100);
         const body = node.addComponent(RigidBody2D);
@@ -404,4 +506,40 @@ describe.each(backends)('%s public rigid body and collider APIs', (backend) => {
         PhysicsSystem2D.instance.step(dt);
         expect(body.linearVelocity.x).toBeLessThan(10);
     });
+});
+
+test.each(['awake', 'settled'])('v3 discards the initial velocity after a collision wakes a body (%s)', (state) => {
+    scene = new Scene('collision wake');
+    director.runSceneImmediate(scene);
+    selector.switchTo('box2d-v3');
+    const system = PhysicsSystem2D.instance;
+    system.allowSleep = true;
+    system.gravity = new Vec2();
+    system.resetAccumulator();
+    const node = createNode();
+    node.active = false;
+    const target = node.addComponent(RigidBody2D);
+    target.awakeOnLoad = false;
+    if (state === 'settled') target.linearDamping = 8;
+    target.linearVelocity = new Vec2(-10, 0);
+    attachBox(node);
+    node.active = true;
+    const source = createNode(-48);
+    const body = source.addComponent(RigidBody2D);
+    attachBox(source);
+    body.linearVelocity = new Vec2(4, 0);
+    advance(20);
+    expect(target.isAwake()).toBe(true);
+    expect(node.worldPosition.x).toBeGreaterThan(0);
+    if (state === 'settled') {
+        // Do not access velocity during the collision response.
+        advance(300);
+        expect(target.isAwake()).toBe(false);
+        expect(target.linearVelocity.x).toBeCloseTo(0);
+        target.wakeUp();
+        expect(target.linearVelocity.x).toBeCloseTo(0);
+    } else {
+        system.allowSleep = false;
+        expect(target.linearVelocity.x).toBeGreaterThan(0);
+    }
 });

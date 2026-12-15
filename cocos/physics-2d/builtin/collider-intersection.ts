@@ -27,7 +27,6 @@ import type { IColliderIntersection2D, IColliderIntersectionSegment2D } from '..
 import Intersection2D from './intersection-2d';
 
 const epsilon = 1e-6; // Scene units.
-const parallelEpsilon = Number.EPSILON * 16;
 
 interface CircleBoundary {
     readonly type: 'circle';
@@ -105,14 +104,18 @@ function addEdgePoint (points: IntersectionPoint[], edge: Edge, offset: number, 
 function intersectEdges (a: Edge, b: Edge, points: IntersectionPoint[], segments: IColliderIntersectionSegment2D[]): void {
     const cross = Vec2.cross(a.tangent, b.tangent);
     const sideOfB = side(a, b.start);
-    if (Math.abs(cross) > parallelEpsilon) {
-        const tA = side(b, a.start) / cross;
+    // Translated vertices can lose precision when subtracting endpoints. Test distances
+    // in scene units before dividing by the cross product of nearly parallel tangents.
+    const sideOfA = side(b, a.start);
+    if (Math.abs(sideOfB) > epsilon || Math.abs(sideOfA) > epsilon
+        || Math.abs(side(a, b.end)) > epsilon || Math.abs(side(b, a.end)) > epsilon) {
+        if (cross === 0) return;
+        const tA = sideOfA / cross;
         const tB = -sideOfB / cross;
         if (onEdge(a, tA) && onEdge(b, tB)) addEdgePoint(points, a, tA, b.tangent);
         return;
     }
 
-    if (Math.abs(sideOfB) > epsilon || Math.abs(side(a, b.end)) > epsilon) return;
     const b0 = project(a, b.start);
     const b1 = project(a, b.end);
     const start = Math.max(0, Math.min(b0, b1));

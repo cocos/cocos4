@@ -265,3 +265,29 @@ test('rejects invalid colliders and unsupported backends', () => {
     expect(system.supportsColliderIntersections).toBe(false);
     expect(() => system.intersectColliders(a, b)).toThrow('only supported by the Builtin backend');
 });
+
+test('a shared edge stays collinear under a translated and rotated parent in either order', () => {
+    const parent = nodeAt(960, 540);
+    const a = boxAt(0, 0, 40, 40, parent);
+    const b = boxAt(30, 0, 20, 20, parent);
+    for (let degrees = 0; degrees < 90; ++degrees) {
+        parent.angle = degrees;
+        for (const result of [system.intersectColliders(a, b), system.intersectColliders(b, a)]) {
+            expect(result.points).toHaveLength(2);
+            expect(result.segments).toHaveLength(1);
+            const [edge] = result.segments;
+            expect(Vec2.distance(edge.start, edge.end)).toBeCloseTo(20, 5);
+            expect(Vec2.dot(edge.tangentA, edge.tangentB)).toBeCloseTo(-1, 5);
+        }
+    }
+});
+
+test('nearly parallel edges crossing at a single point are not reported as a shared edge', () => {
+    const a = boxAt(0, 0, 1000, 10);
+    const b = boxAt(0, 10, 800, 10);
+    b.node.angle = 0.00001;
+    const result = system.intersectColliders(a, b);
+    expect(result.segments).toHaveLength(0);
+    expect(result.points).toHaveLength(2);
+    expect(result.points.some(({ point }) => Math.abs(point.x) < 0.001 && Math.abs(point.y - 5) < 1e-6)).toBe(true);
+});

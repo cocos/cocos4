@@ -46,24 +46,24 @@ const tempVec3 = new Vec3();
 const tempVec2_1 = new Vec2();
 const tempVec2_2 = new Vec2();
 
-// const tempB2AABB = null;//new B2.AABB();
-
-const testResults: Collider2D[] = [];
+// The external declarations omit the lifetime methods on Embind-owned objects.
+export type EmbindObject<T> = T & { delete (): void; isDeleted (): boolean };
 
 /** @mangle */
 export class B2PhysicsWorld implements IPhysicsWorld {
-    protected _world: B2.World;
+    protected _world: EmbindObject<B2.World>;
     protected _bodies: B2RigidBody2D[] = [];
     protected _animatedBodies: B2RigidBody2D[] = [];
     protected _rotationAxis: Vec3 = new Vec3();
     protected _physicsGroundBody: B2.Body;
 
-    protected _contactListener: B2.ContactListener;
-    protected _aabbQueryCallback: B2.QueryCallback;
-    protected _raycastQueryCallback: B2.RayCastCallback;
+    protected _contactListener: EmbindObject<B2.ContactListener>;
+    protected _aabbQueryCallback: EmbindObject<B2.QueryCallback>;
+    protected _raycastQueryCallback: EmbindObject<B2.RayCastCallback>;
 
-    private _temoBodyDef: B2.BodyDef;
-    private _tempB2AABB: B2.AABB;
+    private readonly _testResults: Collider2D[] = [];
+    private _tempBodyDef: EmbindObject<B2.BodyDef>;
+    private _tempB2AABB: EmbindObject<B2.AABB>;
     public tempB2FixtureDefPtr: number;
 
     get impl (): B2.World {
@@ -76,7 +76,8 @@ export class B2PhysicsWorld implements IPhysicsWorld {
 
     constructor () {
         this._world = new B2.World({ x: 0, y: -10 });
-        this._physicsGroundBody = this._world.CreateBody(new B2.BodyDef() as B2.BodyDef);
+        this._tempBodyDef = new B2.BodyDef();
+        this._physicsGroundBody = this._world.CreateBody(this._tempBodyDef);
         PhysicsContactListener._BeginContact = this._onBeginContact;
         PhysicsContactListener._EndContact = this._onEndContact;
         PhysicsContactListener._PreSolve = this._onPreSolve;
@@ -97,13 +98,33 @@ export class B2PhysicsWorld implements IPhysicsWorld {
         this._aabbQueryCallback = B2.QueryCallback.implement(PhysicsAABBQueryCallback.callback);
         this._raycastQueryCallback = B2.RayCastCallback.implement(PhysicsRayCastCallback.callback);
 
-        this._temoBodyDef = new B2.BodyDef();
         this._tempB2AABB = new B2.AABB();
         this.tempB2FixtureDefPtr = B2.FixtureDefNew();
     }
 
+    destroy (): void {
+        if (this._world.isDeleted()) return;
+
+        // The world owns its bodies (including the ground body), but only borrows
+        // the listener and debug drawer. Keep them alive until the world is gone.
+        this._world.delete();
+        this._contactListener.delete();
+        this._aabbQueryCallback.delete();
+        this._raycastQueryCallback.delete();
+        this._b2DebugDrawer?.delete();
+        this._tempBodyDef.delete();
+        this._tempB2AABB.delete();
+        B2.FixtureDefDelete(this.tempB2FixtureDefPtr);
+        this.tempB2FixtureDefPtr = 0;
+
+        if (PhysicsDebugDraw._drawer === this._debugGraphics) PhysicsDebugDraw._drawer = null;
+        if (this._debugGraphics?.isValid) this._debugGraphics.node.destroy();
+        this._debugGraphics = null;
+        this._testResults.length = 0;
+    }
+
     _debugGraphics: Graphics | null = null;
-    _b2DebugDrawer: B2.Draw | null = null;
+    _b2DebugDrawer: EmbindObject<B2.Draw> | null = null;
 
     _debugDrawFlags = 0;
     get debugDrawFlags (): number {
@@ -148,10 +169,12 @@ export class B2PhysicsWorld implements IPhysicsWorld {
                 this._debugGraphics.lineWidth = 3;
 
                 PhysicsDebugDraw._drawer = this._debugGraphics;
-                const debugDraw = B2.Draw.implement(PhysicsDebugDraw.callback);//new PhysicsDebugDraw();
-
-                this._b2DebugDrawer = debugDraw;
-                this._world.SetDebugDraw(debugDraw as B2.Draw);
+                // Scene changes replace the Graphics node, not the native callback.
+                if (!this._b2DebugDrawer) {
+                    const debugDraw: EmbindObject<B2.Draw> = B2.Draw.implement(PhysicsDebugDraw.callback);
+                    this._b2DebugDrawer = debugDraw;
+                    this._world.SetDebugDraw(debugDraw);
+                }
             } catch (e: any) {
                 errorID(4501, e.message as string);
                 node.destroy();
@@ -174,7 +197,7 @@ export class B2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(true);
+        this._world.SetAllowSleeping(v);
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
@@ -286,7 +309,7 @@ export class B2PhysicsWorld implements IPhysicsWorld {
             return;
         }
 
-        const bodyDef = this._temoBodyDef;
+        const bodyDef = this._tempBodyDef;
 
         const comp = body.rigidBody;
 
@@ -397,6 +420,7 @@ export class B2PhysicsWorld implements IPhysicsWorld {
         this._world.QueryAABB(callback, this._tempB2AABB);
 
         const fixtures = PhysicsAABBQueryCallback.getFixtures();
+        const testResults = this._testResults;
         testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, fixtures[i]).collider;
@@ -416,6 +440,7 @@ export class B2PhysicsWorld implements IPhysicsWorld {
         this._world.QueryAABB(callback, this._tempB2AABB);
 
         const fixtures = PhysicsAABBQueryCallback.getFixtures();
+        const testResults = this._testResults;
         testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, fixtures[i]).collider;

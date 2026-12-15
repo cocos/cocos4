@@ -80,12 +80,17 @@ export abstract class Box2D3Shape implements IBaseShape {
     }
 
     apply (): void {
+        this._attachedPose = AttachedColliderPose.capture(this._component);
         PhysicsSystem2D.instance._callAfterStep(this, this._update);
     }
 
     private _update (): void {
         this.detach();
-        if (this._enabled && this._world.impl && this._component.isValid) this._attach();
+        if (!this._enabled) {
+            this._world.flushRemovedContacts(this._component);
+        } else if (this._world.impl && this._component.isValid) {
+            this._attach();
+        }
     }
 
     private _attach (): void {
@@ -96,7 +101,7 @@ export abstract class Box2D3Shape implements IBaseShape {
             if (!(owner instanceof Box2D3RigidBody) || !owner.impl) return;
             this._owner = owner;
             this._body = owner.impl;
-            this._attachedPose = rigidBody.node === component.node ? null : new AttachedColliderPose(component.node, rigidBody);
+            this._attachedPose ??= AttachedColliderPose.capture(component);
             owner.addShape(this);
         } else if (component.attachedRigidBody) {
             return;
@@ -107,8 +112,9 @@ export abstract class Box2D3Shape implements IBaseShape {
             this._world.staticShapes.add(this);
         }
         const category = this._category();
-        const scale = component.node.worldScale;
-        this._createShapes(scale.x / PTM, scale.y / PTM, [
+        const scaleX = this._attachedPose?.scaleX ?? component.node.worldScale.x;
+        const scaleY = this._attachedPose?.scaleY ?? component.node.worldScale.y;
+        this._createShapes(scaleX / PTM, scaleY / PTM, [
             component.density,
             component.friction,
             component.restitution,
@@ -133,7 +139,6 @@ export abstract class Box2D3Shape implements IBaseShape {
             this._world.api.b2v3_bodyDestroy(this._body);
         }
         this._body = 0;
-        this._attachedPose = null;
     }
 
     syncSceneToPhysics (): void {
@@ -248,6 +253,16 @@ export class Box2D3BoxShape extends Box2D3Shape implements IBoxShape {
         const width = Math.abs(size.width * scaleX) / 2;
         const height = Math.abs(size.height * scaleY) / 2;
         if (width > 0 && height > 0) {
+            if (this._attachedPose?.sheared) {
+                const vertices = this._attachedPose.getBoxVertices(collider);
+                const values = this._world.floats;
+                for (let i = 0; i < vertices.length; ++i) {
+                    values[2 * i] = vertices[i].x;
+                    values[2 * i + 1] = vertices[i].y;
+                }
+                this._addShape(this._world.api.b2v3_shapePolygon(this._body, this._world.scratch, vertices.length, ...material));
+                return;
+            }
             const center = this._toBodyPoint(bodyPoint, offset.x, offset.y, scaleX, scaleY);
             const angle = (this._attachedPose?.angle ?? 0) + boxAngleInRadians(collider);
             this._addShape(this._world.api.b2v3_shapeBox(this._body, center.x, center.y, width, height, angle, ...material));

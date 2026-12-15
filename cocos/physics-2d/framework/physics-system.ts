@@ -38,6 +38,12 @@ import type { IPhysicsWorld } from '../spec/i-physics-world';
 let instance: PhysicsSystem2D | null = null;
 cclegacy.internal.PhysicsGroup2D = PhysicsGroup2D;
 
+const DEFAULT_ITERATIONS = 10;
+
+function usesIterations (backend: string): boolean {
+    return backend === 'box2d' || backend === 'box2d-wasm' || backend === 'box2d-jsb';
+}
+
 const worldSolverOptions = {
     continuousCollision: 'setContinuousCollision',
     warmStarting: 'setWarmStarting',
@@ -167,14 +173,14 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh
      * 速度更新迭代数。
      */
-    public velocityIterations = 10;
+    public velocityIterations = DEFAULT_ITERATIONS;
     /**
      * @en
      * The position Iterations for the position constraint solver.
      * @zh
      * 位置迭代更新数。
      */
-    public positionIterations = 10;
+    public positionIterations = DEFAULT_ITERATIONS;
 
     /**
      * @en Returns whether the current backend supports a solver option.
@@ -182,7 +188,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      */
     public supportsSolverOption (option: keyof IPhysics2DSolverOptions): boolean {
         if (option === 'velocityIterations' || option === 'positionIterations') {
-            return selector.id === 'box2d' || selector.id === 'box2d-wasm' || selector.id === 'box2d-jsb';
+            return usesIterations(selector.id);
         }
         return typeof this.physicsWorld[worldSolverOptions[option]] === 'function';
     }
@@ -263,7 +269,7 @@ export class PhysicsSystem2D extends Eventify(System) {
             throw new RangeError('"maximumLinearSpeed" must be greater than zero.');
         }
 
-        const configured = this._configuredSolverOptions.get(selector.id) ?? {};
+        const configured = { ...this._configuredSolverOptions.get(selector.id) };
         for (const option of Object.keys(worldSolverOptions) as Array<keyof typeof worldSolverOptions>) {
             const value = options[option];
             if (value !== undefined) Object.assign(configured, { [option]: value });
@@ -400,12 +406,28 @@ export class PhysicsSystem2D extends Eventify(System) {
             this.configureSolver(solverOptions);
         }
         setSwitchedWorldInitializer((world, backend) => {
+            // The public iteration fields can also be edited directly between calls to configureSolver.
+            if (usesIterations(selector.id)) {
+                this._configuredSolverOptions.set(selector.id, {
+                    ...this._configuredSolverOptions.get(selector.id),
+                    velocityIterations: this.velocityIterations,
+                    positionIterations: this.positionIterations,
+                });
+            }
+
+            // Preserve legacy-to-legacy switch behavior, but remember each backend before leaving it.
+            if (selector.id !== 'box2d-v3' && backend !== 'box2d-v3') return;
+            world.debugDrawFlags = this.debugDrawFlags;
             if (!EDITOR_NOT_IN_PREVIEW) {
                 this._setWorldGravity(world);
                 world.setAllowSleep(this._allowSleep);
             }
             const configured = this._configuredSolverOptions.get(backend);
             if (configured) applyWorldSolverOptions(world, configured);
+            if (usesIterations(backend)) {
+                this.velocityIterations = configured?.velocityIterations ?? DEFAULT_ITERATIONS;
+                this.positionIterations = configured?.positionIterations ?? DEFAULT_ITERATIONS;
+            }
         });
     }
 
@@ -428,28 +450,22 @@ export class PhysicsSystem2D extends Eventify(System) {
 
         this.physicsWorld.syncSceneToPhysics();
 
-        this._steping = true;
-
-        const fixedTimeStep = this._fixedTimeStep;
-        const velocityIterations = this.velocityIterations;
-        const positionIterations = this.positionIterations;
-
+        const { fixedTimeStep, velocityIterations, positionIterations } = this;
         this._accumulator += deltaTime;
-        let substepIndex = 0;
-        while (substepIndex++ < this._maxSubSteps && this._accumulator > fixedTimeStep) {
-            this.physicsWorld.step(fixedTimeStep, velocityIterations, positionIterations);
-            this._accumulator -= fixedTimeStep;
+        this._steping = true;
+        try {
+            let substepIndex = 0;
+            while (substepIndex++ < this._maxSubSteps && this._accumulator > fixedTimeStep) {
+                this.physicsWorld.step(fixedTimeStep, velocityIterations, positionIterations);
+                this._accumulator -= fixedTimeStep;
+            }
+
+            this._flushAfterStep();
+            this.physicsWorld.syncPhysicsToScene();
+            if (this.debugDrawFlags) this.physicsWorld.drawDebug();
+        } finally {
+            this._steping = false;
         }
-
-        this._flushAfterStep();
-
-        this.physicsWorld.syncPhysicsToScene();
-
-        if (this.debugDrawFlags) {
-            this.physicsWorld.drawDebug();
-        }
-
-        this._steping = false;
         director.emit(DirectorEvent.AFTER_PHYSICS);
     }
 
@@ -545,10 +561,10 @@ export class PhysicsSystem2D extends Eventify(System) {
 
     /**
      * @en Sweeps a circle, box, or capsule by translation, keeping its orientation fixed.
-     * Start and end are world positions in scene units. Initial overlaps and zero-length casts
-     * are ignored. Hit position, normal, and fraction follow the raycast convention.
+     * Start and end are world positions in scene units. Zero-length casts and initially overlapping
+     * fixtures are ignored. As with raycast, other fixtures of a split polygon can still be hit.
      * @zh 在保持朝向的情况下平移圆形、盒形或胶囊。起点和终点是以场景单位表示的世界坐标。
-     * 忽略初始重叠和零长度扫掠。命中点、法线和位移比例与射线检测的约定一致。
+     * 忽略零长度扫掠及起点已重叠的夹具。与射线检测一样，多边形拆分后的其他夹具仍可能被命中。
      * @throws If the selected backend does not support shape casts or the geometry is invalid.
      */
     shapeCast (
