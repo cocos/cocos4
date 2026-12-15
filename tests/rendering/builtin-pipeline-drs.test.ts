@@ -42,6 +42,7 @@ const makeCamera = (over: Record<string, unknown> = {}): any => ({
     cameraUsage: CameraUsage.GAME,
     visibility: Layers.Enum.DEFAULT,
     clearFlag: ClearFlagBit.DEPTH,
+    viewport: { x: 0, y: 0, width: 1, height: 1 },
     ...over,
 });
 
