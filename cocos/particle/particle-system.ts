@@ -749,7 +749,7 @@ export class ParticleSystem extends ModelRenderer {
     @serializable
     public _forceFieldModule: ForceFieldModule | null = null;
 
-    /** Spherical force field, supported only by the CPU particle renderer. */
+    /** Spatial forces, supported only by the CPU particle renderer. */
     @type(ForceFieldModule)
     @displayOrder(24)
     @visible(function isForceFieldVisible (this: ParticleSystem) { return !this.renderer.useGPU; })

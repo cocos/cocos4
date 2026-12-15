@@ -25,12 +25,11 @@
 import { IParticleModule, Particle, PARTICLE_MODULE_ORDER } from './particle';
 import { Node } from '../scene-graph/node';
 import { TransformBit } from '../scene-graph/node-enum';
-import { ParticleRenderMode, ParticleSpace } from './enum';
-import { approx, EPSILON, Mat4, pseudoRandom, Quat, randomRangeInt, Vec3, Vec4, geometry, bits } from '../core';
+import { ParticleSpace } from './enum';
+import { approx, EPSILON, Mat4, pseudoRandom, Quat, randomRangeInt, Vec3, Vec4, bits } from '../core';
 import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function';
-import { ParticleSystemRendererBase } from './renderer/particle-system-renderer-base';
-import { Mesh } from '../3d';
-import { ParticleSystem } from './particle-system';
+import { getParticleMeshExtent, getParticlePadding } from './particle-bounds';
+import type { ParticleSystem } from './particle-system';
 import { director } from '../game/director';
 import type { PhysicsSystem } from '../physics/framework/physics-system';
 import { NoiseModule } from './animator/noise-module';
@@ -59,7 +58,6 @@ const _animModule = [
 
 export class ParticleCuller {
     private _particleSystem: ParticleSystem;
-    private _processor: ParticleSystemRendererBase;
     private _node: Node;
     private _particlesAll: Particle[];
     private _updateList: Map<string, IParticleModule> = new Map<string, IParticleModule>();
@@ -76,7 +74,6 @@ export class ParticleCuller {
 
     constructor (ps: ParticleSystem) {
         this._particleSystem = ps;
-        this._processor = this._particleSystem.processor;
         this._node = ps.node;
         this._particlesAll = [];
         this._initModuleList();
@@ -305,16 +302,7 @@ export class ParticleCuller {
     private _resetBounds (): void {
         this.minPos.set(Infinity, Infinity, Infinity);
         this.maxPos.set(-Infinity, -Infinity, -Infinity);
-        this._meshExtent = 1;
-        if (this._processor.getInfo()!.renderMode === ParticleRenderMode.Mesh) {
-            const mesh: Mesh | null = this._processor.getInfo().mesh;
-            if (mesh && mesh.struct.minPosition && mesh.struct.maxPosition) {
-                const meshAABB: geometry.AABB = new geometry.AABB();
-                geometry.AABB.fromPoints(meshAABB, mesh.struct.minPosition, mesh.struct.maxPosition);
-                const meshMax = Math.max(meshAABB.halfExtents.x, meshAABB.halfExtents.y, meshAABB.halfExtents.z);
-                this._meshExtent = meshMax;
-            }
-        }
+        this._meshExtent = getParticleMeshExtent(this._particleSystem);
 
         if (!this._particlesAll.length) {
             this.minPos.set(this._node.worldPosition);
@@ -324,7 +312,6 @@ export class ParticleCuller {
 
     public calculatePositions (ancestors = new Set<ParticleSystem>()): void {
         this.clear();
-        this._processor = this._particleSystem.processor;
         this._initModuleList();
         this._emit(this._particleSystem.capacity, 0, this._particlesAll);
         const rand = isCurveTwoValues(this._particleSystem.startLifetime) ? pseudoRandom(randomRangeInt(0, bits.INT_MAX)) : 0;
@@ -342,11 +329,10 @@ export class ParticleCuller {
         } else {
             this._updateParticles(this._particleSystem.startLifetime.evaluate(0, rand), this._particlesAll);
         }
-        const field = ps._forceFieldModule;
-        if (ancestors.size && field?.enable && !ps.renderer.useGPU) {
+        if (ancestors.size && !ps.renderer.useGPU && (ps._forceFieldModule?.enable || ps.collisionModule.enable)) {
             // The parent may trigger this system anywhere in its envelope.
             const lifetime = this._particlesAll.reduce((max, p) => Math.max(max, p.startLifetime), Math.max(0, ps.startLifetime.getMax()));
-            const padding = field.getCullingPadding(new Vec3(), lifetime, ps.getParticleWorldMatrix(_nodeMat));
+            const padding = getParticlePadding(new Vec3(), lifetime, ps.getParticleWorldMatrix(_nodeMat), ps);
             this.minPos.subtract(padding);
             this.maxPos.add(padding);
         }
@@ -358,7 +344,8 @@ export class ParticleCuller {
             ancestors.add(ps);
             const sampled = new Set<ParticleSystem>();
             for (const entry of ps.subEmitters) {
-                const target = entry?.emitter?.getComponent(ParticleSystem);
+                // ParticleSystem imports this culler. Resolve the registered type without a runtime import cycle.
+                const target = entry?.emitter?.getComponent<ParticleSystem>('cc.ParticleSystem');
                 if (!target?.processor || target.renderer.useGPU || !(entry.count >= 1) || !(entry.triggerProbability > 0)
                     || ancestors.has(target) || sampled.has(target)) continue;
                 sampled.add(target);

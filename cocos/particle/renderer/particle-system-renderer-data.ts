@@ -242,7 +242,9 @@ export default class ParticleSystemRenderer {
     @displayOrder(10)
     @tooltip('i18n:particleSystemRenderer.useGPU')
     public get useGPU (): boolean {
-        return this._useGPU;
+        // A serialized GPU preference can fall back to CPU on this device.
+        // Keep the preference intact while culling and events follow the processor.
+        return this._useGPU && !(this._particleSystem?.processor instanceof ParticleSystemRendererCPU);
     }
 
     public set useGPU (val) {

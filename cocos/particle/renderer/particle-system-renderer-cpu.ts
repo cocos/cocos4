@@ -40,6 +40,7 @@ import { Pass } from '../../render-scene';
 import { ParticleNoise } from '../noise';
 import { NoiseModule } from '../animator/noise-module';
 import { isCurveTwoValues } from '../particle-general-function';
+import { getParticleMeshExtent, getParticlePadding } from '../particle-bounds';
 import type { ParticleSystem } from '../particle-system';
 import type ParticleSystemRenderer from './particle-system-renderer-data';
 
@@ -199,6 +200,13 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     private _particles: RecyclePool<Particle> | null = null;
     private readonly _eventOrigins = new Map<Particle, Vec3>();
     private readonly _eventBounds = new geometry.AABB();
+    private readonly _liveBounds = new geometry.AABB();
+    private readonly _liveMin = new Vec3();
+    private readonly _liveMax = new Vec3();
+    private readonly _liveSize = new Vec3();
+    // Remaining lifetime of the last particle affected by spatial motion.
+    // A particle at zero remaining lifetime is still rendered for this frame.
+    private _liveBoundsLifetime = -1;
     private _defaultTrailMat: Material | null = null;
     private _updateList: Map<string, IParticleModule> = new Map<string, IParticleModule>();
     private _animateList: Map<string, IParticleModule> = new Map<string, IParticleModule>();
@@ -252,6 +260,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         super.clear();
         this._particles!.reset();
         this._eventOrigins.clear();
+        this._liveBoundsLifetime = -1;
         if (this._particleSystem && this._particleSystem._trailModule) {
             this._particleSystem._trailModule.clear();
         }
@@ -289,11 +298,26 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     }
 
     public getCullingBounds (emitterBounds: geometry.AABB): geometry.AABB {
-        if (!this._eventOrigins.size) return emitterBounds;
+        if (!this._eventOrigins.size && this._liveBoundsLifetime < 0) return emitterBounds;
         const ps = this._particleSystem!;
         const local = ps.simulationSpace !== ParticleSpace.World;
-        const field = ps._forceFieldModule;
-        if (local || field?.enable) ps.getParticleWorldMatrix(_tempWorldTrans);
+        if (local || this._eventOrigins.size) ps.getParticleWorldMatrix(_tempWorldTrans);
+        const bounds = this._eventOrigins.size ? this._getEventBounds(emitterBounds, ps, local) : emitterBounds;
+        if (this._liveBoundsLifetime < 0) return bounds;
+
+        // The emitter box is sampled at 60 Hz. Include the actual trajectory
+        // without changing either the authored box or the sampled event offsets.
+        const live = geometry.AABB.fromPoints(this._liveBounds, this._liveMin, this._liveMax);
+        if (local) geometry.AABB.transform(live, live, _tempWorldTrans);
+        const scale = ps.scaleSpace === ParticleSpace.Local ? ps.node.scale : ps.node.worldScale;
+        const extent = getParticleMeshExtent(ps);
+        live.halfExtents.x += this._liveSize.x * Math.abs(scale.x) * extent;
+        live.halfExtents.y += this._liveSize.y * Math.abs(scale.y) * extent;
+        live.halfExtents.z += this._liveSize.z * Math.abs(scale.z) * extent;
+        return geometry.AABB.merge(live, live, bounds);
+    }
+
+    private _getEventBounds (emitterBounds: geometry.AABB, ps: ParticleSystem, local: boolean): geometry.AABB {
         const nodeOrigin = ps.node.worldPosition;
         _minOriginOffset.set(0, 0, 0);
         _maxOriginOffset.set(0, 0, 0);
@@ -308,8 +332,8 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         geometry.AABB.fromPoints(this._eventBounds, _minOriginOffset, _maxOriginOffset);
         this._eventBounds.center.add(emitterBounds.center);
         this._eventBounds.halfExtents.add(emitterBounds.halfExtents);
-        if (field?.enable) {
-            this._eventBounds.halfExtents.add(field.getCullingPadding(_originOffset, maxLifetime, _tempWorldTrans));
+        if (ps._forceFieldModule?.enable || ps.collisionModule.enable) {
+            this._eventBounds.halfExtents.add(getParticlePadding(_originOffset, maxLifetime, _tempWorldTrans, ps));
         }
         return this._eventBounds;
     }
@@ -470,7 +494,6 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         }
 
         const collision = ps.collisionModule;
-        const reportContacts = collision.enable && ps.subEmitters.some((entry) => entry?.event === SubEmitterEvent.Collision);
         let collide = dt > 0 && collision.enable && (collision.usePlane || collision.useColliders);
         let world: Mat4 | null = null;
         if (collide && ps.simulationSpace !== ParticleSpace.World) {
@@ -496,6 +519,17 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             }
         }
 
+        // Momentum persists after a field or collision module is switched off.
+        // Accumulate in simulation space during the existing particle pass.
+        const spatial = collide || (ps._forceFieldModule?.enable && ps._forceFieldModule.hasVolume);
+        const remaining = this._liveBoundsLifetime - dt;
+        const trackBounds = ps.renderCulling && (spatial || remaining >= 0);
+        if (trackBounds) {
+            this._liveMin.set(Infinity, Infinity, Infinity);
+            this._liveMax.set(-Infinity, -Infinity, -Infinity);
+            this._liveSize.set(0, 0, 0);
+        }
+        this._liveBoundsLifetime = -1;
         for (let i = this._particles!.length - 1; i >= 0; i--) {
             const p = this._particles!.data[i];
             p.remainingLifetime -= dt;
@@ -546,12 +580,21 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
 
             if (collide) {
                 this._contactCount = 0;
-                collision.move(p, dt, world, collisionInverse, physics, frameStart, reportContacts ? this._recordContact : undefined);
+                // Custom handlers also need contacts when no collision sub-emitter is configured.
+                collision.move(p, dt, world, collisionInverse, physics, frameStart, this._recordContact);
                 for (let j = 0; j < this._contactCount && p.remainingLifetime >= 0; ++j) {
                     ps.onParticleCollision(p, this._contacts[j]);
                 }
             } else {
                 Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
+            }
+            if (trackBounds) {
+                this._liveBoundsLifetime = spatial ? Math.max(this._liveBoundsLifetime, p.remainingLifetime) : remaining;
+                Vec3.min(this._liveMin, this._liveMin, p.position);
+                Vec3.max(this._liveMax, this._liveMax, p.position);
+                this._liveSize.x = Math.max(this._liveSize.x, Math.abs(p.size.x));
+                this._liveSize.y = Math.max(this._liveSize.y, Math.abs(p.size.y));
+                this._liveSize.z = Math.max(this._liveSize.z, Math.abs(p.size.z));
             }
             if (trailEnable) {
                 trailModule.animate(p, dt);
