@@ -63,7 +63,7 @@ test('solves a falling body and reports the contacted shape', () => {
     expect(system.raycast(new Vec2(0, 120), new Vec2(0, -10))[0]?.collider).toBe(circle);
 });
 
-test('returns sensor enter and exit without applying a collision response', () => {
+test.each([false, true])('returns one sensor enter and exit when both shapes are sensors=%s', (bothSensors) => {
     const sensor = addBody('Sensor', 0, ERigidBody2DType.Static).node.addComponent(BoxCollider2D);
     sensor.size.set(160, 16);
     sensor.sensor = true;
@@ -73,6 +73,7 @@ test('returns sensor enter and exit without applying a collision response', () =
     body.enabledContactListener = true;
     const circle = body.node.addComponent(CircleCollider2D);
     circle.radius = 8;
+    circle.sensor = bothSensors;
     circle.apply();
     const begin = jest.fn();
     const end = jest.fn();
@@ -81,8 +82,44 @@ test('returns sensor enter and exit without applying a collision response', () =
     for (let frame = 0; frame < 60; frame++) director.tick(dt);
 
     expect(body.node.worldPosition.y).toBeLessThan(-16);
+    expect(begin).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledTimes(1);
     expect(begin.mock.calls[0].slice(0, 2)).toEqual([circle, sensor]);
     expect(end.mock.calls[0].slice(0, 2)).toEqual([circle, sensor]);
+});
+
+test('reports the old end before a new begin when an overlapping rigid body is re-enabled between steps', () => {
+    const fixed = addBody('Fixed', 0, ERigidBody2DType.Static).node.addComponent(CircleCollider2D);
+    fixed.radius = 32;
+    fixed.apply();
+
+    const body = addBody('Reused body', 0, ERigidBody2DType.Dynamic);
+    body.node.setPosition(16, 0, 0);
+    body.gravityScale = 0;
+    body.lockPositionX = true;
+    body.lockPositionY = true;
+    body.enabledContactListener = true;
+    const circle = body.node.addComponent(CircleCollider2D);
+    circle.radius = 32;
+    circle.apply();
+    const begin = Contact2DType.BEGIN_CONTACT;
+    const end = Contact2DType.END_CONTACT;
+    const events: Contact2DType[] = [];
+    circle.on(begin, () => events.push(begin));
+    circle.on(end, () => events.push(end));
+
+    director.tick(dt * 2);
+    expect(events).toEqual([begin]);
+
+    body.enabled = false;
+    body.enabled = true;
+    director.tick(dt * 2);
+    expect(body.node.worldPosition.x).toBe(16);
+    expect(events).toEqual([begin, end, begin]);
+
+    body.node.setPosition(120, 0, 0);
+    director.tick(dt * 2);
+    expect(events).toEqual([begin, end, begin, end]);
 });
 
 test('enforces the configured linear speed limit in metres per second', () => {

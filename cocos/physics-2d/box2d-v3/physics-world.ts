@@ -58,6 +58,12 @@ interface ContactEvent {
     manifold: IPhysics2DWorldManifold;
 }
 
+interface ContactBegin {
+    shapeA: number;
+    shapeB: number;
+    eventIndex: number;
+}
+
 interface HitEvent extends IPhysics2DHitEvent {
     shapeA: number;
     shapeB: number;
@@ -229,37 +235,56 @@ export class Box2D3World implements IPhysicsWorld {
         this._pendingEnds.length = 0;
         // Step overwrites the upstream event buffers. Snapshot the entire tick before invoking user callbacks.
         const eventCount = this.api.b2v3_worldEventCount(this._worldId);
+        if (eventCount === 0) return events;
+
+        const begins = new Map<string, ContactBegin>();
+        const ends = new Set<string>();
         for (let i = 0; i < eventCount; ++i) {
             this.api.b2v3_worldEvent(this._worldId, i, this.scratch);
             const [kind, shapeA, shapeB] = this.uints;
             const key = shapeA < shapeB ? `${shapeA}:${shapeB}` : `${shapeB}:${shapeA}`;
             if (kind === 0) {
-                const first = this._shapes.get(shapeA);
-                const second = this._shapes.get(shapeB);
-                if (!first || !second || this._contacts.has(key)) continue;
-                this.api.b2v3_shapeReadPairMaterial(shapeA, shapeB, this.scratch);
-                const [friction, restitution, tangentSpeed] = this.floats;
-                const pair = {
-                    shapeA,
-                    shapeB,
-                    colliderA: first.collider,
-                    colliderB: second.collider,
-                    bodyA: first.rigidBody,
-                    bodyB: second.rigidBody,
-                    friction,
-                    restitution,
-                    tangentSpeed,
-                };
-                this._contacts.set(key, pair);
-                events.push({ pair, touching: true, manifold: this._readManifold(i) });
+                if (!begins.has(key)) begins.set(key, { shapeA, shapeB, eventIndex: i });
             } else if (kind === 1) {
-                const pair = this._contacts.get(key);
-                if (!pair) continue;
-                this._contacts.delete(key);
-                events.push({ pair, touching: false, manifold: emptyManifold() });
+                ends.add(key);
             }
         }
+
+        for (const [key, { shapeA, shapeB, eventIndex }] of begins) {
+            if (this._contacts.has(key)) {
+                if (!ends.delete(key)) continue;
+                // Box2D presents begins and ends in separate buffers. End the old contact
+                // before announcing a replacement between the same fixtures.
+                this._endContact(key, events);
+            }
+            const first = this._shapes.get(shapeA);
+            const second = this._shapes.get(shapeB);
+            if (!first || !second) continue;
+            this.api.b2v3_shapeReadPairMaterial(shapeA, shapeB, this.scratch);
+            const [friction, restitution, tangentSpeed] = this.floats;
+            const pair = {
+                shapeA,
+                shapeB,
+                colliderA: first.collider,
+                colliderB: second.collider,
+                bodyA: first.rigidBody,
+                bodyB: second.rigidBody,
+                friction,
+                restitution,
+                tangentSpeed,
+            };
+            this._contacts.set(key, pair);
+            events.push({ pair, touching: true, manifold: this._readManifold(eventIndex) });
+        }
+        for (const key of ends) this._endContact(key, events);
         return events;
+    }
+
+    private _endContact (key: string, events: ContactEvent[]): void {
+        const pair = this._contacts.get(key);
+        if (!pair) return;
+        this._contacts.delete(key);
+        events.push({ pair, touching: false, manifold: emptyManifold() });
     }
 
     private _readManifold (eventIndex: number): IPhysics2DWorldManifold {

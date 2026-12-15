@@ -56,6 +56,13 @@ interface IPhysicsWrapperObject {
 
 interface IPhysicsBackend { [key: string]: IPhysicsWrapperObject; }
 
+let initializeSwitchedWorld: ((world: IPhysicsWorld, backend: IPhysicsEngineId) => void) | undefined;
+
+/** @engineInternal */
+export function setSwitchedWorldInitializer (initialize: typeof initializeSwitchedWorld): void {
+    initializeSwitchedWorld = initialize;
+}
+
 export interface IPhysicsSelector {
     /**
      * @en
@@ -103,9 +110,12 @@ export interface IPhysicsSelector {
      * Recreate the physics world with the registered backend. Release the previous scene's
      * physics components before switching. If Box2D v3 was not selected at startup,
      * await loadWasmModuleBox2DV3() before switching to it.
+     * Switches involving v3 carry over common world settings and restore solver options
+     * previously configured for the destination backend.
      * @zh
      * 使用注册表中对应的后端重建物理世界。切换前请释放旧场景的物理组件。
      * 若启动时使用其他后端，切换到 Box2D v3 前请等待 loadWasmModuleBox2DV3() 完成。
+     * 涉及 v3 的切换会沿用通用世界配置，并恢复目标后端此前设置过的求解选项。
      */
     switchTo: (id: IPhysicsEngineId) => void,
 
@@ -130,6 +140,16 @@ function switchTo (id: IPhysicsEngineId): void {
     const nextWrapper = previousWorld && id !== selector.id ? selector.backend[id] : undefined;
     // Keep the current world and its backend together until the next world is ready.
     const nextWorld = createPhysicsWorld(nextWrapper ?? selector.wrapper);
+    const nextId = nextWrapper ? id : selector.id;
+    if (previousWorld && (selector.id === 'box2d-v3' || nextId === 'box2d-v3')) {
+        try {
+            initializeSwitchedWorld?.(nextWorld, nextId);
+            nextWorld.debugDrawFlags = previousWorld.debugDrawFlags;
+        } catch (error) {
+            nextWorld.destroy?.();
+            throw error;
+        }
+    }
     previousWorld?.destroy?.();
     if (nextWrapper) {
         if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);

@@ -26,15 +26,14 @@ import { BoxCollider2D } from '../../framework';
 import { PHYSICS_2D_PTM_RATIO } from '../../framework/physics-types';
 import { IBoxShape } from '../../spec/i-physics-shape';
 import { Vec2 } from '../../../core';
-import { boxAngleInRadians, getPlanarWorldPoint, getWorldAngle2D, updateBoxWorldPoints } from '../../framework/utils/box-collider-geometry';
+import { boxAngleInRadians, updateBoxWorldPoints } from '../../framework/utils/box-collider-geometry';
 
 const bodyCenter = new Vec2();
 
 export class b2BoxShape extends b2Shape2D implements IBoxShape {
     _worldPoints: Vec2[] = [new Vec2(), new Vec2(), new Vec2(), new Vec2()];
     get worldPoints (): Readonly<Vec2>[] {
-        // Legacy same-node fixtures use absolute scaling for their local offset.
-        updateBoxWorldPoints(this.collider as BoxCollider2D, this._worldPoints, this._attachedPose, Boolean(this.rigidBody));
+        updateBoxWorldPoints(this.collider as BoxCollider2D, this._worldPoints, this._attachedPose);
         return this._worldPoints;
     }
 
@@ -50,14 +49,7 @@ export class b2BoxShape extends b2Shape2D implements IBoxShape {
         const center = pose
             ? pose.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y)
             : bodyCenter.set(relativePositionX + comp.offset.x * scaleX, relativePositionY + comp.offset.y * scaleY);
-        const angle = boxAngleInRadians(comp);
-        let fixtureAngle = (pose?.angle ?? 0) + angle;
-        if (!this.rigidBody && angle !== 0) {
-            // Without a rigid body, the legacy fixture is on the world ground body.
-            const nodeAngle = getWorldAngle2D(comp.node);
-            getPlanarWorldPoint(center, comp.node, comp.offset, nodeAngle);
-            fixtureAngle += nodeAngle;
-        }
+        const fixtureAngle = (pose?.angle ?? 0) + boxAngleInRadians(comp);
         const offsetX = center.x / PHYSICS_2D_PTM_RATIO;
         const offsetY = center.y / PHYSICS_2D_PTM_RATIO;
 

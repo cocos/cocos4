@@ -8,7 +8,8 @@ import '../../exports/physics-2d-builtin';
 import '../../exports/physics-2d-box2d';
 import '../../exports/physics-2d-box2d-wasm';
 import {
-    BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, PhysicsSystem2D, PolygonCollider2D, RigidBody2D, selector,
+    BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Contact2DType, ERaycast2DType, ERigidBody2DType, PhysicsSystem2D,
+    PolygonCollider2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
 
 const dt = 1 / 60;
@@ -149,6 +150,37 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
 
         box.apply();
         expect(body.getMass()).toBeCloseTo(2);
+
+        const expandedEdge = new Vec2(72, 0);
+        expect(system.testPoint(expandedEdge)).not.toContain(box);
+        node.setScale(2, 1, 1);
+        advance(2);
+        expect(body.getMass()).toBeCloseTo(4);
+        expect(system.testPoint(expandedEdge)).toContain(box);
+    });
+
+    test('clearing an attachment finds the late same-node body and uses its collision group', () => {
+        const node = addNode(24, 0);
+        const box = node.addComponent(BoxCollider2D);
+        box.size.set(64, 32);
+        const body = node.addComponent(RigidBody2D);
+        body.group = 2;
+        const target = addNode(120, 0).addComponent(RigidBody2D);
+        expect(box.body).toBeNull();
+
+        box.attachedRigidBody = target;
+        expect(box.body === target).toBe(true);
+        expect(target.getMass()).toBeCloseTo(2);
+        node.setScale(2, 1, 1);
+        advance(2);
+        expect(target.getMass()).toBeCloseTo(2);
+
+        box.attachedRigidBody = null;
+        expect(box.body === body).toBe(true);
+        expect(body.getMass()).toBeCloseTo(4);
+        expect(target.getMass()).toBeLessThan(2);
+        const hits = system.raycast(new Vec2(-64, 0), new Vec2(100, 0), ERaycast2DType.Closest, body.group);
+        expect(hits[0]?.collider).toBe(box);
     });
 
     test('registers a collider that loads before its target becomes active', () => {

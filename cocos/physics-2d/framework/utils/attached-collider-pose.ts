@@ -69,15 +69,8 @@ export class AttachedColliderPose {
 
     toWorldBoxPoints (rect: Rect, points: readonly Vec2[], angle: number): void {
         const { x, y, width, height } = rect;
-        if (angle !== 0) {
-            const center = this.toBodyPoint(points[0], x + width / 2, y + height / 2);
-            setBoxCorners(points, center.x, center.y, Math.abs(width * this.scaleX) / 2, Math.abs(height * this.scaleY) / 2, this.angle + angle);
-            for (const point of points) this._body.getWorldPoint(point, point);
-            return;
-        }
-        this.toWorldPoint(points[0], x, y);
-        this.toWorldPoint(points[1], x, y + height);
-        this.toWorldPoint(points[2], x + width, y + height);
-        this.toWorldPoint(points[3], x + width, y);
+        const center = this.toBodyPoint(points[0], x + width / 2, y + height / 2);
+        setBoxCorners(points, center.x, center.y, Math.abs(width * this.scaleX) / 2, Math.abs(height * this.scaleY) / 2, this.angle + angle);
+        for (const point of points) this._body.getWorldPoint(point, point);
     }
 }

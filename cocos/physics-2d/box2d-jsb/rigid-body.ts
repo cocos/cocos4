@@ -87,8 +87,11 @@ export class b2RigidBody2D implements IRigidBody2D {
 
         if (type & Node.TransformBit.SCALE) {
             const colliders = this.rigidBody.getComponents(Collider2D);
-            for (let i = 0; i < colliders.length; i++) {
-                if (colliders[i].body === this.rigidBody) colliders[i].apply();
+            for (const collider of colliders) {
+                const target = collider.attachedRigidBody;
+                if (!target || target === this.rigidBody) {
+                    collider.apply();
+                }
             }
         }
 
@@ -249,7 +252,6 @@ export class b2RigidBody2D implements IRigidBody2D {
 
     setType (v: ERigidBody2DType): void {
         this._body!.SetType(v as number);
-        (PhysicsSystem2D.instance.physicsWorld as b2PhysicsWorld)._updateBodyType(this);
     }
     setLinearDamping (v: number): void {
         this._body!.SetLinearDamping(v);
@@ -409,7 +411,7 @@ export class b2RigidBody2D implements IRigidBody2D {
 
     applyLinearImpulseToCenter (impulse: IVec2Like, wake: boolean): void {
         if (this._body) {
-            this._body.ApplyLinearImpulseToCenter(impulse as b2jsb.Vec2, wake);
+            this._body.ApplyLinearImpulse(impulse as b2jsb.Vec2, this._body.GetPosition(), wake);
         }
     }
 

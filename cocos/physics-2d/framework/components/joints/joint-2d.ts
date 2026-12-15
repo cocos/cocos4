@@ -64,10 +64,10 @@ export class Joint2D extends Eventify(Component) {
     connectedAnchor = new Vec2();
 
     /**
-     * @en
-     * whether collision is turned on between two rigid bodies connected by a joint.
-     * @zh
-     * 关节连接的两刚体之间是否开启碰撞。
+     * @en Whether two rigid bodies connected by this joint can collide. In Box2D v3, sensors use
+     * a separate overlap query and report filtered overlaps regardless of this flag.
+     * @zh 关节连接的两个刚体是否可以碰撞。Box2D v3 的传感器使用独立的重叠查询，
+     * 会报告通过碰撞分组过滤的重叠事件，此开关对这些事件无效。
      */
     @serializable
     @tooltip('i18n:physics2d.joint.collideConnected')

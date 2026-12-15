@@ -24,7 +24,7 @@
 
 import { BUILD, EDITOR_NOT_IN_PREVIEW, LOAD_BOX2D_MANUALLY } from 'internal:constants';
 import { System, Vec2, IVec2Like, Rect, Eventify, Enum, settings, cclegacy, SettingsCategory, SystemPriority } from '../../core';
-import { createPhysicsWorld, selector, IPhysicsSelector } from './physics-selector';
+import { createPhysicsWorld, selector, setSwitchedWorldInitializer, IPhysicsSelector } from './physics-selector';
 
 import { DelayEvent } from './physics-internal-types';
 import { ICollisionMatrix } from '../../physics/framework/physics-config';
@@ -47,6 +47,20 @@ const worldSolverOptions = {
     solverSubStepCount: 'setSolverSubStepCount',
     contactTuning: 'setContactTuning',
 } as const;
+
+function applyWorldSolverOptions (world: IPhysicsWorld, options: IPhysics2DSolverOptions): void {
+    const {
+        continuousCollision, warmStarting, restitutionThreshold, hitEventThreshold, maximumLinearSpeed,
+        solverSubStepCount, contactTuning,
+    } = options;
+    if (continuousCollision !== undefined) world.setContinuousCollision?.(continuousCollision);
+    if (warmStarting !== undefined) world.setWarmStarting?.(warmStarting);
+    if (restitutionThreshold !== undefined) world.setRestitutionThreshold?.(restitutionThreshold);
+    if (hitEventThreshold !== undefined) world.setHitEventThreshold?.(hitEventThreshold);
+    if (maximumLinearSpeed !== undefined) world.setMaximumLinearSpeed?.(maximumLinearSpeed);
+    if (solverSubStepCount !== undefined) world.setSolverSubStepCount?.(solverSubStepCount);
+    if (contactTuning) world.setContactTuning?.(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
+}
 
 export class PhysicsSystem2D extends Eventify(System) {
     /**
@@ -90,8 +104,12 @@ export class PhysicsSystem2D extends Eventify(System) {
     set gravity (gravity: Vec2) {
         this._gravity.set(gravity);
         if (!EDITOR_NOT_IN_PREVIEW) {
-            this.physicsWorld.setGravity(new Vec2(gravity.x / PHYSICS_2D_PTM_RATIO, gravity.y / PHYSICS_2D_PTM_RATIO));
+            this._setWorldGravity(this.physicsWorld);
         }
+    }
+
+    private _setWorldGravity (world: IPhysicsWorld): void {
+        world.setGravity(new Vec2(this._gravity.x / PHYSICS_2D_PTM_RATIO, this._gravity.y / PHYSICS_2D_PTM_RATIO));
     }
 
     /**
@@ -199,6 +217,7 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (this.stepping) {
             throw new Error('Configure the 2D physics solver outside the physics step.');
         }
+        options = { ...options };
         for (const option of Object.keys(options) as Array<keyof IPhysics2DSolverOptions>) {
             const value = options[option];
             if (value !== undefined && !this.supportsSolverOption(option)) {
@@ -244,14 +263,14 @@ export class PhysicsSystem2D extends Eventify(System) {
             throw new RangeError('"maximumLinearSpeed" must be greater than zero.');
         }
 
-        const world = this.physicsWorld;
-        if (continuousCollision !== undefined) world.setContinuousCollision!(continuousCollision);
-        if (warmStarting !== undefined) world.setWarmStarting!(warmStarting);
-        if (restitutionThreshold !== undefined) world.setRestitutionThreshold!(restitutionThreshold);
-        if (hitEventThreshold !== undefined) world.setHitEventThreshold!(hitEventThreshold);
-        if (maximumLinearSpeed !== undefined) world.setMaximumLinearSpeed!(maximumLinearSpeed);
-        if (solverSubStepCount !== undefined) world.setSolverSubStepCount!(solverSubStepCount);
-        if (contactTuning) world.setContactTuning!(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
+        const configured = this._configuredSolverOptions.get(selector.id) ?? {};
+        for (const option of Object.keys(worldSolverOptions) as Array<keyof typeof worldSolverOptions>) {
+            const value = options[option];
+            if (value !== undefined) Object.assign(configured, { [option]: value });
+        }
+        if (contactTuning) configured.contactTuning = { ...contactTuning };
+        applyWorldSolverOptions(this.physicsWorld, options);
+        this._configuredSolverOptions.set(selector.id, configured);
         this.velocityIterations = velocityIterations ?? this.velocityIterations;
         this.positionIterations = positionIterations ?? this.positionIterations;
     }
@@ -333,6 +352,7 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _accumulator = 0;
     private _steping = false;
     private readonly _gravity = new Vec2(0, -10 * PHYSICS_2D_PTM_RATIO);
+    private readonly _configuredSolverOptions = new Map<string, IPhysics2DSolverOptions>();
 
     private _delayEvents: DelayEvent[] = [];
 
@@ -379,6 +399,14 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (solverOptions != null) {
             this.configureSolver(solverOptions);
         }
+        setSwitchedWorldInitializer((world, backend) => {
+            if (!EDITOR_NOT_IN_PREVIEW) {
+                this._setWorldGravity(world);
+                world.setAllowSleep(this._allowSleep);
+            }
+            const configured = this._configuredSolverOptions.get(backend);
+            if (configured) applyWorldSolverOptions(world, configured);
+        });
     }
 
     /**

@@ -146,6 +146,27 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s joint API', (backend) => 
         expect(onEnd).not.toHaveBeenCalled();
     });
 
+    test('only Box2D v3 reports sensor overlaps through a joint with collideConnected disabled', () => {
+        const a = addBody(0, 80);
+        const b = addBody(0, 80);
+        const sensor = b.node.getComponent(BoxCollider2D)!;
+        sensor.sensor = true;
+        sensor.apply();
+
+        a.enabledContactListener = true;
+        const onBegin = jest.fn();
+        const solid = a.node.getComponent(BoxCollider2D)!;
+        solid.on(Contact2DType.BEGIN_CONTACT, onBegin);
+        const joint = a.node.addComponent(FixedJoint2D);
+        joint.connectedBody = b;
+        joint.apply();
+        expect(joint.collideConnected).toBe(false);
+
+        advance(5);
+        expect(onBegin).toHaveBeenCalledTimes(backend === 'box2d-v3' ? 1 : 0);
+        if (backend === 'box2d-v3') expect(onBegin.mock.calls[0].slice(0, 2)).toEqual([solid, sensor]);
+    });
+
     test('distance and spring can calculate lengths or apply new physical limits and rest lengths', () => {
         const anchor = addBody(0, 80, ERigidBody2DType.Static);
         const body = addBody(0, 32);
@@ -178,6 +199,8 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s joint API', (backend) => 
         advance(100);
         expect(body.node.worldPosition.y).toBeCloseTo(60, 0);
         spring.distance = 36;
+        // Recreate the legacy distance joint using its authored scene-space length.
+        if (backend !== 'box2d-v3') spring.apply();
         body.wakeUp();
         advance(100);
         expect(body.node.worldPosition.y).toBeCloseTo(44, 0);
@@ -357,6 +380,10 @@ describe.each(['box2d', 'box2d-wasm'])('%s legacy joint API', (backend) => {
         joint.maxTorque = 60;
         joint.correctionFactor = 0.35;
         joint.apply();
+        if (backend === 'box2d') {
+            // The JS port consumes angular offset through the live setter.
+            joint.angularOffset = -20;
+        }
         advance(90);
         expect(body.node.worldPosition.x).toBeCloseTo(50, 0);
         expect(body.node.worldPosition.y).toBeCloseTo(80, 0);
@@ -400,4 +427,67 @@ test.each([MouseJoint2D, RelativeJoint2D])('Box2D v3 explicitly rejects $name be
     useBackend('box2d-v3');
     const body = addBody(0, 80);
     expect(() => body.node.addComponent(type)).toThrow('unavailable with Box2D v3');
+});
+
+describe('Box2D v3 joint lifecycle', () => {
+    beforeEach(() => useBackend('box2d-v3'));
+
+    function linkOverlappingBodies () {
+        const a = addBody(0, 80);
+        const b = addBody(16, 80);
+        a.enabledContactListener = true;
+        const onBegin = jest.fn();
+        const first = a.node.getComponent(BoxCollider2D)!;
+        const second = b.node.getComponent(BoxCollider2D)!;
+        first.on(Contact2DType.BEGIN_CONTACT, onBegin);
+        const joint = a.node.addComponent(FixedJoint2D);
+        joint.connectedBody = b;
+        joint.connectedAnchor.set(-16, 0);
+        joint.apply();
+        expect(joint.impl?.impl).toBeTruthy();
+        return { a, b, joint, first, second, onBegin };
+    }
+
+    test.each(['disable', 'destroy', 'rebind'])('%s restores contact between stationary overlapping shapes', (action) => {
+        const { b, joint, first, second, onBegin } = linkOverlappingBodies();
+        advance(5);
+        expect(b.node.worldPosition.x).toBe(16);
+        expect(onBegin).not.toHaveBeenCalled();
+
+        if (action === 'disable') {
+            joint.enabled = false;
+        } else if (action === 'destroy') {
+            joint.destroy();
+        } else {
+            joint.connectedBody = addBody(-80, 80, ERigidBody2DType.Static);
+            joint.connectedAnchor.set(80, 0);
+            joint.apply();
+            expect(joint.impl?.impl).toBeTruthy();
+        }
+
+        advance(5);
+        expect(onBegin).toHaveBeenCalledTimes(1);
+        expect(onBegin.mock.calls[0].slice(0, 2)).toEqual([first, second]);
+        expect(b.node.worldPosition.x).toBeGreaterThan(16);
+    });
+
+    test('keeps contacts suppressed until the last blocking joint is disabled', () => {
+        const { a, b, joint, onBegin } = linkOverlappingBodies();
+        const other = a.node.addComponent(HingeJoint2D);
+        other.connectedBody = b;
+        other.connectedAnchor.set(-16, 0);
+        other.apply();
+        expect(other.impl?.impl).toBeTruthy();
+        advance(5);
+        expect(onBegin).not.toHaveBeenCalled();
+
+        joint.enabled = false;
+        advance(5);
+        expect(b.node.worldPosition.x).toBe(16);
+        expect(onBegin).not.toHaveBeenCalled();
+
+        other.enabled = false;
+        advance(5);
+        expect(onBegin).toHaveBeenCalledTimes(1);
+    });
 });

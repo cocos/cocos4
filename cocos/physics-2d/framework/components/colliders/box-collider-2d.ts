@@ -53,9 +53,11 @@ export class BoxCollider2D extends Collider2D {
     }
 
     /**
-     * @en Local Z rotation of this box about its offset, in degrees. Rotation is applied to
-     * the scaled rectangle. Call `apply()` after changing the angle on a live Box2D collider.
-     * @zh 盒形绕自身偏移位置的局部 Z 轴旋转，单位为度。先缩放盒形尺寸，再旋转。
+     * @en Local Z rotation of this box about its offset, in degrees, applied after scaling.
+     * A bodyless Box2D v2 box applies this angle to its ground-body fixture.
+     * Call `apply()` after changing the angle on a live Box2D collider.
+     * @zh 盒形缩放后绕自身偏移位置的局部 Z 轴旋转，单位为度。
+     * Box2D v2 中，未绑定刚体的盒形将此角度应用于静态地面刚体上的夹具。
      * 运行时修改 Box2D 碰撞体的角度后，请调用 `apply()`。
      */
     @type(CCFloat)

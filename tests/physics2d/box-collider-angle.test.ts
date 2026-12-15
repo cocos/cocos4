@@ -97,7 +97,7 @@ describe.each(['builtin', 'box2d', 'box2d-wasm', 'box2d-v3'])('%s box angles', (
         expect(physics.testPoint(new Vec2(320, 152))).toContain(right);
     });
 
-    test('a bodyless box combines its node and collider angles around the offset', () => {
+    test('a bodyless box rotates around its offset', () => {
         const node = addNode(80, 44);
         node.angle = 90;
         node.setScale(2, 0.5, 1);
@@ -105,10 +105,59 @@ describe.each(['builtin', 'box2d', 'box2d-wasm', 'box2d-v3'])('%s box angles', (
         director.tick(dt * 2);
 
         expectBoxWidthAxis(box, 120, 48);
-        expect(physics.testPoint(new Vec2(66, 69))).toContain(box);
-        expect(physics.testPoint(new Vec2(95, 52))).not.toContain(box);
         const [p0, , p2] = box.worldPoints;
         expectCoord(new Vec2((p0.x + p2.x) / 2, (p0.y + p2.y) / 2), 76, 52);
+
+        // A v2 ground fixture rotates around its original center using its own angle.
+        const isV2 = backend === 'box2d' || backend === 'box2d-wasm';
+        const nearWidthAxis = isV2 ? new Vec2(105, 58) : new Vec2(66, 69);
+        const outside = isV2 ? new Vec2(66, 69) : new Vec2(95, 52);
+        expect(physics.testPoint(nearWidthAxis)).toContain(box);
+        expect(physics.testPoint(outside)).not.toContain(box);
+    });
+
+    test('a bodyless box keeps its fixture and world points continuous through zero angle', () => {
+        const node = addNode(80, 44);
+        node.angle = 90;
+        node.setScale(2, 0.5, 1);
+        const box = addBox(node, 24, 16, new Vec2(4, 8), 0);
+        director.tick(dt * 2);
+
+        const isV2 = backend === 'box2d' || backend === 'box2d-wasm';
+        const onWidthAxis = isV2 ? new Vec2(108, 48) : new Vec2(76, 72);
+        const outside = isV2 ? new Vec2(88, 68) : new Vec2(96, 52);
+        expect(physics.testPoint(onWidthAxis)).toContain(box);
+        expect(physics.testPoint(outside)).not.toContain(box);
+        const original = box.worldPoints.map((point) => new Vec2(point));
+
+        for (const angle of [-0.0001, 0.0001, 0]) {
+            box.angle = angle;
+            box.apply();
+            director.tick(dt * 2);
+            expect(physics.testPoint(onWidthAxis)).toContain(box);
+            expect(physics.testPoint(outside)).not.toContain(box);
+            box.worldPoints.forEach((point, index) => expectCoord(point, original[index].x, original[index].y));
+        }
+    });
+
+    test('a box rotates around the same transformed center under a nonuniform ancestor', () => {
+        const parent = addNode(0, 0);
+        parent.setScale(4, 1, 1);
+        const node = addNode(0, 0);
+        node.setParent(parent);
+        node.angle = 45;
+        const box = addBox(node, 80, 20, new Vec2(60, 0), 0);
+        director.tick(dt * 2);
+        const original = box.worldPoints.map((point) => new Vec2(point));
+        const center = new Vec2((original[0].x + original[2].x) / 2, (original[0].y + original[2].y) / 2);
+
+        box.angle = 30;
+        box.apply();
+        director.tick(dt * 2);
+        box.worldPoints.forEach((point, index) => {
+            const expected = original[index].subtract(center).rotate(toRadian(30)).add(center);
+            expectCoord(point, expected.x, expected.y);
+        });
     });
 });
 

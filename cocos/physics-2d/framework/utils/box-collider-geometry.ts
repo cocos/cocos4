@@ -23,14 +23,13 @@
 */
 
 import { Quat, Rect, toRadian, Vec3 } from '../../../core';
-import type { IVec2Like, Vec2 } from '../../../core';
+import type { Vec2 } from '../../../core';
 import type { Node } from '../../../scene-graph';
 import type { BoxCollider2D } from '../components/colliders/box-collider-2d';
 import type { AttachedColliderPose } from './attached-collider-pose';
 
 const euler = new Vec3();
 const bounds = new Rect();
-const center = { x: 0, y: 0 };
 
 export function getWorldAngle2D (node: Node): number {
     Quat.toEulerInYXZOrder(euler, node.worldRotation);
@@ -55,43 +54,30 @@ export function setBoxCorners (points: readonly Vec2[], x: number, y: number, ha
     points[3].set(x + widthX - heightX, y + widthY - heightY);
 }
 
-export function getPlanarWorldPoint<Out extends IVec2Like> (out: Out, node: Node, point: IVec2Like, worldAngle: number, unsignedScale = false): Out {
-    const { worldPosition, worldScale } = node;
-    const x = point.x * (unsignedScale ? Math.abs(worldScale.x) : worldScale.x);
-    const y = point.y * (unsignedScale ? Math.abs(worldScale.y) : worldScale.y);
-    const cos = Math.cos(worldAngle);
-    const sin = Math.sin(worldAngle);
-    out.x = worldPosition.x + cos * x - sin * y;
-    out.y = worldPosition.y + sin * x + cos * y;
-    return out;
-}
-
 export function updateBoxWorldPoints (
     collider: BoxCollider2D,
     points: readonly Vec2[],
     attachedPose?: AttachedColliderPose | null,
-    unsignedOffsetScale = false,
 ): void {
     const { node, offset, size } = collider;
     const angle = boxAngleInRadians(collider);
-    if (attachedPose || angle === 0) {
-        bounds.set(offset.x - size.width / 2, offset.y - size.height / 2, size.width, size.height);
-        if (attachedPose) {
-            attachedPose.toWorldBoxPoints(bounds, points, angle);
-        } else {
-            bounds.transformMat4ToPoints(node.worldMatrix, points[0], points[1], points[2], points[3]);
-        }
+    bounds.set(offset.x - size.width / 2, offset.y - size.height / 2, size.width, size.height);
+    if (attachedPose) {
+        attachedPose.toWorldBoxPoints(bounds, points, angle);
         return;
     }
 
-    const worldAngle = getWorldAngle2D(node);
-    getPlanarWorldPoint(center, node, offset, worldAngle, unsignedOffsetScale);
-    setBoxCorners(
-        points,
-        center.x,
-        center.y,
-        Math.abs(node.worldScale.x * size.width) / 2,
-        Math.abs(node.worldScale.y * size.height) / 2,
-        worldAngle + angle,
-    );
+    bounds.transformMat4ToPoints(node.worldMatrix, points[0], points[1], points[2], points[3]);
+    if (angle === 0) return;
+
+    // Preserve the transformed offset and shape, including under nonuniform parent scaling.
+    const centerX = (points[0].x + points[2].x) / 2;
+    const centerY = (points[0].y + points[2].y) / 2;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    for (const point of points) {
+        const x = point.x - centerX;
+        const y = point.y - centerY;
+        point.set(centerX + cos * x - sin * y, centerY + sin * x + cos * y);
+    }
 }

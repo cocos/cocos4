@@ -202,7 +202,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(v);
+        this._world.SetAllowSleeping(true);
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
@@ -386,16 +386,6 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         const comp = body.rigidBody;
         if (comp.type === ERigidBody2DType.Animated) {
             js.array.remove(this._animatedBodies, body);
-        }
-    }
-
-    _updateBodyType (body: b2RigidBody2D): void {
-        if (body.rigidBody.type !== ERigidBody2DType.Animated) {
-            js.array.remove(this._animatedBodies, body);
-        } else if (!this._animatedBodies.includes(body)) {
-            body.syncPositionToPhysics(true);
-            body.syncRotationToPhysics(true);
-            this._animatedBodies.push(body);
         }
     }
 

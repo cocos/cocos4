@@ -144,7 +144,10 @@
             "modules": ["physics-2d-box2d-wasm", "physics-2d-framework"]
         },
         "physics-2d-box2d-v3": {
-            "modules": ["physics-2d-box2d-v3", "physics-2d-framework"]
+            "modules": ["physics-2d-box2d-v3", "physics-2d-framework"],
+            "intrinsicFlags": {
+                "USE_BOX2D_V3": true
+            }
         },
         "intersection-2d": {
             "modules": ["intersection-2d"]
@@ -338,7 +341,7 @@
             }
         },
         {
-            "test": "context.mode === 'BUILD'",
+            "test": "context.mode === 'BUILD' && context.buildTimeConstants.HTML5 && context.buildTimeConstants.USE_BOX2D_V3 && context.buildTimeConstants.NATIVE_CODE_BUNDLE_MODE === 0 && (() => { throw new Error('Box2D v3 requires WebAssembly. Set the native code bundle mode to wasm or both.'); })()",
             "isVirtualModule": false,
             "overrides": {}
         },

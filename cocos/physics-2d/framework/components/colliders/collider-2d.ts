@@ -197,10 +197,9 @@ export class Collider2D extends Eventify(Component) {
     }
 
     /**
-     * @en
-     * The explicitly attached rigid body, or the same-node rigid body found during initialization.
-     * @zh
-     * 显式绑定的刚体，或初始化时在同一节点上找到的刚体。
+     * @en The explicitly attached rigid body, or the same-node rigid body found during initialization
+     * or when clearing an explicit attachment.
+     * @zh 显式绑定的刚体，或在初始化或解除显式绑定时找到的同节点刚体。
      */
     get body (): RigidBody2D | null {
         const target = this._attachedRigidBody;
@@ -232,7 +231,11 @@ export class Collider2D extends Eventify(Component) {
         }
         this._attachedRigidBody = value;
         if (this._shape) {
-            value?._addAttachedCollider(this);
+            if (value) {
+                value._addAttachedCollider(this);
+            } else {
+                this._body = this.getComponent(RigidBody2D);
+            }
             this._shape.apply();
         }
     }

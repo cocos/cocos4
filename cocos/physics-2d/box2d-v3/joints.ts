@@ -89,10 +89,6 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
     breakByThreshold (id: number): Joint2D | null {
         const joint = this._component;
         if (this._id !== id || !isValid(joint, true) || !isValid(joint.node, true) || !joint.enabledInHierarchy) return null;
-        if (this._bodyB) {
-            // Restore collision candidates between bodies that were already overlapping.
-            this._world.api.b2v3_jointSetCollideConnected(this._id, 1);
-        }
         this.detach();
         joint.enabled = false;
         return joint;
@@ -101,6 +97,10 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
     detach (): void {
         if (!this._id) {
             return;
+        }
+        if (this._bodyB) {
+            // Recheck stationary overlaps before releasing a joint that could have suppressed them.
+            this._world.api.b2v3_jointSetCollideConnected(this._id, 1);
         }
         this._world.removeJoint(this._id);
         this._world.api.b2v3_jointDestroy(this._id);
@@ -117,12 +117,6 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
     protected abstract getParameters (): number[];
 
     private _rebuild (): void {
-        const joint = this._component;
-        if (this._id && joint.enabledInHierarchy && joint.collideConnected && joint.connectedBody
-            && joint.body?.impl === this._bodyA && joint.connectedBody.impl === this._bodyB) {
-            // Ask Box2D to recheck stationary overlaps before replacing the joint.
-            this._world.api.b2v3_jointSetCollideConnected(this._id, 1);
-        }
         this.detach();
         this._create();
     }

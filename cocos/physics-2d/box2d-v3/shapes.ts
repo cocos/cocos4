@@ -33,7 +33,7 @@ import { AttachedColliderPose } from '../framework/utils/attached-collider-pose'
 import type { IBaseShape, IBoxShape, ICircleShape, IPolygonShape } from '../spec/i-physics-shape';
 import type { Box2D3World } from './physics-world';
 import { Box2D3RigidBody, nodeAngle } from './rigid-body';
-import { boxAngleInRadians, updateBoxWorldPoints } from '../framework/utils/box-collider-geometry';
+import { boxAngleInRadians, setBoxCorners, updateBoxWorldPoints } from '../framework/utils/box-collider-geometry';
 
 const PTM = PHYSICS_2D_PTM_RATIO;
 const MAX_POLYGON_VERTICES = 8;
@@ -221,7 +221,24 @@ export class Box2D3BoxShape extends Box2D3Shape implements IBoxShape {
     private readonly _points = [new Vec2(), new Vec2(), new Vec2(), new Vec2()];
 
     get worldPoints (): readonly Vec2[] {
-        updateBoxWorldPoints(this.collider as BoxCollider2D, this._points, this._attachedPose);
+        const collider = this.collider as BoxCollider2D;
+        if (this._attachedPose) {
+            updateBoxWorldPoints(collider, this._points, this._attachedPose);
+            return this._points;
+        }
+
+        const { node, offset, size } = collider;
+        const { worldPosition, worldScale } = node;
+        const angle = nodeAngle(node);
+        const center = this._points[0].set(offset.x * worldScale.x, offset.y * worldScale.y).rotate(angle);
+        setBoxCorners(
+            this._points,
+            worldPosition.x + center.x,
+            worldPosition.y + center.y,
+            Math.abs(size.width * worldScale.x) / 2,
+            Math.abs(size.height * worldScale.y) / 2,
+            angle + boxAngleInRadians(collider),
+        );
         return this._points;
     }
 
