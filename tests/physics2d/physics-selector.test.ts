@@ -5,9 +5,12 @@ import '../../exports/physics-2d-box2d';
 import { loadWasmModuleBox2DV3 } from '../../exports/physics-2d-box2d-v3';
 import { BoxCollider2D, EPhysics2DDrawFlags, PhysicsSystem2D, RigidBody2D, selector } from '../../exports/physics-2d-framework';
 
-test('preserves the v2 world until v3 is loaded explicitly in a mixed build', async () => {
+beforeAll(() => {
     game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
     PhysicsSystem2D.constructAndRegister();
+});
+
+test('preserves the v2 world until v3 is loaded explicitly in a mixed build', async () => {
     expect(selector.id).toBe('box2d');
 
     const previousWorld = selector.physicsWorld;
