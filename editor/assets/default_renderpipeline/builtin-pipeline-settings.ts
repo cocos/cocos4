@@ -23,7 +23,7 @@
 */
 
 import {
-    _decorator, Camera, CCBoolean, CCFloat, CCInteger, Component,
+    _decorator, Camera, CCBoolean, CCFloat, CCInteger, clamp, clamp01, Component,
     Material, rendering, Texture2D,
 } from 'cc';
 
@@ -31,10 +31,11 @@ import { EDITOR } from 'cc/env';
 
 import {
     BloomType,
-    fillRequiredPipelineSettings, makePipelineSettings, PipelineSettings,
+    fillRequiredPipelineSettings, makePipelineSettings, PipelineSettings, SSR, SSRQuality,
 } from './builtin-pipeline-types';
 
 const { ccclass, disallowMultiple, executeInEditMode, menu, property, requireComponent, type } = _decorator;
+const ssrGroup = { id: 'SSR', name: 'Screen Space Reflections (SSR)', style: 'section' } as const;
 
 @ccclass('BuiltinPipelineSettings')
 @menu('Rendering/BuiltinPipelineSettings')
@@ -189,26 +190,113 @@ export class BuiltinPipelineSettings extends Component {
         return this._settings.shadingScale;
     }
 
-    @property({
-        displayName: 'Enable',
-        group: { id: 'SSR', name: 'Screen Space Reflections (SSR)', style: 'section' },
-        type: CCBoolean,
-    })
-    set ssrEnable(value: boolean) {
-        if (!this._settings.ssr) {
+    // SSR
+    private get _ssr(): SSR {
+        // The inspector can read older scenes before the component is enabled.
+        if (this._settings.ssr?.quality === undefined) {
             fillRequiredPipelineSettings(this._settings);
         }
-        if (this._settings.ssr.enabled === value) {
+        return this._settings.ssr;
+    }
+
+    @property({
+        displayName: 'Enable',
+        group: ssrGroup,
+        type: CCBoolean,
+        tooltip: 'i18n:ENGINE.ssr.enable',
+    })
+    set ssrEnable(value: boolean) {
+        const ssr = this._ssr;
+        if (ssr.enabled === value) {
             return;
         }
-        this._settings.ssr.enabled = value;
+        ssr.enabled = value;
         this._resizeForMultisampleReflections();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
     }
     get ssrEnable(): boolean {
-        return this._settings.ssr?.enabled ?? false;
+        return this._ssr.enabled;
+    }
+
+    @property({
+        displayName: 'Quality',
+        group: ssrGroup,
+        type: SSRQuality,
+        tooltip: 'i18n:ENGINE.ssr.quality',
+    })
+    set ssrQuality(value: SSRQuality) {
+        this._ssr.quality = value;
+    }
+    get ssrQuality(): SSRQuality {
+        return this._ssr.quality;
+    }
+
+    @property({
+        displayName: 'Intensity',
+        group: ssrGroup,
+        type: CCFloat,
+        tooltip: 'i18n:ENGINE.ssr.intensity',
+        range: [0, 1, 0.01],
+        slide: true,
+    })
+    set ssrIntensity(value: number) {
+        const ssr = this._ssr;
+        const previous = ssr.intensity;
+        ssr.intensity = clamp01(value);
+        // Zero intensity skips SSR, so its MSAA targets may not be registered yet.
+        if (previous === 0 && ssr.intensity > 0) {
+            this._resizeForMultisampleReflections();
+        }
+    }
+    get ssrIntensity(): number {
+        return this._ssr.intensity;
+    }
+
+    @property({
+        displayName: 'Max Roughness',
+        group: ssrGroup,
+        type: CCFloat,
+        tooltip: 'i18n:ENGINE.ssr.maxRoughness',
+        range: [0.01, 1, 0.01],
+        slide: true,
+    })
+    set ssrMaxRoughness(value: number) {
+        this._ssr.maxRoughness = clamp(value, 0.01, 1);
+    }
+    get ssrMaxRoughness(): number {
+        return this._ssr.maxRoughness;
+    }
+
+    @property({
+        displayName: 'Max Distance',
+        group: ssrGroup,
+        type: CCFloat,
+        tooltip: 'i18n:ENGINE.ssr.maxDistance',
+        min: 0.01,
+        step: 0.1,
+    })
+    set ssrMaxDistance(value: number) {
+        this._ssr.maxDistance = Math.max(0.01, value);
+    }
+    get ssrMaxDistance(): number {
+        return this._ssr.maxDistance;
+    }
+
+    @property({
+        displayName: 'Thickness',
+        group: ssrGroup,
+        type: CCFloat,
+        tooltip: 'i18n:ENGINE.ssr.thickness',
+        min: 0.001,
+        step: 0.01,
+    })
+    set ssrThickness(value: number) {
+        this._ssr.thickness = Math.max(0.001, value);
+    }
+    get ssrThickness(): number {
+        return this._ssr.thickness;
     }
 
     // Bloom

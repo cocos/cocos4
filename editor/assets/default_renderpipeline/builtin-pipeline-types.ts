@@ -54,19 +54,43 @@ export function fillRequiredMSAA(value: MSAA): void {
     }
 }
 
+export enum SSRQuality {
+    Low,
+    Medium,
+    High,
+}
+ccenum(SSRQuality);
+
 export interface SSR {
     enabled: boolean; /* false */
+    quality: SSRQuality; /* SSRQuality.Medium */
+    intensity: number; /* 1 */
+    maxRoughness: number; /* 0.45 */
+    maxDistance: number; /* 30 */
+    thickness: number; /* 0.15 */
     [name: string]: unknown;
 }
 
+const defaultSSR: Readonly<SSR> = {
+    enabled: false,
+    quality: SSRQuality.Medium,
+    intensity: 1,
+    maxRoughness: 0.45,
+    maxDistance: 30,
+    thickness: 0.15,
+};
+
 export function makeSSR(): SSR {
-    return { enabled: false };
+    return { ...defaultSSR };
 }
 
 export function fillRequiredSSR(value: SSR): void {
-    if (value.enabled === undefined) {
-        value.enabled = false;
-    }
+    value.enabled ??= defaultSSR.enabled;
+    value.quality ??= defaultSSR.quality;
+    value.intensity ??= defaultSSR.intensity;
+    value.maxRoughness ??= defaultSSR.maxRoughness;
+    value.maxDistance ??= defaultSSR.maxDistance;
+    value.thickness ??= defaultSSR.thickness;
 }
 
 export interface ForwardPassConfigs {

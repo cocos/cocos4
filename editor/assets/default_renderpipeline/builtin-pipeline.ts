@@ -34,6 +34,8 @@ import {
     BloomType,
     makePipelineSettings,
     PipelineSettings,
+    SSR,
+    SSRQuality,
 } from './builtin-pipeline-types';
 
 const { AABB, Sphere, intersect } = geometry;
@@ -133,6 +135,11 @@ export interface PipelineSettings2 extends PipelineSettings {
 }
 
 const defaultSettings = makePipelineSettings();
+const ssrStepCounts: Record<SSRQuality, number> = {
+    [SSRQuality.Low]: 12,
+    [SSRQuality.Medium]: 24,
+    [SSRQuality.High]: 48,
+};
 
 export class CameraConfigs {
     settings: PipelineSettings = defaultSettings;
@@ -469,7 +476,8 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // SSR reads the opaque camera buffers. Keep the original path for stacked
         // or partial cameras whose color/depth belongs to another viewport.
         const viewport = camera.viewport;
-        cameraConfigs.enableSSR = !!cameraConfigs.settings.ssr?.enabled
+        const ssr = cameraConfigs.settings.ssr;
+        cameraConfigs.enableSSR = !!ssr?.enabled && ssr.intensity > 0
             && pipelineConfigs.supportDepthSample
             && viewport.x === 0 && viewport.y === 0 && viewport.width === 1 && viewport.height === 1
             && forwardNeedClearColor(camera) && !!(camera.clearFlag & ClearFlagBit.DEPTH)
@@ -869,7 +877,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                 composite.addRenderTarget(msaaColor, LoadOp.LOAD, StoreOp.DISCARD);
                 composite.addDepthStencil(`SsrMsaaDepthStencil${id}`, LoadOp.LOAD, StoreOp.DISCARD);
                 composite.resolveRenderTarget(msaaColor, colorName);
-                this._addSSRReceiver(ppl, composite, camera, ssrOpaqueColor, depthStencilName, true);
+                this._addSSRReceiver(ppl, composite, camera, cameraConfigs.settings.ssr, ssrOpaqueColor, depthStencilName, true);
                 pass = composite;
             } else {
                 this._addScreenSpaceReflections(ppl, cameraConfigs, camera, ssrOpaqueColor, depthStencilName, colorName);
@@ -921,12 +929,13 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         receiver.name = 'ScreenSpaceReflections';
         receiver.setViewport(this._viewport);
         receiver.addRenderTarget(outputColor, LoadOp.LOAD, StoreOp.STORE);
-        this._addSSRReceiver(ppl, receiver, camera, opaqueColor, sceneDepth, false);
+        this._addSSRReceiver(ppl, receiver, camera, cameraConfigs.settings.ssr, opaqueColor, sceneDepth, false);
     }
     private _addSSRReceiver(
         ppl: rendering.BasicPipeline,
         receiver: rendering.BasicRenderPassBuilder,
         camera: renderer.scene.Camera,
+        ssr: Readonly<SSR>,
         opaqueColor: string,
         sceneDepth: string,
         multisampled: boolean,
@@ -934,7 +943,9 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         receiver.addTexture(opaqueColor, 'ssrSceneColor');
         receiver.addTexture(sceneDepth, 'ssrSceneDepth');
         const caps = ppl.device.capabilities;
-        this._ssrTraceParams.set(24, caps.clipSpaceMinZ, caps.clipSpaceSignY * caps.screenSpaceSignY, multisampled ? 1 : 0);
+        const steps = ssrStepCounts[ssr.quality] ?? ssrStepCounts[SSRQuality.Medium];
+        this._ssrParams.set(ssr.intensity, ssr.maxRoughness, ssr.maxDistance, ssr.thickness);
+        this._ssrTraceParams.set(steps, caps.clipSpaceMinZ, caps.clipSpaceSignY * caps.screenSpaceSignY, multisampled ? 1 : 0);
         receiver.setVec4('ssrParams', this._ssrParams);
         receiver.setVec4('ssrTraceParams', this._ssrTraceParams);
         // The receiver material uses a replace blend. The blend queue excludes
@@ -1108,7 +1119,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
     private readonly forwardLighting = new ForwardLighting();
     private _ssrSampleDevice: gfx.Device | null = null;
     private readonly _ssrSampleCounts = new Map<number, number[]>();
-    private readonly _ssrParams = new Vec4(1, 0.45, 30, 0.15);
+    private readonly _ssrParams = new Vec4();
     private readonly _ssrTraceParams = new Vec4();
     private readonly _viewport = new Viewport();
     private readonly _clearColor = new Color(0, 0, 0, 1);
