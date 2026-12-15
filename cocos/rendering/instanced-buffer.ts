@@ -118,6 +118,8 @@ export class InstancedBuffer {
             for (let i = 0; i < mappedInstances.length; ++i) {
                 const instance = mappedInstances[i];
                 if (instance.count >= MAX_CAPACITY) { continue; }
+                // SubModels sharing a Pass can use different shader variants, but each batch draws with one shader.
+                if (instance.shader !== shader) { continue; }
                 this._appendInstance(instance, attrs.buffer, shader, descriptorSet);
                 return;
             }
