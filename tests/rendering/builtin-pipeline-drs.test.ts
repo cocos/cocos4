@@ -357,6 +357,41 @@ describe('Builtin 相机渲染目标', () => {
         }
     });
 
+    test('自定义 Pass 在配置和绘制时都能读取当前相机原生视口的 uvRect', () => {
+        const { resize, frame, passes } = makePipeline(true);
+        const camera = makeScaledCamera(0.75, {
+            visibility: Layers.Enum.DEFAULT,
+            viewport: { x: 0.5, y: 0, width: 0.5, height: 1 },
+        });
+        camera.window.width = 1279;
+        const seen: number[][] = [];
+        const record = (config: CameraConfigs) => {
+            const { x, y, z, w } = config.uvRect;
+            seen.push([x, y, z, w]);
+        };
+        camera.pipelineSettings._passes = [{
+            getConfigOrder: () => 10,
+            getRenderOrder: () => 900,
+            configCamera: (_cam: unknown, _pipeline: unknown, config: CameraConfigs) => record(config),
+            setup: (_p: unknown, _pipeline: unknown, config: CameraConfigs, _cam: unknown, _ctx: unknown, prev: unknown) => {
+                record(config);
+                return prev;
+            },
+        }];
+        resize(camera);
+        seen.length = 0;
+        frame(camera);
+        const nativeUV = [639 / 1279, 1, 640 / 1279, 0];
+        expect(seen).toEqual([nativeUV, nativeUV]);
+        const copy = passes.find((pass) => pass.quad === 1)!;
+        expect(copy.uniforms.uvRect.z).toBeCloseTo(480 / 959, 7);
+        camera.viewport = { x: 0, y: 0, width: 1, height: 1 };
+        camera.pipelineSettings.enableShadingScale = false;
+        seen.length = 0;
+        frame(camera);
+        expect(seen).toEqual([[1, 1, 0, 0], [1, 1, 0, 0]]);
+    });
+
     test('非 HDR 分屏的透明 UI 队列沿用子视口，FSR 最终复制按原生纹理取样', () => {
         const { resize, frame, passes } = makePipeline();
         const camera = makeScaledCamera(0.5, { viewport: { x: 0, y: 0.5, width: 1, height: 0.5 } });

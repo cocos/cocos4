@@ -179,7 +179,9 @@ export class CameraConfigs {
     height = 1; // Scaled height
     readonly viewport = new Viewport();
     readonly renderViewport = new Viewport();
+    // 自定义 Pass 在配置阶段就可能读取原生窗口视口，最终复制不能覆盖它。
     readonly uvRect = new Vec4(1.0, 1.0, 0.0, 0.0);
+    readonly copyUVRect = new Vec4();
     readonly uvClamp = new Vec4();
     // Radiance
     enableHDR = false;
@@ -217,7 +219,7 @@ export function addCopyToScreenPass(
     const src = nativeInput ? cameraConfigs.viewport : cameraConfigs.renderViewport;
     const w = nativeInput ? cameraConfigs.nativeWidth : cameraConfigs.width;
     const h = nativeInput ? cameraConfigs.nativeHeight : cameraConfigs.height;
-    cameraConfigs.uvRect.set(src.width / w, src.height / h, src.left / w, src.top / h);
+    cameraConfigs.copyUVRect.set(src.width / w, src.height / h, src.left / w, src.top / h);
     cameraConfigs.uvClamp.set((src.left + 0.5) / w, (src.top + 0.5) / h,
         (src.left + src.width - 0.5) / w, (src.top + src.height - 0.5) / h);
     const pass = ppl.addRenderPass(
@@ -230,7 +232,7 @@ export function addCopyToScreenPass(
         LoadOp.CLEAR, StoreOp.STORE,
         sClearColorTransparentBlack);
     pass.addTexture(input, 'inputTexture');
-    pass.setVec4('uvRect', cameraConfigs.uvRect);
+    pass.setVec4('uvRect', cameraConfigs.copyUVRect);
     pass.setVec4('uvClamp', cameraConfigs.uvClamp);
     pass.addQueue(rendering.QueueHint.OPAQUE)
         .addFullscreenQuad(cameraConfigs.copyAndTonemapMaterial, 1);
@@ -1917,6 +1919,9 @@ if (rendering) {
             // camera.viewport 已使用后端的 Y 轴方向，复制时无需额外翻转。
             setCameraViewport(cameraConfigs.viewport, camera, cameraConfigs.nativeWidth, cameraConfigs.nativeHeight);
             setCameraViewport(cameraConfigs.renderViewport, camera, cameraConfigs.width, cameraConfigs.height);
+            const { viewport, nativeWidth, nativeHeight } = cameraConfigs;
+            cameraConfigs.uvRect.set(viewport.width / nativeWidth, viewport.height / nativeHeight,
+                viewport.left / nativeWidth, viewport.top / nativeHeight);
 
             // Radiance
             cameraConfigs.enableHDR = cameraConfigs.enableFullPipeline
