@@ -1,5 +1,11 @@
 apply plugin: 'com.android.library'
 
+def googleBillingEnabled = project.findProperty("PROP_ENABLE_GOOGLE_BILLING")?.toBoolean()
+if (googleBillingEnabled && PROP_MIN_SDK_VERSION.toInteger() < 23) {
+    throw new GradleException("Google Play Billing requires PROP_MIN_SDK_VERSION to be at least 23 " +
+            "(currently ${PROP_MIN_SDK_VERSION}). Raise the minimum SDK or disable PROP_ENABLE_GOOGLE_BILLING.")
+}
+
 android {
     compileSdkVersion PROP_COMPILE_SDK_VERSION.toInteger()
     namespace 'com.cocos.lib'
@@ -21,7 +27,7 @@ android {
         manifest.srcFile "AndroidManifest.xml"
     }
 
-    if(project.hasProperty("PROP_ENABLE_GOOGLE_BILLING") && project.PROP_ENABLE_GOOGLE_BILLING.toBoolean()) {
+    if (googleBillingEnabled) {
         sourceSets.main.java.srcDirs += ["../java/vendor/billing"]
     }
 
@@ -45,10 +51,8 @@ android {
 
 dependencies {
     api fileTree(include: ['*.jar'], dir: '../java/libs')
-    if(project.hasProperty("PROP_ENABLE_GOOGLE_BILLING") && project.PROP_ENABLE_GOOGLE_BILLING.toBoolean()) {
-        implementation("com.android.billingclient:billing") {
-            version { strictly "8.+" }
-        }
+    if (googleBillingEnabled) {
+        implementation "com.android.billingclient:billing:8.+"
     }
     if(project.hasProperty("PROP_ENABLE_GOOGLE_PLAY_GAMES") && project.PROP_ENABLE_GOOGLE_PLAY_GAMES.toBoolean()) {
         implementation "com.google.android.gms:play-services-games-v2:+"
