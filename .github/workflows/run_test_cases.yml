@@ -1,16 +1,23 @@
 name: run test cases
 run-name: >-
-  ${{ (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && 'CCTest manual · PR-TEST' ||
-      github.event_name == 'schedule' && 'CCTest nightly · PR-TEST' ||
+  ${{ github.event_name == 'workflow_dispatch' && 'CCTest manual · PR-TEST' ||
+      github.event.schedule == '0 3 * * *' && 'CCTest nightly · 03:00' ||
+      github.event.schedule == '0 4 * * *' && 'CCTest retry check · 04:00' ||
+      github.event.schedule == '0 5 * * *' && 'CCTest retry check · 05:00' ||
+      github.event.schedule == '0 6 * * *' && 'CCTest final check · 06:00' ||
       format('CCTest PR #{0}', github.event.pull_request.number || github.event.issue.number) }}
 
 on:
-  # One-time pre-merge validation, only on creation of the test branch.
-  push:
-    branches: [cctest-opt]
   workflow_dispatch:
   schedule:
+    # At 06:00 report unfinished coverage, without starting or canceling any tests.
     - cron: '0 3 * * *'
+      timezone: Asia/Shanghai
+    - cron: '0 4 * * *'
+      timezone: Asia/Shanghai
+    - cron: '0 5 * * *'
+      timezone: Asia/Shanghai
+    - cron: '0 6 * * *'
       timezone: Asia/Shanghai
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -21,9 +28,9 @@ permissions:
   contents: read
   pull-requests: read
 
-# Only PR updates supersede each other. Keep nightly runs separate and serialize them.
+# Do not queue hourly checks behind the self-hosted jobs they need to inspect.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -38,13 +45,16 @@ env:
 jobs:
   Select-CCTest-Plan:
     if: >-
-      (github.event_name == 'push' && github.event.created && github.repository == 'cocos/cocos4') ||
       ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'cocos/cocos4') ||
       (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event.issue.pull_request &&
        (github.event.comment.body == '@cocos-robot run test cases' ||
         github.event.comment.body == '@cocos-robot run-test-cases-custom'))
     runs-on: ubuntu-latest
+    # Serialize dispatch decisions only, including the upload of the pinned selection.
+    concurrency:
+      group: cctest-select-${{ github.event_name == 'schedule' && 'nightly' || github.run_id }}
+      cancel-in-progress: false
     timeout-minutes: 8
     permissions:
       contents: read
@@ -52,40 +62,11 @@ jobs:
       pull-requests: read
       copilot-requests: write
     outputs:
+      windows: ${{ steps.select.outputs.windows }}
+      macos: ${{ steps.select.outputs.macos }}
       mode: ${{ steps.select.outputs.mode }}
       selection: ${{ steps.select.outputs.selection }}
     steps:
-      - name: Find the previous completed nightly, including failed tests
-        id: previous
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-        continue-on-error: true
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { data } = await github.rest.actions.listWorkflowRuns({
-              ...context.repo, workflow_id: 'run_test_cases.yml', event: 'schedule',
-              branch: context.payload.repository?.default_branch || process.env.GITHUB_REF_NAME, status: 'completed', per_page: 30,
-            });
-            const prior = data.workflow_runs.find(r => r.run_number < context.runNumber &&
-              r.event === 'schedule' && r.head_branch === (context.payload.repository?.default_branch || process.env.GITHUB_REF_NAME) &&
-              ['success', 'failure'].includes(r.conclusion));
-            if (!prior) return;
-            core.setOutput('run', String(prior.id));
-            core.setOutput('attempt', String(prior.run_attempt));
-            core.setOutput('sha', prior.head_sha);
-            core.setOutput('created', prior.created_at);
-
-      - name: Read previous nightly reports
-        id: history
-        if: steps.previous.outputs.run != ''
-        continue-on-error: true
-        uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ steps.previous.outputs.run }}
-          pattern: cctest-*-${{ steps.previous.outputs.attempt }}
-          path: ${{ runner.temp }}/nightly-history
-
       - name: Set up Copilot runtime
         if: >-
           vars.CCTEST_COPILOT_ENABLED == 'true' && github.actor != 'dependabot[bot]' &&
@@ -105,64 +86,191 @@ jobs:
           PILOT: ${{ vars.CCTEST_MODE }}
           PLANS: ${{ vars.CCTEST_WINDOWS_SMOKE_PLANS }}
           USE_AI: ${{ steps.node.outcome == 'success' }}
-          PRIOR_RUN: ${{ steps.previous.outputs.run }}
-          PRIOR_ATTEMPT: ${{ steps.previous.outputs.attempt }}
-          PRIOR_SHA: ${{ steps.previous.outputs.sha }}
-          PRIOR_DATE: ${{ steps.previous.outputs.created }}
-          HISTORY_READY: ${{ steps.history.outcome == 'success' }}
         with:
           script: |
             const publish = result => {
               const json = JSON.stringify(result);
               require('node:fs').writeFileSync(process.env.RUNNER_TEMP + '/selection.json', json);
               core.setOutput('mode', result.mode);
+              const targets = result.targets ?? (result.mode === 'full' ? ['windows', 'macos'] : result.mode === 'smoke' ? ['windows'] : []);
+              for (const host of ['windows', 'macos']) core.setOutput(host, String(targets.includes(host)));
               core.setOutput('selection', json);
             };
-            if (['schedule', 'workflow_dispatch', 'push'].includes(context.eventName)) {
-              const env = process.env;
-              const ref = context.payload.repository?.default_branch || env.GITHUB_REF_NAME;
-              const head = context.eventName === 'schedule' ? context.sha :
-                (await github.rest.repos.getCommit({ ...context.repo, ref })).data.sha;
-              // Pin both repositories once. The test project has a different default branch.
+            if (['schedule', 'workflow_dispatch'].includes(context.eventName)) {
+              const { actions } = github.rest;
+              const repo = context.repo;
+              const scheduled = context.eventName === 'schedule';
+              const ref = context.payload.repository?.default_branch || process.env.GITHUB_REF_NAME;
+              const repoUrl = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY;
               const project = 'https://github.com/cocos/cocos-test-projects';
-              const { stdout } = await exec.getExecOutput('git', [
-                'ls-remote', '--exit-code', project + '.git', 'refs/heads/' + ref,
-              ]);
-              const testSha = stdout.split(/\s/)[0];
               const sha = /^[a-f0-9]{40}$/;
-              if (!sha.test(testSha) || !sha.test(head)) throw Error('Invalid nightly revision');
-              const previous = {};
-              const engine = env.GITHUB_SERVER_URL + '/' + env.GITHUB_REPOSITORY;
-              const summary = core.summary.addHeading('Nightly PR-TEST · ' + ref)
-                .addRaw('Engine ' + head + '\n\nTest project ' + testSha + '\n\n');
-              if (env.PRIOR_RUN && sha.test(env.PRIOR_SHA)) {
-                summary.addLink('Previous nightly · ' + env.PRIOR_DATE, engine + '/actions/runs/' + env.PRIOR_RUN)
-                  .addRaw(' · ').addLink('Engine changes', engine + '/compare/' + env.PRIOR_SHA + '...' + head);
-                for (const os of ['Windows', 'macOS']) {
-                  if (env.HISTORY_READY !== 'true') break;
-                  try {
-                    const path = env.RUNNER_TEMP + '/nightly-history/cctest-' + os + '-' + env.PRIOR_ATTEMPT + '/cctest-result.json';
-                    const old = JSON.parse(require('node:fs').readFileSync(path, 'utf8'));
-                    if (!old.nightly || old.head !== env.PRIOR_SHA || old.ref !== ref || old.runner !== os.toLowerCase() ||
-                        old.mode !== 'full' || old.plan !== 'PR-TEST' || !sha.test(old.testSha) ||
-                        !['PASS','FAIL','INCOMPLETE'].includes(old.status) ||
-                        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(old.job)) continue;
-                    previous[old.runner] = old.job;
-                    if (old.testSha !== testSha) summary.addRaw('\n\n').addLink(os + ' test project changes',
-                      project + '/compare/' + old.testSha + '...' + testSha);
-                  } catch { core.warning(os + ' nightly result unavailable. Running without this baseline.'); }
+              const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+              const hosts = [
+                ['windows', 'Windows', 'Win-RunTestCases', ['windows','android','wechatgame']],
+                ['macos', 'macOS', 'macOS-RunTestCases', ['web-mobile','ios','mac']],
+              ];
+              const localDay = date => new Date(date).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+              const slot = scheduled ? Number(context.payload.schedule.split(' ')[1]) : null;
+              const now = Date.now();
+              const day = localDay(now);
+              const cutoff = Date.parse(day + 'T06:00:00+08:00');
+              const finalCheck = scheduled && (slot === 6 || now >= cutoff);
+              const summary = core.summary.addHeading('PR-TEST · ' + (scheduled ? day + ' · 0' + slot + ':00 Shanghai' : 'manual'));
+              const loadFile = async (item, filename) => {
+                if (!item || item.expired) return;
+                if (item.size_in_bytes > 256 * 1024) throw Error('Oversized CCTest evidence');
+                const zip = await actions.downloadArtifact({ ...repo, artifact_id: item.id, archive_format: 'zip' });
+                const path = process.env.RUNNER_TEMP + '/evidence-' + item.id + '.zip';
+                require('node:fs').writeFileSync(path, Buffer.from(zip.data));
+                // Read one JSON member only. Never unpack or execute files from another run.
+                const json = require('node:child_process').execFileSync('unzip', ['-p', path, filename],
+                  { encoding: 'utf8', maxBuffer: 256 * 1024, timeout: 10000 });
+                return JSON.parse(json);
+              };
+              const matching = (a, b) => a?.nightly === true && a.day === b.day && a.ref === ref &&
+                a.mode === 'full' && a.plan === 'PR-TEST' && a.head === b.head && a.testSha === b.testSha;
+
+              // Aggregate per runner. A check with no tests must not replace the previous day's actual results.
+              async function inspect(runs, date, current) {
+                const state = { complete: {}, busy: {}, partial: {}, selection: null };
+                for (const run of runs.filter(r => localDay(r.created_at) === date)) {
+                  const params = { ...repo, run_id: run.id, per_page: 100 };
+                  const active = current && run.status !== 'completed';
+                  const jobs = active ? (await actions.listJobsForWorkflowRun(params)).data.jobs : [];
+                  const { data } = await actions.listWorkflowRunArtifacts(params);
+                  const artifacts = data.artifacts;
+                  const latest = key => artifacts.filter(a => a.name.startsWith('cctest-' + key + '-') &&
+                    /^\d+$/.test(a.name.split('-').pop()) && Number(a.name.split('-').pop()) <= run.run_attempt)
+                    .sort((a,b) => b.id - a.id)[0];
+                  const selection = await loadFile(latest('selection'), 'selection.json');
+                  if (selection?.day === date && selection.nightly && selection.ref === ref &&
+                      selection.mode === 'full' && selection.plan === 'PR-TEST' && selection.base === selection.head &&
+                      sha.test(selection.head) && sha.test(selection.testSha)) state.selection ??= selection;
+                  for (const [key, os, jobName, platforms] of hosts) {
+                    const job = jobs.find(j => j.name === jobName);
+                    if (active && !selection && !job && run.run_number > context.runNumber) continue;
+                    if (active && (job ? job.status !== 'completed' : (!selection || selection.targets.includes(key)))) {
+                      state.busy[key] = run.id;
+                    }
+                    if (!state.selection) continue;
+                    let result;
+                    try {
+                      result = await loadFile(latest(os), 'cctest-result.json');
+                    } catch {
+                      if (current) state.busy[key] = run.id;
+                      core.warning(os + ' result could not be read for run ' + run.id);
+                      continue;
+                    }
+                    if (!matching(result, state.selection) || result.runner !== key) continue;
+                    const entry = { run: run.id, result };
+                    if (['PASS','FAIL'].includes(result.status) && uuid.test(result.job) &&
+                        result.incomplete?.length === 0 && result.rows?.length === platforms.length &&
+                        platforms.every(p => result.rows.some(row => row.platform === p))) state.complete[key] = entry;
+                    else state.partial[key] = entry;
+                  }
+                }
+                return state;
+              }
+
+              let runs = [];
+              try {
+                const { data } = await actions.listWorkflowRuns({ ...repo, workflow_id: 'run_test_cases.yml',
+                  event: 'schedule', branch: ref, per_page: 30 });
+                runs = data.workflow_runs.filter(r => r.event === 'schedule' && r.head_branch === ref)
+                  .sort((a,b) => a.run_number - b.run_number);
+              } catch (e) {
+                if (scheduled) throw e; // Unknown activity must never trigger a duplicate dispatch.
+                core.warning('History unavailable. Continuing with the requested manual run.');
+              }
+              if (scheduled) {
+                const current = runs.find(r => r.id === context.runId) ??
+                  (await actions.getWorkflowRun({ ...repo, run_id: context.runId })).data;
+                if (localDay(current.created_at) !== day || Number(process.env.GITHUB_RUN_ATTEMPT) > 1 || now < Date.parse(day + 'T03:00:00+08:00')) {
+                  throw Error('Stale scheduled event. Use Run workflow for an independent manual run.');
                 }
               }
-              if (context.eventName === 'push') {
-                previous.windows = 'd50df6fa-aa15-440d-b82e-eaa36d5df9ee';
-                previous.macos = '08f2ddae-f150-4332-946d-30a4baec6b2e';
-                summary.addLink('Pre-merge reference · PR #467, run #1460', engine + '/actions/runs/49495537568');
+              runs = runs.filter(r => r.id !== context.runId);
+              const today = await inspect(scheduled ? runs : [], day, true);
+              const targets = [];
+              let failed = false;
+              for (const [key, os] of hosts) {
+                const done = today.complete[key];
+                const pending = today.partial[key]?.result.pending;
+                let busy = today.busy[key];
+                if (!done && !busy && !finalCheck && uuid.test(pending)) {
+                  // The scheduler may still own a device after GitHub has timed out.
+                  try {
+                    const res = await fetch('https://cctest.cocos.org/autotest/common/private/job/getStatusById?id=' + pending,
+                      { signal: AbortSignal.timeout(10000), redirect: 'error' });
+                    const { data, code } = await res.json();
+                    if (!res.ok || code !== 200 || data?.id !== pending || !['PASS','FAIL'].includes(data.status)) {
+                      busy = today.partial[key].run;
+                    }
+                  } catch {
+                    busy = today.partial[key].run;
+                    core.warning(os + ' CCTest status unknown. Deferring this runner only.');
+                  }
+                }
+                let status;
+                if (done) {
+                  status = done.result.status + ' · verified report';
+                  failed ||= done.result.status === 'FAIL';
+                } else if (busy) {
+                  status = 'queued, running or awaiting confirmation';
+                } else if (finalCheck) {
+                  status = 'missing or incomplete report';
+                } else {
+                  targets.push(key);
+                  status = today.partial[key] ? 'retry missing coverage' : 'run full suite';
+                }
+                const source = done?.run || busy || today.partial[key]?.run;
+                summary.addRaw('\n\n' + os + ' · ' + status + ' ');
+                if (source) summary.addLink('Actions run', repoUrl + '/actions/runs/' + source);
+                if (done) {
+                  summary.addRaw(' · ').addLink('CCTest report', 'https://cctest.cocos.org/#/reportview/PR-TEST/' + done.result.job + '/-1');
+                  for (const row of done.result.rows) {
+                    summary.addRaw('\n\n- ' + row.platform + ' · PASS ' + row.pass + ' · FAIL ' + row.fail.length +
+                      ' · SKIP ' + row.skip.length + ' · new ' + (row.baseline ? row.added.join(', ') || '0' : 'unclassified'));
+                  }
+                }
               }
-              summary.addRaw('\n\nPrevious reports available for comparison · ' +
-                (Object.keys(previous).join(', ') || 'none. Failures will be unclassified.') + '\n');
+              if (!targets.length) {
+                await summary.write();
+                if (finalCheck && Object.keys(today.complete).length < 2) core.setFailed('06:00 cutoff · full reports unavailable');
+                else if (failed) core.setFailed('CCTest test failures already recorded. No retry for failed assertions.');
+                return;
+              }
+
+              // First dispatch pins both repositories. Every repair for the same night reuses that snapshot.
+              let selection = today.selection;
+              if (!selection) {
+                const head = scheduled ? context.sha : (await github.rest.repos.getCommit({ ...repo, ref })).data.sha;
+                const { stdout } = await exec.getExecOutput('git', ['ls-remote', '--exit-code', project + '.git', 'refs/heads/' + ref]);
+                const testSha = stdout.split(/\s/)[0];
+                if (!sha.test(testSha) || !sha.test(head)) throw Error('Invalid full-suite revision');
+                selection = { nightly: true, day, pr: null, head, base: head, ref, testSha, previous: {},
+                  mode: 'full', plan: 'PR-TEST', index: '1,3,5', selected: [], rules: [] };
+                const priorDay = runs.map(r => localDay(r.created_at)).filter(d => d < day || !scheduled).pop();
+                if (priorDay) {
+                  try {
+                    const before = await inspect(runs, priorDay, false);
+                    if (before.selection) {
+                      const old = before.selection;
+                      summary.addRaw('\n\n').addLink('Engine changes since ' + priorDay, repoUrl + '/compare/' + old.head + '...' + head);
+                      if (testSha !== old.testSha) summary.addRaw(' · ').addLink('Test project changes',
+                        project + '/compare/' + old.testSha + '...' + testSha);
+                      for (const [key] of hosts) {
+                        const item = before.complete[key] || before.partial[key];
+                        if (uuid.test(item?.result.job)) selection.previous[key] = item.result.job;
+                      }
+                    }
+                  } catch { core.warning('No readable baseline. Current results will still be verified.'); }
+                }
+              }
+              summary.addRaw('\n\nEngine ' + selection.head + '\n\nTest project ' + selection.testSha +
+                '\n\nPrevious reports · ' + (Object.keys(selection.previous).join(', ') || 'none'));
               await summary.write();
-              publish({ nightly: true, pr: null, head, base: head, ref, testSha, previous,
-                mode: 'full', plan: 'PR-TEST', index: '1,3,5', selected: [], rules: [] });
+              publish({ ...selection, targets, cutoff: scheduled ? cutoff : null });
               return;
             }
             const params = { ...context.repo, pull_number: context.issue.number };
@@ -344,13 +452,21 @@ jobs:
           if-no-files-found: error
 
   Win-RunTestCases:
-    if: needs.Select-CCTest-Plan.outputs.mode == 'full' || needs.Select-CCTest-Plan.outputs.mode == 'smoke'
+    if: needs.Select-CCTest-Plan.outputs.windows == 'true'
     needs: Select-CCTest-Plan
     runs-on: self-hosted-win
     env: &case_env
       SELECTION: ${{ needs.Select-CCTest-Plan.outputs.selection }}
 
     steps: &win_steps
+      - &check_window
+        name: Check nightly dispatch window
+        if: github.event_name == 'schedule'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            if (Date.now() >= JSON.parse(process.env.SELECTION).cutoff) throw Error('06:00 passed while waiting for a runner');
+
       - &parse_pull_request
         name: Parse Pull Request
         id: parse_pr
@@ -468,7 +584,8 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            const { plan, ref, index } = JSON.parse(process.env.SELECTION);
+            const { plan, ref, index, cutoff } = JSON.parse(process.env.SELECTION);
+            if (cutoff && Date.now() >= cutoff) throw Error('Nightly cutoff reached before scheduling');
             const windows = process.platform === 'win32';
             const indexes = windows ? index : '0,2,4';
             const devices = windows ? 'E:\\cctest\\devices.json' : '/Users/admin/Documents/cctest/devices.json';
@@ -480,7 +597,10 @@ jobs:
             let block = '';
             const stdline = line => {
               const id = line.match(/\.{5}jobId:\s*([a-f0-9-]{36})\s*$/i)?.[1];
-              if (id) ids.add(id);
+              if (id && !ids.has(id)) {
+                ids.add(id);
+                core.setOutput('pending_id', ids.size === 1 ? id : '');
+              }
               if (line.includes("type: 'platformEnd'")) block = line;
               else if (block) block += '\n' + line;
               if (block.length > 1500) block = '';
@@ -524,6 +644,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           JOB_ID: ${{ steps.run_test_cases.outputs.fresh_id }}
+          PENDING_ID: ${{ steps.run_test_cases.outputs.pending_id }}
           REPORTED_ID: ${{ steps.run_test_cases.outputs.jobid }}
           STATUS: ${{ steps.run_test_cases.outputs.status }}
           OUTCOME: ${{ steps.run_test_cases.outcome }}
@@ -539,7 +660,8 @@ jobs:
             const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
             const valid = uuid.test(env.JOB_ID) && env.JOB_ID === env.REPORTED_ID;
             const report = { pr: s.pr, head: s.head, base: s.base, mode: s.mode, plan: s.plan,
-              nightly: !!s.nightly, ref: s.ref, testSha: s.testSha,
+              nightly: !!s.nightly, ref: s.ref, testSha: s.testSha, day: s.day,
+              pending: s.cutoff && uuid.test(env.PENDING_ID) ? env.PENDING_ID : '',
               runner, job: valid ? env.JOB_ID : '', status: 'INFRA', rows: [], incomplete: [] };
             // Reporter stages help distinguish a build/boot failure from a failed image comparison.
             report.stages = [];
@@ -699,12 +821,13 @@ jobs:
             if (process.env.RESULT !== 'PASS') core.setFailed('CCTest ' + (process.env.RESULT || 'missing result'));
 
   macOS-RunTestCases:
-    if: needs.Select-CCTest-Plan.outputs.mode == 'full'
+    if: needs.Select-CCTest-Plan.outputs.macos == 'true'
     needs: Select-CCTest-Plan
     runs-on: self-hosted-mac
     env: *case_env
 
     steps: &mac_steps
+      - *check_window
       - *parse_pull_request
       - *checkout_engine
       - *merge_engine
