@@ -1,57 +1,566 @@
 name: run test cases
+# Leave the legacy run name empty so GitHub uses its event-specific default.
 run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' && 'CCTest manual · PR-TEST' ||
-      github.event.schedule == '0 3 * * *' && 'CCTest nightly · 03:00' ||
-      github.event.schedule == '0 4 * * *' && 'CCTest retry check · 04:00' ||
-      github.event.schedule == '0 5 * * *' && 'CCTest retry check · 05:00' ||
-      github.event.schedule == '0 6 * * *' && 'CCTest final check · 06:00' ||
-      format('CCTest PR #{0}', github.event.pull_request.number || github.event.issue.number) }}
+  ${{ github.event_name == 'schedule' && (github.event.schedule == '0 3 * * *' && 'CCTest nightly · 03:00' || 'CCTest retry check · 05:00') ||
+      github.event_name == 'workflow_dispatch' && 'CCTest manual · PR-TEST' ||
+      (github.event.action == 'created' && github.event.issue.pull_request && github.event.comment.body == '@cocos-robot cctest' &&
+       format('CCTest smart PR #{0}', github.event.issue.number)) || '' }}
 
 on:
   workflow_dispatch:
   schedule:
-    # At 06:00 report unfinished coverage, without starting or canceling any tests.
     - cron: '0 3 * * *'
-      timezone: Asia/Shanghai
-    - cron: '0 4 * * *'
       timezone: Asia/Shanghai
     - cron: '0 5 * * *'
       timezone: Asia/Shanghai
-    - cron: '0 6 * * *'
-      timezone: Asia/Shanghai
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
-    types: [created]
+    types: [created, edited]
 
-permissions:
-  contents: read
-  pull-requests: read
+permissions: read-all
 
-# Do not queue hourly checks behind the self-hosted jobs they need to inspect.
+# github.head_ref is only defined on pull_request events
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.actor }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
 
-# Default: recommend on each ready PR, keep the existing checkbox for full comparison runs.
-# CCTEST_MODE=smoke opts into automatic Windows plans. Full PR runs then require a maintainer comment.
-# Scheduled runs always use the full suite and the previous nightly, independent of all pilot variables.
-# CCTEST_WINDOWS_SMOKE_PLANS=["PLAN-A","PLAN-B"] lists published CCTest IDs, never CLI arguments.
-# CCTEST_COPILOT_ENABLED=true enables optional selection and failure triage on same-repository PRs.
-# CCTEST_BASELINE_JOBS={"v4.0.0":{"windows":"<uuid>","macos":"<uuid>"}} pins reviewed full reports.
 jobs:
+  Win-RunTestCases:
+    if: |
+      contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
+      contains(github.event.comment.body, '@cocos-robot run test cases')
+
+    runs-on: self-hosted-win
+
+    steps:
+      - &parse_pull_request
+        name: Parse Pull Request
+        id: parse_pr
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data: pr } = await github.rest.pulls.get({
+              ...context.repo,
+              pull_number: context.issue.number,
+            });
+            const triggerTimestamp = context.payload.comment?.created_at || context.payload.pull_request?.updated_at;
+            const triggerTime = Date.parse(triggerTimestamp);
+            const prUpdatedTime = Date.parse(pr.updated_at);
+            if (!Number.isFinite(triggerTime) || !Number.isFinite(prUpdatedTime)) {
+              core.setFailed('Could not read the trigger and pull request timestamps.');
+              return;
+            }
+            if (triggerTime > prUpdatedTime) {
+              core.setFailed('The trigger timestamp is newer than the pull request update timestamp.');
+              return;
+            }
+
+            core.setOutput('pr_html_url', pr.html_url);
+            core.setOutput('pr_author', pr.user.login);
+            core.setOutput('pr_head_ref', pr.head.ref);
+            core.setOutput('pr_head_sha', pr.head.sha);
+            core.setOutput('pr_base_ref', pr.base.ref);
+            core.setOutput('pr_base_sha', pr.base.sha);
+
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+
+      - name: Checkout rebase
+        env:
+          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
+        shell: bash
+        run: |
+          set -x
+          echo "before whoami"
+          whoami
+          git fetch origin
+          git reset --hard
+          echo "Branch name required: $BASE" 
+          git checkout origin/$BASE
+          git pull origin $BASE --allow-unrelated-histories
+          git branch -D $BASE 
+          git branch $BASE
+          echo "PR_NUMBER: $PR_NUMBER"
+          git branch -D pull-$PR_NUMBER || true
+          git fetch origin $HEAD:pull-$PR_NUMBER
+          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
+      
+      - &setup_node
+        name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18.x'
+
+      - &windows_external
+        name: Download external libraries
+        shell: bash
+        run: |
+          set -x
+          EXT_VERSION=`node ./.github/workflows/get-native-external-version.js`
+          PRECLONE_EXTERNAL="E:/preclone/cocos-engine-external"
+          if [ ! -d $PRECLONE_EXTERNAL ]; then
+              mkdir -p $PRECLONE_EXTERNAL
+              git clone https://github.com/cocos/cocos-engine-external $PRECLONE_EXTERNAL
+          else
+              echo "directory $PRECLONE_EXTERNAL is ready"
+          fi
+          if [ ! -d native/external ]; then
+              mkdir native/external
+          fi
+          git -C $PRECLONE_EXTERNAL reset --hard
+          git -C $PRECLONE_EXTERNAL fetch --all --prune
+          git -C $PRECLONE_EXTERNAL archive --format=tar $EXT_VERSION | tar -C native/external -xf -
+      
+      - &bindings
+        name: Generate bindings
+        run: |
+          cd ./native/tools/swig-config
+          echo "Create auto-generated jsbinding glue codes."
+          node genbindings.js &&
+          git status
+      
+      - &install
+        name: npm install
+        run: |
+          npm -v
+          npm install --registry https://registry.npmmirror.com
+      
+      - &checkout_test_projects_windows
+        name: Checkout test-projects
+        env:
+          PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
+        shell: bash
+        run: |
+          set -x
+          TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
+          CCTEST_PLUGINS="E:/pr-test/TestPlugin"
+          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
+              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
+          fi
+          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
+          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
+          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
+          # Remove untracked assets left by previous test runs before switching commits.
+          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
+          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
+          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
+          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
+          7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+
+      - name: Run test cases
+        timeout-minutes: 100
+        id: run_test_cases
+        run: |
+          scheduler cicd -p PR-TEST -v ${{ steps.parse_pr.outputs.pr_base_ref }} -g PR-TEST -i "1,3,5" -d  E:\cctest\devices.json -r https://cctest.cocos.org 
+          $JOBID = Get-Content C:\Users\Administrator\AppData\Roaming\npm\node_modules\@cctest\scheduler\logs\PR-TEST\nowJobId.log
+          cd ..
+          pwd
+          python3 -u ./python/main.py  --target=job_editor --jobid=$JOBID
+      
+      - name: Write comment body and issue number to file
+        uses: actions/github-script@v7
+        env:
+          PR_AUTHOR: ${{ steps.parse_pr.outputs.pr_author }}
+          EDITOR_VERSION: ${{ steps.run_test_cases.outputs.editor }}
+          TASK_STATUS: ${{ steps.run_test_cases.outputs.status }}
+          TASK_REPORT: ${{ steps.run_test_cases.outputs.report }}
+          JOB_ID: ${{ steps.run_test_cases.outputs.jobid }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            fs.writeFileSync('commentwin.txt', `@${process.env.PR_AUTHOR}, Please check the result of \`run test cases\`:
+            - Test Platform: PR-Test
+            - Editor Version: ${process.env.EDITOR_VERSION}
+            - Task Result: ${process.env.TASK_STATUS}
+            - Task URL: https://cctest.cocos.org/#/reportview/PR-TEST/${process.env.JOB_ID}/-1
+            - GitHub Action: https://github.com/cocos/cocos4/actions/runs/${process.env.GITHUB_RUN_ID}
+            ## Task Details
+            ${process.env.TASK_REPORT}`);
+      
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: commentwin.txt
+          path: |
+            commentwin.txt
+
+  macOS-RunTestCases:
+    if: |
+      contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
+      contains(github.event.comment.body, '@cocos-robot run test cases')
+    runs-on: self-hosted-mac
+
+    steps:
+      - *parse_pull_request
+
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+
+      - name: Checkout rebase
+        env:
+          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
+        run: |
+          git fetch origin
+          git reset --hard   
+          git checkout origin/$BASE
+          git pull origin $BASE --allow-unrelated-histories
+          git branch -D $BASE
+          git branch $BASE
+          git branch -D pull-$PR_NUMBER || true
+          git fetch origin $HEAD:pull-$PR_NUMBER
+          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
+      
+      - *setup_node
+
+      - name: Download external libraries
+        shell: bash
+        run: |
+          set -x
+          EXT_VERSION=`node ./.github/workflows/get-native-external-version.js`
+          PRECLONE_EXTERNAL="/Users/admin/Documents/actions-runner/preclone/cocos-engine-external"
+          if [ ! -d $PRECLONE_EXTERNAL ]; then
+              echo "create directory $PRECLONE_EXTERNAL"
+              # remove all sub-folders
+              rm -rf /Users/admin/Documents/actions-runner/preclone
+              mkdir -p $PRECLONE_EXTERNAL
+              git clone https://github.com/cocos/cocos-engine-external $PRECLONE_EXTERNAL
+          else
+              echo "directory $PRECLONE_EXTERNAL is ready"
+          fi
+          if [ ! -d native/external ]; then
+              mkdir native/external
+          fi
+          git -C $PRECLONE_EXTERNAL reset --hard
+          git -C $PRECLONE_EXTERNAL fetch --all --prune
+          git -C $PRECLONE_EXTERNAL archive --format=tar $EXT_VERSION | tar -C native/external -xf -
+      
+      - name: Generate bindings
+        run: |
+          cd ./native/tools/swig-config
+          echo "Create auto-generated jsbinding glue codes."
+          node genbindings.js &&
+          git status
+      
+      - name: npm install
+        run: |
+          npm -v
+          npm install --registry https://registry.npmmirror.com
+      
+      - &checkout_test_projects_macos
+        name: Checkout test-projects
+        env:
+          PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
+        shell: bash
+        run: |
+          set -x
+          TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
+          CCTEST_PLUGINS="../../TestPlugin"
+          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
+              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
+          fi
+          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
+          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
+          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
+          # Remove untracked assets left by previous test runs before switching commits.
+          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
+          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
+          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
+          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
+          unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+      
+      - name: Run test cases
+        timeout-minutes: 100
+        id: run_test_cases
+        run: |
+          scheduler cicd -p PR-TEST -v ${{ steps.parse_pr.outputs.pr_base_ref }} -g PR-TEST -i 0,2,4 -d  /Users/admin/Documents/cctest/devices.json  -r https://cctest.cocos.org 
+          JOBID=`cat  /usr/local/lib/node_modules/@cctest/scheduler/logs/PR-TEST/nowJobId.log`
+          cd ..
+          python3 -u ./python/main.py  --target=job_editor --jobid=$JOBID
+      
+      - name: Write comment body and issue number to file
+        uses: actions/github-script@v7
+        env:
+          PR_AUTHOR: ${{ steps.parse_pr.outputs.pr_author }}
+          EDITOR_VERSION: ${{ steps.run_test_cases.outputs.editor }}
+          TASK_STATUS: ${{ steps.run_test_cases.outputs.status }}
+          TASK_REPORT: ${{ steps.run_test_cases.outputs.report }}
+          JOB_ID: ${{ steps.run_test_cases.outputs.jobid }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            fs.writeFileSync('pr.txt', process.env.PR_NUMBER);
+            fs.writeFileSync('comment.txt', `@${process.env.PR_AUTHOR}, Please check the result of \`run test cases\`:
+            - Test Platform: PR-Test
+            - Editor Version: ${process.env.EDITOR_VERSION}
+            - Task Result: ${process.env.TASK_STATUS}
+            - Task URL: https://cctest.cocos.org/#/reportview/PR-TEST/${process.env.JOB_ID}/-1
+            - GitHub Action: https://github.com/cocos/cocos4/actions/runs/${process.env.GITHUB_RUN_ID}
+            ## Task Details
+            ${process.env.TASK_REPORT}`);
+      
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr.txt
+          path: |
+            pr.txt
+      
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: comment.txt
+          path: |
+            comment.txt
+
+
+  Win-RunTestCasesCustom:
+    if: |
+      contains(github.event.comment.body, '@cocos-robot run-test-cases-custom')
+
+    runs-on: self-hosted-win
+
+    steps:
+      - *parse_pull_request
+
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+
+      - name: Checkout rebase
+        env:
+          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
+        shell: bash
+        run: |
+          set -x
+          echo "before whoami"
+          whoami
+          git fetch origin
+          git reset --hard
+          echo "Branch name required: $BASE" 
+          git checkout origin/$BASE
+          git pull origin $BASE --allow-unrelated-histories
+          git branch -D $BASE 
+          git branch $BASE
+          echo "PR_NUMBER: $PR_NUMBER"
+          git branch -D pull-$PR_NUMBER || true
+          git fetch origin $HEAD:pull-$PR_NUMBER
+          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
+      
+      - *setup_node
+
+      - name: Download external libraries
+        shell: bash
+        run: |
+          set -x
+          EXT_VERSION=`node ./.github/workflows/get-native-external-version.js`
+          PRECLONE_EXTERNAL="E:/preclone/cocos-engine-external"
+          if [ ! -d $PRECLONE_EXTERNAL ]; then
+              mkdir -p $PRECLONE_EXTERNAL
+              git clone https://github.com/cocos/cocos-engine-external $PRECLONE_EXTERNAL
+          else
+              echo "directory $PRECLONE_EXTERNAL is ready"
+          fi
+          if [ ! -d native/external ]; then
+              mkdir native/external
+          fi
+          git -C $PRECLONE_EXTERNAL reset --hard
+          git -C $PRECLONE_EXTERNAL fetch --all --prune
+          git -C $PRECLONE_EXTERNAL archive --format=tar $EXT_VERSION | tar -C native/external -xf -
+      
+      - name: Generate bindings
+        run: |
+          cd ./native/tools/swig-config
+          echo "Create auto-generated jsbinding glue codes."
+          node genbindings.js &&
+          git status
+      
+      - name: npm install
+        run: |
+          npm -v
+          npm install --registry https://registry.npmmirror.com
+      
+      - *checkout_test_projects_windows
+
+      - name: Run test cases
+        timeout-minutes: 100
+        id: run_test_cases
+        run: |
+          scheduler cicd -p PR-TEST-DEFERRED -v ${{ steps.parse_pr.outputs.pr_base_ref }} -g PR-TEST -i "1,3,5" -d  E:\cctest\devices.json -r https://cctest.cocos.org 
+          $JOBID = Get-Content C:\Users\Administrator\AppData\Roaming\npm\node_modules\@cctest\scheduler\logs\PR-TEST\nowJobId.log
+          cd ..
+          pwd
+          python3 -u ./python/main.py  --target=job_editor --jobid=$JOBID
+      
+      - name: Write comment body and issue number to file
+        uses: actions/github-script@v7
+        env:
+          PR_AUTHOR: ${{ steps.parse_pr.outputs.pr_author }}
+          EDITOR_VERSION: ${{ steps.run_test_cases.outputs.editor }}
+          TASK_STATUS: ${{ steps.run_test_cases.outputs.status }}
+          TASK_REPORT: ${{ steps.run_test_cases.outputs.report }}
+          JOB_ID: ${{ steps.run_test_cases.outputs.jobid }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            fs.writeFileSync('commentwin.txt', `@${process.env.PR_AUTHOR}, Please check the result of \`run test cases\`:
+            - Test Platform: PR-Test
+            - Editor Version: ${process.env.EDITOR_VERSION}
+            - Task Result: ${process.env.TASK_STATUS}
+            - Task URL: https://cctest.cocos.org/#/reportview/PR-TEST/${process.env.JOB_ID}/-1
+            - GitHub Action: https://github.com/cocos/cocos4/actions/runs/${process.env.GITHUB_RUN_ID}
+            ## Task Details
+            ${process.env.TASK_REPORT}`);
+      
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: commentwin.txt
+          path: |
+            commentwin.txt
+
+  macOS-RunTestCasesCustom:
+    if: |
+      contains(github.event.comment.body, '@cocos-robot run-test-cases-custom')
+    runs-on: self-hosted-mac
+
+    steps:
+      - *parse_pull_request
+
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+
+      - name: Checkout rebase
+        env:
+          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
+        run: |
+          git fetch origin
+          git reset --hard   
+          git checkout origin/$BASE
+          git pull origin $BASE --allow-unrelated-histories
+          git branch -D $BASE
+          git branch $BASE
+          git branch -D pull-$PR_NUMBER || true
+          git fetch origin $HEAD:pull-$PR_NUMBER
+          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
+      
+      - *setup_node
+
+      - name: Download external libraries
+        shell: bash
+        run: |
+          set -x
+          EXT_VERSION=`node ./.github/workflows/get-native-external-version.js`
+          PRECLONE_EXTERNAL="/Users/admin/Documents/actions-runner/preclone/cocos-engine-external"
+          if [ ! -d $PRECLONE_EXTERNAL ]; then
+              echo "create directory $PRECLONE_EXTERNAL"
+              # remove all sub-folders
+              rm -rf /Users/admin/Documents/actions-runner/preclone
+              mkdir -p $PRECLONE_EXTERNAL
+              git clone https://github.com/cocos/cocos-engine-external $PRECLONE_EXTERNAL
+          else
+              echo "directory $PRECLONE_EXTERNAL is ready"
+          fi
+          if [ ! -d native/external ]; then
+              mkdir native/external
+          fi
+          git -C $PRECLONE_EXTERNAL reset --hard
+          git -C $PRECLONE_EXTERNAL fetch --all --prune
+          git -C $PRECLONE_EXTERNAL archive --format=tar $EXT_VERSION | tar -C native/external -xf -
+      
+      - name: Generate bindings
+        run: |
+          cd ./native/tools/swig-config
+          echo "Create auto-generated jsbinding glue codes."
+          node genbindings.js &&
+          git status
+      
+      - name: npm install
+        run: |
+          npm -v
+          npm install --registry https://registry.npmmirror.com
+      
+      - *checkout_test_projects_macos
+      
+      - name: Run test cases
+        timeout-minutes: 100
+        id: run_test_cases
+        run: |
+          scheduler cicd -p PR-TEST-DEFERRED -v ${{ steps.parse_pr.outputs.pr_base_ref }} -g PR-TEST -i 0,2,4 -d  /Users/admin/Documents/cctest/devices.json  -r https://cctest.cocos.org 
+          JOBID=`cat  /usr/local/lib/node_modules/@cctest/scheduler/logs/PR-TEST/nowJobId.log`
+          cd ..
+          python3 -u ./python/main.py  --target=job_editor --jobid=$JOBID
+      
+      - name: Write comment body and issue number to file
+        uses: actions/github-script@v7
+        env:
+          PR_AUTHOR: ${{ steps.parse_pr.outputs.pr_author }}
+          EDITOR_VERSION: ${{ steps.run_test_cases.outputs.editor }}
+          TASK_STATUS: ${{ steps.run_test_cases.outputs.status }}
+          TASK_REPORT: ${{ steps.run_test_cases.outputs.report }}
+          JOB_ID: ${{ steps.run_test_cases.outputs.jobid }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        with:
+          script: |
+            const fs = require('fs');
+            fs.writeFileSync('pr.txt', process.env.PR_NUMBER);
+            fs.writeFileSync('comment.txt', `@${process.env.PR_AUTHOR}, Please check the result of \`run test cases\`:
+            - Test Platform: PR-Test
+            - Editor Version: ${process.env.EDITOR_VERSION}
+            - Task Result: ${process.env.TASK_STATUS}
+            - Task URL: https://cctest.cocos.org/#/reportview/PR-TEST/${process.env.JOB_ID}/-1
+            - GitHub Action: https://github.com/cocos/cocos4/actions/runs/${process.env.GITHUB_RUN_ID}
+            ## Task Details
+            ${process.env.TASK_REPORT}`);
+      
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr.txt
+          path: |
+            pr.txt
+      
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: comment.txt
+          path: |
+            comment.txt
+
+  # Nightly, manual and @cocos-robot cctest only. The four original jobs above remain independent.
+  # CCTEST_WINDOWS_SMOKE_PLANS=["PLAN-A","PLAN-B"] lists published Windows plans.
+  # CCTEST_COPILOT_ENABLED=true opts in to recommendations and failure triage.
+  # CCTEST_BASELINE_JOBS={"v4.0.0":{"windows":"<uuid>"}} sets a reviewed reference for smart tests.
   Select-CCTest-Plan:
     if: >-
-      ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.repository == 'cocos/cocos4') ||
-      (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
-      (github.event.issue.pull_request &&
-       (github.event.comment.body == '@cocos-robot run test cases' ||
-        github.event.comment.body == '@cocos-robot run-test-cases-custom'))
+      github.repository == 'cocos/cocos4' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+        github.event.issue.pull_request && github.event.comment.body == '@cocos-robot cctest'))
     runs-on: ubuntu-latest
-    # Serialize dispatch decisions only, including the upload of the pinned selection.
+    # Serialize only the nightly decision and its snapshot, never the running device jobs.
     concurrency:
       group: cctest-select-${{ github.event_name == 'schedule' && 'nightly' || github.run_id }}
       cancel-in-progress: false
@@ -65,13 +574,11 @@ jobs:
       windows: ${{ steps.select.outputs.windows }}
       macos: ${{ steps.select.outputs.macos }}
       mode: ${{ steps.select.outputs.mode }}
+      nightly_error: ${{ steps.select.outputs.nightly_error }}
       selection: ${{ steps.select.outputs.selection }}
     steps:
       - name: Set up Copilot runtime
-        if: >-
-          vars.CCTEST_COPILOT_ENABLED == 'true' && github.actor != 'dependabot[bot]' &&
-          (github.event.pull_request.head.repo.full_name == github.repository ||
-           github.event.comment.body == '@cocos-robot run test cases')
+        if: github.event_name == 'issue_comment' && vars.CCTEST_COPILOT_ENABLED == 'true'
         id: node
         continue-on-error: true
         uses: actions/setup-node@v4
@@ -83,7 +590,6 @@ jobs:
         uses: actions/github-script@v7
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PILOT: ${{ vars.CCTEST_MODE }}
           PLANS: ${{ vars.CCTEST_WINDOWS_SMOKE_PLANS }}
           USE_AI: ${{ steps.node.outcome == 'success' }}
         with:
@@ -92,92 +598,94 @@ jobs:
               const json = JSON.stringify(result);
               require('node:fs').writeFileSync(process.env.RUNNER_TEMP + '/selection.json', json);
               core.setOutput('mode', result.mode);
-              const targets = result.targets ?? (result.mode === 'full' ? ['windows', 'macos'] : result.mode === 'smoke' ? ['windows'] : []);
-              for (const host of ['windows', 'macos']) core.setOutput(host, String(targets.includes(host)));
+              for (const host of ['windows', 'macos']) core.setOutput(host, String(result.targets.includes(host)));
               core.setOutput('selection', json);
             };
+
+            const { actions } = github.rest;
+            const repo = context.repo;
+            const workflow = { ...repo, workflow_id: 'run_test_cases.yml' };
+            const ref = context.payload.repository?.default_branch || process.env.GITHUB_REF_NAME;
+            const repoUrl = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY;
+            const project = 'https://github.com/cocos/cocos-test-projects';
+            const sha = /^[a-f0-9]{40}$/;
+            const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+            const hosts = [
+              ['windows', 'Windows', ['windows','android','wechatgame']],
+              ['macos', 'macOS', ['web-mobile','ios','mac']],
+            ];
+            const localDay = date => new Date(date).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+            // Read only a named JSON member. Never extract or execute files from another run.
+            async function load(item, filename) {
+              if (!item || item.expired) return;
+              if (item.size_in_bytes > 256 * 1024) throw Error('Oversized CCTest evidence');
+              const zip = await actions.downloadArtifact({ ...repo, artifact_id: item.id, archive_format: 'zip' });
+              const path = process.env.RUNNER_TEMP + '/evidence-' + item.id + '.zip';
+              require('node:fs').writeFileSync(path, Buffer.from(zip.data));
+              const json = require('node:child_process').execFileSync('unzip', ['-p', path, filename],
+                { encoding: 'utf8', maxBuffer: 256 * 1024, timeout: 10000 });
+              return JSON.parse(json);
+            }
+
+            // Aggregate both scheduled runs. A check without tests must not replace a real report.
+            async function inspect(runs, date, current = false) {
+              const state = { complete: {}, busy: {}, partial: {}, slot: 0 };
+              for (const run of runs.filter(r => localDay(r.created_at) === date)) {
+                const params = { ...repo, run_id: run.id, per_page: 100 };
+                const active = current && run.status !== 'completed';
+                const jobs = active ? (await actions.listJobsForWorkflowRun(params)).data.jobs : [];
+                const { data } = await actions.listWorkflowRunArtifacts(params);
+                const artifact = key => data.artifacts.find(a => a.name === 'cctest-' + key + '-1');
+                const s = await load(artifact('selection'), 'selection.json');
+                if (s) {
+                  if (s.day !== date || !s.nightly || s.ref !== ref || s.mode !== 'full' || s.plan !== 'PR-TEST' ||
+                      !sha.test(s.head) || s.base !== s.head || !sha.test(s.testSha)) throw Error('Invalid nightly snapshot');
+                  state.selection ??= s;
+                  state.slot = Math.max(state.slot, s.slot ?? 3);
+                }
+                for (const [key, os, platforms] of hosts) {
+                  const job = jobs.find(j => j.name === 'CCTest-Nightly-' + os);
+                  if (active && !s && !job && run.run_number > context.runNumber) continue;
+                  if (active && (job ? job.status !== 'completed' : (!s || s.targets.includes(key)))) state.busy[key] = run.id;
+                  if (!s || !artifact(os)) continue;
+                  let result;
+                  try {
+                    result = await load(artifact(os), 'cctest-result.json');
+                  } catch {
+                    if (current) state.busy[key] = run.id;
+                    core.warning(os + ' result could not be read for run ' + run.id);
+                    continue;
+                  }
+                  if (!result?.nightly || result.day !== date || result.ref !== ref || result.runner !== key ||
+                      result.mode !== 'full' || result.plan !== 'PR-TEST' || result.head !== state.selection.head ||
+                      result.testSha !== state.selection.testSha) continue;
+                  const entry = { run: run.id, result };
+                  if (['PASS','FAIL'].includes(result.status) && uuid.test(result.job) &&
+                      result.incomplete?.length === 0 && result.rows?.length === platforms.length &&
+                      platforms.every(p => result.rows.some(row => row.platform === p))) state.complete[key] = entry;
+                  else state.partial[key] = entry;
+                }
+              }
+              return state;
+            }
+
+            async function scheduledRuns() {
+              const { data } = await actions.listWorkflowRuns({ ...workflow, event: 'schedule', branch: ref, per_page: 30 });
+              return data.workflow_runs.filter(r => r.event === 'schedule' && r.head_branch === ref)
+                .sort((a,b) => a.run_number - b.run_number);
+            }
+
             if (['schedule', 'workflow_dispatch'].includes(context.eventName)) {
-              const { actions } = github.rest;
-              const repo = context.repo;
               const scheduled = context.eventName === 'schedule';
-              const ref = context.payload.repository?.default_branch || process.env.GITHUB_REF_NAME;
-              const repoUrl = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY;
-              const project = 'https://github.com/cocos/cocos-test-projects';
-              const sha = /^[a-f0-9]{40}$/;
-              const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-              const hosts = [
-                ['windows', 'Windows', 'Win-RunTestCases', ['windows','android','wechatgame']],
-                ['macos', 'macOS', 'macOS-RunTestCases', ['web-mobile','ios','mac']],
-              ];
-              const localDay = date => new Date(date).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
               const slot = scheduled ? Number(context.payload.schedule.split(' ')[1]) : null;
               const now = Date.now();
               const day = localDay(now);
-              const cutoff = Date.parse(day + 'T06:00:00+08:00');
-              const finalCheck = scheduled && (slot === 6 || now >= cutoff);
+              const cutoff = scheduled ? Date.parse(day + 'T06:00:00+08:00') : null;
               const summary = core.summary.addHeading('PR-TEST · ' + (scheduled ? day + ' · 0' + slot + ':00 Shanghai' : 'manual'));
-              const loadFile = async (item, filename) => {
-                if (!item || item.expired) return;
-                if (item.size_in_bytes > 256 * 1024) throw Error('Oversized CCTest evidence');
-                const zip = await actions.downloadArtifact({ ...repo, artifact_id: item.id, archive_format: 'zip' });
-                const path = process.env.RUNNER_TEMP + '/evidence-' + item.id + '.zip';
-                require('node:fs').writeFileSync(path, Buffer.from(zip.data));
-                // Read one JSON member only. Never unpack or execute files from another run.
-                const json = require('node:child_process').execFileSync('unzip', ['-p', path, filename],
-                  { encoding: 'utf8', maxBuffer: 256 * 1024, timeout: 10000 });
-                return JSON.parse(json);
-              };
-              const matching = (a, b) => a?.nightly === true && a.day === b.day && a.ref === ref &&
-                a.mode === 'full' && a.plan === 'PR-TEST' && a.head === b.head && a.testSha === b.testSha;
-
-              // Aggregate per runner. A check with no tests must not replace the previous day's actual results.
-              async function inspect(runs, date, current) {
-                const state = { complete: {}, busy: {}, partial: {}, selection: null };
-                for (const run of runs.filter(r => localDay(r.created_at) === date)) {
-                  const params = { ...repo, run_id: run.id, per_page: 100 };
-                  const active = current && run.status !== 'completed';
-                  const jobs = active ? (await actions.listJobsForWorkflowRun(params)).data.jobs : [];
-                  const { data } = await actions.listWorkflowRunArtifacts(params);
-                  const artifacts = data.artifacts;
-                  const latest = key => artifacts.filter(a => a.name.startsWith('cctest-' + key + '-') &&
-                    /^\d+$/.test(a.name.split('-').pop()) && Number(a.name.split('-').pop()) <= run.run_attempt)
-                    .sort((a,b) => b.id - a.id)[0];
-                  const selection = await loadFile(latest('selection'), 'selection.json');
-                  if (selection?.day === date && selection.nightly && selection.ref === ref &&
-                      selection.mode === 'full' && selection.plan === 'PR-TEST' && selection.base === selection.head &&
-                      sha.test(selection.head) && sha.test(selection.testSha)) state.selection ??= selection;
-                  for (const [key, os, jobName, platforms] of hosts) {
-                    const job = jobs.find(j => j.name === jobName);
-                    if (active && !selection && !job && run.run_number > context.runNumber) continue;
-                    if (active && (job ? job.status !== 'completed' : (!selection || selection.targets.includes(key)))) {
-                      state.busy[key] = run.id;
-                    }
-                    if (!state.selection) continue;
-                    let result;
-                    try {
-                      result = await loadFile(latest(os), 'cctest-result.json');
-                    } catch {
-                      if (current) state.busy[key] = run.id;
-                      core.warning(os + ' result could not be read for run ' + run.id);
-                      continue;
-                    }
-                    if (!matching(result, state.selection) || result.runner !== key) continue;
-                    const entry = { run: run.id, result };
-                    if (['PASS','FAIL'].includes(result.status) && uuid.test(result.job) &&
-                        result.incomplete?.length === 0 && result.rows?.length === platforms.length &&
-                        platforms.every(p => result.rows.some(row => row.platform === p))) state.complete[key] = entry;
-                    else state.partial[key] = entry;
-                  }
-                }
-                return state;
-              }
 
               let runs = [];
               try {
-                const { data } = await actions.listWorkflowRuns({ ...repo, workflow_id: 'run_test_cases.yml',
-                  event: 'schedule', branch: ref, per_page: 30 });
-                runs = data.workflow_runs.filter(r => r.event === 'schedule' && r.head_branch === ref)
-                  .sort((a,b) => a.run_number - b.run_number);
+                runs = await scheduledRuns();
               } catch (e) {
                 if (scheduled) throw e; // Unknown activity must never trigger a duplicate dispatch.
                 core.warning('History unavailable. Continuing with the requested manual run.');
@@ -185,27 +693,45 @@ jobs:
               if (scheduled) {
                 const current = runs.find(r => r.id === context.runId) ??
                   (await actions.getWorkflowRun({ ...repo, run_id: context.runId })).data;
-                if (localDay(current.created_at) !== day || Number(process.env.GITHUB_RUN_ATTEMPT) > 1 || now < Date.parse(day + 'T03:00:00+08:00')) {
+                if (![3,5].includes(slot) || localDay(current.created_at) !== day || Number(process.env.GITHUB_RUN_ATTEMPT) > 1 ||
+                    now < Date.parse(day + 'T0' + slot + ':00:00+08:00')) {
                   throw Error('Stale scheduled event. Use Run workflow for an independent manual run.');
                 }
               }
               runs = runs.filter(r => r.id !== context.runId);
-              const today = await inspect(scheduled ? runs : [], day, true);
+
+              const today = await inspect(runs, scheduled ? day : null, true);
+              const expired = scheduled && Date.now() >= cutoff;
+              const duplicate = scheduled && today.slot >= slot;
+              // Give existing PR runs priority. Only defer the affected runner group.
+              if (scheduled && !expired && !duplicate && Object.keys(today.complete).length < hosts.length) {
+                try {
+                  for (const status of ['queued', 'in_progress']) {
+                    const { data } = await actions.listWorkflowRuns({ ...workflow, status, per_page: 30 });
+                    for (const run of data.workflow_runs.filter(r => r.event !== 'schedule')) {
+                      const { data: { jobs } } = await actions.listJobsForWorkflowRun({ ...repo, run_id: run.id, per_page: 100 });
+                      for (const job of jobs.filter(j => j.status !== 'completed')) {
+                        if (job.labels?.includes('self-hosted-win')) today.busy.windows ??= run.id;
+                        if (job.labels?.includes('self-hosted-mac')) today.busy.macos ??= run.id;
+                      }
+                    }
+                  }
+                } catch { core.warning('Unable to check other PR queues. Runner allocation is managed by GitHub.'); }
+              }
+
               const targets = [];
-              let failed = false;
+              const errors = [];
               for (const [key, os] of hosts) {
                 const done = today.complete[key];
                 const pending = today.partial[key]?.result.pending;
                 let busy = today.busy[key];
-                if (!done && !busy && !finalCheck && uuid.test(pending)) {
-                  // The scheduler may still own a device after GitHub has timed out.
+                if (!done && !busy && !expired && !duplicate && uuid.test(pending)) {
+                  // A GitHub timeout may leave a device running a scheduler job.
                   try {
                     const res = await fetch('https://cctest.cocos.org/autotest/common/private/job/getStatusById?id=' + pending,
                       { signal: AbortSignal.timeout(10000), redirect: 'error' });
                     const { data, code } = await res.json();
-                    if (!res.ok || code !== 200 || data?.id !== pending || !['PASS','FAIL'].includes(data.status)) {
-                      busy = today.partial[key].run;
-                    }
+                    if (!res.ok || code !== 200 || data?.id !== pending || !['PASS','FAIL'].includes(data.status)) busy = today.partial[key].run;
                   } catch {
                     busy = today.partial[key].run;
                     core.warning(os + ' CCTest status unknown. Deferring this runner only.');
@@ -214,11 +740,14 @@ jobs:
                 let status;
                 if (done) {
                   status = done.result.status + ' · verified report';
-                  failed ||= done.result.status === 'FAIL';
+                  if (done.result.status === 'FAIL') errors.push(os + ' already reported test failures');
                 } else if (busy) {
                   status = 'queued, running or awaiting confirmation';
-                } else if (finalCheck) {
-                  status = 'missing or incomplete report';
+                  if (slot === 5 && !runs.some(r => r.id === busy && r.status !== 'completed')) {
+                    errors.push(os + ' has no verified report and cannot safely retry');
+                  }
+                } else if (expired || duplicate) {
+                  status = expired ? '06:00 cutoff passed' : 'already dispatched in this slot';
                 } else {
                   targets.push(key);
                   status = today.partial[key] ? 'retry missing coverage' : 'run full suite';
@@ -236,10 +765,13 @@ jobs:
               }
               if (!targets.length) {
                 await summary.write();
-                if (finalCheck && Object.keys(today.complete).length < 2) core.setFailed('06:00 cutoff · full reports unavailable');
-                else if (failed) core.setFailed('CCTest test failures already recorded. No retry for failed assertions.');
+                if (expired && Object.keys(today.complete).length < hosts.length) core.setFailed('06:00 cutoff · full reports unavailable');
+                else if (errors.length) core.setFailed(errors.join('. '));
                 return;
               }
+
+              // Keep a failure in one group visible without preventing a retry of the other.
+              if (errors.length) core.setOutput('nightly_error', errors.join('. '));
 
               // First dispatch pins both repositories. Every repair for the same night reuses that snapshot.
               let selection = today.selection;
@@ -253,14 +785,14 @@ jobs:
                 const priorDay = runs.map(r => localDay(r.created_at)).filter(d => d < day || !scheduled).pop();
                 if (priorDay) {
                   try {
-                    const before = await inspect(runs, priorDay, false);
+                    const before = await inspect(runs, priorDay);
                     if (before.selection) {
                       const old = before.selection;
                       summary.addRaw('\n\n').addLink('Engine changes since ' + priorDay, repoUrl + '/compare/' + old.head + '...' + head);
                       if (testSha !== old.testSha) summary.addRaw(' · ').addLink('Test project changes',
                         project + '/compare/' + old.testSha + '...' + testSha);
                       for (const [key] of hosts) {
-                        const item = before.complete[key] || before.partial[key];
+                        const item = before.complete[key];
                         if (uuid.test(item?.result.job)) selection.previous[key] = item.result.job;
                       }
                     }
@@ -270,56 +802,45 @@ jobs:
               summary.addRaw('\n\nEngine ' + selection.head + '\n\nTest project ' + selection.testSha +
                 '\n\nPrevious reports · ' + (Object.keys(selection.previous).join(', ') || 'none'));
               await summary.write();
-              publish({ ...selection, targets, cutoff: scheduled ? cutoff : null });
+              publish({ ...selection, targets, slot, cutoff });
               return;
             }
+
+            if (context.eventName !== 'issue_comment' || context.payload.action !== 'created' ||
+                !context.payload.issue?.pull_request || context.payload.comment.body !== '@cocos-robot cctest') return;
+            const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
+              ...context.repo, username: context.payload.comment.user.login,
+            });
+            if (!['admin', 'write'].includes(access.permission)) return core.notice('Write access required.');
             const params = { ...context.repo, pull_number: context.issue.number };
             const { data: pr } = await github.rest.pulls.get(params);
-            const manual = context.eventName === 'issue_comment';
-            const command = context.payload.comment?.body;
-            const custom = command === '@cocos-robot run-test-cases-custom';
-            const local = pr.head.repo?.id === pr.base.repo.id;
-            const smoke = process.env.PILOT === 'smoke';
-            const optIn = /\[x\] needs automatic test cases check/i.test(pr.body ?? '');
             if (pr.state !== 'open' || !pr.head.repo) return core.notice('Closed or unavailable PR.');
-            if (manual) {
-              if (!custom && command !== '@cocos-robot run test cases') return;
-              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
-                ...context.repo, username: context.payload.comment.user.login,
-              });
-              if (!['admin', 'write'].includes(data.permission)) return core.notice('Write access required.');
-            } else if (pr.head.sha !== context.payload.pull_request.head.sha || pr.draft) {
-              return core.notice('Superseded or draft PR.');
-            }
-
-            // Forks can receive read-only recommendations. Require a reviewed command for runner access.
-            const full = manual || (local && !smoke && optIn);
+            const local = pr.head.repo.id === pr.base.repo.id;
             const result = {
               pr: pr.number, head: pr.head.sha, base: pr.base.sha, ref: pr.base.ref,
-              mode: custom ? 'custom' : full ? 'full' : 'observe',
-              plan: custom ? 'PR-TEST-DEFERRED' : full ? 'PR-TEST' : '',
-              aiStatus: 'off', index: '1,3,5', rules: [], ai: [], selected: [], gaps: [], suggested: '',
+              mode: 'observe', targets: [], plan: '', aiStatus: 'off',
+              rules: [], ai: [], selected: [], gaps: [], suggested: '',
             };
-            const save = async (reason) => {
-              publish(result);
-              const list = (items) => items.join(', ') || '—';
+            const save = async reason => {
+              const { data: current } = await github.rest.pulls.get(params);
+              if (current.state !== 'open' || current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha) {
+                return core.setFailed('PR changed during selection. Request a fresh run.');
+              }
+              publish({ ...result, reason });
+              const list = items => items.join(', ') || '—';
               core.summary.addHeading('CCTest · ' + result.mode)
-                .addRaw(reason + '\n\n')
-                .addList(['Mandatory scripts · ' + list(result.rules), 'Copilot (' + result.aiStatus + ') · ' + list(result.ai),
-                  'Coverage gaps · ' + list(result.gaps), 'Smallest matching plan · ' + (result.suggested || 'none'),
-                  'Scheduled plan · ' + (result.plan || 'none — tests have not run')]);
+                .addList(['Rule matches · ' + list(result.rules), 'Copilot (' + result.aiStatus + ') · ' + list(result.ai),
+                  'Coverage gaps · ' + list(result.gaps), 'Scheduled plan · ' + (result.plan || 'none, no tests run (' + reason + ')')]);
               await core.summary.write();
             };
-            if (custom) return save('Authorized full run. Recommendation and smoke configuration are bypassed.');
-
             const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 }).catch(() => null);
-            if (!files) return save('Cannot determine changed files. Automatic smoke selection disabled.');
+            if (!files) return save('files');
             if (files.length !== pr.changed_files || files.some(f => f.status === 'renamed' && !f.previous_filename)) {
               result.gaps.push('incomplete file list');
             }
             const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean))
               .filter(p => !/^(docs\/|[^/]*\.md$)/i.test(p));
-            if (!paths.length) return save('No runtime changes detected.');
+            if (!paths.length) return save(result.gaps.length ? 'files' : 'docs');
             // Match both sides of renames. Unknown files limit automation, never discard known matches.
             const rules = [
               [/render[-_]?texture|read[-_]?pixels/i, 'render-texture-sample rt-read-pixels'],
@@ -355,6 +876,7 @@ jobs:
               const windows = data.platforms.filter(p => p.platformName === 'windows');
               const p = windows[0];
               if (data.planId !== id || data.projectName !== 'test-cases' || windows.length !== 1 ||
+                  data.platforms.filter(t => t.platformIndex === p.platformIndex).length !== 1 ||
                   !Number.isSafeInteger(p.platformIndex) || p.platformIndex < 0 || !p.testScripts.length ||
                   p.testScripts.some(s => !/^[\w.&-]{1,120}\.test\.ts$/.test(s.scriptName) ||
                     s.classNames.length !== 1 || !/^[\w.-]{1,120}$/.test(s.classNames[0]) || !Number.isFinite(s.difference)) ||
@@ -362,14 +884,14 @@ jobs:
               return p;
             };
             const graphics = required.size || paths.some(p => /\/(3d|animation|scene-graph|pipeline|mesh)\//i.test(p));
-            if (!graphics) return save('Outside the graphics pilot. No smoke plan selected.');
+            if (!graphics) return save('unmapped');
             const catalog = await config('PR-TEST').catch(() => null);
-            if (!catalog) return save('CCTest catalog unavailable. No automatic smoke selection.');
+            if (!catalog) return save('catalog');
             const byName = new Map(catalog.testScripts.map(s => [s.scriptName, s]));
             result.rules = [...required].filter(s => byName.has(s));
             if (required.size !== result.rules.length) result.gaps.push('required scripts missing from PR-TEST');
             if (local && pr.user.login !== 'dependabot[bot]' && process.env.USE_AI === 'true') {
-              // A manual comparison recomputes suggestions at the current revision, before the run.
+              // Copilot can add known scripts, not remove required ones or select a plan ID.
               const input = {
                 changes: files.slice(0, 100).map(f => [f.filename, f.previous_filename, f.patch?.slice(0, 550)]),
                 catalog: catalog.testScripts.map(s => [s.scriptName, ...s.classNames]),
@@ -389,6 +911,8 @@ jobs:
               }
             }
             result.selected = [...result.rules, ...result.ai];
+            if (!local) return save('fork');
+            if (!result.rules.length || result.gaps.length) return save('gaps');
             let plans = [];
             try {
               const ids = JSON.parse(process.env.PLANS || '[]');
@@ -396,7 +920,7 @@ jobs:
               plans = [...new Set(ids)].filter(id => typeof id === 'string' && /^[\w-]{1,64}$/.test(id)
                 && !['PR-TEST', 'PR-TEST-DEFERRED'].includes(id));
             } catch { core.warning('Expected a JSON array of at most 12 CCTest plan IDs.'); }
-            const candidates = result.selected.length ? await Promise.all(plans.map(async id => {
+            const candidates = await Promise.all(plans.map(async id => {
               const p = await config(id).catch(() => null);
               if (!p || p.platformId !== catalog.platformId || p.testScripts.length >= byName.size) return;
               for (const s of p.testScripts) {
@@ -406,22 +930,29 @@ jobs:
               const names = p.testScripts.map(s => s.scriptName);
               if (result.selected.every(s => names.includes(s))) {
                 const expected = p.testScripts.map(s => [s.scriptName, s.classNames[0], s.difference]);
-                return { id, index: String(p.platformIndex), expected };
+                return { id, index: String(p.platformIndex), platformId: p.platformId, expected };
               }
-            })) : [];
+            }));
             const best = candidates.filter(Boolean).sort((a,b) => a.expected.length - b.expected.length || a.id.localeCompare(b.id))[0];
-            if (best) result.suggested = best.id;
-            if (smoke && !manual && !best && result.selected.length) result.gaps.push('no plan covers all recommended scripts');
-            if (!manual && local && smoke && best && result.rules.length && !result.gaps.length) {
-              Object.assign(result, { mode: 'smoke', plan: best.id, index: best.index, expected: best.expected });
+            if (!best) return save('no_plan');
+            Object.assign(result, { mode: 'smoke', targets: ['windows'], plan: best.id, suggested: best.id,
+              index: best.index, platformId: best.platformId, expected: best.expected });
+            // Use a recent complete Windows run when no reviewed baseline was supplied.
+            if (pr.base.ref === ref) {
+              try {
+                const runs = await scheduledRuns();
+                const days = [...new Set(runs.map(r => localDay(r.created_at)))].slice(-2).reverse();
+                for (const date of days) {
+                  const before = await inspect(runs, date);
+                  const last = before.complete.windows;
+                  if (last) {
+                    result.previous = { windows: last.result.job };
+                    break;
+                  }
+                }
+              } catch { core.warning('Nightly comparison unavailable. Continuing with the requested plan.'); }
             }
-            const { data: current } = await github.rest.pulls.get(params);
-            if (current.head.sha !== pr.head.sha || current.base.sha !== pr.base.sha) {
-              return core.setFailed('PR changed during selection. Run against the new revision.');
-            }
-            await save(result.mode === 'observe'
-              ? 'Recommendation only. A maintainer can comment @cocos-robot run test cases for full coverage.'
-              : 'Recommendations are compared with the actual CCTest reports.');
+            await save('smoke');
 
             // No checkout, tools, repository instructions or shell interpolation for model input.
             function ask(prompt, input) {
@@ -444,138 +975,98 @@ jobs:
             }
 
       - name: Upload selection
-        if: steps.select.outputs.mode != '' && steps.select.outputs.mode != 'observe'
+        if: steps.select.outputs.mode != ''
         uses: actions/upload-artifact@v4
         with:
           name: cctest-selection-${{ github.run_attempt }}
           path: ${{ runner.temp }}/selection.json
           if-no-files-found: error
 
-  Win-RunTestCases:
-    if: needs.Select-CCTest-Plan.outputs.windows == 'true'
+  CCTest-Nightly-Windows:
     needs: Select-CCTest-Plan
+    if: needs.Select-CCTest-Plan.outputs.mode == 'full' && needs.Select-CCTest-Plan.outputs.windows == 'true'
     runs-on: self-hosted-win
+    permissions: &test_permissions
+      contents: read
+      pull-requests: read
     env: &case_env
       SELECTION: ${{ needs.Select-CCTest-Plan.outputs.selection }}
-
-    steps: &win_steps
+    steps: &windows_steps
       - &check_window
         name: Check nightly dispatch window
         if: github.event_name == 'schedule'
         uses: actions/github-script@v7
         with:
           script: |
+            // Re-running only failed jobs can bypass the selector. Let 05:00 own retries.
+            if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1) throw Error('Use Run workflow for an independent manual run.');
             if (Date.now() >= JSON.parse(process.env.SELECTION).cutoff) throw Error('06:00 passed while waiting for a runner');
 
-      - &parse_pull_request
-        name: Parse Pull Request
-        id: parse_pr
-        if: github.event_name == 'pull_request' || github.event_name == 'issue_comment'
+      - name: Check the requested PR revision
+        if: github.event_name == 'issue_comment'
         uses: actions/github-script@v7
         with:
           script: |
-            const { data: pr } = await github.rest.pulls.get({
-              ...context.repo,
-              pull_number: context.issue.number,
-            });
-            const selected = JSON.parse(process.env.SELECTION);
-            if (pr.state !== 'open' || pr.head.sha !== selected.head || pr.base.sha !== selected.base) {
-              throw Error('PR head or base changed while waiting for the runner. Request a fresh run.');
+            const s = JSON.parse(process.env.SELECTION);
+            const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: context.issue.number });
+            if (pr.state !== 'open' || pr.number !== s.pr || pr.head.repo?.id !== pr.base.repo.id ||
+                pr.head.sha !== s.head || pr.base.sha !== s.base || pr.base.ref !== s.ref) {
+              throw Error('PR changed while waiting for the runner. Request a fresh run.');
             }
-            const triggerTimestamp = context.payload.comment?.created_at || context.payload.pull_request?.updated_at;
-            const triggerTime = Date.parse(triggerTimestamp);
-            const prUpdatedTime = Date.parse(pr.updated_at);
-            if (!Number.isFinite(triggerTime) || !Number.isFinite(prUpdatedTime)) {
-              core.setFailed('Could not read the trigger and pull request timestamps.');
-              return;
-            }
-            if (triggerTime > prUpdatedTime) {
-              core.setFailed('The trigger timestamp is newer than the pull request update timestamp.');
-              return;
-            }
-
-            core.setOutput('pr_head_sha', pr.head.sha);
 
       - &checkout_engine
-        name: Checkout engine
+        name: Checkout selected engine revision
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           ref: ${{ fromJSON(env.SELECTION).base }}
 
-      - &merge_engine
-        name: Merge selected PR revision
-        if: github.event_name == 'pull_request' || github.event_name == 'issue_comment'
+      - name: Merge selected PR revision
+        if: github.event_name == 'issue_comment'
         env:
-          HEAD_SHA: ${{ steps.parse_pr.outputs.pr_head_sha }}
+          HEAD_SHA: ${{ fromJSON(env.SELECTION).head }}
         shell: bash
         run: |
           git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
           test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
           git merge --ff -s recursive --no-verify -m "PR Test" "$HEAD_SHA"
 
-      - &setup_node
-        name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '18.x'
+      - *setup_node
+      - *windows_external
+      - *bindings
+      - *install
 
-      - name: Download external libraries
-        shell: bash
-        run: |
-          set -x
-          EXT_VERSION=`node ./.github/workflows/get-native-external-version.js`
-          PRECLONE_EXTERNAL="E:/preclone/cocos-engine-external"
-          if [ ! -d $PRECLONE_EXTERNAL ]; then
-              mkdir -p $PRECLONE_EXTERNAL
-              git clone https://github.com/cocos/cocos-engine-external $PRECLONE_EXTERNAL
-          else
-              echo "directory $PRECLONE_EXTERNAL is ready"
-          fi
-          if [ ! -d native/external ]; then
-              mkdir native/external
-          fi
-          git -C $PRECLONE_EXTERNAL reset --hard
-          git -C $PRECLONE_EXTERNAL fetch --all --prune
-          git -C $PRECLONE_EXTERNAL archive --format=tar $EXT_VERSION | tar -C native/external -xf -
-
-      - &bindings
-        name: Generate bindings
-        run: |
-          cd ./native/tools/swig-config
-          echo "Create auto-generated jsbinding glue codes."
-          node genbindings.js &&
-          git status
-
-      - &install
-        name: npm install
-        run: |
-          npm -v
-          npm install --registry https://registry.npmmirror.com
-
-      - name: Checkout test-projects
+      - &checkout_cctest_project
+        name: Checkout test-projects
         env:
           PR_BASE_REF: ${{ fromJSON(env.SELECTION).ref }}
           PINNED_TEST_SHA: ${{ fromJSON(env.SELECTION).testSha }}
         shell: bash
         run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
-          CCTEST_PLUGINS="E:/pr-test/TestPlugin"
+          if [ "$RUNNER_OS" = Windows ]; then
+            TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
+            CCTEST_PLUGINS="E:/pr-test/TestPlugin"
+          else
+            TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
+            CCTEST_PLUGINS="../../TestPlugin"
+          fi
           if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
+            git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
           fi
           git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "${PINNED_TEST_SHA:-refs/heads/$PR_BASE_REF}"
           TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
           test -z "$PINNED_TEST_SHA" || test "$TEST_PROJECTS_SHA" = "$PINNED_TEST_SHA"
           git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
-          # Remove untracked assets left by previous test runs before switching commits.
           git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
           git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
           echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
           rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
           mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          else
+            unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          fi
 
       - &run_cases
         name: Run test cases
@@ -689,10 +1180,12 @@ jobs:
               if (config.planId !== plan) throw Error('Wrong frozen plan');
               return { job, config };
             };
+            const fullPlatforms = ['web-mobile','windows','ios','android','mac','wechatgame'];
             const details = async ({ job, config }, index) => {
               const p = job.platforms.find(p => p.platformIndex === index);
               const expected = config.platforms.find(p => p.platformIndex === index);
               if (!p || !expected || p.platformName !== expected.platformName || p.platformId !== expected.platformId ||
+                  (job.planId === 'PR-TEST' && p.platformName !== fullPlatforms[index]) ||
                   !['PASS','FAIL'].includes(p.status) || !p.totalNum ||
                   expected.testScripts.length !== p.totalNum || new Set(expected.testScripts.map(t => t.scriptName)).size !== p.totalNum) throw Error('Platform incomplete');
               const query = new URLSearchParams({jobId: job.id, runnedResultId: '', platformIndex: index,
@@ -720,17 +1213,17 @@ jobs:
                 const current = await read(report.job, s.plan);
                 let baseline;
                 try {
-                  const id = s.nightly ? s.previous[runner] : JSON.parse(env.BASELINES || '{}')[s.ref]?.[runner];
-                  if (uuid.test(id) && id !== report.job && s.mode !== 'custom') baseline = await read(id, 'PR-TEST');
+                  const pinned = !s.nightly && JSON.parse(env.BASELINES || '{}')[s.ref]?.[runner];
+                  const id = pinned || s.previous?.[runner];
+                  if (uuid.test(id) && id !== report.job) baseline = await read(id, 'PR-TEST');
                 } catch { core.warning('Baseline unavailable. Failures will remain unclassified.'); }
                 for (const index of indexes) {
                   try {
                     const { p, byName, fail, skip, pass, expected } = await details(current, index);
-                    if (s.mode === 'smoke' && (p.platformName !== 'windows' || s.expected.length !== byName.size ||
+                    if (s.mode === 'smoke' && (p.platformName !== 'windows' || p.platformId !== s.platformId || s.expected.length !== byName.size ||
                         !s.expected.every(([name, cls, diff]) => byName.get(name)?.classNames === cls &&
                           expected.testScripts.find(t => t.scriptName === name)?.difference === diff))) throw Error('Smoke plan changed after selection');
                     const row = { platform: p.platformName, pass, fail, skip, recurring: [], added: [], recovered: [],
-                      missed: s.selected.length ? fail.filter(name => !s.selected.includes(name)) : [],
                       uncovered: s.selected.filter(name => !['PASS','FAIL'].includes(byName.get(name)?.status)) };
                     row.errors = fail.slice(0, 30).map(name => {
                       const { imgErrorNum, logErrorNum } = byName.get(name);
@@ -746,7 +1239,9 @@ jobs:
                         const priorPlatform = baseline.job.platforms.find(t => t.platformName === p.platformName);
                         const old = await details(baseline, priorPlatform?.platformIndex);
                         if (old.p.completeNum !== old.p.totalNum || !p.deviceId || old.p.platformName !== p.platformName || old.p.deviceId !== p.deviceId ||
-                            (s.mode === 'full' && baseline.job.planStamp !== current.job.planStamp)) continue;
+                            p.platformId !== old.p.platformId || (s.mode === 'full' && baseline.job.planStamp !== current.job.planStamp) ||
+                            (s.mode === 'smoke' && (!expected.needScreenshot || old.expected.needScreenshot !== expected.needScreenshot ||
+                              old.expected.buildJsonPath !== expected.buildJsonPath || old.expected.tag !== expected.tag))) continue;
                         for (const name of new Set([...fail, ...old.fail])) {
                           const prior = old.byName.get(name);
                           const now = byName.get(name);
@@ -762,7 +1257,7 @@ jobs:
                     }
                   } catch (e) {
                     const p = current.job.platforms.find(t => t.platformIndex === index);
-                    const platform = s.mode === 'smoke' ? 'windows' : ['web-mobile','windows','ios','android','mac','wechatgame'][index];
+                    const platform = s.mode === 'smoke' ? 'windows' : fullPlatforms[index];
                     report.incomplete.push({ platform, completed: p?.completeNum, total: p?.totalNum });
                     core.warning('CCTest ' + platform + ' incomplete: ' + e.message);
                   }
@@ -820,17 +1315,15 @@ jobs:
           script: |
             if (process.env.RESULT !== 'PASS') core.setFailed('CCTest ' + (process.env.RESULT || 'missing result'));
 
-  macOS-RunTestCases:
-    if: needs.Select-CCTest-Plan.outputs.macos == 'true'
+  CCTest-Nightly-macOS:
     needs: Select-CCTest-Plan
+    if: needs.Select-CCTest-Plan.outputs.mode == 'full' && needs.Select-CCTest-Plan.outputs.macos == 'true'
     runs-on: self-hosted-mac
+    permissions: *test_permissions
     env: *case_env
-
-    steps: &mac_steps
+    steps:
       - *check_window
-      - *parse_pull_request
       - *checkout_engine
-      - *merge_engine
       - *setup_node
 
       - name: Download external libraries
@@ -841,7 +1334,6 @@ jobs:
           PRECLONE_EXTERNAL="/Users/admin/Documents/actions-runner/preclone/cocos-engine-external"
           if [ ! -d $PRECLONE_EXTERNAL ]; then
               echo "create directory $PRECLONE_EXTERNAL"
-              # remove all sub-folders
               mkdir -p $PRECLONE_EXTERNAL
               git clone https://github.com/cocos/cocos-engine-external $PRECLONE_EXTERNAL
           else
@@ -856,46 +1348,29 @@ jobs:
 
       - *bindings
       - *install
-
-      - name: Checkout test-projects
-        env:
-          PR_BASE_REF: ${{ fromJSON(env.SELECTION).ref }}
-          PINNED_TEST_SHA: ${{ fromJSON(env.SELECTION).testSha }}
-        shell: bash
-        run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
-          CCTEST_PLUGINS="../../TestPlugin"
-          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
-          fi
-          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "${PINNED_TEST_SHA:-refs/heads/$PR_BASE_REF}"
-          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
-          test -z "$PINNED_TEST_SHA" || test "$TEST_PROJECTS_SHA" = "$PINNED_TEST_SHA"
-          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
-          # Remove untracked assets left by previous test runs before switching commits.
-          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
-          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
-          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
-          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-
+      - *checkout_cctest_project
       - *run_cases
       - *verify_cases
       - *upload_cases
       - *check_cases
 
-  Win-RunTestCasesCustom:
+  CCTest-Nightly-Status:
     needs: Select-CCTest-Plan
-    if: needs.Select-CCTest-Plan.outputs.mode == 'custom'
-    runs-on: self-hosted-win
-    env: *case_env
-    steps: *win_steps
+    if: needs.Select-CCTest-Plan.outputs.nightly_error != ''
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Report unresolved failures from the other runner group
+        env:
+          NIGHTLY_ERROR: ${{ needs.Select-CCTest-Plan.outputs.nightly_error }}
+        run: |
+          echo "::error::$NIGHTLY_ERROR"
+          exit 1
 
-  macOS-RunTestCasesCustom:
+  CCTest-Smart-Test:
     needs: Select-CCTest-Plan
-    if: needs.Select-CCTest-Plan.outputs.mode == 'custom'
-    runs-on: self-hosted-mac
+    if: needs.Select-CCTest-Plan.outputs.mode == 'smoke' && needs.Select-CCTest-Plan.outputs.windows == 'true'
+    runs-on: self-hosted-win
+    permissions: *test_permissions
     env: *case_env
-    steps: *mac_steps
+    steps: *windows_steps
