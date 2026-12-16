@@ -25,6 +25,7 @@ CCProgram copy-ubo %{
 #pragma rate CopyRect pass
 uniform CopyRect {
   vec4 uvRect;
+  vec4 uvClamp;
 };
 }%
 
@@ -73,6 +74,7 @@ CCProgram fs-tonemap %{
 
 CCProgram fs-copy %{
   precision highp float;
+  #include <copy-ubo>
 
   in vec2 v_uv;
 
@@ -82,6 +84,7 @@ CCProgram fs-copy %{
   layout(location = 0) out vec4 fragColor;
 
   void main () {
-    fragColor = texture(inputTexture, v_uv);
+    // Clamp to the first and last texel centers of the source viewport.
+    fragColor = texture(inputTexture, clamp(v_uv, uvClamp.xy, uvClamp.zw));
   }
 }%

@@ -179,6 +179,7 @@ function makePipeline (floatOutput = false) {
     });
     const passes: Array<{
         width: number; height: number; layout: string; color?: string; depth?: string;
+        queues: Array<Record<string, number>>; uniforms: Record<string, Record<string, number>>;
         depthLoad?: LoadOp; depthStore?: StoreOp; clearFlags?: ClearFlagBit;
         input?: string; load?: LoadOp; ui?: any; quad?: number; viewport?: Record<string, number>;
     }> = [];
@@ -192,27 +193,32 @@ function makePipeline (floatOutput = false) {
         addDepthStencil: register,
         addRenderTarget: register,
         addRenderPass (width: number, height: number, layout: string) {
-            const pass: typeof passes[number] = { width, height, layout };
+            const pass: typeof passes[number] = { width, height, layout, queues: [], uniforms: {} };
             passes.push(pass);
             return {
                 setViewport (vp: Record<string, number>) { pass.viewport = { ...vp }; },
-                setVec4 () {},
+                setVec4 (name: string, value: Record<string, number>) { pass.uniforms[name] = { ...value }; },
                 addRenderTarget (name: string, load: LoadOp) { pass.color = name; pass.load = load; },
                 addDepthStencil (name: string, load: LoadOp, store: StoreOp, _depth: number, _stencil: number, flags: ClearFlagBit) {
                     Object.assign(pass, { depth: name, depthLoad: load, depthStore: store, clearFlags: flags });
                 },
                 setMat4 () {},
                 addTexture (name: string) { pass.input = name; },
-                addQueue: () => ({
-                    addScene (cam: any, flags: SceneFlags) {
-                        if (flags & SceneFlags.UI) {
-                            expect(pass.ui).toBeUndefined();
-                            pass.ui = cam;
-                        }
-                    },
-                    addCameraQuad () {},
-                    addFullscreenQuad (_material: unknown, index: number) { pass.quad = index; },
-                }),
+                addQueue: () => {
+                    const vp = {};
+                    pass.queues.push(vp);
+                    return {
+                        setViewport (value: Record<string, number>) { Object.assign(vp, value); },
+                        addScene (cam: any, flags: SceneFlags) {
+                            if (flags & SceneFlags.UI) {
+                                expect(pass.ui).toBeUndefined();
+                                pass.ui = cam;
+                            }
+                        },
+                        addCameraQuad () {},
+                        addFullscreenQuad (_material: unknown, index: number) { pass.quad = index; },
+                    };
+                },
             };
         },
     };
@@ -311,6 +317,58 @@ describe('Builtin 相机渲染目标', () => {
             }
             right.pipelineSettings.shadingScale = 0.25;
         }
+    });
+
+    test.each([1279, 1280, 1281])('等倍率分屏交换顺序时整张缩放纹理清色，绘制和复制限于实际视口 %i', (width) => {
+        const { resize, frame, passes } = makePipeline(true);
+        const left = makeScaledCamera(0.75);
+        const right = makeScaledCamera(0.75, { window: left.window });
+        left.window.width = width;
+        for (const camera of [left, right]) {
+            camera.viewport = { x: camera === left ? 0 : 0.5, y: 0, width: 0.5, height: 1 };
+            Object.assign(camera.pipelineSettings.bloom, {
+                type: BloomType.MipmapFilter, enabled: true, mipmapFilterMaterial: {}, iterations: 3,
+            });
+            resize(camera);
+        }
+        const scaled = Math.floor(0.75 * width);
+        for (const cameras of [[left, right], [right, left], [right]]) {
+            frame(...cameras);
+            const draws = passes.filter((p) => p.color?.startsWith('ScaledRadiance') && p.layout === 'default');
+            const copies = passes.filter((p) => p.color === left.window.colorName);
+            expect(draws).toHaveLength(cameras.length);
+            expect(copies).toHaveLength(cameras.length);
+            cameras.forEach((camera, i) => {
+                const a = camera === left ? 0 : Math.round(scaled / 2);
+                const b = camera === left ? Math.round(scaled / 2) : scaled;
+                const dst = camera === left ? 0 : Math.round(width / 2);
+                const end = camera === left ? Math.round(width / 2) : width;
+                const draw = draws[i];
+                expect(draw.load).toBe(LoadOp.CLEAR);
+                expect(draw.viewport?.width ?? draw.width).toBe(scaled);
+                expect(draw.queues.length).toBeGreaterThanOrEqual(2);
+                for (const queue of draw.queues) expect(queue).toMatchObject({ left: a, width: b - a });
+                expect(copies[i].viewport).toMatchObject({ left: dst, width: end - dst });
+                expect(copies[i].uniforms.uvRect.x).toBeCloseTo((b - a) / scaled);
+                expect(copies[i].uniforms.uvRect.z).toBeCloseTo(a / scaled);
+                expect(copies[i].uniforms.uvClamp.x).toBeCloseTo((a + 0.5) / scaled);
+                expect(copies[i].uniforms.uvClamp.z).toBeCloseTo((b - 0.5) / scaled);
+            });
+        }
+    });
+
+    test('非 HDR 分屏的透明 UI 队列沿用子视口，FSR 最终复制按原生纹理取样', () => {
+        const { resize, frame, passes } = makePipeline();
+        const camera = makeScaledCamera(0.5, { viewport: { x: 0, y: 0.5, width: 1, height: 0.5 } });
+        Object.assign(camera.pipelineSettings.fsr, { enabled: true, material: {} });
+        resize(camera);
+        frame(camera);
+        const draw = passes.find((p) => p.ui)!;
+        expect(draw.queues[draw.queues.length - 1]).toMatchObject({ top: 180, height: 180 });
+        const copy = passes[passes.length - 1];
+        expect(copy.viewport).toMatchObject({ top: 360, height: 360 });
+        expect(copy.uniforms.uvClamp.y).toBeCloseTo(360.5 / 720, 6);
+        expect(copy.uniforms.uvClamp.w).toBeCloseTo(719.5 / 720, 6);
     });
 
     test('同窗相机使用各自的 Bloom 采样链，复用槽位时重新准备相机资源', () => {
