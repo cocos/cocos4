@@ -231,25 +231,8 @@ void AudioPlayerProvider::preloadEffect(const ccstd::string &audioFilePath, cons
         false);
 }
 
-// A cache hit (or an invalid file) may complete inline. Always run channel extraction on the worker.
-void AudioPlayerProvider::getPcmDataOnWorker(const ccstd::string &audioFilePath, const PreloadCallback &callback) {
-    auto onReady = [pool = _threadPool, caller = std::this_thread::get_id(), callback](bool ok, const PcmData &data) {
-        if (std::this_thread::get_id() == caller) {
-            pool->pushTask([callback, ok, data](int /*tid*/) { callback(ok, data); });
-        } else {
-            callback(ok, data);
-        }
-    };
-    PcmData cached;
-    if (getPcmData(audioFilePath, cached)) {
-        onReady(true, cached);
-    } else {
-        preloadEffect(getFileInfo(audioFilePath), onReady, false, true);
-    }
-}
-
 // Used internally
-void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const PreloadCallback &callback, bool isPreloadInPlay2d, bool requirePcm) {
+void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const PreloadCallback &callback, bool isPreloadInPlay2d) {
     PcmData pcmData;
 
     if (!info.isValid()) {
@@ -257,7 +240,7 @@ void AudioPlayerProvider::preloadEffect(const AudioFileInfo &info, const Preload
         return;
     }
 
-    if (requirePcm || isSmallFile(info)) {
+    if (isSmallFile(info)) {
         ccstd::string audioFilePath = info.url;
 
         // 1. First time check, if it wasn't in the cache, goto 2 step

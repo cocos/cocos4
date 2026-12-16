@@ -500,23 +500,6 @@ ccstd::vector<uint8_t> copyPcmChannel(const PcmData &data, uint32_t channelID) {
 }
 } // namespace
 
-void AudioEngineImpl::getPCMBufferAsync(const ccstd::string &path, uint32_t channel, const AudioEngine::PCMBufferCallback &callback) {
-    const auto fullPath = FileUtils::getInstance()->fullPathForFilename(path);
-    if (fullPath.empty()) {
-        callback({});
-        return;
-    }
-    _audioPlayerProvider->getPcmDataOnWorker(fullPath, [channel, callback](bool ok, const PcmData &data) {
-        auto bytes = std::make_shared<ccstd::vector<uint8_t>>(ok ? copyPcmChannel(data, channel) : ccstd::vector<uint8_t>{});
-        gCallerThreadUtils.performFunctionInCallerThread([callback, bytes]() { callback(*bytes); });
-    });
-}
-
-int AudioEngineImpl::getPCMOutputSampleRate() {
-    // AudioDecoder resamples every successful PCM result to this rate.
-    return outputSampleRate;
-}
-
 ccstd::vector<uint8_t> AudioEngineImpl::getOriginalPCMBuffer(const char *url, uint32_t channelID) {
     ccstd::string fileFullPath = FileUtils::getInstance()->fullPathForFilename(url);
     ccstd::vector<uint8_t> pcmData;
