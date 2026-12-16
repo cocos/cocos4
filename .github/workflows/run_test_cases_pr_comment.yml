@@ -5,7 +5,9 @@ on:
     workflows: ["run test cases"]
     types: [completed]
 
-permissions: {}
+permissions:
+  issues: write
+  pull-requests: write
 
 jobs:
   summarize:
@@ -207,9 +209,6 @@ jobs:
     needs: summarize
     if: needs.summarize.outputs.pr != '' && needs.summarize.outputs.body != ''
     runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-      issues: write
     steps:
       - name: Publish feedback for the tested revision
         uses: actions/github-script@v7
