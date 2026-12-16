@@ -17,7 +17,7 @@ jest.mock('cc', () => {
         SceneFlags: {},
         ResourceFlags: {},
         ResourceResidency: {},
-        // 模块求值时注册 builder：把它挂到 globalThis，供用例直接驱动 _setupBuiltinCameraConfigs。
+        // 模块求值时注册 builder，供用例直接驱动相机配置流程。
         setCustomPipeline: (_name: string, builder: unknown): void => {
             (globalThis as any).__drsPipelineBuilder = builder;
         },
@@ -28,7 +28,8 @@ jest.mock('cc', () => {
 import { ClearFlagBit } from '../../cocos/gfx/base/define';
 import { Layers } from '../../cocos/scene-graph/layers';
 import { CameraUsage } from '../../cocos/render-scene/scene/camera';
-import { CameraConfigs } from '../../editor/assets/default_renderpipeline/builtin-pipeline';
+import { CameraConfigs, PipelineConfigs } from '../../editor/assets/default_renderpipeline/builtin-pipeline';
+import { makePipelineSettings } from '../../editor/assets/default_renderpipeline/builtin-pipeline-types';
 
 const makeCamera = (over: Record<string, unknown> = {}): any => ({
     window: {
@@ -46,15 +47,16 @@ const makeCamera = (over: Record<string, unknown> = {}): any => ({
     ...over,
 });
 
-/** 走一遍真正的 `_setupBuiltinCameraConfigs`，返回它解析出的相机配置。 */
-const resolveConfigs = (camera: any, runtimeScale: number): CameraConfigs => {
+const resolveConfigs = (camera: any, runtimeScale: number, useFloatOutput = false): CameraConfigs => {
     const builder = (globalThis as any).__drsPipelineBuilder;
     expect(builder).toBeTruthy();
     const configs = new CameraConfigs();
-    builder._setupBuiltinCameraConfigs(
+    const pipelineConfigs = new PipelineConfigs();
+    pipelineConfigs.useFloatOutput = useFloatOutput;
+    builder._setupCameraConfigs(
         { shadingScale: runtimeScale, profiler: false },
         camera,
-        { useFloatOutput: false },
+        pipelineConfigs,
         configs,
     );
     return configs;
@@ -77,6 +79,7 @@ describe('内置管线 · DRS 闸门', () => {
 
         expect(configs.enableShadingScale).toBe(true);
         expect(configs.shadingScale).toBeCloseTo(0.7);
+        expect(configs.scaleUIWithScene).toBe(false);
         expect(configs.width).toBe(Math.floor(1280 * 0.7));
     });
 
@@ -96,9 +99,65 @@ describe('内置管线 · DRS 闸门', () => {
         expect(configs.enableShadingScale).toBe(false);
     });
 
-    test('非完整管线相机（UI / Canvas）本来就不降分辨率', () => {
-        const configs = resolveConfigs(makeCamera({ visibility: Layers.Enum.UI_2D }), 0.7);
+    test('全局动态分辨率不会单独让 UI 相机进入完整管线', () => {
+        const configs = resolveConfigs(makeCamera({
+            visibility: Layers.Enum.UI_2D,
+            clearFlag: ClearFlagBit.ALL,
+        }), 0.7);
 
+        expect(configs.enableFullPipeline).toBe(false);
+        expect(configs.enableShadingScale).toBe(false);
+    });
+
+    test.each([
+        { enableShadingScale: false, shadingScale: 0.5 },
+        { enableShadingScale: true, shadingScale: 1.0 },
+    ])('UI 相机未请求实际缩放时保持简单管线 %o', (settings) => {
+        const configs = resolveConfigs(makeCamera({
+            visibility: Layers.Enum.UI_2D,
+            clearFlag: ClearFlagBit.ALL,
+            pipelineSettings: { ...makePipelineSettings(), ...settings },
+        }), 0.7);
+
+        expect(configs.enableFullPipeline).toBe(false);
+        expect(configs.scaleUIWithScene).toBe(false);
+        expect(configs.shadingScale).toBe(1.0);
+    });
+
+    test.each([Layers.Enum.UI_2D, Layers.Enum.UI_2D | Layers.Enum.DEFAULT])(
+        '清色的 2D 相机显式开启缩放后，UI 随场景绘制到半分辨率目标 (visibility=%i)', (visibility) => {
+            const configs = resolveConfigs(makeCamera({
+                visibility,
+                clearFlag: ClearFlagBit.ALL,
+                pipelineSettings: { ...makePipelineSettings(), enableShadingScale: true, shadingScale: 0.5 },
+            }), 1.0);
+
+            expect(configs.enableFullPipeline).toBe(true);
+            expect(configs.scaleUIWithScene).toBe(true);
+            expect([configs.width, configs.height]).toEqual([640, 360]);
+        },
+    );
+
+    test('显式缩放的 2D 相机沿用运行时倍率优先的规则', () => {
+        const configs = resolveConfigs(makeCamera({
+            visibility: Layers.Enum.UI_2D,
+            clearFlag: ClearFlagBit.ALL,
+            pipelineSettings: { ...makePipelineSettings(), enableShadingScale: true, shadingScale: 0.5 },
+        }), 0.75);
+
+        expect(configs.scaleUIWithScene).toBe(true);
+        expect([configs.width, configs.height]).toEqual([960, 540]);
+    });
+
+    test('开启浮点输出时，只清深度和模板的 UI 叠加相机仍使用简单管线', () => {
+        const configs = resolveConfigs(makeCamera({
+            visibility: Layers.Enum.UI_2D | Layers.Enum.UI_3D,
+            clearFlag: ClearFlagBit.DEPTH_STENCIL,
+            pipelineSettings: { ...makePipelineSettings(), enableShadingScale: true, shadingScale: 0.5 },
+        }), 1.0, true);
+
+        expect(configs.enableFullPipeline).toBe(false);
+        expect(configs.enableHDR).toBe(false);
         expect(configs.enableShadingScale).toBe(false);
     });
 });
