@@ -1977,10 +1977,8 @@ if (rendering) {
             }
             configs.targets = targets;
 
-            // 自定义 Pass 也可能在窗口尺寸不变时加入管线。
-            const customPasses = (configs.settings as PipelineSettings2)._passes;
-            if (!customPasses) return;
-            for (const builder of customPasses) {
+            // 资源初始化沿用 configCamera 的顺序，后面的 Pass 可能依赖前面的附件。
+            for (const builder of this._passBuilders) {
                 if (!builder.windowResize) continue;
                 let cameras = this._passTargets.get(builder);
                 if (!cameras) {

@@ -455,6 +455,35 @@ describe('Builtin 相机渲染目标', () => {
         expect(passes[0].color).not.toBe(four);
     });
 
+    test('未缩放时逆序注册的自定义 Pass 仍按配置顺序准备相互依赖的资源', () => {
+        const { resize, frame, targets, ppl } = makePipeline();
+        const camera = makeScaledCamera(1, { visibility: Layers.Enum.DEFAULT });
+        const order: string[] = [];
+        const producer = {
+            getConfigOrder: () => 10, getRenderOrder: () => 400,
+            windowResize () {
+                order.push('A');
+                ppl.addRenderTarget('Aux', Format.RGBA8, camera.window.width, camera.window.height);
+            },
+        };
+        const consumer = {
+            getConfigOrder: () => 20, getRenderOrder: () => 200,
+            windowResize () {
+                order.push('B');
+                expect(targets.get('Aux')?.width).toBe(camera.window.width);
+            },
+        };
+        camera.pipelineSettings._passes = [consumer, producer];
+        for (const width of [1280, 960]) {
+            camera.window.width = width;
+            resize(camera);
+            frame(camera);
+            frame(camera);
+        }
+        expect(order).toEqual(['A', 'B', 'A', 'B']);
+        expect(camera.pipelineSettings._passes).toEqual([consumer, producer]);
+    });
+
     test('简单 HUD 不覆盖原生尺寸 HDR 附件，动态加入的 Pass 只在目标变化时重新初始化', () => {
         const { resize, frame, targets, passes } = makePipeline(true);
         const game = makeScaledCamera(1, { visibility: Layers.Enum.DEFAULT });
