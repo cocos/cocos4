@@ -144,6 +144,7 @@ class CameraTargets {
     kawaseIterations = -1;
     mipmap?: { prefilter: RenderTextureDesc; down: RenderTextureDesc[]; up: RenderTextureDesc[] };
     dof = '';
+    uiDepth = '';
 }
 
 export class CameraConfigs {
@@ -167,6 +168,10 @@ export class CameraConfigs {
     // 相机显式开启缩放时，UI 随场景一起缩放；全局动态分辨率仍沿用原有的 UI 绘制路径。
     get scaleUIWithScene(): boolean {
         return this.enableShadingScale && this.settings.enableShadingScale;
+    }
+    // 默认 2D 材质直接输出显示颜色，不能再对其应用 HDR 色调映射和 LinearToSRGB。
+    get drawUIAfterToneMapping(): boolean {
+        return this.scaleUIWithScene && this.enableHDR;
     }
     nativeWidth = 1;
     nativeHeight = 1;
@@ -219,6 +224,15 @@ export function addCopyToScreenPass(
     pass.addQueue(rendering.QueueHint.OPAQUE)
         .addFullscreenQuad(cameraConfigs.copyAndTonemapMaterial, 1);
     return pass;
+}
+
+function setCameraViewport(out: gfx.Viewport, camera: renderer.scene.Camera, width: number, height: number): void {
+    // Native 的 viewport 使用 width/height，不能读取 z/w。
+    const viewport = camera.viewport;
+    out.left = Math.round(viewport.x * width);
+    out.top = Math.round(viewport.y * height);
+    out.width = Math.max(Math.round(viewport.width * width), 1);
+    out.height = Math.max(Math.round(viewport.height * height), 1);
 }
 
 export function isFullViewport(cameraConfigs: Readonly<CameraConfigs>): boolean {
@@ -768,14 +782,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         this._clearColor.z = clearColor.z;
         this._clearColor.w = clearColor.w;
 
-        // Prepare camera viewport
-        const viewport = camera.viewport; // Reduce C++/TS interop
-        this._viewport.left = Math.round(viewport.x * width);
-        this._viewport.top = Math.round(viewport.y * height);
-        // Here we must use camera.viewport.width instead of camera.viewport.z, which
-        // is undefined on native platform. The same as camera.viewport.height.
-        this._viewport.width = Math.max(Math.round(viewport.width * width), 1);
-        this._viewport.height = Math.max(Math.round(viewport.height * height), 1);
+        setCameraViewport(this._viewport, camera, width, height);
 
         // MSAA
         const enableMSAA = !disableMSAA && cameraConfigs.enableMSAA;
@@ -803,7 +810,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // Add transparent queue
 
         const sceneFlags = SceneFlags.BLEND |
-            (cameraConfigs.scaleUIWithScene ? SceneFlags.UI : SceneFlags.NONE) |
+            (cameraConfigs.scaleUIWithScene && !cameraConfigs.drawUIAfterToneMapping ? SceneFlags.UI : SceneFlags.NONE) |
             (camera.geometryRenderer
                 ? SceneFlags.GEOMETRY
                 : SceneFlags.NONE);
@@ -1380,43 +1387,62 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
 
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
-        if (cameraConfigs.remainingPasses === 0) {
-            if (!isFullViewport(cameraConfigs)) {
-                // Sub-viewport camera: custom tone-mapping materials don't know uvRect, so
-                // tone-map the whole RT first and then copy its viewport rect to the screen.
-                const id = cameraConfigs.renderTargetId;
-                const ldrColorPrefix = cameraConfigs.enableShadingScale
-                    ? `ScaledLdrColor`
-                    : `LdrColor`;
-                const radianceName = context.colorName;
-                const ldrColorName = getPingPongRenderTarget(radianceName, ldrColorPrefix, id);
-                this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
-                    cameraConfigs.width, cameraConfigs.height,
-                    radianceName, ldrColorName);
-                return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, ldrColorName);
-            }
-            // This pass writes the window, so build it at native size: addRenderPass() sets the
-            // pass viewport from it, and the quad upscales the scaled radiance on the way out.
+        const last = cameraConfigs.remainingPasses === 0;
+        // 色调映射和放大的先后顺序由相机配置决定，不能随 UI 批次显隐而切换。
+        const scaledUI = cameraConfigs.drawUIAfterToneMapping;
+        const fullscreen = isFullViewport(cameraConfigs);
+        if (last && fullscreen && !scaledUI) {
+            // The final fullscreen quad can tone-map and upscale directly into the window.
             const pass = this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
                 cameraConfigs.nativeWidth, cameraConfigs.nativeHeight,
                 context.colorName, cameraConfigs.colorName);
-            // Clamp the write to the camera viewport, consistent with addCopyToScreenPass().
             pass.setViewport(cameraConfigs.viewport);
             return pass;
-        } else {
-            const id = cameraConfigs.renderTargetId;
-            const ldrColorPrefix = cameraConfigs.enableShadingScale
-                ? `ScaledLdrColor`
-                : `LdrColor`;
-
-            const ldrColorName = getPingPongRenderTarget(context.colorName, ldrColorPrefix, id);
-            const radianceName = context.colorName;
-            context.colorName = ldrColorName;
-
-            return this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
-                cameraConfigs.width, cameraConfigs.height,
-                radianceName, ldrColorName);
         }
+
+        // 分屏、后续处理或缩放 UI 都需要先输出到相机尺寸的 LDR 目标。
+        const { width, height, renderTargetId } = cameraConfigs;
+        const prefix = cameraConfigs.enableShadingScale ? 'ScaledLdrColor' : 'LdrColor';
+        const input = context.colorName;
+        const ldr = getPingPongRenderTarget(input, prefix, renderTargetId);
+        let pass = this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs, width, height, input, ldr);
+        if (scaledUI && (!pplConfigs.isWeb || this._hasVisibleUI(camera))) {
+            // Native 的 DRAW_2D 队列使用 default 阶段。全屏时可直接接在色调映射后，
+            // 不必为可能为空的 UI 再创建一个 RenderPass。分屏仍需独立的缩放视口。
+            if (pplConfigs.isWeb || !fullscreen) {
+                pass = ppl.addRenderPass(width, height, 'default');
+                setCameraViewport(this._uiViewport, camera, width, height);
+                pass.setViewport(this._uiViewport);
+                pass.addRenderTarget(ldr, LoadOp.LOAD, StoreOp.STORE);
+            }
+            let depth = `ScaledSceneDepth_${renderTargetId}`;
+            if (cameraConfigs.enableStoreSceneDepth) {
+                // Mask 需要干净的模板。禁止清除后续 Pass 通过 context 引用的场景深度。
+                const { targets } = cameraConfigs;
+                if (!targets.uiDepth) {
+                    targets.uiDepth = `ScaledUiDepth_${renderTargetId}`;
+                    ppl.addDepthStencil(targets.uiDepth, Format.DEPTH_STENCIL, width, height);
+                }
+                depth = targets.uiDepth;
+            }
+            pass.addDepthStencil(depth, LoadOp.CLEAR, StoreOp.DISCARD,
+                camera.clearDepth, camera.clearStencil, ClearFlagBit.DEPTH_STENCIL);
+            pass.addQueue(rendering.QueueHint.BLEND, 'default', 'default').addScene(camera, rendering.SceneFlags.UI);
+        }
+        if (last) {
+            return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, ldr);
+        }
+        context.colorName = ldr;
+        return pass;
+    }
+    private readonly _uiViewport = new Viewport();
+    private _hasVisibleUI(camera: renderer.scene.Camera): boolean {
+        const batches = camera.scene!.batches;
+        const visibility = camera.visibility;
+        for (const batch of batches) {
+            if (batch.visFlags & visibility) return true;
+        }
+        return false;
     }
     private _addCopyAndTonemapPass(
         ppl: rendering.BasicPipeline,
@@ -1859,12 +1885,8 @@ if (rendering) {
 
             // Terminal composite passes must clear, write and sample the same camera viewport,
             // otherwise a sub-viewport camera wipes or smears what earlier cameras drew.
-            const viewport = camera.viewport;
             const cameraViewport = cameraConfigs.viewport;
-            cameraViewport.left = Math.round(viewport.x * cameraConfigs.nativeWidth);
-            cameraViewport.top = Math.round(viewport.y * cameraConfigs.nativeHeight);
-            cameraViewport.width = Math.max(Math.round(viewport.width * cameraConfigs.nativeWidth), 1);
-            cameraViewport.height = Math.max(Math.round(viewport.height * cameraConfigs.nativeHeight), 1);
+            setCameraViewport(cameraViewport, camera, cameraConfigs.nativeWidth, cameraConfigs.nativeHeight);
 
             // camera.viewport is already in backend y orientation (Camera.setViewportInOrientedSpace)
             // and the fullscreen quad's a_texCoord follows the same convention
@@ -2018,13 +2040,7 @@ if (rendering) {
             const colorName = this._cameraConfigs.colorName;
             const depthStencilName = this._cameraConfigs.depthStencilName;
 
-            const viewport = camera.viewport;  // Reduce C++/TS interop
-            this._viewport.left = Math.round(viewport.x * width);
-            this._viewport.top = Math.round(viewport.y * height);
-            // Here we must use camera.viewport.width instead of camera.viewport.z, which
-            // is undefined on native platform. The same as camera.viewport.height.
-            this._viewport.width = Math.max(Math.round(viewport.width * width), 1);
-            this._viewport.height = Math.max(Math.round(viewport.height * height), 1);
+            setCameraViewport(this._viewport, camera, width, height);
 
             const clearColor = camera.clearColor;  // Reduce C++/TS interop
             this._clearColor.x = clearColor.x;

@@ -506,4 +506,130 @@ describe('Builtin 相机渲染目标', () => {
         expect(gather.width).toBe(640);
         expect(passes[passes.length - 1]).toMatchObject({ input: gather.color, width: 1280, color: a.window.colorName });
     });
+
+    test.each([false, true])('缩放 UI 只在 RGBA8 目标绘制一次，浮点输出 %s', (hdr) => {
+        const { resize, frame, passes, targets } = makePipeline(hdr);
+        const camera = makeScaledCamera(0.5);
+        resize(camera);
+        frame(camera);
+        const ui = passes.filter((pass) => pass.ui === camera);
+        expect(ui).toHaveLength(1);
+        expect(targets.get(ui[0].color!)).toEqual({ width: 640, height: 360, format: Format.RGBA8 });
+        expect(ui[0]).toMatchObject({ layout: 'default', viewport: { width: 640, height: 360 } });
+        expect(passes[passes.length - 1]).toMatchObject({ input: ui[0].color, color: camera.window.colorName, quad: 1 });
+        if (hdr) {
+            expect(passes.map((pass) => pass.quad)).toEqual([undefined, 0, undefined, 1]);
+            expect(passes[1].color).toBe(ui[0].color);
+            expect(ui[0]).toMatchObject({ load: LoadOp.LOAD, depth: passes[0].depth });
+            expect(targets.get(passes[0].color!)!.format).toBe(Format.RGBA16F);
+        } else {
+            expect(passes).toHaveLength(2);
+        }
+    });
+
+    test('浮点输出和 FXAA 同时开启时，分屏 UI 使用缩放后的视口，最终复制使用窗口视口', () => {
+        const { resize, frame, passes } = makePipeline(true);
+        const camera = makeScaledCamera(0.5, {
+            visibility: Layers.Enum.DEFAULT | Layers.Enum.UI_2D,
+            viewport: { x: 0.5, y: 0, width: 0.5, height: 1 },
+        });
+        Object.assign(camera.pipelineSettings.fxaa, { enabled: true, material: {} });
+        resize(camera);
+        frame(camera);
+        const ui = passes.find((pass) => pass.ui === camera)!;
+        expect(ui.viewport).toMatchObject({ left: 320, width: 320, height: 360 });
+        expect(passes[passes.indexOf(ui) + 1].input).toBe(ui.color);
+        expect(passes[passes.length - 1].viewport).toMatchObject({ left: 640, width: 640, height: 720 });
+    });
+
+    test.each([false, true])('全局 DRS 优先于 DEFAULT 相机的本地 1 倍设置，UI 跟随显式开关 %s', (enabled) => {
+        const { resize, frame, passes, ppl } = makePipeline(true);
+        const camera = makeScaledCamera(1, { visibility: Layers.Enum.DEFAULT | Layers.Enum.UI_2D });
+        camera.pipelineSettings.enableShadingScale = enabled;
+        ppl.shadingScale = 0.7;
+        resize(camera);
+        frame(camera);
+        expect(passes[0].width).toBe(896);
+        const ui = passes.filter((p) => p.ui === camera);
+        expect(ui).toHaveLength(1);
+        expect(ui[0].width).toBe(enabled ? 896 : 1280);
+    });
+
+    test('缩放 HDR 相机中 UI 显隐不改变场景色调映射和放大顺序', () => {
+        const { resize, frame, passes } = makePipeline(true);
+        const camera = makeScaledCamera(0.5, { visibility: Layers.Enum.DEFAULT });
+        resize(camera);
+        for (const visible of [false, true, false]) {
+            camera.scene.batches = [{ visFlags: visible ? Layers.Enum.DEFAULT : Layers.Enum.UI_2D }];
+            frame(camera);
+            expect(passes.filter((p) => p.ui)).toHaveLength(visible ? 1 : 0);
+            const quads = passes.filter((p) => p.quad !== undefined);
+            expect(quads.map((p) => [p.quad, p.width])).toEqual([[0, 640], [1, 1280]]);
+            expect(quads[1].input).toBe(quads[0].color);
+        }
+        camera.pipelineSettings.enableShadingScale = false;
+        frame(camera);
+        expect(passes).toHaveLength(2);
+        expect(passes[1]).toMatchObject({ quad: 0, color: camera.window.colorName, width: 1280 });
+    });
+
+    test('后续 Pass 需要场景深度时，UI 清除和丢弃的是独立的深度模板附件', () => {
+        const { resize, frame, passes, targets } = makePipeline(true);
+        const camera = makeScaledCamera(0.5);
+        resize(camera);
+        frame(camera);
+        let depth = '';
+        camera.pipelineSettings._passes = [{
+            getConfigOrder: () => 0,
+            getRenderOrder: () => 350,
+            configCamera: (_camera: any, _ppl: any, cfg: CameraConfigs) => { cfg.enableStoreSceneDepth = true; },
+            setup: (_ppl: any, _cfg: any, _cameraCfg: any, _camera: any, ctx: any, pass: any) => {
+                depth = ctx.depthStencilName;
+                return pass;
+            },
+        }];
+        frame(camera);
+        const ui = passes.find((p) => p.ui)!;
+        expect(depth).toBe(passes[0].depth);
+        expect(passes[0].depthStore).toBe(StoreOp.STORE);
+        expect(ui.depth).not.toBe(depth);
+        expect(ui).toMatchObject({ depthLoad: LoadOp.CLEAR, depthStore: StoreOp.DISCARD, clearFlags: ClearFlagBit.DEPTH_STENCIL });
+        expect(targets.get(ui.depth!)).toEqual({ width: 640, height: 360, format: Format.DEPTH_STENCIL });
+    });
+
+    test('Native 全屏使用色调映射的 UI 队列，分屏保留独立视口', () => {
+        const { resize, frame, passes } = makePipeline(true);
+        const camera = makeScaledCamera(0.5);
+        resize(camera);
+        const configs = (globalThis as any).__drsPipelineBuilder._configs;
+        configs.isWeb = false;
+        try {
+            camera.scene.batches = [];
+            frame(camera);
+            expect(passes).toHaveLength(3);
+            expect(passes[1]).toMatchObject({ quad: 0, width: 640, ui: camera, depthLoad: LoadOp.CLEAR });
+            expect(passes[2]).toMatchObject({ quad: 1, input: passes[1].color });
+            camera.viewport = { x: 0.5, y: 0, width: 0.5, height: 1 };
+            frame(camera);
+            const ui = passes.find((p) => p.ui)!;
+            expect(ui).toMatchObject({ layout: 'default', load: LoadOp.LOAD, viewport: { left: 320, width: 320 } });
+        } finally {
+            configs.isWeb = true;
+        }
+    });
+
+    test('FSR 从已经绘制 UI 的低分辨率 LDR 目标采样，最终写回原尺寸窗口', () => {
+        const { resize, frame, passes } = makePipeline(true);
+        const camera = makeScaledCamera(0.5);
+        Object.assign(camera.pipelineSettings.fsr, { enabled: true, material: {} });
+        resize(camera);
+        frame(camera);
+        expect(passes.filter((pass) => pass.ui)).toHaveLength(1);
+        const ui = passes.find((pass) => pass.ui)!;
+        const easu = passes.find((pass) => pass.layout === 'cc-fsr-easu')!;
+        expect(easu.input).toBe(ui.color);
+        expect(passes[passes.length - 1]).toMatchObject({
+            layout: 'cc-fsr-rcas', input: easu.color, color: camera.window.colorName, width: 1280, height: 720,
+        });
+    });
 });
