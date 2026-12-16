@@ -357,6 +357,39 @@ describe('Builtin 相机渲染目标', () => {
         }
     });
 
+    test('未缩放的左右相机可混用内置分屏复制和只传 uvRect 的旧自定义复制', () => {
+        const { resize, frame, passes } = makePipeline(true);
+        const left = makeScaledCamera(1, { visibility: Layers.Enum.DEFAULT });
+        const right = makeScaledCamera(1, { visibility: Layers.Enum.DEFAULT, window: left.window });
+        for (const camera of [left, right]) {
+            camera.scene.batches = [];
+            camera.pipelineSettings.enableShadingScale = false;
+            camera.viewport = { x: camera === left ? 0 : 0.5, y: 0, width: 0.5, height: 1 };
+            resize(camera);
+        }
+        right.pipelineSettings._passes = [{
+            getConfigOrder: () => 10,
+            getRenderOrder: () => 900,
+            configCamera: (_camera: any, _ppl: any, cfg: CameraConfigs) => { ++cfg.remainingPasses; },
+            setup (ppl: any, _pipeline: any, cfg: CameraConfigs, _camera: any, context: { colorName: string }) {
+                --cfg.remainingPasses;
+                const pass = ppl.addRenderPass(cfg.nativeWidth, cfg.nativeHeight, 'cc-tone-mapping');
+                pass.setViewport(cfg.viewport);
+                pass.addRenderTarget(cfg.colorName, LoadOp.CLEAR, StoreOp.STORE);
+                pass.addTexture(context.colorName, 'inputTexture');
+                pass.setVec4('uvRect', cfg.uvRect);
+                pass.addQueue().addFullscreenQuad(cfg.copyAndTonemapMaterial, 1);
+                return pass;
+            },
+        }];
+        frame(left, right);
+        const copies = passes.filter((p) => p.color === left.window.colorName);
+        expect(copies.map((p) => p.quad)).toEqual([2, 1]);
+        expect(copies[0].uniforms.uvClamp.z).toBeLessThan(0.5);
+        expect(copies[1].uniforms.uvRect).toMatchObject({ x: 0.5, z: 0.5 });
+        expect(copies[1].uniforms.uvClamp).toBeUndefined();
+    });
+
     test('自定义 Pass 在配置和绘制时都能读取当前相机原生视口的 uvRect', () => {
         const { resize, frame, passes } = makePipeline(true);
         const camera = makeScaledCamera(0.75, {
@@ -383,7 +416,7 @@ describe('Builtin 相机渲染目标', () => {
         frame(camera);
         const nativeUV = [639 / 1279, 1, 640 / 1279, 0];
         expect(seen).toEqual([nativeUV, nativeUV]);
-        const copy = passes.find((pass) => pass.quad === 1)!;
+        const copy = passes.find((pass) => pass.quad === 2)!;
         expect(copy.uniforms.uvRect.z).toBeCloseTo(480 / 959, 7);
         camera.viewport = { x: 0, y: 0, width: 1, height: 1 };
         camera.pipelineSettings.enableShadingScale = false;

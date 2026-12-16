@@ -220,8 +220,6 @@ export function addCopyToScreenPass(
     const w = nativeInput ? cameraConfigs.nativeWidth : cameraConfigs.width;
     const h = nativeInput ? cameraConfigs.nativeHeight : cameraConfigs.height;
     cameraConfigs.copyUVRect.set(src.width / w, src.height / h, src.left / w, src.top / h);
-    cameraConfigs.uvClamp.set((src.left + 0.5) / w, (src.top + 0.5) / h,
-        (src.left + src.width - 0.5) / w, (src.top + src.height - 0.5) / h);
     const pass = ppl.addRenderPass(
         cameraConfigs.nativeWidth,
         cameraConfigs.nativeHeight,
@@ -233,9 +231,15 @@ export function addCopyToScreenPass(
         sClearColorTransparentBlack);
     pass.addTexture(input, 'inputTexture');
     pass.setVec4('uvRect', cameraConfigs.copyUVRect);
-    pass.setVec4('uvClamp', cameraConfigs.uvClamp);
+    // 保持材质 Pass 1 只需 uvRect 的旧约定。只有分屏复制使用限制采样范围的 Pass 2。
+    const clampUV = src.left !== 0 || src.top !== 0 || src.width !== w || src.height !== h;
+    if (clampUV) {
+        cameraConfigs.uvClamp.set((src.left + 0.5) / w, (src.top + 0.5) / h,
+            (src.left + src.width - 0.5) / w, (src.top + src.height - 0.5) / h);
+        pass.setVec4('uvClamp', cameraConfigs.uvClamp);
+    }
     pass.addQueue(rendering.QueueHint.OPAQUE)
-        .addFullscreenQuad(cameraConfigs.copyAndTonemapMaterial, 1);
+        .addFullscreenQuad(cameraConfigs.copyAndTonemapMaterial, clampUV ? 2 : 1);
     return pass;
 }
 
