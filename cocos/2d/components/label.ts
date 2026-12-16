@@ -42,6 +42,7 @@ import { TextOutputLayoutData, TextOutputRenderData } from '../assembler/label/t
 import type { RenderData } from '../renderer/render-data';
 import type { LetterFont } from '../assembler/label/letter-font';
 import type { TTF } from '../assembler/label/ttf';
+import { dynamicAtlasManager } from '../utils/dynamic-atlas/atlas-manager';
 
 const tempColor = Color.WHITE.clone();
 /**
@@ -505,6 +506,7 @@ export class Label extends UIRenderer {
         }
 
         if (oldCacheMode === CacheMode.BITMAP && !(this._font instanceof BitmapFont) && this._ttfSpriteFrame) {
+            dynamicAtlasManager.deleteAtlasSpriteFrame(this._ttfSpriteFrame);
             this._ttfSpriteFrame._resetDynamicAtlasFrame();
         }
         if (oldCacheMode === CacheMode.CHAR) {
@@ -902,6 +904,7 @@ export class Label extends UIRenderer {
         if (!this._ttfSpriteFrame) {
             return;
         }
+        dynamicAtlasManager.deleteAtlasSpriteFrame(this._ttfSpriteFrame);
         this._ttfSpriteFrame._resetDynamicAtlasFrame();
         const tex = this._ttfSpriteFrame.texture;
         this._ttfSpriteFrame.destroy();
