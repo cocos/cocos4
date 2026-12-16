@@ -1787,6 +1787,14 @@ if (rendering) {
         private readonly _viewport = new Viewport();
         private readonly _configs = new PipelineConfigs();
         private readonly _cameraConfigs = new CameraConfigs();
+        private readonly _cameraTargets = new WeakMap<renderer.scene.Camera, {
+            pipeline: rendering.BasicPipeline;
+            window: renderer.RenderWindow;
+            width: number;
+            height: number;
+            format: gfx.Format;
+            scaled: boolean;
+        }>();
         // Materials
         private readonly _copyAndTonemapMaterial = new Material();
 
@@ -1967,31 +1975,41 @@ if (rendering) {
                 Format.RGBA8, nativeWidth, nativeHeight, window,
                 this._cameraConfigs.depthStencilName);
 
-            const width = this._cameraConfigs.width;
-            const height = this._cameraConfigs.height;
-
-            if (this._cameraConfigs.enableShadingScale) {
-                ppl.addDepthStencil(`ScaledSceneDepth_${id}`, Format.DEPTH_STENCIL, width, height);
-                ppl.addRenderTarget(`ScaledRadiance0_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`ScaledRadiance1_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`ScaledLdrColor0_${id}`, Format.RGBA8, width, height);
-                ppl.addRenderTarget(`ScaledLdrColor1_${id}`, Format.RGBA8, width, height);
-            } else {
-                ppl.addDepthStencil(`SceneDepth_${id}`, Format.DEPTH_STENCIL, width, height);
-                ppl.addRenderTarget(`Radiance0_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`Radiance1_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`LdrColor0_${id}`, Format.RGBA8, width, height);
-                ppl.addRenderTarget(`LdrColor1_${id}`, Format.RGBA8, width, height);
-            }
             ppl.addRenderTarget(`UiColor0_${id}`, Format.RGBA8, nativeWidth, nativeHeight);
             ppl.addRenderTarget(`UiColor1_${id}`, Format.RGBA8, nativeWidth, nativeHeight);
+            this._ensureCameraTargets(ppl, camera, true);
+        }
 
+        private _ensureCameraTargets(
+            ppl: rendering.BasicPipeline,
+            camera: renderer.scene.Camera,
+            resized = false,
+        ): void {
+            const window = camera.window;
+            const { width, height, nativeWidth, nativeHeight, radianceFormat: format, enableShadingScale: scaled } = this._cameraConfigs;
+            const previous = this._cameraTargets.get(camera);
+            // 相机倍率可在窗口尺寸不变时切换。只有实际目标变化时才重新注册附件并通知依赖它的 pass。
+            if (!resized && previous?.pipeline === ppl && previous.window === window
+                && previous.width === width && previous.height === height
+                && previous.format === format && previous.scaled === scaled) {
+                return;
+            }
+
+            const id = window.renderWindowId;
+            const prefix = scaled ? 'Scaled' : '';
+            ppl.addDepthStencil(`${prefix}SceneDepth_${id}`, Format.DEPTH_STENCIL, width, height);
+            ppl.addRenderTarget(`${prefix}Radiance0_${id}`, format, width, height);
+            ppl.addRenderTarget(`${prefix}Radiance1_${id}`, format, width, height);
+            ppl.addRenderTarget(`${prefix}LdrColor0_${id}`, Format.RGBA8, width, height);
+            ppl.addRenderTarget(`${prefix}LdrColor1_${id}`, Format.RGBA8, width, height);
             for (const builder of this._passBuilders) {
                 if (builder.windowResize) {
                     builder.windowResize(ppl, this._configs, this._cameraConfigs, window, camera, nativeWidth, nativeHeight);
                 }
             }
+            this._cameraTargets.set(camera, { pipeline: ppl, window, width, height, format, scaled });
         }
+
         setup(cameras: renderer.scene.Camera[], ppl: rendering.BasicPipeline): void {
             // TODO(zhouzhenglong): Make default effect asset loading earlier and remove _initMaterials
             if (this._initMaterials(ppl)) {
@@ -2010,6 +2028,9 @@ if (rendering) {
                 // log(`Setup camera: ${camera.node!.name}, window: ${camera.window.renderWindowId}, isFull: ${this._cameraConfigs.enableFullPipeline}, `
                 //     + `size: ${camera.window.width}x${camera.window.height}`);
 
+                if (this._cameraConfigs.enableFullPipeline) {
+                    this._ensureCameraTargets(ppl, camera);
+                }
                 this._pipelineEvent.emit(PipelineEventType.RENDER_CAMERA_BEGIN, camera);
 
                 // Build pipeline

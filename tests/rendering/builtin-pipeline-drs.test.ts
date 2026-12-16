@@ -14,7 +14,7 @@ jest.mock('cc', () => {
     const base = jest.requireActual('../../exports/base');
     const rendering: any = {
         QueueHint: { NONE: 0, OPAQUE: 1, BLEND: 2, DEPTH_STENCIL: 3 },
-        SceneFlags: {},
+        SceneFlags: jest.requireActual('../../cocos/rendering/custom/types').SceneFlags,
         ResourceFlags: {},
         ResourceResidency: {},
         // 模块求值时注册 builder，供用例直接驱动相机配置流程。
@@ -22,10 +22,11 @@ jest.mock('cc', () => {
             (globalThis as any).__drsPipelineBuilder = builder;
         },
     };
-    return { ...base, rendering, pipeline: (base as any).pipeline ?? {} };
+    return { ...base, rendering, pipeline: { supportsR32FloatTexture: () => false } };
 }, { virtual: true });
 
-import { ClearFlagBit } from '../../cocos/gfx/base/define';
+import { SceneFlags } from '../../cocos/rendering/custom/types';
+import { API, ClearFlagBit, Format } from '../../cocos/gfx/base/define';
 import { Layers } from '../../cocos/scene-graph/layers';
 import { CameraUsage } from '../../cocos/render-scene/scene/camera';
 import { CameraConfigs, PipelineConfigs } from '../../editor/assets/default_renderpipeline/builtin-pipeline';
@@ -159,5 +160,110 @@ describe('内置管线 · DRS 闸门', () => {
         expect(configs.enableFullPipeline).toBe(false);
         expect(configs.enableHDR).toBe(false);
         expect(configs.enableShadingScale).toBe(false);
+    });
+});
+
+// 直接运行 Builtin 构图，区分资源注册尺寸和 pass 请求尺寸。
+function makePipeline (floatOutput = false) {
+    const builder = (globalThis as any).__drsPipelineBuilder;
+    const targets = new Map<string, { width: number; height: number; format: Format }>();
+    const register = jest.fn((name: string, format: Format, width: number, height: number) => {
+        targets.set(name, { width, height, format });
+    });
+    const passes: Array<{
+        width: number; height: number; layout: string; color?: string; depth?: string;
+        input?: string; ui?: any; quad?: number; viewport?: Record<string, number>;
+    }> = [];
+    const ppl = {
+        device: { gfxAPI: API.WEBGL2, capabilities: { screenSpaceSignY: 1, clipSpaceSignY: 1 }, getFormatFeatures: () => 0 },
+        getMacroBool: (key: string) => key === 'CC_USE_FLOAT_OUTPUT' && floatOutput,
+        pipelineSceneData: { shadows: { enabled: false, size: { x: 512, y: 512 } }, postSettings: { toneMappingType: 1 } },
+        shadingScale: 1,
+        setVec4 () {},
+        addRenderWindow: register,
+        addDepthStencil: register,
+        addRenderTarget: register,
+        addRenderPass (width: number, height: number, layout: string) {
+            const pass: typeof passes[number] = { width, height, layout };
+            passes.push(pass);
+            return {
+                setViewport (vp: Record<string, number>) { pass.viewport = { ...vp }; },
+                setVec4 () {},
+                addRenderTarget (name: string) { pass.color = name; },
+                addDepthStencil (name: string) { pass.depth = name; },
+                addTexture (name: string) { pass.input = name; },
+                addQueue: () => ({
+                    addScene (cam: any, flags: SceneFlags) {
+                        if (flags & SceneFlags.UI) pass.ui = cam;
+                    },
+                    addFullscreenQuad (_material: unknown, index: number) { pass.quad = index; },
+                }),
+            };
+        },
+    };
+    // 跳过材质加载，保留真实的 pass 排序、相机配置和资源注册逻辑。
+    builder._initialized = true;
+    return {
+        targets, passes, register, ppl,
+        resize (camera: any) {
+            const { window } = camera;
+            builder.windowResize(ppl, window, camera, window.width, window.height);
+        },
+        frame (...cameras: any[]) {
+            passes.length = 0;
+            builder.setup(cameras, ppl);
+        },
+    };
+}
+
+function makeScaledCamera (scale: number, over: Record<string, unknown> = {}): any {
+    return makeCamera({
+        visibility: Layers.Enum.UI_2D,
+        clearFlag: ClearFlagBit.ALL,
+        clearColor: { x: 0, y: 0, z: 0, w: 1 },
+        scene: { spotLights: [], sphereLights: [], pointLights: [], rangedDirLights: [] },
+        pipelineSettings: { ...makePipelineSettings(), enableShadingScale: true, shadingScale: scale },
+        ...over,
+    });
+}
+
+describe('Builtin 相机渲染目标', () => {
+    test('窗口未变化时，运行时开关和修改倍率会同步更新颜色、深度和 LDR 目标', () => {
+        const { resize, frame, passes, targets, register } = makePipeline();
+        const camera = makeScaledCamera(0.5);
+        const settings = camera.pipelineSettings;
+        settings.enableShadingScale = false;
+        resize(camera);
+        frame(camera);
+        expect(passes[0].color).toBe(camera.window.colorName);
+
+        settings.enableShadingScale = true;
+        for (const [scale, width, height] of [[0.5, 640, 360], [0.75, 960, 540]]) {
+            settings.shadingScale = scale;
+            frame(camera);
+            const pass = passes[0];
+            expect(pass).toMatchObject({ width, height });
+            expect(targets.get(pass.color!)).toMatchObject({ width, height });
+            expect(targets.get(pass.depth!)).toMatchObject({ width, height });
+            expect(targets.get(pass.color!.replace('Radiance', 'LdrColor'))).toMatchObject({ width, height });
+            register.mockClear();
+            frame(camera);
+            expect(register).not.toHaveBeenCalled();
+        }
+
+        settings.enableShadingScale = false;
+        frame(camera);
+        expect(passes[0].color).toBe(camera.window.colorName);
+    });
+
+    test('从缩放启动的完整管线切回 1 倍时，补齐原生尺寸的浮点目标', () => {
+        const { resize, frame, passes, targets } = makePipeline(true);
+        const camera = makeScaledCamera(0.5, { visibility: Layers.Enum.DEFAULT });
+        resize(camera);
+        frame(camera);
+        camera.pipelineSettings.shadingScale = 1;
+        frame(camera);
+        expect(targets.get(passes[0].color!)).toMatchObject({ width: 1280, height: 720, format: Format.RGBA16F });
+        expect(targets.get(passes[0].depth!)).toMatchObject({ width: 1280, height: 720 });
     });
 });
