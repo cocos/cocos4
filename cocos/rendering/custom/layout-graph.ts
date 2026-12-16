@@ -75,8 +75,8 @@ export class Descriptor {
 
 export class DescriptorBlock {
     reset (): void {
-        this.descriptors.clear();
-        this.uniformBlocks.clear();
+        if (this.descriptors.size) this.descriptors.clear();
+        if (this.uniformBlocks.size) this.uniformBlocks.clear();
         this.capacity = 0;
         this.count = 0;
     }
@@ -153,8 +153,8 @@ export class DescriptorGroupBlockIndex {
 
 export class DescriptorDB {
     reset (): void {
-        this.blocks.clear();
-        this.groupBlocks.clear();
+        if (this.blocks.size) this.blocks.clear();
+        if (this.groupBlocks.size) this.groupBlocks.clear();
     }
     readonly blocks: Map<string, DescriptorBlock> = new Map<string, DescriptorBlock>();
     readonly groupBlocks: Map<string, DescriptorBlock> = new Map<string, DescriptorBlock>();
@@ -162,7 +162,7 @@ export class DescriptorDB {
 
 export class RenderPhase {
     reset (): void {
-        this.shaders.clear();
+        if (this.shaders.size) this.shaders.clear();
     }
     readonly shaders: Set<string> = new Set<string>();
 }
@@ -516,8 +516,8 @@ export class DescriptorSetLayoutData {
         this.uniformBlockCapacity = 0;
         this.samplerTextureCapacity = 0;
         this.descriptorBlocks.length = 0;
-        this.uniformBlocks.clear();
-        this.bindingMap.clear();
+        if (this.uniformBlocks.size) this.uniformBlocks.clear();
+        if (this.bindingMap.size) this.bindingMap.clear();
     }
     declare slot: number;
     declare capacity: number;
@@ -555,8 +555,8 @@ export class DescriptorSetData {
 
 export class PipelineLayoutData {
     reset (): void {
-        this.descriptorSets.clear();
-        this.descriptorGroups.clear();
+        if (this.descriptorSets.size) this.descriptorSets.clear();
+        if (this.descriptorGroups.size) this.descriptorGroups.clear();
     }
 
     getSets (): Map<UpdateFrequency, DescriptorSetData> {
@@ -572,15 +572,15 @@ export class PipelineLayoutData {
 
 export class ShaderBindingData {
     reset (): void {
-        this.descriptorBindings.clear();
+        if (this.descriptorBindings.size) this.descriptorBindings.clear();
     }
     readonly descriptorBindings: Map<number, number> = new Map<number, number>();
 }
 
 export class ShaderLayoutData {
     reset (): void {
-        this.layoutData.clear();
-        this.bindingData.clear();
+        if (this.layoutData.size) this.layoutData.clear();
+        if (this.bindingData.size) this.bindingData.clear();
     }
     readonly layoutData: Map<UpdateFrequency, DescriptorSetLayoutData> = new Map<UpdateFrequency, DescriptorSetLayoutData>();
     readonly bindingData: Map<UpdateFrequency, ShaderBindingData> = new Map<UpdateFrequency, ShaderBindingData>();
@@ -595,7 +595,7 @@ export class TechniqueData {
 
 export class EffectData {
     reset (): void {
-        this.techniques.clear();
+        if (this.techniques.size) this.techniques.clear();
     }
     readonly techniques: Map<string, TechniqueData> = new Map<string, TechniqueData>();
 }
@@ -611,7 +611,7 @@ export class ShaderProgramData {
 
 export class RenderStageData {
     reset (): void {
-        this.descriptorVisibility.clear();
+        if (this.descriptorVisibility.size) this.descriptorVisibility.clear();
     }
     readonly descriptorVisibility: Map<number, ShaderStageFlagBit> = new Map<number, ShaderStageFlagBit>();
 }
@@ -620,7 +620,7 @@ export class RenderPhaseData {
     reset (): void {
         this.rootSignature = '';
         this.shaderPrograms.length = 0;
-        this.shaderIndex.clear();
+        if (this.shaderIndex.size) this.shaderIndex.clear();
         this.pipelineLayout = null;
     }
     rootSignature = '';
@@ -714,10 +714,10 @@ export class LayoutGraphData implements BidirectionalGraph
         this.r.length = 0;
         this.z(0);
         this.valueNames.length = 0;
-        this.attributeIndex.clear();
-        this.constantIndex.clear();
-        this.shaderLayoutIndex.clear();
-        this.effects.clear();
+        if (this.attributeIndex.size) this.attributeIndex.clear();
+        if (this.constantIndex.size) this.constantIndex.clear();
+        if (this.shaderLayoutIndex.size) this.shaderLayoutIndex.clear();
+        if (this.effects.size) this.effects.clear();
         if (includeTransient) this.constantMacros = '';
     }
 

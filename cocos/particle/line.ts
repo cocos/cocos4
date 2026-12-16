@@ -77,15 +77,19 @@ export class Line extends ModelRenderer {
         this.setSharedMaterial(val, 0);
     }
 
+    // NOTE: Reflect is used instead of `super.sharedMaterials` because the engine is built with
+    // babel's `loose` mode, where `super.x` becomes `<Base>.prototype.x` (the base getter would run
+    // with the prototype as `this`) and `super.x = v` becomes `this.x = v` (which would recurse
+    // into this very setter). See #355.
     @override
     @visible(false)
     @serializable
     get sharedMaterials (): (Material | null)[] {
-        return super.sharedMaterials;
+        return Reflect.get(ModelRenderer.prototype, 'sharedMaterials', this);
     }
 
     set sharedMaterials (val) {
-        super.sharedMaterials = val;
+        Reflect.set(ModelRenderer.prototype, 'sharedMaterials', val, this);
     }
 
     @serializable

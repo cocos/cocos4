@@ -592,79 +592,94 @@ function updateConstantBlock ({ buffer, blockId, offset }: ConstantBlockInfo, da
 
 export function updateGlobalDescBinding (user: RenderData, sceneId: number, layout = 'default'): void {
     const { constants, samplers, textures, buffers } = user;
+    if (!constants.size && !textures.size && !samplers.size && !buffers.size) {
+        return;
+    }
     const webPip = cclegacy.director.root.pipeline as WebPipeline;
     const { buffsMap } = getUBOCache(webPip);
     const lg = webPip.layoutGraph;
     const { descriptorSetData, uniformBlockMap, constantBlockMap } = getLayoutUBOCache(layout)!;
     const descriptorSet = descriptorSetData.descriptorSet!;
     const uniformBlocks = descriptorSetData.descriptorSetLayoutData.uniformBlocks;
-    pendingBlocks.clear();
-    for (const [key, data] of constants) {
-        let constantBlock = constantBlockMap.get(key);
-        if (!constantBlock) {
-            const currMemKey = Array.from(lg.constantIndex).find(([_, v]) => v === key)![0];
-            for (const [blockId, uniformBlock] of uniformBlocks) {
-                const constantBuff = addConstantBuffer(blockId, uniformBlock, uniformBlockMap);
-                const offset = getUniformOffset(currMemKey, uniformBlock);
-                // not found
-                if (offset === -1) {
-                    // Although the current uniformMem does not belong to the current uniform block,
-                    // it does not mean that it should not be bound to the corresponding descriptor.
-                    const binding = getDescBinding(blockId, descriptorSetData);
-                    if (binding !== -1 && !descriptorSet.getBuffer(binding)) {
-                        pendingBlocks.set(blockId, constantBuff);
+    if (pendingBlocks.size) {
+        pendingBlocks.clear();
+    }
+    if (constants.size) {
+        for (const [key, data] of constants) {
+            let constantBlock = constantBlockMap.get(key);
+            if (!constantBlock) {
+                const currMemKey = Array.from(lg.constantIndex).find(([_, v]) => v === key)![0];
+                for (const [blockId, uniformBlock] of uniformBlocks) {
+                    const constantBuff = addConstantBuffer(blockId, uniformBlock, uniformBlockMap);
+                    const offset = getUniformOffset(currMemKey, uniformBlock);
+                    // not found
+                    if (offset === -1) {
+                        // Although the current uniformMem does not belong to the current uniform block,
+                        // it does not mean that it should not be bound to the corresponding descriptor.
+                        const binding = getDescBinding(blockId, descriptorSetData);
+                        if (binding !== -1 && !descriptorSet.getBuffer(binding)) {
+                            pendingBlocks.set(blockId, constantBuff);
+                        }
+                        continue;
                     }
-                    continue;
+                    constantBlock = { buffer: constantBuff, blockId, offset };
+                    constantBlockMap.set(key, constantBlock);
+                    updateConstantBlock(constantBlock, data);
                 }
-                constantBlock = { buffer: constantBuff, blockId, offset };
-                constantBlockMap.set(key, constantBlock);
+            } else {
                 updateConstantBlock(constantBlock, data);
             }
-        } else {
-            updateConstantBlock(constantBlock, data);
         }
     }
 
-    for (const [key, value] of textures) {
-        const bindId = getDescBinding(key, descriptorSetData);
-        if (bindId === -1) { continue; }
-        const tex = descriptorSet.getTexture(bindId);
-        if (value !== tex
-        // @ts-ignore
-        || (!tex.gpuTexture && !(tex.gpuTextureView && tex.gpuTextureView.gpuTexture))) {
-            bindGlobalDesc(descriptorSet, bindId, value);
+    if (textures.size) {
+        for (const [key, value] of textures) {
+            const bindId = getDescBinding(key, descriptorSetData);
+            if (bindId === -1) { continue; }
+            const tex = descriptorSet.getTexture(bindId);
+            if (value !== tex
+            // @ts-ignore
+            || (!tex.gpuTexture && !(tex.gpuTextureView && tex.gpuTextureView.gpuTexture))) {
+                bindGlobalDesc(descriptorSet, bindId, value);
+            }
         }
     }
-    for (const [key, value] of samplers) {
-        const bindId = getDescBinding(key, descriptorSetData);
-        if (bindId === -1) { continue; }
-        const sampler = descriptorSet.getSampler(bindId);
-        if (sampler !== value) {
-            bindGlobalDesc(descriptorSet, bindId, value);
+    if (samplers.size) {
+        for (const [key, value] of samplers) {
+            const bindId = getDescBinding(key, descriptorSetData);
+            if (bindId === -1) { continue; }
+            const sampler = descriptorSet.getSampler(bindId);
+            if (sampler !== value) {
+                bindGlobalDesc(descriptorSet, bindId, value);
+            }
         }
     }
-    for (const [blockId, values] of pendingBlocks) {
-        const binding = getDescBinding(blockId, descriptorSetData);
-        if (binding === -1) { continue; }
-        const boundBuffer = descriptorSet.getBuffer(binding);
-        const boundValues = boundBuffer ? uploadedUniforms.get(boundBuffer) : undefined;
-        if (boundValues && !isUniformChanged(boundValues, values)) {
-            continue;
+    if (pendingBlocks.size) {
+        for (const [blockId, values] of pendingBlocks) {
+            const binding = getDescBinding(blockId, descriptorSetData);
+            if (binding === -1) { continue; }
+            const boundBuffer = descriptorSet.getBuffer(binding);
+            const boundValues = boundBuffer ? uploadedUniforms.get(boundBuffer) : undefined;
+            if (boundValues && !isUniformChanged(boundValues, values)) {
+                continue;
+            }
+            const key = `${layout}:${blockId}:${sceneId}`;
+            let manager = buffsMap.get(key);
+            if (!manager) {
+                manager = new DescBuffManager(values.length * 4);
+                buffsMap.set(key, manager);
+            }
+            manager.updateBuffer(binding, descriptorSet, values);
         }
-        const key = `${layout}:${blockId}:${sceneId}`;
-        let manager = buffsMap.get(key);
-        if (!manager) {
-            manager = new DescBuffManager(values.length * 4);
-            buffsMap.set(key, manager);
-        }
-        manager.updateBuffer(binding, descriptorSet, values);
     }
-    for (const [key, value] of buffers) {
-        const bindId = getDescBinding(key, descriptorSetData);
-        if (bindId === -1) { continue; }
-        const buffer = descriptorSet.getBuffer(bindId);
-        if (buffer !== value) {
-            bindGlobalDesc(descriptorSet, bindId, value);
+    if (buffers.size) {
+        for (const [key, value] of buffers) {
+            const bindId = getDescBinding(key, descriptorSetData);
+            if (bindId === -1) { continue; }
+            const buffer = descriptorSet.getBuffer(bindId);
+            if (buffer !== value) {
+                bindGlobalDesc(descriptorSet, bindId, value);
+            }
         }
     }
 }
@@ -881,8 +896,8 @@ export const rpMergeInfos: Map<RasterPass, RenderPassMergeInfo> = new Map();
 const rpMergeInfoPool = new RecyclePool<RenderPassMergeInfo>((): RenderPassMergeInfo => new RenderPassMergeInfo(), 16);
 export function resetPassMGState (): void {
     rpMergeInfoPool.reset();
-    rpMergeInfos.clear();
-    rpCombineMap.clear();
+    if (rpMergeInfos.size) rpMergeInfos.clear();
+    if (rpCombineMap.size) rpCombineMap.clear();
     passOrders.length = 0;
 }
 export function processPassMG (pass: RasterPass): void {

@@ -1167,6 +1167,7 @@ export class ParticleSystem extends ModelRenderer {
                 this._trailModule._detachFromScene();
             }
         }
+        director.off(DirectorEvent.BEFORE_DRAW, this._updateRenderTransform, this);
         director.off(DirectorEvent.BEFORE_COMMIT, this.beforeRender, this);
         // this._system.remove(this);
         this.processor.onDestroy();
@@ -1180,6 +1181,7 @@ export class ParticleSystem extends ModelRenderer {
 
     protected onEnable (): void {
         super.onEnable();
+        director.on(DirectorEvent.BEFORE_DRAW, this._updateRenderTransform, this);
         director.on(DirectorEvent.BEFORE_COMMIT, this.beforeRender, this);
         if (this.playOnAwake && !EDITOR_NOT_IN_PREVIEW) {
             this.play();
@@ -1188,6 +1190,7 @@ export class ParticleSystem extends ModelRenderer {
         if (this._trailModule) this._trailModule.onEnable();
     }
     protected onDisable (): void {
+        director.off(DirectorEvent.BEFORE_DRAW, this._updateRenderTransform, this);
         director.off(DirectorEvent.BEFORE_COMMIT, this.beforeRender, this);
         this.processor.onDisable();
         if (this._trailModule) this._trailModule.onDisable();
@@ -1380,6 +1383,12 @@ export class ParticleSystem extends ModelRenderer {
         }
     }
 
+    private _updateRenderTransform (): void {
+        // Animation and lateUpdate have finished, and the scene has yet to upload material uniforms.
+        this.processor.updateWorldTransform();
+        if (this._trailModule?.enable) this._trailModule.updateRenderTransform();
+    }
+
     protected beforeRender (): void {
         const self = this;
         const thisProcessor = self.processor;
@@ -1396,16 +1405,11 @@ export class ParticleSystem extends ModelRenderer {
             self._needAttach = true;
         }
 
-        // Refresh even while paused, after late node transform changes.
-        thisProcessor.updateWorldTransform();
-        if (!self._isPlaying) return;
-
-        // update render data
-        thisProcessor.updateRenderData();
-        thisProcessor.beforeRender();
-        // update trail
-        if (thisTrailModule && thisTrailModule.enable) {
-            thisTrailModule.updateRenderData();
+        if (self._isPlaying) {
+            thisProcessor.updateRenderData();
+            thisProcessor.beforeRender();
+        }
+        if ((self._isPlaying || self._isPaused) && thisTrailModule?.enable) {
             thisTrailModule.beforeRender();
         }
     }

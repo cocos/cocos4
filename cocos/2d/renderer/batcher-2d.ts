@@ -75,12 +75,6 @@ interface RecordedRendererInfo {
     opacityDirty: boolean;
 }
 
-const recordedRendererInfoPool = new RecyclePool<RecordedRendererInfo>(() => ({
-    uiRenderer: null,
-    finalOpacity: 0,
-    opacityDirty: false,
-}), 128);
-
 /**
  * @en UI rendering process
  * @zh UI 渲染流程
@@ -156,6 +150,13 @@ export class Batcher2D implements IBatcher {
     private _maskClearMtl: Material | null = null;
     private _maskModelMesh: RenderingSubMesh | null = null;
 
+    private readonly _recordedRendererInfoPool = USE_SORTING_2D
+        ? new RecyclePool<RecordedRendererInfo>(() => ({
+            uiRenderer: null,
+            finalOpacity: 0,
+            opacityDirty: false,
+        }), 128)
+        : null;
     private _recordedRendererInfoQueue: RecordedRendererInfo[] = [];
 
     constructor (private _root: Root) {
@@ -174,6 +175,9 @@ export class Batcher2D implements IBatcher {
 
     public destroy (): void {
         this._recordedRendererInfoQueue.length = 0;
+        if (USE_SORTING_2D) {
+            this._recordedRendererInfoPool?.destroy();
+        }
 
         for (let i = 0; i < this._batches.length; i++) {
             if (this._batches.array[i]) {
@@ -275,6 +279,10 @@ export class Batcher2D implements IBatcher {
             return;
         }
 
+        if (USE_SORTING_2D) {
+            // Keep the completed frame's count available to the periodic pool trim.
+            this._recordedRendererInfoPool?.reset();
+        }
         const screens = this._screens;
         let offset = 0;
         for (let i = 0; i < screens.length; ++i) {
@@ -312,10 +320,6 @@ export class Batcher2D implements IBatcher {
                     scene.addBatch(batch);
                 }
             }
-        }
-
-        if (USE_SORTING_2D && sorting2DCount > 0) {
-            recordedRendererInfoPool.reset();
         }
     }
 
@@ -870,7 +874,7 @@ export class Batcher2D implements IBatcher {
     private _recordUIRenderer (render: UIRenderer, finalOpacity: number, opacityDirty: boolean): RecordedRendererInfo {
         if (!USE_SORTING_2D) return null!;
         const queue = this.getRecordedRendererInfoQueue();
-        const info = recordedRendererInfoPool.add();
+        const info = this._recordedRendererInfoPool!.add();
         info.uiRenderer = render;
         info.finalOpacity = finalOpacity;
         info.opacityDirty = opacityDirty;
