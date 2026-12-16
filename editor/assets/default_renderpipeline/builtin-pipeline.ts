@@ -671,6 +671,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                 }
 
                 // Native scene queues require the capture camera to reference the rendered scene.
+                // Preserve its enabled state since attachToScene() implicitly enables the camera.
                 if (reflectionCamera.scene !== scene) {
                     const enabled = reflectionCamera.enabled;
                     reflectionCamera.attachToScene(scene);
