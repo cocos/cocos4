@@ -1365,6 +1365,15 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
     private readonly _bloomTexNames: Array<string> = [];
 }
 
+function hasVisibleUI(camera: renderer.scene.Camera): boolean {
+    const batches = camera.scene!.batches;
+    const visibility = camera.visibility;
+    for (const batch of batches) {
+        if (batch.visFlags & visibility) return true;
+    }
+    return false;
+}
+
 export interface ToneMappingPassConfigs {
     enableToneMapping: boolean;
     enableColorGrading: boolean;
@@ -1429,7 +1438,7 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
         const input = context.colorName;
         const ldr = getPingPongRenderTarget(input, prefix, renderTargetId);
         let pass = this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs, width, height, input, ldr);
-        if (scaledUI && (!pplConfigs.isWeb || this._hasVisibleUI(camera))) {
+        if (scaledUI && (!pplConfigs.isWeb || hasVisibleUI(camera))) {
             // Native 的 DRAW_2D 队列使用 default 阶段。全屏时可直接接在色调映射后，
             // 不必为可能为空的 UI 再创建一个 RenderPass。分屏仍需独立的缩放视口。
             if (pplConfigs.isWeb || !fullscreen) {
@@ -1456,14 +1465,6 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
         }
         context.colorName = ldr;
         return pass;
-    }
-    private _hasVisibleUI(camera: renderer.scene.Camera): boolean {
-        const batches = camera.scene!.batches;
-        const visibility = camera.visibility;
-        for (const batch of batches) {
-            if (batch.visFlags & visibility) return true;
-        }
-        return false;
     }
     private _addCopyAndTonemapPass(
         ppl: rendering.BasicPipeline,
@@ -1755,6 +1756,16 @@ export class BuiltinUiPassBuilder implements rendering.PipelinePassBuilder {
         prevRenderPass?: rendering.BasicRenderPassBuilder)
         : rendering.BasicRenderPassBuilder | undefined {
         assert(!!prevRenderPass);
+
+        // Web 的 UI 需要 default 阶段。原生尺寸下色调映射直接写入窗口，
+        // 仅在有可见 UI 时加载窗口颜色，避免把 UI 队列挂到后处理阶段。
+        if (pplConfigs.isWeb && cameraConfigs.enableHDR && !cameraConfigs.scaleUIWithScene && hasVisibleUI(camera)) {
+            prevRenderPass = ppl.addRenderPass(cameraConfigs.nativeWidth, cameraConfigs.nativeHeight, 'default');
+            prevRenderPass.setViewport(cameraConfigs.viewport);
+            prevRenderPass.addRenderTarget(cameraConfigs.colorName, LoadOp.LOAD, StoreOp.STORE);
+            prevRenderPass.addDepthStencil(cameraConfigs.depthStencilName, LoadOp.CLEAR, StoreOp.DISCARD,
+                camera.clearDepth, camera.clearStencil, ClearFlagBit.DEPTH_STENCIL);
+        }
 
         // 已在缩放目标中绘制的 UI 不再提交到最终的复制通道。
         let flags = cameraConfigs.scaleUIWithScene ? rendering.SceneFlags.NONE : rendering.SceneFlags.UI;

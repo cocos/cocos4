@@ -660,6 +660,28 @@ describe('Builtin 相机渲染目标', () => {
         expect(passes[1]).toMatchObject({ quad: 0, color: camera.window.colorName, width: 1280 });
     });
 
+    test('Web 混合 HDR 相机恢复原生分辨率时，UI 使用 default 阶段并保留窗口颜色', () => {
+        const { resize, frame, passes } = makePipeline(true);
+        const camera = makeScaledCamera(0.5, { visibility: Layers.Enum.DEFAULT | Layers.Enum.UI_2D });
+        resize(camera);
+        for (const [enabled, scale] of [[true, 0.5], [false, 0.5], [true, 0.75], [true, 1]] as const) {
+            camera.pipelineSettings.enableShadingScale = enabled;
+            camera.pipelineSettings.shadingScale = scale;
+            frame(camera);
+            const width = enabled ? 1280 * scale : 1280;
+            const ui = passes.filter((pass) => pass.ui);
+            expect(ui).toHaveLength(1);
+            expect(ui[0]).toMatchObject({ layout: 'default', width, load: LoadOp.LOAD, depthLoad: LoadOp.CLEAR });
+            if (width === 1280) {
+                expect(ui[0]).toMatchObject({ color: camera.window.colorName, depth: camera.window.depthStencilName });
+                expect(passes[1]).toMatchObject({ quad: 0, color: camera.window.colorName });
+            }
+        }
+        camera.scene.batches = [];
+        frame(camera);
+        expect(passes).toHaveLength(2);
+    });
+
     test('后续 Pass 需要场景深度时，UI 清除和丢弃的是独立的深度模板附件', () => {
         const { resize, frame, passes, targets } = makePipeline(true);
         const camera = makeScaledCamera(0.5);
