@@ -232,7 +232,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持碰撞体主动启用的撞击事件。
      */
     get supportsHitEvents (): boolean {
-        return this.supportsSolverOption('hitEventThreshold');
+        return HAS_BOX2D_V3 && this.supportsSolverOption('hitEventThreshold');
     }
 
     /**
@@ -240,7 +240,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持按力和扭矩阈值断开关节。
      */
     get supportsJointBreakEvents (): boolean {
-        return this.physicsWorld.supportsJointBreakEvents === true;
+        return HAS_BOX2D_V3 && this.physicsWorld.supportsJointBreakEvents === true;
     }
 
     /**
@@ -571,7 +571,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持分别锁定刚体在世界 X、Y 轴上的平移。
      */
     get supportsMotionLocks (): boolean {
-        return this.physicsWorld.supportsMotionLocks === true;
+        return HAS_BOX2D_V3 && this.physicsWorld.supportsMotionLocks === true;
     }
 
     /**

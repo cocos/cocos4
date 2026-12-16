@@ -289,10 +289,10 @@ export class RigidBody2D extends Component {
     }
 
     private _setTranslationLocks (lockX: boolean, lockY: boolean): void {
-        if (this._body && (lockX || lockY) && !this._body.setTranslationLocks) {
+        if (this._body && (lockX || lockY) && (!HAS_BOX2D_V3 || !this._body.setTranslationLocks)) {
             throw new Error('RigidBody2D translation locks require the Box2D v3 backend.');
         }
-        this._body?.setTranslationLocks?.(lockX, lockY);
+        if (HAS_BOX2D_V3) this._body?.setTranslationLocks?.(lockX, lockY);
         this._lockPositionX = lockX;
         this._lockPositionY = lockY;
     }
@@ -606,7 +606,7 @@ export class RigidBody2D extends Component {
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
             const body = createRigidBody();
-            if ((this._lockPositionX || this._lockPositionY) && !body.setTranslationLocks) {
+            if ((this._lockPositionX || this._lockPositionY) && (!HAS_BOX2D_V3 || !body.setTranslationLocks)) {
                 throw new Error('RigidBody2D translation locks require the Box2D v3 backend.');
             }
             this._body = body;

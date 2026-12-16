@@ -31,16 +31,23 @@ test('non-Web builds cannot remove their only 2D backend', () => {
     expect(overrides('HTML5', [v3])[entry]).toBeUndefined();
 });
 
-test('only Web builds that select v3 and previews retain v3 solver support', () => {
-    const support = resolve(engine, 'cocos/physics-2d/framework/box2d-v3-support.ts');
-    const disabled = resolve(engine, 'cocos/physics-2d/framework/box2d-v3-support-disabled.ts');
-    const v2 = 'physics-2d-box2d';
-    expect(overrides('HTML5', [v2])[support]).toBe(disabled);
-    expect(overrides('WECHAT', [v2, v3])[support]).toBe(disabled);
-    expect(overrides('HTML5', [v3])[support]).toBeUndefined();
-    expect(overrides('HTML5', [v2, v3])[support]).toBeUndefined();
-    expect(overrides('HTML5', [v2], 'PREVIEW')[support]).toBeUndefined();
-});
+test.each(['box2d-v3-support', 'components/colliders/capsule-collider-2d', 'components/joints/joint-2d-base'])(
+    'only Web builds that select v3 and development modes retain %s',
+    (moduleName) => {
+        const path = resolve(engine, 'cocos/physics-2d/framework', moduleName);
+        const source = `${path}.ts`;
+        const disabled = `${path}-disabled.ts`;
+        const v2 = 'physics-2d-box2d';
+        expect(overrides('HTML5', [v2])[source]).toBe(disabled);
+        expect(overrides('WECHAT', [v2, v3])[source]).toBe(disabled);
+        expect(overrides('WECHAT', ['physics-2d-box2d-wasm'])[source]).toBe(disabled);
+        expect(overrides('ANDROID', ['physics-2d-box2d-jsb'])[source]).toBe(disabled);
+        expect(overrides('HTML5', [v3])[source]).toBeUndefined();
+        expect(overrides('HTML5', [v2, v3])[source]).toBeUndefined();
+        expect(overrides('HTML5', [v2], 'PREVIEW')[source]).toBeUndefined();
+        expect(overrides('HTML5', [v2], 'EDITOR')[source]).toBeUndefined();
+    },
+);
 
 test.each(['physics-2d-builtin', 'physics-2d-box2d', 'physics-2d-box2d-wasm'])(
     'WeChat can strip v3 when %s is selected',

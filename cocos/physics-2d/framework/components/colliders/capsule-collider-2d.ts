@@ -22,12 +22,22 @@
  THE SOFTWARE.
 */
 
-import { CCFloat, _decorator } from '../../../../core';
+import { CCFloat, Enum, _decorator } from '../../../../core';
 import { serializable, tooltip, type } from '../../../../core/data/decorators';
-import { ECapsuleDirection2D, ECollider2DType } from '../../physics-types';
+import { ECollider2DType } from '../../physics-types';
 import { Collider2D } from './collider-2d';
 
 const { ccclass, menu } = _decorator;
+
+/**
+ * @en The axis of a 2D capsule in local space.
+ * @zh 2D 胶囊在本地空间中的轴向。
+ */
+export enum ECapsuleDirection2D {
+    HORIZONTAL,
+    VERTICAL,
+}
+Enum(ECapsuleDirection2D);
 
 /**
  * @en A capsule collider supported by Box2D v3. Call `apply()` after editing its geometry at runtime.

@@ -28,6 +28,7 @@ import { IRigidBody2D } from '../spec/i-rigid-body';
 import { IBoxShape, ICircleShape, IPolygonShape, IBaseShape } from '../spec/i-physics-shape';
 import { IPhysicsWorld } from '../spec/i-physics-world';
 import { debug, errorID, log } from '../../core';
+import { HAS_BOX2D_V3 } from './box2d-v3-support';
 import { ECollider2DType, EJoint2DType  } from './physics-types';
 import { IJoint2D, IDistanceJoint, ISpringJoint, IFixedJoint, IMouseJoint,
     IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint } from '../spec/i-physics-joint';
@@ -315,12 +316,14 @@ function initColliderProxy (): void {
         return new selector.wrapper.PolygonShape();
     };
 
-    CREATE_COLLIDER_PROXY[ECollider2DType.CAPSULE] = function createCapsuleShape (): IBaseShape {
-        if (!selector.wrapper.CapsuleShape) {
-            throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
-        }
-        return new selector.wrapper.CapsuleShape();
-    };
+    if (HAS_BOX2D_V3) {
+        CREATE_COLLIDER_PROXY[ECollider2DType.CAPSULE] = function createCapsuleShape (): IBaseShape {
+            if (!selector.wrapper.CapsuleShape) {
+                throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
+            }
+            return new selector.wrapper.CapsuleShape();
+        };
+    }
 }
 
 // joints

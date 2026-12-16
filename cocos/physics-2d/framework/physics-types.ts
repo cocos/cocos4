@@ -200,16 +200,6 @@ export enum ECollider2DType {
 }
 Enum(ECollider2DType);
 
-/**
- * @en The axis of a 2D capsule in local space.
- * @zh 2D 胶囊在本地空间中的轴向。
- */
-export enum ECapsuleDirection2D {
-    HORIZONTAL,
-    VERTICAL,
-}
-Enum(ECapsuleDirection2D);
-
 export enum EJoint2DType {
     None,
     DISTANCE,

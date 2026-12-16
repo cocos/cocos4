@@ -373,7 +373,9 @@
             "test": "context.mode === 'BUILD' && (!context.buildTimeConstants.HTML5 || !context.buildTimeConstants.USE_BOX2D_V3)",
             "isVirtualModule": false,
             "overrides": {
-                "cocos/physics-2d/framework/box2d-v3-support.ts": "cocos/physics-2d/framework/box2d-v3-support-disabled.ts"
+                "cocos/physics-2d/framework/box2d-v3-support.ts": "cocos/physics-2d/framework/box2d-v3-support-disabled.ts",
+                "cocos/physics-2d/framework/components/colliders/capsule-collider-2d.ts": "cocos/physics-2d/framework/components/colliders/capsule-collider-2d-disabled.ts",
+                "cocos/physics-2d/framework/components/joints/joint-2d-base.ts": "cocos/physics-2d/framework/components/joints/joint-2d-base-disabled.ts"
             }
         },
         {

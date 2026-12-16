@@ -2,6 +2,8 @@
 
 本表以 [physics-2d-framework 的公开导出](../../cocos/physics-2d/framework/index.ts)为准。JS、WASM 和 v3 分别对应 `box2d`、`box2d-wasm` 和 `box2d-v3`。Jest 以引擎组件和场景入口创建测试对象，使用实际 JS 求解器及两份 WASM 二进制。表中分别记录运行效果、接口回读和待测边界。
 
+正式构建按后端裁剪。只有选择 v3 的 Web 构建、编辑器和预览保留 `CapsuleCollider2D`、`ECapsuleDirection2D`、`Joint2D.EventType.BREAK`、`breakForce` 和 `breakTorque`。纯 v2 构建保留原有关节字段和行为。需要同时发布 v2 和 v3 时，请把胶囊组件放在仅供 v3 使用的资源中，跨后端脚本先检查 `PhysicsSystem2D.instance.supportsJointBreakEvents` 再设置断裂阈值或订阅断裂事件。
+
 执行方式如下。
 
 ```sh

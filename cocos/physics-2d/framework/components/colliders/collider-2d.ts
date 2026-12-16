@@ -97,7 +97,7 @@ export class Collider2D extends Eventify(Component) {
         if (value === this._enableHitEvents) return;
         if (value && this._shape) this._validateHitEvents();
         this._enableHitEvents = value;
-        this._shape?.onHitEventsChanged?.();
+        if (HAS_BOX2D_V3) this._shape?.onHitEventsChanged?.();
     }
 
     /**

@@ -121,6 +121,12 @@ async function assertBox2DAssets(outDir, expectV3) {
     assert.equal(chunks.some((chunk) => chunk.includes('b2v3_worldCreate')), expectV3, `${outDir} has the wrong Box2D v3 backend code`);
     // Shared framework code can leak into legacy builds even when the v3 WASM is absent.
     assert.equal(chunks.some((chunk) => chunk.includes('contactTuning')), expectV3, `${outDir} has the wrong Box2D v3 solver options`);
+    const v3Components = [
+        'cc.CapsuleCollider2D', 'ECapsuleDirection2D', 'joint-break', 'setBreakThresholds', 'onHitEventsChanged', 'setTranslationLocks',
+    ];
+    for (const marker of v3Components) {
+        assert.equal(chunks.some((chunk) => chunk.includes(marker)), expectV3, `${outDir} has the wrong Box2D v3 component code (${marker})`);
+    }
 }
 
 (async () => {

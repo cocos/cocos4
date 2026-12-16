@@ -2,6 +2,7 @@ import { Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { Node, Scene } from '../../cocos/scene-graph';
+import { deserialize } from '../../cocos/serialization';
 import '../../exports/physics-2d-box2d';
 import {
     BoxCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, FixedJoint2D, Joint2D, PhysicsSystem2D, RigidBody2D, selector,
@@ -68,6 +69,20 @@ beforeAll(async () => {
 
 beforeEach(() => {
     useBackend('box2d-v3');
+});
+
+test('v3 reads inherited break thresholds and legacy joint fields from a serialized component', () => {
+    const joint = deserialize({
+        __type__: 'cc.FixedJoint2D',
+        _breakForce: 14,
+        _breakTorque: 2,
+        collideConnected: true,
+    }) as FixedJoint2D;
+    expect(joint).toBeInstanceOf(Joint2D);
+    expect(joint.breakForce).toBe(14);
+    expect(joint.breakTorque).toBe(2);
+    expect(joint.collideConnected).toBe(true);
+    expect(Joint2D.EventType.BREAK).toBe('joint-break');
 });
 
 test('reports one hit to each opted-in collider and dispatches physical geometry in both directions', () => {
