@@ -36,7 +36,7 @@ import { PhysicsContactListener } from './platform/physics-contact-listener';
 import { PhysicsAABBQueryCallback } from './platform/physics-aabb-query-callback';
 import { PhysicsRayCastCallback } from './platform/physics-ray-cast-callback';
 import { PhysicsContactManager } from './physics-contact-manager';
-import { Contact2DType, Collider2D, RaycastResult2D } from '../framework';
+import { Contact2DType, Collider2D, RaycastResult2D, selector } from '../framework';
 import { B2Shape2D } from './shapes/shape-2d';
 import { PhysicsDebugDraw } from './platform/physics-debug-draw';
 import { Node, find, Layers } from '../../scene-graph';
@@ -45,6 +45,7 @@ import { director } from '../../game';
 const tempVec3 = new Vec3();
 const tempVec2_1 = new Vec2();
 const tempVec2_2 = new Vec2();
+const testResults: Collider2D[] = [];
 
 // The external declarations omit the lifetime methods on Embind-owned objects.
 export type EmbindObject<T> = T & { delete (): void; isDeleted (): boolean };
@@ -61,7 +62,6 @@ export class B2PhysicsWorld implements IPhysicsWorld {
     protected _aabbQueryCallback: EmbindObject<B2.QueryCallback>;
     protected _raycastQueryCallback: EmbindObject<B2.RayCastCallback>;
 
-    private readonly _testResults: Collider2D[] = [];
     private _tempBodyDef: EmbindObject<B2.BodyDef>;
     private _tempB2AABB: EmbindObject<B2.AABB>;
     public tempB2FixtureDefPtr: number;
@@ -120,7 +120,8 @@ export class B2PhysicsWorld implements IPhysicsWorld {
         if (PhysicsDebugDraw._drawer === this._debugGraphics) PhysicsDebugDraw._drawer = null;
         if (this._debugGraphics?.isValid) this._debugGraphics.node.destroy();
         this._debugGraphics = null;
-        this._testResults.length = 0;
+        // A retained legacy world may be disposed after its replacement has queried.
+        if (selector.physicsWorld === this) testResults.length = 0;
     }
 
     _debugGraphics: Graphics | null = null;
@@ -197,7 +198,7 @@ export class B2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(v);
+        this._world.SetAllowSleeping(true);
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
@@ -420,7 +421,6 @@ export class B2PhysicsWorld implements IPhysicsWorld {
         this._world.QueryAABB(callback, this._tempB2AABB);
 
         const fixtures = PhysicsAABBQueryCallback.getFixtures();
-        const testResults = this._testResults;
         testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, fixtures[i]).collider;
@@ -440,7 +440,6 @@ export class B2PhysicsWorld implements IPhysicsWorld {
         this._world.QueryAABB(callback, this._tempB2AABB);
 
         const fixtures = PhysicsAABBQueryCallback.getFixtures();
-        const testResults = this._testResults;
         testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, fixtures[i]).collider;

@@ -159,7 +159,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     setAllowSleep (v: boolean): void {
-        this._world.SetAllowSleeping(v);
+        this._world.SetAllowSleeping(true);
     }
 
     setContinuousCollision (enabled: boolean): void {
@@ -366,7 +366,8 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testPoint (point: Vec2): readonly Collider2D[] {
-        if (this._world.GetProxyCount() === 0) return [];
+        testResults.length = 0;
+        if (this._world.GetProxyCount() === 0) return testResults;
         const x = tempVec2_1.x = point.x / PHYSICS_2D_PTM_RATIO;
         const y = tempVec2_1.y = point.y / PHYSICS_2D_PTM_RATIO;
 
@@ -381,7 +382,6 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         this._world.QueryAABB(callback, tempB2AABB);
 
         const fixtures = callback.getFixtures();
-        testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = (fixtures[i].m_userData as b2Shape2D).collider;
             if (!testResults.includes(collider)) {
@@ -392,7 +392,8 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testAABB (rect: Rect): readonly Collider2D[] {
-        if (this._world.GetProxyCount() === 0) return [];
+        testResults.length = 0;
+        if (this._world.GetProxyCount() === 0) return testResults;
         tempB2AABB.lowerBound.x = rect.xMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.lowerBound.y = rect.yMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.upperBound.x = rect.xMax / PHYSICS_2D_PTM_RATIO;
@@ -403,7 +404,6 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         this._world.QueryAABB(callback, tempB2AABB);
 
         const fixtures = callback.getFixtures();
-        testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = (fixtures[i].m_userData as b2Shape2D).collider;
             if (!testResults.includes(collider)) {

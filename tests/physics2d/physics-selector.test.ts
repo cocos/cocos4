@@ -81,7 +81,9 @@ test('preserves world settings and restores v3 solver tuning when switching back
         selector.switchTo('box2d');
         const legacyBody = addBody(newScene());
         for (let frame = 0; frame < 120; frame++) system.step(1 / 60);
-        expect(legacyBody.isAwake()).toBe(true);
+        // v2 preserves the old world policy even when returning from v3.
+        expect(system.allowSleep).toBe(false);
+        expect(legacyBody.isAwake()).toBe(false);
         expect(legacyBody.linearVelocity.y).toBeCloseTo(0);
         expect(system.debugDrawFlags).toBe(EPhysics2DDrawFlags.Shape);
 
@@ -136,7 +138,7 @@ test('resolves joint constructors from the current backend after a Builtin scene
     }
 });
 
-test('restores v2 iterations and sleep policy on round trips through v3', async () => {
+test('restores v2 iterations and keeps legacy sleep behavior on round trips through v3', async () => {
     await Promise.all([loadWasmModuleBox2DV3(), waitForBox2dWasmInstantiation()]);
     const system = PhysicsSystem2D.instance;
     const gravity = system.gravity.clone();
@@ -148,7 +150,8 @@ test('restores v2 iterations and sleep policy on round trips through v3', async 
         system.configureSolver({ velocityIterations: 3, positionIterations: 4, warmStarting: false });
         selector.switchTo('box2d-v3');
         selector.switchTo('box2d-wasm');
-        expect(system.physicsWorld.impl.GetAllowSleeping()).toBe(false);
+        expect(system.allowSleep).toBe(false);
+        expect(system.physicsWorld.impl.GetAllowSleeping()).toBe(true);
         system.configureSolver({ velocityIterations: 7, positionIterations: 9 });
         selector.switchTo('box2d-v3');
         selector.switchTo('box2d');
@@ -191,7 +194,7 @@ test('recovers the stepping flag if a callback throws during automatic simulatio
     }
 });
 
-test.each(['box2d', 'box2d-wasm'])('%s applies both values of the global sleep policy to idle bodies', async (backend) => {
+test.each(['box2d', 'box2d-wasm'])('%s preserves legacy world sleep policy for either value of allowSleep', async (backend) => {
     if (backend === 'box2d-wasm') await waitForBox2dWasmInstantiation();
     const system = PhysicsSystem2D.instance;
     const initialAllowSleep = system.allowSleep;
@@ -206,9 +209,12 @@ test.each(['box2d', 'box2d-wasm'])('%s applies both values of the global sleep p
         node.addComponent(BoxCollider2D);
         for (const allowSleep of [true, false, true]) {
             system.allowSleep = allowSleep;
-            expect(system.physicsWorld.impl.GetAllowSleeping()).toBe(allowSleep);
+            expect(system.allowSleep).toBe(allowSleep);
+            expect(system.physicsWorld.impl.GetAllowSleeping()).toBe(true);
+            body.wakeUp();
+            expect(body.isAwake()).toBe(true);
             for (let i = 0; i < 120; ++i) system.step(1 / 60);
-            expect(body.isAwake()).toBe(!allowSleep);
+            expect(body.isAwake()).toBe(false);
         }
     } finally {
         director.runSceneImmediate(new Scene('empty'));

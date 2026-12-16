@@ -75,6 +75,37 @@ beforeAll(async () => {
     }
 });
 
+test.each(['box2d', 'box2d-wasm'])('%s preserves legacy END_CONTACT when rebuilding the only listening fixture', (backend) => {
+    useBackend(backend);
+    const { body, collider } = makeImpact();
+    body.gravityScale = 0;
+    body.linearVelocity = new Vec2();
+    body.node.setPosition(0, 12, 0);
+    collider.sensor = true;
+    collider.apply();
+    const begins = jest.fn();
+    const ends = jest.fn();
+    collider.on(Contact2DType.BEGIN_CONTACT, begins);
+    collider.on(Contact2DType.END_CONTACT, ends);
+    advance(3);
+    expect(begins).toHaveBeenCalledTimes(1);
+
+    // WASM unregisters the listener before destroying the fixture. JS reports its removal.
+    const removalEvents = backend === 'box2d-wasm' ? 0 : 1;
+    collider.apply();
+    expect(ends).toHaveBeenCalledTimes(removalEvents);
+    advance(3);
+    expect(begins).toHaveBeenCalledTimes(2);
+    collider.enabled = false;
+    expect(ends).toHaveBeenCalledTimes(2 * removalEvents);
+    collider.enabled = true;
+    advance(3);
+    expect(begins).toHaveBeenCalledTimes(3);
+    body.node.setPosition(0, 100, 0);
+    advance(3);
+    expect(ends).toHaveBeenCalledTimes(2 * removalEvents + 1);
+});
+
 describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s contact reporting', (backend) => {
     beforeEach(() => useBackend(backend));
 
@@ -243,6 +274,21 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s contact reporting', (back
 
 describe.each(['box2d', 'box2d-wasm'])('%s legacy mutable contacts', (backend) => {
     beforeEach(() => useBackend(backend));
+
+    test('manual steps keep legacy callback timing but reject changes to the running solver', () => {
+        const system = PhysicsSystem2D.instance;
+        const { collider } = makeImpact();
+        const order: string[] = [];
+        collider.on(Contact2DType.BEGIN_CONTACT, () => {
+            expect(system.stepping).toBe(false);
+            expect(() => system.configureSolver({ velocityIterations: 2 })).toThrow('outside the physics step');
+            system._callAfterStep(collider, () => { order.push('operation'); });
+            order.push('callback finished');
+        });
+        for (let i = 0; i < 30 && !order.length; ++i) system.step(dt);
+        expect(order).toEqual(['operation', 'callback finished']);
+        expect(() => system.configureSolver({})).not.toThrow();
+    });
 
     test('pre-solve compares actual local and world manifolds and applies material and conveyor overrides', () => {
         const { body, collider } = makeImpact();

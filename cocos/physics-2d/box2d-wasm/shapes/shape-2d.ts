@@ -58,6 +58,7 @@ export class B2Shape2D implements IBaseShape {
 
     private _inited = false;
     private _destroying = false;
+    private _explicitlyAttached = false;
     private _rigidBody: RigidBody2D | null = null;
 
     private _rect = new Rect();
@@ -83,11 +84,11 @@ export class B2Shape2D implements IBaseShape {
     }
 
     onEnable (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this._init);
+        PhysicsSystem2D.instance._callAfterStep(this, this._init, !!this.collider.attachedRigidBody);
     }
 
     onDisable (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this.destroy);
+        PhysicsSystem2D.instance._callAfterStep(this, this.destroy, this._explicitlyAttached);
     }
 
     start (): void {
@@ -105,7 +106,13 @@ export class B2Shape2D implements IBaseShape {
         this._attachedPose = AttachedColliderPose.capture(this.collider);
         // A synchronous END_CONTACT listener can change the target while a fixture is removed.
         // The current rebuild reads that latest target after the old fixture is gone.
-        if (!this._destroying) PhysicsSystem2D.instance._callAfterStep(this, this._rebuild);
+        if (this._destroying) return;
+        if (this._explicitlyAttached || this.collider.attachedRigidBody) {
+            // Only explicit attachments defer fixture changes during manual steps.
+            PhysicsSystem2D.instance._callAfterStep(this, this._rebuild, true);
+        } else {
+            this._rebuild();
+        }
     }
 
     private _rebuild (): void {
@@ -116,7 +123,7 @@ export class B2Shape2D implements IBaseShape {
     }
 
     get worldAABB (): Readonly<Rect> {
-        if (!this._fixtures.length) {
+        if (!this._fixtures.length && this._collider?.attachedRigidBody) {
             this._rect.set(0, 0, 0, 0);
             return this._rect;
         }
@@ -229,6 +236,7 @@ export class B2Shape2D implements IBaseShape {
             this._fixtures.push(fixture);
         }
 
+        this._explicitlyAttached = !!comp.attachedRigidBody;
         this._inited = true;
     }
 
@@ -239,17 +247,19 @@ export class B2Shape2D implements IBaseShape {
 
         const fixtures = this._fixtures;
         const body = this._body;
+        // The target may already have changed or been cleared when the old fixture is removed.
+        const rebinding = this._explicitlyAttached || !!this.collider.attachedRigidBody;
 
         try {
             for (let i = fixtures.length - 1; i >= 0; i--) {
                 const fixture = fixtures[i];
 
-                // The native listener needs this fixture registered to dispatch END_CONTACT during destruction.
-                if (body) B2.BodyDestroyFixture(getImplPtr(body), fixture);
-
-                (PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld).unregisterContactFixture(fixture);
+                // Only explicit attachments need END_CONTACT before unregistering the old owner.
+                if (rebinding && body) B2.BodyDestroyFixture(getImplPtr(body), fixture);
                 removeImplPtrReference(B2ObjectType.Fixture, fixture);
                 removeImplPtrReferenceWASM(B2ObjectType.Fixture, fixture);
+                (PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld).unregisterContactFixture(fixture);
+                if (!rebinding && body) B2.BodyDestroyFixture(getImplPtr(body), fixture);
             }
         } finally {
             this._destroying = false;

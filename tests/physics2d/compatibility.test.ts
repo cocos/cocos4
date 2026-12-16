@@ -1,5 +1,7 @@
 import { Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
+import { PhysicsRayCastCallback } from '../../cocos/physics-2d/box2d-jsb/platform/physics-ray-cast-callback';
+import { b2Shape2D as JSBShape2D } from '../../cocos/physics-2d/box2d-jsb/shapes/shape-2d';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
 import { Node, Scene } from '../../cocos/scene-graph';
@@ -37,6 +39,62 @@ beforeAll(async () => {
     game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
     await Promise.all([waitForBox2dWasmInstantiation(), waitForBox2D3()]);
     PhysicsSystem2D.constructAndRegister();
+});
+
+test('the v2 JSB ray callback stops at a masked fixture and collects matching fixtures', () => {
+    const callback = new PhysicsRayCastCallback();
+    const fixture = { GetFilterData: () => ({ categoryBits: 2 }) } as b2jsb.Fixture;
+    callback._type = ERaycast2DType.All;
+    callback._mask = 1;
+    expect(callback.ReportFixture(fixture, Vec2.ZERO, Vec2.UNIT_X, 0.5)).toBe(0);
+    expect(callback.getFixtures()).toHaveLength(0);
+    callback._mask = 2;
+    expect(callback.ReportFixture(fixture, Vec2.ZERO, Vec2.UNIT_X, 0.5)).toBe(1);
+    expect(callback.getFixtures()).toEqual([fixture]);
+});
+
+test('the v2 JSB shape also preserves the legacy empty AABB without an explicit attachment', () => {
+    const shape = new JSBShape2D();
+    shape.initialize(new BoxCollider2D());
+    const limit = 10e6 * PHYSICS_2D_PTM_RATIO;
+    expect(shape.worldAABB).toEqual(new Rect(limit, limit, -2 * limit, -2 * limit));
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s preserves the legacy empty AABB for disabled same-node colliders', (backend) => {
+    scene = new Scene(backend);
+    director.runSceneImmediate(scene);
+    selector.switchTo(backend);
+    const collider = addBox(addBody(0, 0));
+    const active = collider.worldAABB.clone();
+    const limit = 10e6 * PHYSICS_2D_PTM_RATIO;
+    const empty = new Rect(limit, limit, -2 * limit, -2 * limit);
+    collider.enabled = false;
+    expect(collider.worldAABB).toEqual(empty);
+    collider.attachedRigidBody = addBody(32, 0);
+    expect(collider.worldAABB).toEqual(new Rect());
+    collider.attachedRigidBody = null;
+    expect(collider.worldAABB).toEqual(empty);
+    collider.enabled = true;
+    expect(collider.worldAABB).toEqual(active);
+});
+
+test('empty v2 JS queries clear and reuse the previous query result array', () => {
+    scene = new Scene('query results');
+    director.runSceneImmediate(scene);
+    selector.switchTo('box2d');
+    const system = PhysicsSystem2D.instance;
+    const box = addBox(addBody(0, 0));
+    const area = new Rect(-32, -32, 64, 64);
+    const hits = system.testPoint(Vec2.ZERO);
+    expect(hits).toContain(box);
+    box.enabled = false;
+    expect(system.testAABB(area)).toBe(hits);
+    expect(hits).toHaveLength(0);
+    box.enabled = true;
+    expect(system.testAABB(area)).toContain(box);
+    box.enabled = false;
+    expect(system.testPoint(Vec2.ZERO)).toBe(hits);
+    expect(hits).toHaveLength(0);
 });
 
 test.each(['box2d', 'box2d-wasm'])('%s iteration controls affect velocity and position constraints independently', (backend) => {
@@ -213,7 +271,7 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s shared physics API', (bac
         const start = new Vec2(0, 16);
         const end = new Vec2(128, 16);
         const system = PhysicsSystem2D.instance;
-        const hits = system.raycast(start, end, ERaycast2DType.All).sort((a, b) => a.fraction - b.fraction);
+        const hits = [...system.raycast(start, end, ERaycast2DType.All)].sort((a, b) => a.fraction - b.fraction);
         expect(hits.map((hit) => hit.collider)).toEqual([polygon, box, polygon]);
         expect(hits[1].fixtureIndex).toBe(0);
         expect(new Set([hits[0].fixtureIndex, hits[2].fixtureIndex]).size).toBe(2);
@@ -228,7 +286,7 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s shared physics API', (bac
             expect(hit.fraction).toBeCloseTo(x / 128, 5);
         }
 
-        const nearest = system.raycast(start, end, ERaycast2DType.AllClosest).sort((a, b) => a.fraction - b.fraction);
+        const nearest = [...system.raycast(start, end, ERaycast2DType.AllClosest)].sort((a, b) => a.fraction - b.fraction);
         expect(nearest).toEqual(hits.slice(0, 2));
     });
 

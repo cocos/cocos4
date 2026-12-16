@@ -293,7 +293,7 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         const ends: string[] = [];
         part.on(Contact2DType.BEGIN_CONTACT, (self: BoxCollider2D, other: BoxCollider2D) => {
             expect(self === part && supports.includes(other)).toBe(true);
-            expect(system.stepping).toBe(true);
+            expect(system.stepping).toBe(backend === 'box2d-v3');
             if (!begins.length) {
                 part.attachedRigidBody = second;
                 part.apply();
@@ -353,6 +353,26 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         expect(destination.getMass()).toBeCloseTo(2);
         expect(system.testPoint(new Vec2(0, 14)).includes(part)).toBe(true);
     });
+});
+
+test('clearing an explicit WASM attachment reports the last contact to its original owner', () => {
+    setup('box2d-wasm');
+    const owner = addNode(0, 0).addComponent(RigidBody2D);
+    owner.enabledContactListener = true;
+    const part = addNode(0, 0).addComponent(BoxCollider2D);
+    part.sensor = true;
+    part.attachedRigidBody = owner;
+    const support = addNode(0, 0).addComponent(BoxCollider2D);
+    const begins = jest.fn();
+    const ends = jest.fn();
+    part.on(Contact2DType.BEGIN_CONTACT, begins);
+    part.on(Contact2DType.END_CONTACT, ends);
+    system.step(dt);
+    expect(begins).toHaveBeenCalledTimes(1);
+    part.attachedRigidBody = null;
+    expect(ends).toHaveBeenCalledTimes(1);
+    expect(ends.mock.calls[0][1]).toBe(support);
+    expect(part.body).toBeNull();
 });
 
 test.each(['box2d', 'box2d-wasm'])('%s keeps the original contact listener lookup when adding a late same-node body', (backend) => {

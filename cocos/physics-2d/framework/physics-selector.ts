@@ -150,7 +150,8 @@ function switchTo (id: IPhysicsEngineId): void {
             throw error;
         }
     }
-    previousWorld?.destroy?.();
+    // Legacy callers may keep a reference to the old world across switchTo().
+    if (selector.id === 'box2d-v3' || nextId === 'box2d-v3') previousWorld?.destroy?.();
     if (nextWrapper) {
         if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
         mutableSelector.id = id;

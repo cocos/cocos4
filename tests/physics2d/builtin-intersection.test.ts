@@ -1,4 +1,4 @@
-import { Vec2 } from '../../cocos/core';
+import { Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { Node, Scene } from '../../cocos/scene-graph';
 import '../../exports/physics-2d-builtin';
@@ -51,6 +51,38 @@ beforeEach(() => {
     director.runSceneImmediate(scene);
     selector.switchTo('builtin');
     system = PhysicsSystem2D.instance;
+});
+
+test('a box without an authored angle keeps the legacy corners and bounds under a mirrored parent', () => {
+    const parent = nodeAt(15, -9);
+    parent.setScale(-3, 0.5, 1);
+    const box = boxAt(7, 2, 12, 4, parent);
+    box.node.angle = 35;
+    box.offset = new Vec2(3, -2);
+    system.step(1 / 60);
+
+    // The original Builtin path transformed the offset rectangle with the full world matrix.
+    const bounds = new Rect(-3, -4, 12, 4);
+    const corners = [new Vec2(), new Vec2(), new Vec2(), new Vec2()] as const;
+    bounds.transformMat4ToPoints(box.node.worldMatrix, ...corners);
+    expect(box.angle).toBe(0);
+    expect(box.worldPoints).toEqual(corners);
+    expect(box.worldAABB).toEqual(bounds.transformMat4(box.node.worldMatrix));
+});
+
+test('manual Builtin steps run after-step work inside the contact callback', () => {
+    const box = boxAt(0, 0, 6, 2);
+    boxAt(0, 0, 2, 6);
+    const order: string[] = [];
+    box.on(Contact2DType.BEGIN_CONTACT, () => {
+        expect(system.stepping).toBe(false);
+        system._callAfterStep(box, () => { order.push('operation'); });
+        order.push('callback finished');
+    });
+
+    system.step(1 / 60);
+    expect(order).toEqual(['operation', 'callback finished']);
+    expect(system.stepping).toBe(false);
 });
 
 test('reports separate tangents at each crossing of two boxes', () => {

@@ -29,14 +29,37 @@ test('repeated switches release the v2 WASM world and its callback handles', () 
     expect(B2.HEAP8.buffer.byteLength).toBe(capacity);
 });
 
-test('disposing the previous v2 WASM world leaves the replacement callbacks usable', () => {
+test('v2 WASM queries reuse the same result array across a legacy world switch', () => {
+    const scene = new Scene('shared results');
+    director.runSceneImmediate(scene);
+    selector.switchTo('box2d-wasm');
+    const system = PhysicsSystem2D.instance;
+    const previous = system.physicsWorld;
+    const hits = previous.testPoint(Vec2.ZERO);
+    selector.switchTo('box2d-wasm');
+    const node = new Node('box');
+    scene.addChild(node);
+    const box = node.addComponent(BoxCollider2D);
+    expect(system.testPoint(Vec2.ZERO) === hits).toBe(true);
+    expect(hits).toContain(box);
+    previous.destroy!();
+    expect(hits).toContain(box);
+    director.runSceneImmediate(new Scene('empty'));
+    selector.switchTo('box2d-v3');
+    expect(hits).toHaveLength(0);
+});
+
+test('a same-backend v2 switch keeps the old world alive until disposed without breaking the replacement', () => {
     const scene = new Scene('replacement');
     director.runSceneImmediate(scene);
     selector.switchTo('box2d-wasm');
     const previous = PhysicsSystem2D.instance.physicsWorld;
     selector.switchTo('box2d-wasm');
-    expect(previous.impl.isDeleted()).toBe(true);
+    expect(previous).not.toBe(PhysicsSystem2D.instance.physicsWorld);
+    expect(previous.impl.isDeleted()).toBe(false);
+    previous.step(1 / 60, 10, 10);
     previous.destroy!();
+    expect(previous.impl.isDeleted()).toBe(true);
 
     const system = PhysicsSystem2D.instance;
     const node = new Node('sensor');

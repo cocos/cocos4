@@ -116,10 +116,12 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 
     /**
+     * @en
+     * Whether the system allows automatic sleep. Defaults to true. Box2D v2 retains the
+     * requested value but always allows world sleep. Use RigidBody2D.allowSleep per body.
      * @zh
-     * Gets or sets whether the physical system allows automatic sleep, which defaults to true.
-     * @zh
-     * 获取或设置物理系统是否允许自动休眠，默认为 true。
+     * 获取或设置是否允许自动休眠，默认为 true。Box2D v2 保留设置值，但世界始终允许休眠，
+     * 可通过 RigidBody2D.allowSleep 控制单个刚体。
      */
     get allowSleep (): boolean {
         return this._allowSleep;
@@ -254,7 +256,7 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (!options || typeof options !== 'object' || Array.isArray(options)) {
             throw new TypeError('Expected an object for 2D physics solver options.');
         }
-        if (this.stepping) {
+        if (this.stepping || this._manualStep) {
             throw new Error('Configure the 2D physics solver outside the physics step.');
         }
         options = { ...options };
@@ -366,6 +368,7 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _autoSimulation = true;
     private _accumulator = 0;
     private _steping = false;
+    private _manualStep = false;
     private readonly _gravity = new Vec2(0, -10 * PHYSICS_2D_PTM_RATIO);
     // Only builds that can switch to or from v3 need per-backend settings.
     private readonly _configuredSolverOptions!: Map<string, IPhysics2DSolverOptions>;
@@ -373,7 +376,8 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _delayEvents: DelayEvent[] = [];
 
     get stepping (): boolean {
-        return this._steping;
+        // Legacy backends only expose automatic steps through this property.
+        return this._steping || (this._manualStep && PhysicsSystem2D.PHYSICS_BOX2D_V3);
     }
 
     private constructor () {
@@ -485,8 +489,8 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 
     // eslint-disable-next-line @typescript-eslint/ban-types
-    _callAfterStep (target: object, func: Function): void {
-        if (this._steping) {
+    _callAfterStep (target: object, func: Function, deferManual = false): void {
+        if (this.stepping || (deferManual && this._manualStep)) {
             this._delayEvents.push({
                 target,
                 func,
@@ -499,7 +503,13 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _flushAfterStep (): void {
         const events = this._delayEvents;
         try {
-            for (const event of events) event.func.call(event.target);
+            // Legacy automatic steps process only the events queued by the simulation.
+            const count = events.length;
+            const drain = this._manualStep || PhysicsSystem2D.PHYSICS_BOX2D_V3;
+            for (let i = 0; i < (drain ? events.length : count); i++) {
+                const event = events[i];
+                event.func.call(event.target);
+            }
         } finally {
             events.length = 0;
         }
@@ -523,13 +533,13 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @param fixedTimeStep
      */
     step (fixedTimeStep: number): void {
-        const wasStepping = this._steping;
-        this._steping = true;
+        const wasManual = this._manualStep;
+        this._manualStep = true;
         try {
             this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
-            if (!wasStepping) this._flushAfterStep();
+            if (!wasManual && !this._steping && this._delayEvents.length) this._flushAfterStep();
         } finally {
-            this._steping = wasStepping;
+            this._manualStep = wasManual;
         }
     }
 

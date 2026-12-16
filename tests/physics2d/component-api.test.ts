@@ -187,7 +187,7 @@ describe.each(backends)('%s public rigid body and collider APIs', (backend) => {
         expect(node.worldPosition.x).toBeCloseTo(16, 3);
     });
 
-    test.each(['wakeUp', 'body', 'world', 'impulse'])('keeps initial velocity through a sleeping pause and wakes via %s', (method) => {
+    test.each(['wakeUp', 'body', 'world', 'impulse'])('keeps initial velocity through a sleeping pause with %s', (method) => {
         const node = createNode();
         node.active = false;
         const body = node.addComponent(RigidBody2D);
@@ -207,8 +207,14 @@ describe.each(backends)('%s public rigid body and collider APIs', (backend) => {
         advance(3);
         expect(body.isAwake()).toBe(false);
         expect(node.worldPosition.x).toBe(0);
-        if (method === 'world') PhysicsSystem2D.instance.allowSleep = false;
-        else if (method === 'body') body.allowSleep = false;
+        if (method === 'world') {
+            PhysicsSystem2D.instance.allowSleep = false;
+            if (backend !== 'box2d-v3') {
+                expect(body.isAwake()).toBe(false);
+                expectXY(body.linearVelocity, 3, 4);
+                body.wakeUp();
+            }
+        } else if (method === 'body') body.allowSleep = false;
         else if (method === 'impulse') body.applyLinearImpulseToCenter(new Vec2(1, 0), true);
         else body.wakeUp();
         const speed = method === 'impulse' ? 4 : 3;

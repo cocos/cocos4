@@ -57,6 +57,7 @@ export class b2Shape2D implements IBaseShape {
 
     private _inited = false;
     private _destroying = false;
+    private _explicitlyAttached = false;
     private _rigidBody: RigidBody2D | null = null;
 
     private _rect = new Rect();
@@ -81,11 +82,11 @@ export class b2Shape2D implements IBaseShape {
     }
 
     onEnable (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this._init);
+        PhysicsSystem2D.instance._callAfterStep(this, this._init, !!this.collider.attachedRigidBody);
     }
 
     onDisable (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this._destroy);
+        PhysicsSystem2D.instance._callAfterStep(this, this._destroy, this._explicitlyAttached);
     }
 
     start (): void {
@@ -103,7 +104,13 @@ export class b2Shape2D implements IBaseShape {
         this._attachedPose = AttachedColliderPose.capture(this.collider);
         // A synchronous END_CONTACT listener can change the target while a fixture is removed.
         // The current rebuild reads that latest target after the old fixture is gone.
-        if (!this._destroying) PhysicsSystem2D.instance._callAfterStep(this, this._rebuild);
+        if (this._destroying) return;
+        if (this._explicitlyAttached || this.collider.attachedRigidBody) {
+            // Only explicit attachments defer fixture changes during manual steps.
+            PhysicsSystem2D.instance._callAfterStep(this, this._rebuild, true);
+        } else {
+            this._rebuild();
+        }
     }
 
     private _rebuild (): void {
@@ -114,7 +121,7 @@ export class b2Shape2D implements IBaseShape {
     }
 
     get worldAABB (): Readonly<Rect> {
-        if (!this._fixtures.length) {
+        if (!this._fixtures.length && this._collider?.attachedRigidBody) {
             this._rect.set(0, 0, 0, 0);
             return this._rect;
         }
@@ -216,6 +223,7 @@ export class b2Shape2D implements IBaseShape {
             this._fixtures.push(fixture);
         }
 
+        this._explicitlyAttached = !!comp.attachedRigidBody;
         this._inited = true;
     }
 
