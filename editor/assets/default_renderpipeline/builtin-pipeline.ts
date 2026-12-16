@@ -657,6 +657,16 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                 if (EDITOR && sourceCamera.cameraUsage === CameraUsage.PREVIEW) {
                     reflectionCamera = probe.renderPreviewPlanarReflection(sourceCamera);
                 }
+
+                // Native scene queues require the capture camera to reference the rendered scene.
+                // Preserve its enabled state since attachToScene() implicitly enables the camera.
+                if (reflectionCamera.scene !== scene) {
+                    const enabled = reflectionCamera.enabled;
+                    reflectionCamera.attachToScene(scene);
+                    reflectionCamera.enabled = enabled;
+                }
+
+
                 const window: renderer.RenderWindow = probe.realtimePlanarTexture!.window!;
                 const colorName = `PlanarProbeRT${probeID}`;
                 const depthStencilName = `PlanarProbeDS${probeID}`;
