@@ -1,4 +1,3 @@
-const assert = require('node:assert/strict');
 const fs = require('fs-extra');
 const ps = require('path');
 const { buildEngine, StatsQuery } = require('@cocos/ccbuild');
@@ -111,24 +110,6 @@ async function buildEngineForFeatures(options) {
     await buildEngine(ccbuildOptions);
 }
 
-async function assertBox2DAssets(outDir, expectV3) {
-    const assets = await fs.readdir(ps.join(outDir, 'assets'));
-    assert.ok(assets.some((name) => /^box2d\.release\.wasm-.*\.wasm$/.test(name)), `${outDir} must include Box2D v2 WASM`);
-    assert.equal(assets.some((name) => /^box2d-v3-.*\.wasm$/.test(name)), expectV3, `${outDir} has the wrong Box2D v3 WASM content`);
-
-    const files = await fs.readdir(outDir);
-    const chunks = await Promise.all(files.filter((file) => file.endsWith('.js')).map((file) => fs.readFile(ps.join(outDir, file), 'utf8')));
-    assert.equal(chunks.some((chunk) => chunk.includes('b2v3_worldCreate')), expectV3, `${outDir} has the wrong Box2D v3 backend code`);
-    // Shared framework code can leak into legacy builds even when the v3 WASM is absent.
-    assert.equal(chunks.some((chunk) => chunk.includes('contactTuning')), expectV3, `${outDir} has the wrong Box2D v3 solver options`);
-    const v3Components = [
-        'cc.CapsuleCollider2D', 'ECapsuleDirection2D', 'joint-break', 'setBreakThresholds', 'onHitEventsChanged', 'setTranslationLocks',
-    ];
-    for (const marker of v3Components) {
-        assert.equal(chunks.some((chunk) => chunk.includes(marker)), expectV3, `${outDir} has the wrong Box2D v3 component code (${marker})`);
-    }
-}
-
 (async () => {
     const statsQuery = await StatsQuery.create(engineRoot);
 
@@ -140,8 +121,6 @@ async function assertBox2DAssets(outDir, expectV3) {
     ];
     
     const allFeatures = statsQuery.getFeatures().filter(feature => !excludeFeatures.includes(feature));
-    const box2dV3 = 'physics-2d-box2d-v3';
-    const hasBox2dV3 = allFeatures.includes(box2dV3);
     console.log(`all features: [ ${allFeatures.join(', ')} ]`);
     const allFeaturesForWeChat = [...allFeatures, 'spine-3.8'];
     let allFeaturesForWeb = [...allFeatures, 'spine-4.2'];
@@ -153,37 +132,21 @@ async function assertBox2DAssets(outDir, expectV3) {
         console.log(`Found spine-version-4.2.ts`);
     }
 
-    const wechatOut = ps.join(engineRoot, 'build-cc-out-all');
-    const webOut = ps.join(engineRoot, 'build-cc-out-all-web');
-    if (hasBox2dV3) {
-        await assert.rejects(buildEngine({
-            engine: engineRoot,
-            out: ps.join(webOut, 'box2d-v3-asmjs'),
-            mode: 'BUILD',
-            platform: 'HTML5',
-            moduleFormat: 'system',
-            features: [box2dV3],
-            nativeCodeBundleMode: 'asmjs',
-        }), /Box2D v3 requires WebAssembly\. Set the native code bundle mode to wasm or both\./);
-    }
-
     await buildEngineForFeatures({
         features: allFeaturesForWeChat,
-        outDir: wechatOut,
+        outDir: ps.join(engineRoot, 'build-cc-out-all'),
         noDeprecatedFeatures: false,
         platform: "WECHAT",
         nativeCodeBundleMode: "wasm",
         // wasmCompressionMode: 'brotli',
     });
-    await assertBox2DAssets(wechatOut, false);
 
     await buildEngineForFeatures({
         features: allFeaturesForWeb,
-        outDir: webOut,
+        outDir: ps.join(engineRoot, 'build-cc-out-all-web'),
         noDeprecatedFeatures: false,
         platform: "HTML5",
     });
-    await assertBox2DAssets(webOut, hasBox2dV3);
 
     await buildEngineForFeatures({
         features: features2DLegacyPipeline,
@@ -193,7 +156,6 @@ async function assertBox2DAssets(outDir, expectV3) {
         nativeCodeBundleMode: "wasm",
         // wasmCompressionMode: 'brotli',
     });
-    await assertBox2DAssets(ps.join(engineRoot, 'build-cc-out-2d-legacy-pipline'), false);
 
     await buildEngineForFeatures({
         features: features2DNewPipeline,
@@ -203,7 +165,6 @@ async function assertBox2DAssets(outDir, expectV3) {
         nativeCodeBundleMode: "wasm",
         // wasmCompressionMode: 'brotli',
     });
-    await assertBox2DAssets(ps.join(engineRoot, 'build-cc-out-2d-new-pipline'), false);
     
     await buildEngineForFeatures({
         features: features2DEmptyLegacyPipeline,

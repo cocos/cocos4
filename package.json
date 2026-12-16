@@ -44,7 +44,6 @@
     "@babel/core": "^7.13.10",
     "@babel/plugin-proposal-export-default-from": "^7.17.12",
     "@babel/preset-env": "7.8.7",
-    "@babel/traverse": "^7.23.2",
     "@cocos/babel-preset-cc": "2.2.0",
     "@types/fs-extra": "^5.0.4",
     "@types/yargs": "^12.0.14",
