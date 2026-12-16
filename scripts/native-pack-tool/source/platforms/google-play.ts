@@ -390,7 +390,7 @@ export class GooglePlayPackTool extends NativePackTool {
             }
 
             const compileSDKVersion = this.parseVersion(content, 'PROP_COMPILE_SDK_VERSION', 27);
-            const minimalSDKVersion = this.parseVersion(content, 'PROP_MIN_SDK_VERSION', 23);
+            const minimalSDKVersion = this.parseVersion(content, 'PROP_MIN_SDK_VERSION', 24);
 
             content = content.replace(/PROP_TARGET_SDK_VERSION=.*/, `PROP_TARGET_SDK_VERSION=${apiLevel}`);
             content = content.replace(/PROP_COMPILE_SDK_VERSION=.*/, `PROP_COMPILE_SDK_VERSION=${Math.max(apiLevel, compileSDKVersion, 27)}`);
