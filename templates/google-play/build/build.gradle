@@ -16,3 +16,14 @@ buildscript {
 }
 
 apply from: NATIVE_DIR +"/build.gradle"
+
+// play-services-games-v2 requires API 24 for both the main app and the instant app.
+if (project.findProperty("PROP_ENABLE_GOOGLE_PLAY_GAMES")?.toBoolean()) {
+    subprojects { module ->
+        module.pluginManager.withPlugin('com.android.application') {
+            module.androidComponents.finalizeDsl { android ->
+                android.defaultConfig.minSdk = Math.max(24, android.defaultConfig.minSdk ?: 1)
+            }
+        }
+    }
+}
