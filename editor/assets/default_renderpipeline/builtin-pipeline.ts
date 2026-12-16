@@ -147,6 +147,10 @@ export class CameraConfigs {
     // Shading Scale
     enableShadingScale = false;
     shadingScale = 1.0;
+    // 相机显式开启缩放时，UI 随场景一起缩放；全局动态分辨率仍沿用原有的 UI 绘制路径。
+    get scaleUIWithScene(): boolean {
+        return this.enableShadingScale && this.settings.enableShadingScale;
+    }
     nativeWidth = 1;
     nativeHeight = 1;
     width = 1; // Scaled width
@@ -828,6 +832,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // Add transparent queue
 
         const sceneFlags = SceneFlags.BLEND |
+            (cameraConfigs.scaleUIWithScene ? SceneFlags.UI : SceneFlags.NONE) |
             (camera.geometryRenderer
                 ? SceneFlags.GEOMETRY
                 : SceneFlags.NONE);
@@ -1749,14 +1754,17 @@ export class BuiltinUiPassBuilder implements rendering.PipelinePassBuilder {
         : rendering.BasicRenderPassBuilder | undefined {
         assert(!!prevRenderPass);
 
-        let flags = rendering.SceneFlags.UI;
+        // 已在缩放目标中绘制的 UI 不再提交到最终的复制通道。
+        let flags = cameraConfigs.scaleUIWithScene ? rendering.SceneFlags.NONE : rendering.SceneFlags.UI;
         if (cameraConfigs.enableProfiler) {
             flags |= rendering.SceneFlags.PROFILER;
             prevRenderPass.showStatistics = true;
         }
-        prevRenderPass
-            .addQueue(rendering.QueueHint.BLEND, 'default', 'default')
-            .addScene(camera, flags);
+        if (flags !== rendering.SceneFlags.NONE) {
+            prevRenderPass
+                .addQueue(rendering.QueueHint.BLEND, 'default', 'default')
+                .addScene(camera, flags);
+        }
 
         return prevRenderPass;
     }
@@ -1859,6 +1867,10 @@ if (rendering) {
 
             // Pipeline
             cameraConfigs.enableFullPipeline = (camera.visibility & (Layers.Enum.DEFAULT)) !== 0;
+            if (camera.pipelineSettings) {
+                // 如果开发者添加了 BuiltinPipelineSettings , 则也使用 FullPipeline
+                cameraConfigs.enableFullPipeline = true;
+            }
             cameraConfigs.enableProfiler = ppl.profiler && isGameView;
             cameraConfigs.remainingPasses = 0;
 
@@ -1886,6 +1898,11 @@ if (rendering) {
             if (cameraConfigs.enableShadingScale && !forwardNeedClearColor(camera)) {
                 cameraConfigs.shadingScale = 1.0;
                 cameraConfigs.enableShadingScale = false;
+            }
+
+            if (cameraConfigs.enableShadingScale) {
+                // 如果开发者开启了 enableShadingScale , 则也使用 FullPipeline
+                cameraConfigs.enableFullPipeline = true;
             }
 
             cameraConfigs.nativeWidth = Math.max(Math.floor(window.width), 1);
