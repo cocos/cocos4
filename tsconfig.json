@@ -58,6 +58,8 @@
   },
   "include": [
       "exports/**/*.ts",
+      "cocos/physics-2d/box2d-v3/instantiate-unsupported.ts",
+      "cocos/physics-2d/framework/box2d-v3-support-disabled.ts",
       "editor/exports/**/*.ts",
       "typedoc-index.ts",
       "pal/**/*.ts",

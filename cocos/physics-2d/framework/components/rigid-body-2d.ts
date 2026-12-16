@@ -25,6 +25,7 @@
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { IRigidBody2D } from '../../spec/i-rigid-body';
 import { _decorator, Vec2, IVec2Like, CCBoolean, CCFloat } from '../../../core';
+import { HAS_BOX2D_V3 } from '../box2d-v3-support';
 import { ERigidBody2DType } from '../physics-types';
 import { createRigidBody } from '../physics-selector';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
@@ -122,7 +123,7 @@ export class RigidBody2D extends Component {
      * @throws If the rigid body has not been initialized with a backend that supports sleep thresholds.
      */
     getSleepThreshold (): number {
-        if (!this._body?.impl || !this._body.getSleepThreshold) {
+        if (!HAS_BOX2D_V3 || !this._body?.impl || !this._body.getSleepThreshold) {
             throw new Error('Sleep threshold requires an initialized Box2D v3 rigid body.');
         }
         return this._body.getSleepThreshold();
@@ -134,7 +135,7 @@ export class RigidBody2D extends Component {
      * @throws If the rigid body has not been initialized with a backend that supports sleep thresholds, or the speed is invalid.
      */
     setSleepThreshold (speed: number): void {
-        if (!this._body?.impl || !this._body.setSleepThreshold) {
+        if (!HAS_BOX2D_V3 || !this._body?.impl || !this._body.setSleepThreshold) {
             throw new Error('Sleep threshold requires an initialized Box2D v3 rigid body.');
         }
         if (!Number.isFinite(speed) || speed < 0 || !Number.isFinite(Math.fround(speed))) {

@@ -28,6 +28,7 @@ import { Vec2, Rect, _decorator, Eventify, tooltip, serializable, CCFloat, CCBoo
 import { PhysicsGroup } from '../../../../physics/framework/physics-enum';
 
 import { RigidBody2D } from '../rigid-body-2d';
+import { HAS_BOX2D_V3 } from '../../box2d-v3-support';
 import { createShape, selector } from '../../physics-selector';
 import { ECollider2DType, EPhysicsMaterialCombine2D } from '../../physics-types';
 import { PhysicsSystem2D } from '../../physics-system';
@@ -94,9 +95,7 @@ export class Collider2D extends Eventify(Component) {
 
     set enableHitEvents (value: boolean) {
         if (value === this._enableHitEvents) return;
-        if (value && this._shape && !PhysicsSystem2D.instance.supportsHitEvents) {
-            throw new Error('Collider2D.enableHitEvents requires the Box2D v3 backend.');
-        }
+        if (value && this._shape) this._validateHitEvents();
         this._enableHitEvents = value;
         this._shape?.onHitEventsChanged?.();
     }
@@ -259,9 +258,7 @@ export class Collider2D extends Eventify(Component) {
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
             this._validateSurfaceMaterial();
-            if (this._enableHitEvents && !PhysicsSystem2D.instance.supportsHitEvents) {
-                throw new Error('Collider2D.enableHitEvents requires the Box2D v3 backend.');
-            }
+            if (this._enableHitEvents) this._validateHitEvents();
             this._shape = createShape(this.TYPE);
             this._shape.initialize(this);
             this._validateAttachment(this._attachedRigidBody);
@@ -308,13 +305,19 @@ export class Collider2D extends Eventify(Component) {
         }
     }
 
+    private _validateHitEvents (): void {
+        if (!PhysicsSystem2D.instance.supportsHitEvents) {
+            throw new Error('Collider2D.enableHitEvents requires the Box2D v3 backend.');
+        }
+    }
+
     private _validateSurfaceMaterial (): void {
         const { rollingResistance, tangentSpeed, frictionCombine, restitutionCombine } = this;
         if (rollingResistance === 0 && tangentSpeed === 0
             && frictionCombine === EPhysicsMaterialCombine2D.Default && restitutionCombine === EPhysicsMaterialCombine2D.Default) {
             return;
         }
-        if (!PhysicsSystem2D.instance.supportsSurfaceMaterial) {
+        if (!HAS_BOX2D_V3 || !PhysicsSystem2D.instance.supportsSurfaceMaterial) {
             throw new Error('Advanced Collider2D surface material settings require the Box2D v3 backend.');
         }
         if (!Number.isFinite(rollingResistance) || rollingResistance < 0 || !Number.isFinite(Math.fround(rollingResistance))) {

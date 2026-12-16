@@ -26,6 +26,7 @@ import { BUILD, EDITOR_NOT_IN_PREVIEW, LOAD_BOX2D_MANUALLY } from 'internal:cons
 import { System, Vec2, IVec2Like, Rect, Eventify, Enum, settings, cclegacy, SettingsCategory, SystemPriority } from '../../core';
 import { createPhysicsWorld, selector, setSwitchedWorldInitializer, IPhysicsSelector } from './physics-selector';
 
+import { HAS_BOX2D_V3 } from './box2d-v3-support';
 import { DelayEvent } from './physics-internal-types';
 import { ICollisionMatrix } from '../../physics/framework/physics-config';
 import { CollisionMatrix } from '../../physics/framework/collision-matrix';
@@ -44,9 +45,7 @@ function usesIterations (backend: string): boolean {
     return backend === 'box2d' || backend === 'box2d-wasm' || backend === 'box2d-jsb';
 }
 
-const worldSolverOptions = {
-    continuousCollision: 'setContinuousCollision',
-    warmStarting: 'setWarmStarting',
+const v3SolverOptions = {
     restitutionThreshold: 'setRestitutionThreshold',
     hitEventThreshold: 'setHitEventThreshold',
     maximumLinearSpeed: 'setMaximumLinearSpeed',
@@ -54,18 +53,52 @@ const worldSolverOptions = {
     contactTuning: 'setContactTuning',
 } as const;
 
+const worldSolverOptions = {
+    continuousCollision: 'setContinuousCollision',
+    warmStarting: 'setWarmStarting',
+    ...(HAS_BOX2D_V3 ? v3SolverOptions : {}),
+} as const;
+
 function applyWorldSolverOptions (world: IPhysicsWorld, options: IPhysics2DSolverOptions): void {
-    const {
-        continuousCollision, warmStarting, restitutionThreshold, hitEventThreshold, maximumLinearSpeed,
-        solverSubStepCount, contactTuning,
-    } = options;
+    const { continuousCollision, warmStarting } = options;
     if (continuousCollision !== undefined) world.setContinuousCollision?.(continuousCollision);
     if (warmStarting !== undefined) world.setWarmStarting?.(warmStarting);
+    if (!HAS_BOX2D_V3) return;
+    const { restitutionThreshold, hitEventThreshold, maximumLinearSpeed, solverSubStepCount, contactTuning } = options;
     if (restitutionThreshold !== undefined) world.setRestitutionThreshold?.(restitutionThreshold);
     if (hitEventThreshold !== undefined) world.setHitEventThreshold?.(hitEventThreshold);
     if (maximumLinearSpeed !== undefined) world.setMaximumLinearSpeed?.(maximumLinearSpeed);
     if (solverSubStepCount !== undefined) world.setSolverSubStepCount?.(solverSubStepCount);
     if (contactTuning) world.setContactTuning?.(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
+}
+
+function validateIterations (option: string, value: number | undefined, min: number): void {
+    if (value !== undefined && (!Number.isInteger(value) || value < min || value > 0x7fffffff)) {
+        throw new RangeError(`"${option}" must be an integer between ${min} and 2147483647.`);
+    }
+}
+
+function validateV3SolverOptions (options: IPhysics2DSolverOptions): void {
+    const { restitutionThreshold, hitEventThreshold, maximumLinearSpeed, contactTuning } = options;
+    if (contactTuning !== undefined && (!contactTuning || typeof contactTuning !== 'object'
+        || contactTuning.hertz === undefined || contactTuning.dampingRatio === undefined || contactTuning.pushSpeed === undefined)) {
+        throw new TypeError('"contactTuning" requires "hertz", "dampingRatio" and "pushSpeed".');
+    }
+    for (const [option, value] of [
+        ['restitutionThreshold', restitutionThreshold],
+        ['hitEventThreshold', hitEventThreshold],
+        ['maximumLinearSpeed', maximumLinearSpeed],
+        ['contactTuning.hertz', contactTuning?.hertz],
+        ['contactTuning.dampingRatio', contactTuning?.dampingRatio],
+        ['contactTuning.pushSpeed', contactTuning?.pushSpeed],
+    ] as const) {
+        if (value !== undefined && (!Number.isFinite(value) || value < 0 || !Number.isFinite(Math.fround(value)))) {
+            throw new RangeError(`"${option}" must be a non-negative finite number.`);
+        }
+    }
+    if (maximumLinearSpeed !== undefined && Math.fround(maximumLinearSpeed) === 0) {
+        throw new RangeError('"maximumLinearSpeed" must be greater than zero.');
+    }
 }
 
 export class PhysicsSystem2D extends Eventify(System) {
@@ -190,7 +223,8 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (option === 'velocityIterations' || option === 'positionIterations') {
             return usesIterations(selector.id);
         }
-        return typeof this.physicsWorld[worldSolverOptions[option]] === 'function';
+        const setter = worldSolverOptions[option];
+        return !!setter && typeof this.physicsWorld[setter] === 'function';
     }
 
     /**
@@ -231,52 +265,27 @@ export class PhysicsSystem2D extends Eventify(System) {
             }
         }
 
-        const {
-            continuousCollision, warmStarting, restitutionThreshold, hitEventThreshold, maximumLinearSpeed,
-            solverSubStepCount, contactTuning, velocityIterations, positionIterations,
-        } = options;
-
-        for (const [option, value, min] of [
-            ['velocityIterations', velocityIterations, 0],
-            ['positionIterations', positionIterations, 0],
-            ['solverSubStepCount', solverSubStepCount, 1],
-        ] as const) {
-            if (value !== undefined && (!Number.isInteger(value) || value < min || value > 0x7fffffff)) {
-                throw new RangeError(`"${option}" must be an integer between ${min} and 2147483647.`);
-            }
-        }
+        const { continuousCollision, warmStarting, velocityIterations, positionIterations } = options;
+        validateIterations('velocityIterations', velocityIterations, 0);
+        validateIterations('positionIterations', positionIterations, 0);
+        if (HAS_BOX2D_V3) validateIterations('solverSubStepCount', options.solverSubStepCount, 1);
         if ((continuousCollision !== undefined && typeof continuousCollision !== 'boolean')
             || (warmStarting !== undefined && typeof warmStarting !== 'boolean')) {
             throw new TypeError('"continuousCollision" and "warmStarting" must be boolean.');
         }
-        if (contactTuning !== undefined && (!contactTuning || typeof contactTuning !== 'object'
-            || contactTuning.hertz === undefined || contactTuning.dampingRatio === undefined || contactTuning.pushSpeed === undefined)) {
-            throw new TypeError('"contactTuning" requires "hertz", "dampingRatio" and "pushSpeed".');
-        }
-        for (const [option, value] of [
-            ['restitutionThreshold', restitutionThreshold],
-            ['hitEventThreshold', hitEventThreshold],
-            ['maximumLinearSpeed', maximumLinearSpeed],
-            ['contactTuning.hertz', contactTuning?.hertz],
-            ['contactTuning.dampingRatio', contactTuning?.dampingRatio],
-            ['contactTuning.pushSpeed', contactTuning?.pushSpeed],
-        ] as const) {
-            if (value !== undefined && (!Number.isFinite(value) || value < 0 || !Number.isFinite(Math.fround(value)))) {
-                throw new RangeError(`"${option}" must be a non-negative finite number.`);
+        if (HAS_BOX2D_V3) {
+            validateV3SolverOptions(options);
+            const configured = { ...this._configuredSolverOptions.get(selector.id) };
+            for (const option of Object.keys(worldSolverOptions) as Array<keyof typeof worldSolverOptions>) {
+                const value = options[option];
+                if (value !== undefined) Object.assign(configured, { [option]: value });
             }
+            if (options.contactTuning) configured.contactTuning = { ...options.contactTuning };
+            applyWorldSolverOptions(this.physicsWorld, options);
+            this._configuredSolverOptions.set(selector.id, configured);
+        } else {
+            applyWorldSolverOptions(this.physicsWorld, options);
         }
-        if (maximumLinearSpeed !== undefined && Math.fround(maximumLinearSpeed) === 0) {
-            throw new RangeError('"maximumLinearSpeed" must be greater than zero.');
-        }
-
-        const configured = { ...this._configuredSolverOptions.get(selector.id) };
-        for (const option of Object.keys(worldSolverOptions) as Array<keyof typeof worldSolverOptions>) {
-            const value = options[option];
-            if (value !== undefined) Object.assign(configured, { [option]: value });
-        }
-        if (contactTuning) configured.contactTuning = { ...contactTuning };
-        applyWorldSolverOptions(this.physicsWorld, options);
-        this._configuredSolverOptions.set(selector.id, configured);
         this.velocityIterations = velocityIterations ?? this.velocityIterations;
         this.positionIterations = positionIterations ?? this.positionIterations;
     }
@@ -358,7 +367,8 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _accumulator = 0;
     private _steping = false;
     private readonly _gravity = new Vec2(0, -10 * PHYSICS_2D_PTM_RATIO);
-    private readonly _configuredSolverOptions = new Map<string, IPhysics2DSolverOptions>();
+    // Only builds that can switch to or from v3 need per-backend settings.
+    private readonly _configuredSolverOptions!: Map<string, IPhysics2DSolverOptions>;
 
     private _delayEvents: DelayEvent[] = [];
 
@@ -368,6 +378,9 @@ export class PhysicsSystem2D extends Eventify(System) {
 
     private constructor () {
         super();
+        if (HAS_BOX2D_V3) {
+            this._configuredSolverOptions = new Map();
+        }
 
         const gravity = settings.querySettings(SettingsCategory.PHYSICS, 'gravity');
         if (gravity) {
@@ -405,6 +418,8 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (solverOptions != null) {
             this.configureSolver(solverOptions);
         }
+        // A legacy-to-legacy switch never restores per-backend settings.
+        if (!HAS_BOX2D_V3) return;
         setSwitchedWorldInitializer((world, backend) => {
             // The public iteration fields can also be edited directly between calls to configureSolver.
             if (usesIterations(selector.id)) {
@@ -548,7 +563,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持滚动阻力、传送带切向速度与自定义材质合并方式。
      */
     get supportsSurfaceMaterial (): boolean {
-        return this.physicsWorld.supportsSurfaceMaterial ?? false;
+        return HAS_BOX2D_V3 && (this.physicsWorld.supportsSurfaceMaterial ?? false);
     }
 
     /**

@@ -119,6 +119,8 @@ async function assertBox2DAssets(outDir, expectV3) {
     const files = await fs.readdir(outDir);
     const chunks = await Promise.all(files.filter((file) => file.endsWith('.js')).map((file) => fs.readFile(ps.join(outDir, file), 'utf8')));
     assert.equal(chunks.some((chunk) => chunk.includes('b2v3_worldCreate')), expectV3, `${outDir} has the wrong Box2D v3 backend code`);
+    // Shared framework code can leak into legacy builds even when the v3 WASM is absent.
+    assert.equal(chunks.some((chunk) => chunk.includes('contactTuning')), expectV3, `${outDir} has the wrong Box2D v3 solver options`);
 }
 
 (async () => {
@@ -185,6 +187,7 @@ async function assertBox2DAssets(outDir, expectV3) {
         nativeCodeBundleMode: "wasm",
         // wasmCompressionMode: 'brotli',
     });
+    await assertBox2DAssets(ps.join(engineRoot, 'build-cc-out-2d-legacy-pipline'), false);
 
     await buildEngineForFeatures({
         features: features2DNewPipeline,
@@ -194,6 +197,7 @@ async function assertBox2DAssets(outDir, expectV3) {
         nativeCodeBundleMode: "wasm",
         // wasmCompressionMode: 'brotli',
     });
+    await assertBox2DAssets(ps.join(engineRoot, 'build-cc-out-2d-new-pipline'), false);
     
     await buildEngineForFeatures({
         features: features2DEmptyLegacyPipeline,
