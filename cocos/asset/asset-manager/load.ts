@@ -183,7 +183,7 @@ function loadDepends (task: Task, asset: Asset, done: ((err?: Error | null) => v
     if (asset.addRef) {
         asset.addRef();
     }
-    getDepends(uuid, asset, Object.create(null) as Record<string, any>, depends, config!);
+    getDepends(uuid, asset, Object.create(null) as Record<string, any>, depends, config!, options.audioLoadMode);
     if (progress.canInvoke) {
         task.dispatch('progress', ++progress.finish, progress.total += depends.length, item);
     }

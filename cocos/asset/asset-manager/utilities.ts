@@ -32,6 +32,7 @@ import { isScene } from './helper';
 import RequestItem from './request-item';
 import { assets, references } from './shared';
 import Task from './task';
+import type { AudioType } from 'pal/audio/type';
 import type { AssetManager } from './asset-manager';
 
 let defaultProgressCallback: ((finished: number, total: number, item: RequestItem) => void) | null = null;
@@ -97,6 +98,7 @@ export function getDepends (
     exclude: Record<string, any>,
     depends: any[],
     config: Config,
+    audioLoadMode?: AudioType,
 ): void {
     try {
         const info = dependUtil.parse(uuid, data);
@@ -111,7 +113,11 @@ export function getDepends (
             if (config) {
                 info.nativeDep.bundle = config.name;
             }
-            depends.push({ ...info.nativeDep });
+            const nativeDep = { ...info.nativeDep };
+            if (audioLoadMode !== undefined && 'audioLoadMode' in nativeDep) {
+                nativeDep.audioLoadMode = audioLoadMode;
+            }
+            depends.push(nativeDep);
         }
     } catch (e) {
         error((e as Error).message, (e as Error).stack);
