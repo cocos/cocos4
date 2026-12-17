@@ -214,9 +214,10 @@ export class NeuralProbeVolume extends Component {
 
     /** Returns the same exposed light tint used by the probe field for custom lighting paths. */
     public getLightIndirectTint (light: Light, intensity = this.indirectIntensity): ProbePoint | null {
+        if (!isProbeLight(light)) return null;
         const scale = this.automaticProbeExposure && this.matchSceneExposure && getPipelineSceneData().isHDR
-            ? (this._controller?.exposureScale ?? 1) : 1;
-        return isProbeLight(light) ? getProbeLightTint(light, intensity * scale * this.getLightIndirectScale(light), this.matchSceneExposure) : null;
+            ? (this._controller?.exposureScale(light) ?? 1) : 1;
+        return getProbeLightTint(light, intensity * scale * this.getLightIndirectScale(light), this.matchSceneExposure);
     }
 
     @serializable

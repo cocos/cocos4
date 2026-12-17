@@ -42,7 +42,7 @@ import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './geometry-gui
 import type { ProbeGeometryStatistics } from './geometry-guide-client';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
-import { lightKind, meterProbeExposure, ProbeLightSources, sampleLight } from './light-sources';
+import { lightKind, ProbeExposure, ProbeLightSources, sampleLight } from './light-sources';
 import type { ProbeLight, ProbeLightSample } from './light-sources';
 import { accumulateProbeLighting, NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from './local-receivers';
 import type { LocalReceiverLight } from './local-receivers';
@@ -104,7 +104,7 @@ export interface NeuralProbeRuntimeState {
 }
 
 export interface NeuralProbeController {
-    readonly exposureScale: number;
+    exposureScale(light: ProbeLight): number;
     readonly state: Readonly<NeuralProbeRuntimeState>;
     getSourceLights(): readonly Light[];
     getContributingLights(): readonly Light[];
@@ -149,7 +149,8 @@ interface LoadedProbeModels {
 }
 
 interface ActiveField {
-    exposureScale?: number;
+    exposure?: ProbeExposure;
+    lightScale: (light: ProbeLight) => number;
     diffuseReflectance?: number;
     data: LightProbesData | null;
     models: Map<ProbeLightKind, ActiveModel>;
@@ -323,8 +324,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         if (now < dynamic.nextUpdate) return;
         dynamic.nextUpdate = now + dynamicUpdateIntervalMs;
         const { bounce, combined } = dynamic;
-        const gain = volume.indirectIntensity * (field.exposureScale ?? 1);
-        const indices = bounce.update(root, lights, gain, lightIndirectScale, volume.matchSceneExposure);
+        const indices = bounce.update(root, lights, volume.indirectIntensity, field.lightScale, volume.matchSceneExposure);
         change({ dynamicIndirect: { ...bounce.stats } });
         if (!indices.length || field.dirty) return;
         if (!field.hasBaseLight && !bounce.stats.activeProbes) {
@@ -345,24 +345,19 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         return lightSources.collect(volume.node.scene, volume.lights, volume.light);
     }
 
-    function lightIndirectScale (light: ProbeLight): number {
-        return volume.getLightIndirectScale(light);
-    }
-
     function syncSamples (field: ActiveField, lights: ProbeLight[]): void {
         if (!volume.automaticProbeExposure || !volume.matchSceneExposure || !getPipelineSceneData().isHDR) {
-            field.exposureScale = undefined;
-        } else if (field.exposureScale === undefined && lights.length) {
-            field.exposureScale = meterProbeExposure(volume.node.scene, lights, volume.getProbePlacement(), field.diffuseReflectance);
+            field.exposure = undefined;
+        } else if (!field.exposure && lights.length) {
+            field.exposure = new ProbeExposure(volume.node.scene, volume.getProbePlacement(), field.diffuseReflectance);
         }
-        const gain = volume.indirectIntensity * (field.exposureScale ?? 1);
         const remaining = new Set(field.samples.keys());
         let lightsChanged = false;
         for (const light of lights) {
             const item = field.models.get(lightKind(light));
             if (!item) continue;
             remaining.delete(light);
-            const intensity = gain * lightIndirectScale(light);
+            const intensity = volume.indirectIntensity * field.lightScale(light);
             // Local transport evaluates the actual source-to-surface distance. Like
             // geometry, it can illuminate the volume from outside the training box.
             const useRange = !!field.geometryGuide || item.model.format === localTransportFormat;
@@ -1247,6 +1242,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const next: ActiveField = {
                 data: null,
                 diffuseReflectance: model.geometry.diffuseReflectance,
+                // During retraining both fields can be live. Each bounce must
+                // use the same calibration as its own static probe samples.
+                lightScale: (light): number => volume.getLightIndirectScale(light) * (next.exposure?.scale(light) ?? 1),
                 models,
                 samples: new Map(),
                 coefficients: new Float32Array(model.layers[3]),
@@ -1269,8 +1267,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 let dynamicIndirect: Readonly<DynamicProbeBounceStats> | undefined;
                 if (volume.dynamicIndirectLighting && root) {
                     const bounce = createDynamicProbeBounce(positions);
-                    const gain = volume.indirectIntensity * (next.exposureScale ?? 1);
-                    bounce.update(root, lights, gain, lightIndirectScale, volume.matchSceneExposure);
+                    bounce.update(root, lights, volume.indirectIntensity, next.lightScale, volume.matchSceneExposure);
                     next.dynamic = { bounce, combined: next.coefficients.slice(), nextUpdate: 0 };
                     dynamicIndirect = { ...bounce.stats };
                 }
@@ -1536,7 +1533,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     return {
-        get exposureScale (): number { return active?.exposureScale ?? 1; },
+        exposureScale (light): number { return active?.exposure?.scale(light) ?? 1; },
         get state (): Readonly<NeuralProbeRuntimeState> { return state; },
         getSourceLights: sources,
         getContributingLights (): readonly Light[] {

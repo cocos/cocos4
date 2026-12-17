@@ -36,7 +36,7 @@ import { prepareReceiverVisibility } from './neural/receiver-visibility';
 import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './neural/geometry-guide-client';
 import type { ProbeGeometryPose, ProbeGeometryStatistics } from './neural/geometry-guide-client';
 import type { ProbeGeometryBackendName, ProbeGeometryResidentResult } from './neural/geometry-gpu-contract';
-import { lightKind, meterProbeExposure, ProbeLightSources, sampleLight } from './neural/light-sources';
+import { lightKind, ProbeExposure, ProbeLightSources, sampleLight } from './neural/light-sources';
 import type { ProbeLight } from './neural/light-sources';
 import { accumulateProbeLighting, nominalProbeSpacing, ProbeLocalReceivers } from './neural/local-receivers';
 import { ProbeBounceBlend, ProbeBounceStage } from './neural/probe-bounce-stage';
@@ -108,7 +108,7 @@ interface GeometryLayout {
 }
 
 interface GeometryField extends GeometryLayout {
-    exposureScale?: number;
+    exposure?: ProbeExposure | null;
     diffuseReflectance?: number;
     scene: Scene;
     client: ProbeGeometryGuideClient;
@@ -469,16 +469,16 @@ export class GeometryProbeController {
         const scene = this.volume.node.scene;
         const lights = this.lightSources.collect(scene, this.volume.lights);
         if (!this.volume.automaticProbeExposure || !getPipelineSceneData().isHDR) {
-            field.exposureScale = undefined;
-        } else if (field.exposureScale === undefined && lights.length) {
+            field.exposure = undefined;
+        } else if (field.exposure === undefined && lights.length) {
             // A runtime geometry solver sharing an authored neural volume's domain
             // also shares its units, including the legacy scale of older assets.
             const paired = this.volume.lightDomain && this.volume.node.getComponent(legacyComponent) as { automaticProbeExposure?: boolean } | null;
-            field.exposureScale = paired?.automaticProbeExposure !== false
-                ? meterProbeExposure(scene, lights, field.input.bounds, field.diffuseReflectance) : 1;
+            field.exposure = paired?.automaticProbeExposure !== false
+                ? new ProbeExposure(scene, field.input.bounds, field.diffuseReflectance) : null;
         }
-        const gain = this.volume.indirectIntensity * (field.exposureScale ?? 1);
         for (const light of lights) {
+            const gain = this.volume.indirectIntensity * (field.exposure?.scale(light) ?? 1);
             const intensity = gain * this.volume.getLightIndirectScale(light);
             const sampled = sampleLight(light, field.input.bounds, intensity, true, true);
             if (!sampled) continue;

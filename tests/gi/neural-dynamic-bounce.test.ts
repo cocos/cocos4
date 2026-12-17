@@ -8,7 +8,7 @@ import { director } from '../../cocos/game/director';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { createDynamicProbeBounce } from '../../cocos/gi/light-probe/neural/dynamic-bounce';
-import { meterProbeExposure, sampleLight } from '../../cocos/gi/light-probe/neural/light-sources';
+import { meterProbeExposure, ProbeExposure, sampleLight } from '../../cocos/gi/light-probe/neural/light-sources';
 import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
 import { SH } from '../../cocos/gi/light-probe/sh';
@@ -188,10 +188,11 @@ test('automatic HDR metering follows material and camera, never the light pose o
     try {
         pipeline.isHDR = true;
         const point = lamp.addComponent(PointLight);
-        point.luminousFlux = 100000;
+        // Stay above the weak-light knee for the three-bounce highlight test.
+        point.luminousFlux = 1000000;
         point.range = 60;
         const bounds: ProbeBounds = { min: [-20, -6, -6], max: [20, 6, 6] };
-        const read = (rho?: number): number | undefined => meterProbeExposure(scene, [point], bounds, rho);
+        const read = (rho?: number): number | undefined => meterProbeExposure(scene, point, bounds, rho);
         const initial = read()!;
         expect(initial).toBeGreaterThan(1);
         expect(read(0)).toBe(initial);
@@ -208,11 +209,12 @@ test('automatic HDR metering follows material and camera, never the light pose o
         expect(read()).toBe(initial);
         const camera = { enabled: true, cameraUsage: CameraUsage.GAME, exposure: Camera.standardExposureValue * 32 };
         const target = { renderScene: { cameras: [camera] } } as unknown as Scene;
-        expect(meterProbeExposure(target, [point], bounds)!).toBeLessThan(initial);
+        expect(meterProbeExposure(target, point, bounds)!).toBeLessThan(initial);
         point.luminousFlux = 0;
         expect(read()).toBeUndefined();
         point.luminousFlux = 1e-10;
-        expect(read()!).toBeLessThanOrEqual(2 ** 14 / 0.08);
+        expect(read()!).toBeCloseTo(2 ** 14 / 0.08);
+        expect(read(1)!).toBeCloseTo(2 ** 14 * 0.18 * 0.18 / (3 * 0.08));
         point.enabled = false;
         expect(read()).toBeUndefined();
         pipeline.isHDR = false;
@@ -223,7 +225,7 @@ test('automatic HDR metering follows material and camera, never the light pose o
     }
 });
 
-test('a switchable spotlight has the same exposure budget regardless of which light starts first', () => {
+test('probe exposure is independent per component and never locks in an inactive or zero-output light', () => {
     const { scene, lamp, cleanup } = createFixture();
     const pipeline = getPipelineSceneData();
     const previousHDR = pipeline.isHDR;
@@ -233,26 +235,73 @@ test('a switchable spotlight has the same exposure budget regardless of which li
         const torch = new Node('Switchable spotlight');
         scene.addChild(torch);
         const spot = torch.addComponent(SpotLight);
+        const second = torch.addComponent(PointLight);
         point.luminousFlux = 100000;
-        point.range = 15;
+        point.range = second.range = 15;
         spot.luminousFlux = 3000000;
         spot.range = 20;
+        spot.size = 0.9;
+        spot.spotAngle = 50;
         const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
-        const read = (): number | undefined => meterProbeExposure(scene, [point, spot], bounds);
+        const field = new ProbeExposure(scene, bounds);
         spot.enabled = false;
-        const pointFirst = read()!;
+        expect(field.scale(spot)).toBe(1);
+        second.luminousFlux = 0;
+        expect(field.scale(second)).toBe(1);
+        const pointFirst = field.scale(point);
         expect(pointFirst).toBeGreaterThan(1);
-        expect(pointFirst).toBeLessThan(meterProbeExposure(scene, [point], bounds)!);
-        expect(sampleLight(spot, bounds, pointFirst, true, true)).toBeNull();
-        point.enabled = false;
-        expect(read()).toBeUndefined();
+        expect(pointFirst).toBe(meterProbeExposure(scene, point, bounds));
         spot.enabled = true;
-        expect(read()).toBe(pointFirst);
-        expect(meterProbeExposure(scene, [spot, point], bounds)).toBeCloseTo(pointFirst);
+        const spotSecond = field.scale(spot);
+        expect(spotSecond).toBeLessThan(pointFirst);
+        expect(spotSecond).toBeGreaterThan(1);
+        second.luminousFlux = point.luminousFlux * 4;
+        expect(field.scale(second)).toBeLessThan(pointFirst);
+        const reversed = new ProbeExposure(scene, bounds);
+        expect(reversed.scale(spot)).toBe(spotSecond);
+        expect(reversed.scale(point)).toBe(pointFirst);
+        const original = sampleLight(point, bounds, pointFirst, true, true)!;
+        point.enabled = false;
+        expect(sampleLight(point, bounds, field.scale(point), true, true)).toBeNull();
+        point.luminousFlux *= 0.5;
         point.enabled = true;
-        expect(read()).toBe(pointFirst);
+        spot.luminousFlux *= 10;
+        expect(field.scale(spot)).toBe(spotSecond);
+        expect(field.scale(point)).toBe(pointFirst);
+        expect(sampleLight(point, bounds, field.scale(point), true, true)!.tint[0]).toBeCloseTo(original.tint[0] / 2);
         spot.baked = true;
-        expect(read()).toBe(meterProbeExposure(scene, [point], bounds));
+        expect(meterProbeExposure(scene, spot, bounds)).toBeUndefined();
+        expect(sampleLight(spot, bounds, field.scale(spot), true, true)).toBeNull();
+    } finally {
+        pipeline.isHDR = previousHDR;
+        cleanup();
+    }
+});
+
+test('a tighter spotlight gets more highlight headroom without rescaling other lights', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const previousHDR = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const spot = lamp.addComponent(SpotLight);
+        spot.luminousFlux = 3000000;
+        spot.range = 20;
+        spot.size = 0.9;
+        spot.spotAngle = 80;
+        const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
+        const field = new ProbeExposure(scene, bounds);
+        const wide = field.scale(spot);
+        const wideTint = sampleLight(spot, bounds, wide, true, true)!.tint[0];
+        spot.spotAngle = 30;
+        const narrow = new ProbeExposure(scene, bounds).scale(spot);
+        expect(narrow).toBeLessThan(wide);
+        // A newly metered cone should not amplify the gray reference patch
+        // a second time. Runtime zoom on the original light remains linear.
+        const narrowTint = sampleLight(spot, bounds, narrow, true, true)!.tint[0];
+        expect(narrowTint / wideTint).toBeCloseTo(1, 2);
+        expect(sampleLight(spot, bounds, field.scale(spot), true, true)!.tint[0]).toBeGreaterThan(wideTint);
+        expect(field.scale(spot)).toBe(wide);
     } finally {
         pipeline.isHDR = previousHDR;
         cleanup();

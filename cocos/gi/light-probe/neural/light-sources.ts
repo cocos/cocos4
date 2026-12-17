@@ -193,43 +193,60 @@ export function probeSpotAperture (cosOuter: number, radius: number, range: numb
 const legacyIndirectScale = 0.08;
 
 /**
- * Reference exposure for a newly authored volume. Estimate the illuminance of a
- * diffuse enclosure, not the brightness of this frame. Moving the light, putting
- * it behind a wall or changing its power must never open the meter again.
- *
- * A local light spreads its flux over the volume shell, limited to a sphere
- * half its range in radius. A distant light already specifies illuminance.
- * Meter a neutral diffuse bounce and receiver at 18% gray. This is a bounded
- * display compensation, not extra transport or an estimate of shadow visibility.
+ * One cache per probe field, keyed by component identity. Lock the reference
+ * on the first valid emission. Re-enabling a light reuses its calibration and
+ * power changes still scale its contribution, including after a fade to zero.
  */
+export class ProbeExposure {
+    private readonly scales = new WeakMap<ProbeLight, number>();
+
+    constructor (
+        private readonly scene: Scene | null,
+        private readonly bounds: ProbeBounds,
+        private readonly diffuseReflectance?: number,
+    ) {}
+
+    public scale (light: ProbeLight): number {
+        if (!light.enabledInHierarchy || light.baked) return 1;
+        const cached = this.scales.get(light);
+        if (cached !== undefined) return cached;
+        const scale = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance);
+        if (scale === undefined) return 1;
+        this.scales.set(light, scale);
+        return scale;
+    }
+}
+
+/** Estimate a single lamp's reference illuminance without using the current light pose. */
 export function meterProbeExposure (
     scene: Scene | null,
-    lights: readonly ProbeLight[],
+    light: ProbeLight,
     bounds: ProbeBounds,
     diffuseReflectance?: number,
 ): number | undefined {
     if (!scene || !getPipelineSceneData().isHDR) return 1;
+    if (!light.enabledInHierarchy || light.baked) return undefined;
     const { min, max } = bounds;
     const x = max[0] - min[0];
     const y = max[1] - min[1];
     const z = max[2] - min[2];
     const area = 2 * (x * y + x * z + y * z);
     if (!(area > 0) || !Number.isFinite(area)) return 1;
-    // Meter the authored light set, including switchable lamps. Sampling still
-    // skips disabled lights. Otherwise a spotlight enabled after a dim point
-    // light inherits the point light's gain for the lifetime of the field.
-    let lux = 0;
-    let hasActiveLight = false;
-    for (const light of lights) {
-        if (light.baked) continue;
-        const contribution = light instanceof DirectionalLight ? light.illuminance
-            : light.range > 0 ? light.luminousFlux / Math.min(area, Math.PI * light.range * light.range) : 0;
-        if (!(contribution > 0) || !Number.isFinite(contribution)) continue;
-        lux += contribution;
-        if (light.enabledInHierarchy) hasActiveLight = true;
+    // Local flux is spread over the enclosure, limited to a sphere of half
+    // the light range. Directional lights already specify illuminance.
+    const lux = light instanceof DirectionalLight ? light.illuminance
+        : light.range > 0 ? light.luminousFlux / Math.min(area, Math.PI * light.range * light.range) : 0;
+    if (!(lux > 0) || !Number.isFinite(lux)) return undefined;
+    let concentration = 1;
+    if (light instanceof SpotLight) {
+        if (!(light.size > 0)) return undefined;
+        const gain = probeSpotFluxGain(Math.cos(toRadian(light.spotAngle * 0.5)), light.size, light.range);
+        if (!(gain > 0)) return undefined;
+        // A dark enclosure can still have a bright patch inside the cone.
+        // Meter a gray patch with the same finite-aperture gain as its tint.
+        // Only the reference floor uses it, not the whole enclosure.
+        concentration = Math.max(1, gain);
     }
-    // Do not lock in the exposure before the first contributing lamp is ready.
-    if (!hasActiveLight) return undefined;
     // One SH field is shared by all cameras. Protect the brightest game view;
     // the shader still applies each camera's own exposure exactly once.
     let exposure = Camera.standardExposureValue;
@@ -249,12 +266,13 @@ export function meterProbeExposure (
     // extra transport still adds light. Dark and unmeasured scenes use gray.
     const rho = typeof diffuseReflectance === 'number' && Number.isFinite(diffuseReflectance)
         ? clamp01(diffuseReflectance) : 0;
-    const response = Math.max(gray * gray, rho * rho * (1 + rho + rho * rho));
+    const diffuse = Math.max(gray * gray, rho * rho * (1 + rho + rho * rho));
+    const response = Math.max(gray * gray * concentration, diffuse);
     const reflected = lux * exposure * response / Math.PI;
-    // Bound the lift to 14 stops after removing the historical 0.08 artistic
-    // attenuation. A smooth knee avoids a flat response to dim authored lights.
+    // At low flux retain a linear response. Limit the lift to 14 stops on
+    // gray and progressively less on highly reflective surfaces.
     const maxLift = 2 ** 14;
-    const lift = gray / Math.hypot(reflected, gray / maxLift);
+    const lift = gray / Math.hypot(reflected, diffuse / (gray * maxLift));
     return Math.max(1, lift / legacyIndirectScale);
 }
 
