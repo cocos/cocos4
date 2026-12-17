@@ -755,6 +755,10 @@ jobs:
                   if (!current || state.busy[key] || state.complete[key] || (s && !s.targets.includes(key))) continue;
                   const step = job?.steps?.find(t => t.name === 'Run test cases');
                   if (job?.conclusion === 'skipped' || step?.conclusion === 'skipped') continue;
+                  // A cancellation before runner assignment cannot have invoked the scheduler.
+                  if (job?.status === 'completed' && job.conclusion === 'cancelled' &&
+                      job.runner_id === 0 && !job.runner_name && Array.isArray(job.steps) &&
+                      job.steps.length === 0 && !artifact(os)) continue;
                   // A completed Actions job alone is not evidence that the remote devices stopped.
                   const pending = result?.pending || result?.job || await dispatchId(run, key, job, step);
                   if (!s || s.head !== state.selection.head || s.testSha !== state.selection.testSha ||
@@ -1038,6 +1042,8 @@ jobs:
               const { buildJsonPath, needScreenshot, tag } = p;
               if (![buildJsonPath, needScreenshot].every(v => typeof v === 'string' && v.trim()) ||
                   typeof tag !== 'string') return;
+              // Smoke plans must use the same build and screenshot baseline as Windows PR-TEST.
+              if (buildJsonPath !== catalog.buildJsonPath || needScreenshot !== catalog.needScreenshot || tag !== catalog.tag) return;
               for (const s of p.testScripts) {
                 const expected = byName.get(s.scriptName);
                 if (!expected || expected.classNames[0] !== s.classNames[0] || expected.difference !== s.difference) return;
