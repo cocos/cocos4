@@ -75,7 +75,7 @@ export default function fetch (task: Task, done: ((err?: Error | null) => void))
                 task.output.push(item);
                 if (!item.isNative) {
                     exclude[item.uuid] = true;
-                    getDepends(item.uuid, data, exclude, depends, item.config!, item.options.audioLoadMode);
+                    getDepends(item.uuid, data, exclude, depends, item.config!);
                     progress.total = total + depends.length;
                 }
                 if (progress.canInvoke) {
