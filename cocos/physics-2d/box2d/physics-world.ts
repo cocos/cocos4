@@ -62,6 +62,14 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     protected _aabbQueryCallback: PhysicsAABBQueryCallback;
     protected _raycastQueryCallback: PhysicsRayCastCallback;
 
+    // Explicit targets may be pending, disabled or destroyed, leaving no proxies to query.
+    // Keep the original calls into Box2D for worlds that never used this feature.
+    public _usesAttachedColliders = false;
+
+    private get _emptyCompoundWorld (): boolean {
+        return this._usesAttachedColliders && this._world.GetProxyCount() === 0;
+    }
+
     get impl (): b2.World {
         return this._world;
     }
@@ -178,8 +186,8 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         this._world.Step(deltaTime, velocityIterations, positionIterations);
     }
 
-    raycast (p1: IVec2Like, p2: IVec2Like, type: ERaycast2DType, mask: number): RaycastResult2D[] {
-        if (this._world.GetProxyCount() === 0 || Vec2.equals(p1, p2)) {
+    raycast (p1: Vec2, p2: Vec2, type: ERaycast2DType, mask: number): RaycastResult2D[] {
+        if (p1.equals(p2) || this._emptyCompoundWorld) {
             return [];
         }
 
@@ -366,8 +374,6 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testPoint (point: Vec2): readonly Collider2D[] {
-        testResults.length = 0;
-        if (this._world.GetProxyCount() === 0) return testResults;
         const x = tempVec2_1.x = point.x / PHYSICS_2D_PTM_RATIO;
         const y = tempVec2_1.y = point.y / PHYSICS_2D_PTM_RATIO;
 
@@ -379,9 +385,10 @@ export class b2PhysicsWorld implements IPhysicsWorld {
 
         const callback = this._aabbQueryCallback;
         callback.init(tempVec2_1);
-        this._world.QueryAABB(callback, tempB2AABB);
+        if (!this._emptyCompoundWorld) this._world.QueryAABB(callback, tempB2AABB);
 
         const fixtures = callback.getFixtures();
+        testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = (fixtures[i].m_userData as b2Shape2D).collider;
             if (!testResults.includes(collider)) {
@@ -392,8 +399,6 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     testAABB (rect: Rect): readonly Collider2D[] {
-        testResults.length = 0;
-        if (this._world.GetProxyCount() === 0) return testResults;
         tempB2AABB.lowerBound.x = rect.xMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.lowerBound.y = rect.yMin / PHYSICS_2D_PTM_RATIO;
         tempB2AABB.upperBound.x = rect.xMax / PHYSICS_2D_PTM_RATIO;
@@ -401,9 +406,10 @@ export class b2PhysicsWorld implements IPhysicsWorld {
 
         const callback = this._aabbQueryCallback;
         callback.init();
-        this._world.QueryAABB(callback, tempB2AABB);
+        if (!this._emptyCompoundWorld) this._world.QueryAABB(callback, tempB2AABB);
 
         const fixtures = callback.getFixtures();
+        testResults.length = 0;
         for (let i = 0; i < fixtures.length; i++) {
             const collider = (fixtures[i].m_userData as b2Shape2D).collider;
             if (!testResults.includes(collider)) {

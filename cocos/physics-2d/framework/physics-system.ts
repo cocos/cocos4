@@ -24,7 +24,7 @@
 
 import { BUILD, EDITOR_NOT_IN_PREVIEW, LOAD_BOX2D_MANUALLY } from 'internal:constants';
 import { System, Vec2, IVec2Like, Rect, Eventify, Enum, settings, cclegacy, SettingsCategory, SystemPriority } from '../../core';
-import { createPhysicsWorld, selector, setSwitchedWorldInitializer, IPhysicsSelector } from './physics-selector';
+import { createPhysicsWorld, selector, setV3WorldInitializer, IPhysicsSelector } from './physics-selector';
 
 import { HAS_BOX2D_V3 } from './box2d-v3-support';
 import { DelayEvent } from './physics-internal-types';
@@ -275,19 +275,18 @@ export class PhysicsSystem2D extends Eventify(System) {
             || (warmStarting !== undefined && typeof warmStarting !== 'boolean')) {
             throw new TypeError('"continuousCollision" and "warmStarting" must be boolean.');
         }
-        if (HAS_BOX2D_V3) {
+        if (HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3) {
             validateV3SolverOptions(options);
-            const configured = { ...this._configuredSolverOptions.get(selector.id) };
+            // Preserve explicit v3 tuning when recreating the same world.
+            const configured = { ...this._v3SolverOptions };
             for (const option of Object.keys(worldSolverOptions) as Array<keyof typeof worldSolverOptions>) {
                 const value = options[option];
                 if (value !== undefined) Object.assign(configured, { [option]: value });
             }
             if (options.contactTuning) configured.contactTuning = { ...options.contactTuning };
-            applyWorldSolverOptions(this.physicsWorld, options);
-            this._configuredSolverOptions.set(selector.id, configured);
-        } else {
-            applyWorldSolverOptions(this.physicsWorld, options);
+            this._v3SolverOptions = configured;
         }
+        applyWorldSolverOptions(this.physicsWorld, options);
         this.velocityIterations = velocityIterations ?? this.velocityIterations;
         this.positionIterations = positionIterations ?? this.positionIterations;
     }
@@ -370,8 +369,7 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _steping = false;
     private _manualStep = false;
     private readonly _gravity = new Vec2(0, -10 * PHYSICS_2D_PTM_RATIO);
-    // Only builds that can switch to or from v3 need per-backend settings.
-    private readonly _configuredSolverOptions!: Map<string, IPhysics2DSolverOptions>;
+    private _v3SolverOptions?: IPhysics2DSolverOptions;
 
     private _delayEvents: DelayEvent[] = [];
 
@@ -382,9 +380,6 @@ export class PhysicsSystem2D extends Eventify(System) {
 
     private constructor () {
         super();
-        if (HAS_BOX2D_V3) {
-            this._configuredSolverOptions = new Map();
-        }
 
         const gravity = settings.querySettings(SettingsCategory.PHYSICS, 'gravity');
         if (gravity) {
@@ -422,31 +417,14 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (solverOptions != null) {
             this.configureSolver(solverOptions);
         }
-        // A legacy-to-legacy switch never restores per-backend settings.
         if (!HAS_BOX2D_V3) return;
-        setSwitchedWorldInitializer((world, backend) => {
-            // The public iteration fields can also be edited directly between calls to configureSolver.
-            if (usesIterations(selector.id)) {
-                this._configuredSolverOptions.set(selector.id, {
-                    ...this._configuredSolverOptions.get(selector.id),
-                    velocityIterations: this.velocityIterations,
-                    positionIterations: this.positionIterations,
-                });
-            }
-
-            // Preserve legacy-to-legacy switch behavior, but remember each backend before leaving it.
-            if (selector.id !== 'box2d-v3' && backend !== 'box2d-v3') return;
+        setV3WorldInitializer((world) => {
             world.debugDrawFlags = this.debugDrawFlags;
             if (!EDITOR_NOT_IN_PREVIEW) {
                 this._setWorldGravity(world);
                 world.setAllowSleep(this._allowSleep);
             }
-            const configured = this._configuredSolverOptions.get(backend);
-            if (configured) applyWorldSolverOptions(world, configured);
-            if (usesIterations(backend)) {
-                this.velocityIterations = configured?.velocityIterations ?? DEFAULT_ITERATIONS;
-                this.positionIterations = configured?.positionIterations ?? DEFAULT_ITERATIONS;
-            }
+            if (this._v3SolverOptions) applyWorldSolverOptions(world, this._v3SolverOptions);
         });
     }
 
@@ -474,7 +452,9 @@ export class PhysicsSystem2D extends Eventify(System) {
         this._steping = true;
         try {
             let substepIndex = 0;
-            while (substepIndex++ < this._maxSubSteps && this._accumulator > fixedTimeStep) {
+            // Legacy projects start stepping only after the accumulated time exceeds one tick.
+            const v3 = HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3;
+            while (substepIndex++ < this._maxSubSteps && (v3 ? this._accumulator >= fixedTimeStep : this._accumulator > fixedTimeStep)) {
                 this.physicsWorld.step(fixedTimeStep, velocityIterations, positionIterations);
                 this._accumulator -= fixedTimeStep;
             }

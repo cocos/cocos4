@@ -24,7 +24,7 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { IRigidBody2D } from '../../spec/i-rigid-body';
-import { _decorator, Vec2, IVec2Like, CCBoolean, CCFloat } from '../../../core';
+import { _decorator, Vec2, IVec2Like, CCBoolean, CCFloat, isValid, js } from '../../../core';
 import { HAS_BOX2D_V3 } from '../box2d-v3-support';
 import { ERigidBody2DType } from '../physics-types';
 import { createRigidBody } from '../physics-selector';
@@ -600,6 +600,52 @@ export class RigidBody2D extends Component {
             return this._body.getInertia();
         }
         return 0;
+    }
+
+    /**
+     * @en Number of initialized colliders bound to this Box2D body, including sensors and disabled colliders.
+     * @zh 已绑定到此 Box2D 刚体并完成初始化的碰撞体组件数量，包括传感器和已禁用的组件。
+     */
+    get attachedColliderCount (): number {
+        return this._collectAttachedColliders(null, true);
+    }
+
+    /**
+     * @en Lists initialized colliders whose `body` resolves to this Box2D body. Includes same-node and explicitly
+     * attached components, even while disabled. Each component appears once regardless of its fixture count.
+     * @zh 查询 `body` 指向此 Box2D 刚体的已初始化碰撞体，包括同节点和显式绑定的组件。
+     * 禁用组件仍保留绑定。一个组件即使包含多个夹具也只返回一次。
+     * @param out @en Reusable array whose previous contents are replaced. @zh 可复用的输出数组，原有内容将被替换。
+     * @param includeSensors @en Include sensors. Defaults to true. @zh 是否包含传感器，默认为 true。
+     * @returns @en Number of colliders written to `out`. @zh 写入 `out` 的碰撞体数量。
+     */
+    getAttachedColliders (out: Collider2D[], includeSensors = true): number {
+        const count = this._collectAttachedColliders(out, includeSensors);
+        out.length = count;
+        return count;
+    }
+
+    private _collectAttachedColliders (out: Collider2D[] | null, includeSensors: boolean): number {
+        if (!isValid(this, true) || !isValid(this.node, true) || !this._body?.impl) return 0;
+        // Avoid a circular import with @type(RigidBody2D) on Collider2D and a temporary getComponents() array.
+        const Collider = js.getClassByName('cc.Collider2D') as Constructor<Collider2D> | undefined;
+        if (!Collider) return 0;
+        let count = 0;
+        for (const component of this.node.components) {
+            if (!(component instanceof Collider) || !isValid(component, true)
+                || component.body !== this || (!includeSensors && component.sensor)) continue;
+            if (out) out[count] = component;
+            ++count;
+        }
+        if (this._attachedColliders) {
+            for (const collider of this._attachedColliders) {
+                if (!isValid(collider, true) || collider.node === this.node || !isValid(collider.node, true)
+                    || collider.body !== this || (!includeSensors && collider.sensor)) continue;
+                if (out) out[count] = collider;
+                ++count;
+            }
+        }
+        return count;
     }
 
     /// COMPONENT LIFECYCLE ///

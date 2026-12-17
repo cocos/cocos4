@@ -2,7 +2,9 @@
 
 本表以 [physics-2d-framework 的公开导出](../../cocos/physics-2d/framework/index.ts)为准。JS、WASM 和 v3 分别对应 `box2d`、`box2d-wasm` 和 `box2d-v3`。Jest 以引擎组件和场景入口创建测试对象，使用实际 JS 求解器及两份 WASM 二进制。表中分别记录运行效果、接口回读和待测边界。
 
-正式构建按后端裁剪。只有选择 v3 的 Web 构建、编辑器和预览保留 `CapsuleCollider2D`、`ECapsuleDirection2D`、`Joint2D.EventType.BREAK`、`breakForce` 和 `breakTorque`。纯 v2 构建保留原有关节字段和行为。需要同时发布 v2 和 v3 时，请把胶囊组件放在仅供 v3 使用的资源中，跨后端脚本先检查 `PhysicsSystem2D.instance.supportsJointBreakEvents` 再设置断裂阈值或订阅断裂事件。
+在 Creator 的「功能裁剪 → 2D 物理系统」中单选后端，默认仍为 Box2D v2 JS。Box2D v3.2.0 仅支持 Web，需启用 WASM。切换版本需要重新构建。要对比同一场景，请分别构建两份产物。编辑器保留组件元数据，游戏构建和预览按选择裁剪。只有选择 v3 时才保留 v3 加载器、WASM、`CapsuleCollider2D`、`ECapsuleDirection2D` 和关节断裂功能。跨版本脚本应先检查对应的 `supports…` 能力，胶囊组件只用于 v3 资源。
+
+直接使用 ccbuild 时，v3 与单个旧后端混选会报错。全功能扫描同时包含 Builtin、v2 JS 和 v2 WASM，沿用旧后端并裁掉 v3。源码测试可以在同一进程中比较多个后端。[构建选择测试](box2d-v3-build.test.ts) · [构建产物规则](../package-checks/box2d.cjs)
 
 执行方式如下。
 
@@ -16,11 +18,11 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 | 公开 API | 测试证据与边界 |
 | --- | --- |
 | `PhysicsSystem2D.instance / ID / constructAndRegister() / physicsWorld / PhysicsGroup / PHYSICS_NONE / PHYSICS_BUILTIN / PHYSICS_BOX2D / PHYSICS_BOX2D_WASM / PHYSICS_BOX2D_V3` | 启动注册后读实例和后端标志，检查各 Box2D 后端下的标志真值。Builtin 单独运行查询与事件。无后端的启动状态待测。[系统和接触测试](contact-api.test.ts) · [Builtin 基线](physics2d.test.ts) |
-| `selector.id / backend / wrapper / physicsWorld / register() / switchTo()` | 通过模块入口注册，销毁旧场景后切换注册项，并创建实际世界和组件。混合构建验证加载失败时保留旧世界、进入 v3 时沿用重力和休眠设置，返回 v2 时恢复旧版世界休眠行为，以及经过 v3 切换时恢复各 v2 后端独立的迭代数和 v3 限速。先使用 Builtin 的占位关节，再切到 v3 时，验证铰链实际限制位移。第三方 `wrapper` 的注册与错误输入待测。[选择器测试](physics-selector.test.ts) · [共用兼容测试](compatibility.test.ts) |
-| v2 WASM 世界和夹具的生命周期 | 空场景在 v2 WASM 和 v3 之间往返 500 次，检查 Embind 句柄数和堆容量。仅在涉及 v3 的切换时自动销毁旧世界。v2 WASM 切换到自身保留旧句柄，测试显式释放后新世界的接触与查询回调、跨场景调试绘制、形状和关节定义释放。[世界释放测试](wasm-world-lifetime.test.ts) |
-| `enable / autoSimulation / fixedTimeStep / maxSubSteps / postUpdate() / step() / resetAccumulator() / stepping` | 用位置校验全局暂停、恢复、固定步进上限、禁用自动步进后手动推进，以及非零累积值对下次推进的影响。自动步进期间 `stepping` 为 true。Builtin 和 v2 手动步进仍为 false，普通回调操作仍立即执行，显式绑定的重建会延后。v3 手动步进仍为 true。步进期间禁止更改新增的求解器配置，步进异常后检查标志复位。内部方法 `_callAfterStep()` 经组件生命周期间接执行。[共用兼容测试](compatibility.test.ts) · [系统和接触测试](contact-api.test.ts) |
+| `selector.id / backend / wrapper / physicsWorld / register() / switchTo()` | 游戏中拦截从旧后端到 v3 以及反向的注册和切换，保留原世界和注册表。验证 v3 重建时沿用重力、休眠、调试标志和求解设置，以及旧后端之间的原有行为。[运行时互斥测试](physics-selection-runtime.test.ts) · [选择器测试](physics-selector.test.ts) |
+| v2 WASM 世界和夹具的生命周期 | 仅加载 v2 WASM，重复创建和释放空世界 500 次，检查 Embind 句柄数和堆容量。重建世界保留旧句柄，显式释放后检查新世界接触与查询回调、跨场景调试绘制、形状和关节定义释放。[世界释放测试](wasm-world-lifetime.test.ts) |
+| `enable / autoSimulation / fixedTimeStep / maxSubSteps / postUpdate() / step() / resetAccumulator() / stepping` | 用位置校验全局暂停、恢复、固定步进上限、禁用自动步进后手动推进，以及非零累积值对下次推进的影响。累计时间正好等于一个固定步时，Builtin 和 v2 保留原来的等待逻辑，v3 立即推进一次。自动步进期间 `stepping` 为 true。Builtin 和 v2 手动步进仍为 false，普通回调操作仍立即执行，显式绑定的重建会延后。v3 手动步进仍为 true。步进期间禁止更改新增的求解器配置，步进异常后检查标志复位。内部方法 `_callAfterStep()` 经组件生命周期间接执行。[共用兼容测试](compatibility.test.ts) · [系统和接触测试](contact-api.test.ts) |
 | `gravity / allowSleep / collisionMatrix / PhysicsGroup2D / PhysicsGroup` | 重力产生加速度，v2 保留旧行为，系统属性会记录 `false`，底层世界仍允许自动休眠。JS/WASM 分别校验属性、底层开关和静置 120 步后的睡眠状态。单个刚体可用 `RigidBody2D.allowSleep` 控制，v3 支持全局开关。通过启动配置添加命名组与碰撞矩阵，验证 PLAYER 碰撞和 GHOST 忽略。运行时对活动接触动态修改矩阵后的重过滤待测。[刚体基线](rigid-body.ts) · [组件测试](component-api.test.ts) · [系统和接触测试](contact-api.test.ts) |
-| `raycast() / testPoint() / testAABB() / ERaycast2DType / RaycastResult2D` | 三种 Box2D 后端断言 `Any`、`Closest`、`All`、`AllClosest`、掩码、零长度、重建和禁用后的查询。凹多边形用例校验 `All` 返回不同 `fixtureIndex`，`AllClosest` 对同一碰撞体保留最近的夹具，并检查准确的命中坐标、单位法线与比例。Builtin 跑既有点、矩形和射线用例。[共用兼容测试](compatibility.test.ts) · [查询基线](scene-query.ts) |
+| `raycast() / testPoint() / testAABB() / ERaycast2DType / RaycastResult2D` | 三种 Box2D 后端断言 `Any`、`Closest`、`All`、`AllClosest`、掩码、零长度、重建和禁用后的查询。凹多边形用例校验 `All` 返回不同 `fixtureIndex`，`AllClosest` 对同一碰撞体保留最近的夹具，并检查准确的命中坐标、单位法线与比例。v2 射线沿用 `Vec2.equals()`。旧版 JS 空树查询保留原有异常，仅使用过显式绑定的世界在没有代理时返回空结果。Builtin 跑既有点、矩形和射线用例。[共用兼容测试](compatibility.test.ts) · [查询基线](scene-query.ts) |
 | `supportsShapeCast / shapeCast() / ShapeCastGeometry2D` | v3 实测圆、盒、胶囊扫掠，覆盖旋转、初始重叠、掩码、四种模式、零位移和非法半径。初始重叠按夹具过滤，拆分后的同一多边形仍可能命中其他夹具的内部边。v2 JS/WASM 断言能力为 false 并抛出后端不支持错误。[v3 测试](box2d-v3.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `supportsColliderIntersections / intersectColliders() / IColliderIntersection2D` | Builtin 验证世界交点、双方单位切线、角点多切线、包含、相切、共边、圆周重合及即时变换刷新。共边测试按 1° 遍历 0° 至 89°，交换查询顺序，并区分近平行交叉。查询独立于碰撞事件和分组，Box2D 返回不支持。[Builtin 几何测试](builtin-intersection.test.ts) |
 | `clearContacts() / on() / off()` | 系统及碰撞体回调断言双方对象与取消订阅。运行中清除后可再次报告新的接触。WASM v2 保留活动包装对象至 END，JS v2 和 v3 的测试场景清除后无此次 END。[系统和接触测试](contact-api.test.ts) |
@@ -50,8 +52,9 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 | `applyForce() / applyForceToCenter() / applyTorque() / applyLinearImpulse() / applyLinearImpulseToCenter() / applyAngularImpulse()` | 断言实际线速度和角速度。夹具偏心时，v2 沿用在刚体原点施加 `applyLinearImpulseToCenter()` 的行为，v3 在质心施加冲量。[组件测试](component-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `Collider2D.tag / group / density / sensor / friction / restitution / offset / body / impl / apply() / worldAABB / TYPE / editing` | 标签传到事件，组影响命中，密度改变质量，传感器触发但不拦截，摩擦和恢复系数影响运动。断言形状偏移、AABB、同节点刚体与重建。禁用后 v2 普通碰撞体保留原来的空包围盒，显式绑定的碰撞体返回零尺寸。圆和多边形 `TYPE` 有明确断言。`editing` 为属性回读，编辑器操作待验。[组件测试](component-api.test.ts) · [共用兼容测试](compatibility.test.ts) |
 | `Collider2D.attachedRigidBody` | 验证子节点和独立节点的盒、圆、多边形合用刚体，v3 另测胶囊。比较旋转、缩放、实际几何、查询、质量、运行中换绑与目标启停、销毁和重建。非均匀缩放与子节点旋转产生剪切时，盒子使用四顶点多边形。独立节点启停保留绑定姿态，重新指定目标或调用 `apply()` 才重新采样。换绑保留旧夹具的起止事件，回调中再次换绑只留下最终目标上的夹具。Prefab 实例化后引用其克隆刚体。Builtin 拒绝显式绑定。[复合碰撞体验证](compound-collider.test.ts) |
+| `RigidBody2D.attachedColliderCount / getAttachedColliders(out, includeSensors = true)` | 查询同节点和显式绑定的碰撞体组件，多夹具只计一次，支持复用数组和排除传感器。覆盖换绑、销毁、跨场景及组件禁用。Builtin 无刚体绑定，结果为空。[绑定查询测试](attached-colliders.test.ts) |
 | `PhysicsSystem2D.supportsSurfaceMaterial / Collider2D.rollingResistance / tangentSpeed / frictionCombine / restitutionCombine / EPhysicsMaterialCombine2D` | v3 独立对照滚动衰减、传送带方向和接触面速度叠加、摩擦与反弹混合。接触快照报告实际系数，运行中可应用到现有接触。验证旧场景默认值以及旧后端拒绝应用高级参数。[表面材质测试](surface-material.test.ts) |
-| `BoxCollider2D.size / worldPoints`、`CircleCollider2D.radius / worldPosition / worldRadius`、`PolygonCollider2D.points / worldPoints / threshold`、`ECollider2DType` | 断言盒顶点、旋转多边形顶点、圆世界中心与半径，并用查询确认边界。v2 WASM 还断言禁用圆时可读取半径。v3 测试凹多边形分解面积。`threshold` 为回读覆盖，编辑器轮廓简化待验。[组件测试](component-api.test.ts) · [v3 测试](box2d-v3.test.ts) |
+| `BoxCollider2D.size / worldPoints`、`CircleCollider2D.radius / worldPosition / worldRadius`、`PolygonCollider2D.points / worldPoints / threshold`、`ECollider2DType` | 断言盒顶点、旋转多边形顶点、圆世界中心与半径，并用查询确认边界。v2 WASM 普通圆保留原绑定，当前库缺少 `CircleShapeGetRadius` 时仍抛出异常。仅显式绑定的圆使用新路径，禁用后也能取得缩放半径。v3 测试凹多边形分解面积。`threshold` 为回读覆盖，编辑器轮廓简化待验。[组件测试](component-api.test.ts) · [v3 测试](box2d-v3.test.ts) |
 | `BoxCollider2D.angle` | 验证同节点两个盒子的独立角度、运行中修改并应用、实际射线/点查询、序列化默认值、单独盒形与跨节点绑定的旋转。覆盖 Builtin、Box2D v2 JS/WASM/JSB、Box2D v3 WASM。[盒角度测试](box-collider-angle.test.ts) |
 | `CapsuleCollider2D.radius / height / direction`、`ECapsuleDirection2D` | v3 测默认值和序列化、横竖方向、旋转、轴向与径向缩放、偏移、点与 AABB 查询、射线、禁用/重启、质量和退化为圆。v2 JS 直接断言构造胶囊形状时报错。其他旧后端走同一缺能力分支，独立运行待验。[胶囊测试](capsule.test.ts) · [选择器](../../cocos/physics-2d/framework/physics-selector.ts) |
 

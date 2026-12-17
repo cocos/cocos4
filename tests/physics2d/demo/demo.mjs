@@ -42,8 +42,6 @@ const courseDescriptions = {
         keys: '点击画布设目标，空格驶向目标，R 重置。',
     },
 };
-const pathStart = { x: 70, y: 92 };
-const pathEnd = { x: 490, y: 92 };
 const probes = {
     circle: { type: 'circle', radius: 16 },
     box: { type: 'box', size: { width: 26, height: 40 } },
@@ -93,6 +91,8 @@ function renderShape (name, x, y, color, opacity) {
 
 async function start () {
     const cc = await import(`./${backend}/cc.js`);
+    const pathStart = new cc.Vec2(70, 92);
+    const pathEnd = new cc.Vec2(490, 92);
     await cc.game.init({ debugMode: cc.DebugMode.WARN, overrideSettings: { rendering: { renderMode: 3 } } });
     const expected = backendIDs[backend];
     if (cc.selector.id !== expected) throw new Error(`Expected ${expected}, got ${cc.selector.id}`);
@@ -611,9 +611,13 @@ async function start () {
     document.getElementById('cargo-advanced').hidden = !physics.supportsSurfaceMaterial;
     for (const control of document.querySelectorAll('#cargo-advanced input')) control.disabled = !physics.supportsSurfaceMaterial;
     const probeShape = document.getElementById('probe-shape');
+    const probeAssist = document.getElementById('probe-assist');
     probeShape.disabled = !physics.supportsShapeCast;
-    document.getElementById('probe-assist').disabled = !physics.supportsShapeCast;
-    if (probeShape.disabled) probeShape.value = 'box';
+    probeAssist.disabled = !physics.supportsShapeCast;
+    if (probeShape.disabled) {
+        probeShape.value = 'box';
+        probeAssist.checked = false;
+    }
     if (backend === 'v2') {
         dropButton.textContent = '落下箱形';
         scenarioSelect.querySelector('[value="worker"]').disabled = true;

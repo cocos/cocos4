@@ -1017,7 +1017,7 @@ module.exports = link(mixin({
         },
         physics_2d_box2d_v3: {
             label: "Box2D 3.2.0（WASM，实验性）",
-            description: "可选的 HTML5 后端，原生代码打包模式请选择 WASM 或两者都打包。从 v2 迁移时需检查求解设置、关节和接触回调。",
+            description: "仅支持 HTML5，需启用 WebAssembly。与 Box2D v2 互斥，构建后不能切换版本。迁移时请检查求解设置、关节和接触回调。",
         },
         physics_2d_box2d_jsb: {
             label: "Box2D 2.4.0（原生 JSB）",

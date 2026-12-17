@@ -4,7 +4,6 @@ import { B2, waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-
 import { Node, Scene } from '../../cocos/scene-graph';
 import '../../cocos/2d/components/graphics';
 import '../../exports/physics-2d-box2d-wasm';
-import { loadWasmModuleBox2DV3 } from '../../exports/physics-2d-box2d-v3';
 import {
     BoxCollider2D, CircleCollider2D, Contact2DType, EPhysics2DDrawFlags, HingeJoint2D,
     PhysicsSystem2D, PolygonCollider2D, RigidBody2D, selector,
@@ -12,18 +11,18 @@ import {
 
 beforeAll(async () => {
     game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
-    await Promise.all([waitForBox2dWasmInstantiation(), loadWasmModuleBox2DV3()]);
+    await waitForBox2dWasmInstantiation();
     PhysicsSystem2D.constructAndRegister();
 });
 
-test('repeated switches release the v2 WASM world and its callback handles', () => {
+test('repeated disposal releases the v2 WASM world and its callback handles', () => {
     director.runSceneImmediate(new Scene('empty'));
-    selector.switchTo('box2d-v3');
+    PhysicsSystem2D.instance.physicsWorld.destroy!();
     const before = B2.count_emval_handles();
     const capacity = B2.HEAP8.buffer.byteLength;
     for (let i = 0; i < 500; ++i) {
         selector.switchTo('box2d-wasm');
-        selector.switchTo('box2d-v3');
+        PhysicsSystem2D.instance.physicsWorld.destroy!();
     }
     expect(B2.count_emval_handles()).toBe(before);
     expect(B2.HEAP8.buffer.byteLength).toBe(capacity);
@@ -45,7 +44,7 @@ test('v2 WASM queries reuse the same result array across a legacy world switch',
     previous.destroy!();
     expect(hits).toContain(box);
     director.runSceneImmediate(new Scene('empty'));
-    selector.switchTo('box2d-v3');
+    PhysicsSystem2D.instance.physicsWorld.destroy!();
     expect(hits).toHaveLength(0);
 });
 
@@ -80,10 +79,10 @@ test('a same-backend v2 switch keeps the old world alive until disposed without 
     expect(system.testPoint(Vec2.ZERO)).toContain(sensor);
     expect(system.raycast(new Vec2(-100, 0), new Vec2(100, 0))).toHaveLength(1);
     director.runSceneImmediate(new Scene('empty'));
-    selector.switchTo('box2d-v3');
+    PhysicsSystem2D.instance.physicsWorld.destroy!();
 });
 
-test('the v2 WASM world reuses its native debug drawer across scenes and releases it on switch', () => {
+test('the v2 WASM world reuses its native debug drawer across scenes and releases it on disposal', () => {
     const loadScene = (): void => {
         const scene = new Scene('draw');
         // Keep rendering disabled in the headless test while creating real graphics nodes.
@@ -93,7 +92,7 @@ test('the v2 WASM world reuses its native debug drawer across scenes and release
         director.runSceneImmediate(scene);
     };
     loadScene();
-    selector.switchTo('box2d-v3');
+    PhysicsSystem2D.instance.physicsWorld.destroy!();
     const before = B2.count_emval_handles();
     selector.switchTo('box2d-wasm');
     const system = PhysicsSystem2D.instance;
@@ -105,7 +104,7 @@ test('the v2 WASM world reuses its native debug drawer across scenes and release
     system.physicsWorld.drawDebug();
     expect(B2.count_emval_handles()).toBe(withoutDrawer + 1);
     system.debugDrawFlags = EPhysics2DDrawFlags.None;
-    selector.switchTo('box2d-v3');
+    PhysicsSystem2D.instance.physicsWorld.destroy!();
     expect(B2.count_emval_handles()).toBe(before);
 });
 
@@ -141,6 +140,6 @@ test('rebuilding v2 WASM fixtures and joints releases the original shapes and de
         circles.mockRestore();
         polygons.mockRestore();
         director.runSceneImmediate(new Scene('empty'));
-        selector.switchTo('box2d-v3');
+        PhysicsSystem2D.instance.physicsWorld.destroy!();
     }
 });

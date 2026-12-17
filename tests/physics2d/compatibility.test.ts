@@ -78,7 +78,7 @@ test.each(['box2d', 'box2d-wasm'])('%s preserves the legacy empty AABB for disab
     expect(collider.worldAABB).toEqual(active);
 });
 
-test('empty v2 JS queries clear and reuse the previous query result array', () => {
+test('only v2 JS worlds with explicit attachments guard empty point, AABB and ray queries', () => {
     scene = new Scene('query results');
     director.runSceneImmediate(scene);
     selector.switchTo('box2d');
@@ -88,13 +88,30 @@ test('empty v2 JS queries clear and reuse the previous query result array', () =
     const hits = system.testPoint(Vec2.ZERO);
     expect(hits).toContain(box);
     box.enabled = false;
+    // @cocos/box2d 1.0.2 throws on empty trees. Legacy queries delegate to it before replacing the result array.
+    expect(() => system.testAABB(area)).toThrow();
+    expect(() => system.testPoint(Vec2.ZERO)).toThrow();
+    expect(() => system.raycast(Vec2.ZERO, Vec2.UNIT_X)).toThrow();
+    expect(system.raycast(Vec2.ZERO, Vec2.ZERO)).toHaveLength(0);
+    expect(hits).toContain(box);
+
+    box.attachedRigidBody = addBody(32, 0);
+    expect(system.testPoint(Vec2.ZERO)).toHaveLength(0);
+    box.enabled = true;
+    expect(system.testPoint(Vec2.ZERO)).toContain(box);
+    box.enabled = false;
     expect(system.testAABB(area)).toBe(hits);
     expect(hits).toHaveLength(0);
+    expect(system.raycast(Vec2.ZERO, Vec2.UNIT_X)).toHaveLength(0);
     box.enabled = true;
     expect(system.testAABB(area)).toContain(box);
     box.enabled = false;
     expect(system.testPoint(Vec2.ZERO)).toBe(hits);
     expect(hits).toHaveLength(0);
+
+    director.runSceneImmediate(new Scene('legacy world'));
+    selector.switchTo('box2d');
+    expect(() => system.testPoint(Vec2.ZERO)).toThrow();
 });
 
 test.each(['box2d', 'box2d-wasm'])('%s iteration controls affect velocity and position constraints independently', (backend) => {
@@ -222,10 +239,14 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s shared physics API', (bac
         far.group = 2;
 
         const system = PhysicsSystem2D.instance;
-        const start = { x: 0, y: 0 };
-        const end = { x: 100, y: 0 };
+        const start = new Vec2(0, 0);
+        const end = new Vec2(100, 0);
         expect(system.raycast(start, start)).toHaveLength(0);
         if (backend !== 'box2d-v3') {
+            const customStart = new Vec2();
+            const equals = jest.spyOn(customStart, 'equals').mockReturnValue(true);
+            expect(system.raycast(customStart, end)).toHaveLength(0);
+            expect(equals).toHaveBeenCalledWith(end);
             expect(system.supportsShapeCast).toBe(false);
             expect(() => system.shapeCast({ type: 'circle', radius: 4 }, start, end)).toThrow('Box2D v3');
         }

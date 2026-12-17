@@ -11,7 +11,7 @@ python3 -m http.server 48761 --bind 127.0.0.1 --directory bin/physics2d-demo
 
 ## 可玩关卡
 
-通过 [并排对照](http://127.0.0.1:48761/compare.html) 向两个独立的引擎实例发送相同的操作。也可以在单独操作页切换后端和调整关卡参数。
+通过 [并排对照](http://127.0.0.1:48761/compare.html) 向两份独立构建发送相同的操作。单独操作页选择后端时会重新加载对应的构建。游戏项目在 Creator 的功能裁剪中选择一个后端，不支持运行时在 v2 和 v3 之间切换。
 
 | 关卡 | 两版共有的玩法 | v3 可直接验证的能力 |
 | --- | --- | --- |
@@ -89,7 +89,13 @@ node --test tests/physics2d/demo/trajectory.test.mjs
 const body = vehicle.getComponent(RigidBody2D)!;
 leftWing.getComponent(BoxCollider2D)!.attachedRigidBody = body;
 rightWing.getComponent(BoxCollider2D)!.attachedRigidBody = body;
+
+const parts: Collider2D[] = [];
+const total = body.attachedColliderCount;
+const solidCount = body.getAttachedColliders(parts, false); // 跳过传感器，复用 parts 数组
 ```
+
+查询按已初始化的组件计数。同节点和显式绑定的碰撞体都会计入，包括已禁用但仍绑定的组件。凹多边形即使分解为多个夹具，也只计入一次。
 
 绑定时，各形状以当前世界姿态换算到目标刚体的坐标中，密度等属性共同决定质量和质心。碰撞回调仍返回原碰撞体，`collider.body` 返回其绑定的刚体。移动部件的节点后，调用 `collider.apply()` 将编辑后的姿态用于重建形状。独立节点可用作编辑锚点，渲染层级可按游戏需要组织。目标刚体销毁后，其绑定夹具会退出物理世界。把 `attachedRigidBody` 设成 `null` 可恢复原有的同节点刚体查找规则。
 

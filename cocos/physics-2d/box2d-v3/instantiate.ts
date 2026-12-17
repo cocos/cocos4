@@ -46,8 +46,8 @@ import {
 let initialization: Promise<void> | undefined;
 
 /**
- * @en Prepare the Box2D v3 WASM module without switching the active physics backend.
- * @zh 加载 Box2D v3 的 WASM 模块，当前物理后端继续运行。
+ * @en Preload the Box2D v3 WASM module. It also loads automatically at startup in v3 builds.
+ * @zh 预加载 Box2D v3 的 WASM 模块。选择 v3 的项目也会在启动时自动加载。
  */
 export function waitForBox2D3 (): Promise<void> {
     if (!initialization) {

@@ -76,6 +76,14 @@ export class b2Shape2D implements IBaseShape {
 
     initialize (comp: Collider2D): void {
         this._collider = comp;
+        this._prepareAttachmentQueries();
+    }
+
+    private _prepareAttachmentQueries (): void {
+        // A disabled or pending attachment is queryable even before its first fixture exists.
+        if (this.collider.attachedRigidBody) {
+            (PhysicsSystem2D.instance.physicsWorld as b2PhysicsWorld)._usesAttachedColliders = true;
+        }
     }
 
     onLoad (): void {
@@ -101,6 +109,7 @@ export class b2Shape2D implements IBaseShape {
     }
 
     apply (): void {
+        this._prepareAttachmentQueries();
         this._attachedPose = AttachedColliderPose.capture(this.collider);
         // A synchronous END_CONTACT listener can change the target while a fixture is removed.
         // The current rebuild reads that latest target after the old fixture is gone.

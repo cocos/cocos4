@@ -84,6 +84,7 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         expect(system.testPoint(new Vec2(128, 83)).includes(polygon)).toBe(true);
         expectPoint(box.worldPoints[0], 140, 150);
         expectPoint(circle.worldPosition, 170, 130);
+        expect(circle.worldRadius).toBeCloseTo(8);
         expectPoint(polygon.worldPoints[0], 120, 89);
 
         const localCircle = body.getLocalPoint(circle.worldPosition, new Vec2());
@@ -93,6 +94,7 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         const center = body.getWorldPoint(localCircle, new Vec2());
         expect(system.testPoint(center).includes(circle)).toBe(true);
         expectPoint(circle.worldPosition, center.x, center.y);
+        expect(circle.worldRadius).toBeCloseTo(8);
         expect(system.testPoint(new Vec2(170, 130)).includes(circle)).toBe(false);
         expect(circleNode.parent === scene).toBe(true);
         expect(circleNode.worldPosition.x).toBe(170);

@@ -111,8 +111,8 @@ export function createProbeCourse (cc, scene, options = {}) {
 
     function scan () {
         const { x, y } = vessel.worldPosition;
-        const from = { x, y };
-        const to = { ...aim };
+        const from = new cc.Vec2(x, y);
+        const to = new cc.Vec2(aim.x, aim.y);
         const type = cc.ERaycast2DType.Closest;
         const ray = physics.raycast(from, to, type, obstaclesGroup)[0];
         const cast = v3 ? physics.shapeCast(profiles[shape], from, to, type, obstaclesGroup)[0] : undefined;

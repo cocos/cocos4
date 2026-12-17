@@ -1,4 +1,5 @@
 const v3 = 'physics-2d-box2d-v3';
+const legacy = ['physics-2d-builtin', 'physics-2d-box2d', 'physics-2d-box2d-wasm', 'physics-2d-box2d-jsb'];
 
 module.exports = {
     artifacts: [
@@ -13,11 +14,13 @@ module.exports = {
             files: [/^assets\/box2d\.release\.wasm-[^/]+\.wasm$/],
         },
         {
-            enabled: ({ platform, features }) => platform === 'HTML5' && features.includes(v3),
+            // Full feature enumeration builds the legacy package. Only a single selection opts in to v3.
+            enabled: ({ platform, features }) =>
+                platform === 'HTML5' && features.includes(v3) && !legacy.some((name) => features.includes(name)),
             files: [/^assets\/box2d-v3-[^/]+\.wasm$/],
             // Shared framework code can leak into legacy builds without the backend binary.
             markers: [
-                'b2v3_worldCreate', 'contactTuning', 'cc.CapsuleCollider2D', 'ECapsuleDirection2D',
+                'loadWasmModuleBox2DV3', 'b2v3_worldCreate', 'contactTuning', 'cc.CapsuleCollider2D', 'ECapsuleDirection2D',
                 'joint-break', 'setBreakThresholds', 'onHitEventsChanged', 'setTranslationLocks',
             ],
         },
@@ -27,5 +30,10 @@ module.exports = {
         features: [v3],
         nativeCodeBundleMode: 'asmjs',
         error: /Box2D v3 requires WebAssembly\. Set the native code bundle mode to wasm or both\./,
+    }, {
+        platform: 'HTML5',
+        features: ['physics-2d-box2d', v3],
+        nativeCodeBundleMode: 'wasm',
+        error: /Select Box2D v3 alone/,
     }],
 };

@@ -13,7 +13,9 @@ beforeAll(() => {
     PhysicsSystem2D.constructAndRegister();
 });
 
-test('preserves the v2 world until v3 is loaded explicitly in a mixed build', async () => {
+// These tests register source modules together to compare backends in isolation.
+// The production build rejects such selections before bundling.
+test('loading a module for comparison does not replace the initialized world', async () => {
     expect(selector.id).toBe('box2d');
 
     const previousWorld = selector.physicsWorld;
@@ -44,7 +46,7 @@ test('preserves the v2 world until v3 is loaded explicitly in a mixed build', as
     PhysicsSystem2D.instance.step(1 / 60);
 });
 
-test('preserves world settings and restores v3 solver tuning when switching backends', async () => {
+test('recreating a v3 world preserves its gravity, sleep policy, debug flags and tuning', async () => {
     const system = PhysicsSystem2D.instance;
     const initialGravity = system.gravity.clone();
     const initialAllowSleep = system.allowSleep;
@@ -63,11 +65,12 @@ test('preserves world settings and restores v3 solver tuning when switching back
         return body;
     };
     try {
+        await loadWasmModuleBox2DV3();
+        selector.switchTo('box2d-v3');
         system.gravity = new Vec2(0, 0);
         system.allowSleep = false;
         system.debugDrawFlags = EPhysics2DDrawFlags.Shape;
 
-        await loadWasmModuleBox2DV3();
         selector.switchTo('box2d-v3');
         const body = addBody(newScene());
         for (let frame = 0; frame < 60; frame++) system.step(1 / 60);
@@ -77,16 +80,6 @@ test('preserves world settings and restores v3 solver tuning when switching back
 
         system.configureSolver({ maximumLinearSpeed: 2 });
         system.configureSolver({ maximumLinearSpeed: undefined, solverSubStepCount: 2 });
-        newScene();
-        selector.switchTo('box2d');
-        const legacyBody = addBody(newScene());
-        for (let frame = 0; frame < 120; frame++) system.step(1 / 60);
-        // v2 preserves the old world policy even when returning from v3.
-        expect(system.allowSleep).toBe(false);
-        expect(legacyBody.isAwake()).toBe(false);
-        expect(legacyBody.linearVelocity.y).toBeCloseTo(0);
-        expect(system.debugDrawFlags).toBe(EPhysics2DDrawFlags.Shape);
-
         newScene();
         selector.switchTo('box2d-v3');
         const limitedBody = addBody(newScene(), 100);
@@ -138,42 +131,44 @@ test('resolves joint constructors from the current backend after a Builtin scene
     }
 });
 
-test('restores v2 iterations and keeps legacy sleep behavior on round trips through v3', async () => {
-    await Promise.all([loadWasmModuleBox2DV3(), waitForBox2dWasmInstantiation()]);
+test('v2 backends share iteration fields and create a fresh solver on a legacy switch', async () => {
+    await waitForBox2dWasmInstantiation();
     const system = PhysicsSystem2D.instance;
-    const gravity = system.gravity.clone();
-    const allowSleep = system.allowSleep;
     const iterations = { velocityIterations: system.velocityIterations, positionIterations: system.positionIterations };
     try {
-        system.gravity = new Vec2();
-        system.allowSleep = false;
         system.configureSolver({ velocityIterations: 3, positionIterations: 4, warmStarting: false });
-        selector.switchTo('box2d-v3');
-        selector.switchTo('box2d-wasm');
-        expect(system.allowSleep).toBe(false);
-        expect(system.physicsWorld.impl.GetAllowSleeping()).toBe(true);
-        system.configureSolver({ velocityIterations: 7, positionIterations: 9 });
-        selector.switchTo('box2d-v3');
-        selector.switchTo('box2d');
-        expect([system.velocityIterations, system.positionIterations]).toEqual([3, 4]);
         expect(system.physicsWorld.impl.GetWarmStarting()).toBe(false);
         system.velocityIterations = 5;
-        // A direct legacy switch still shares the iteration fields. A subsequent v3 round trip
-        // must remember the values that were active on each backend before leaving it.
         selector.switchTo('box2d-wasm');
         expect([system.velocityIterations, system.positionIterations]).toEqual([5, 4]);
         system.configureSolver({ velocityIterations: 7, positionIterations: 9 });
-        selector.switchTo('box2d-v3');
-        selector.switchTo('box2d-wasm');
-        expect([system.velocityIterations, system.positionIterations]).toEqual([7, 9]);
-        selector.switchTo('box2d-v3');
         selector.switchTo('box2d');
-        expect([system.velocityIterations, system.positionIterations]).toEqual([5, 4]);
+        expect([system.velocityIterations, system.positionIterations]).toEqual([7, 9]);
+        expect(system.physicsWorld.impl.GetWarmStarting()).toBe(true);
     } finally {
         selector.switchTo('box2d');
-        system.configureSolver({ ...iterations, warmStarting: true });
-        system.gravity = gravity;
-        system.allowSleep = allowSleep;
+        system.configureSolver(iterations);
+    }
+});
+
+test.each(['builtin', 'box2d', 'box2d-wasm', 'box2d-v3'])('%s keeps its fixed-step boundary', async (backend) => {
+    await Promise.all([loadWasmModuleBox2DV3(), waitForBox2dWasmInstantiation()]);
+    selector.switchTo(backend);
+    const system = PhysicsSystem2D.instance;
+    const step = jest.spyOn(system.physicsWorld, 'step');
+    try {
+        system.resetAccumulator();
+        const half = system.fixedTimeStep / 2;
+        system.postUpdate(half);
+        expect(step).not.toHaveBeenCalled();
+        system.postUpdate(half);
+        expect(step).toHaveBeenCalledTimes(backend === 'box2d-v3' ? 1 : 0);
+        system.postUpdate(half);
+        expect(step).toHaveBeenCalledTimes(1);
+    } finally {
+        step.mockRestore();
+        system.resetAccumulator();
+        selector.switchTo('box2d');
     }
 });
 

@@ -57,11 +57,11 @@ interface IPhysicsWrapperObject {
 
 interface IPhysicsBackend { [key: string]: IPhysicsWrapperObject; }
 
-let initializeSwitchedWorld: ((world: IPhysicsWorld, backend: IPhysicsEngineId) => void) | undefined;
+let initializeV3World: ((world: IPhysicsWorld) => void) | undefined;
 
 /** @engineInternal */
-export function setSwitchedWorldInitializer (initialize: typeof initializeSwitchedWorld): void {
-    initializeSwitchedWorld = initialize;
+export function setV3WorldInitializer (initialize: typeof initializeV3World): void {
+    initializeV3World = initialize;
 }
 
 export interface IPhysicsSelector {
@@ -99,24 +99,16 @@ export interface IPhysicsSelector {
 
     /**
      * @en
-     * The last legacy backend registered before initialization takes precedence when multiple backends are bundled.
-     * Box2D v3 is selected at startup when it is the only backend included.
-     * @zh
-     * 若同时打包多个后端，优先使用初始化前最后注册的旧版后端。仅打包 Box2D v3 时启动使用 v3。
+     * Register a backend. The last legacy backend registered before initialization takes precedence.
+     * @zh 注册后端。系统优先使用初始化前最后注册的传统后端。
      */
     register: (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject) => void,
 
     /**
-     * @en
-     * Recreate the physics world with the registered backend. Release the previous scene's
-     * physics components before switching. If Box2D v3 was not selected at startup,
-     * await loadWasmModuleBox2DV3() before switching to it.
-     * Switches involving v3 carry over common world settings and restore solver options
-     * previously configured for the destination backend.
-     * @zh
-     * 使用注册表中对应的后端重建物理世界。切换前请释放旧场景的物理组件。
-     * 若启动时使用其他后端，切换到 Box2D v3 前请等待 loadWasmModuleBox2DV3() 完成。
-     * 涉及 v3 的切换会沿用通用世界配置，并恢复目标后端此前设置过的求解选项。
+     * @en Recreate the world with a registered backend after releasing the previous scene's physics components.
+     * Choose Box2D v2 or v3 in Feature Cropping. A game cannot switch between these versions at runtime.
+     * @zh 释放旧场景的物理组件之后，使用已注册的后端重建物理世界。
+     * 请在功能裁剪中选择 Box2D v2 或 v3，游戏运行时不能切换这两个版本。
      */
     switchTo: (id: IPhysicsEngineId) => void,
 
@@ -124,7 +116,15 @@ export interface IPhysicsSelector {
     [x: string]: any,
 }
 
+function checkBackendSelection (id: IPhysicsEngineId): void {
+    // The editor and source-level tests may inspect more than one implementation.
+    if (!EDITOR && !TEST && selector.id && id !== selector.id && (id === 'box2d-v3' || selector.id === 'box2d-v3')) {
+        throw new Error('Select Box2D v3 in Feature Cropping. Switching to or from v3 at runtime is unsupported.');
+    }
+}
+
 function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
+    checkBackendSelection(id);
     if (!EDITOR && !TEST) debug(`[PHYSICS2D]: register ${id}.`);
     selector.backend[id] = wrapper;
     const selectableAtStartup = !selector.physicsWorld && (id !== 'box2d-v3' || !selector.id);
@@ -136,22 +136,23 @@ function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
 }
 
 function switchTo (id: IPhysicsEngineId): void {
+    checkBackendSelection(id);
     const mutableSelector = selector as Mutable<IPhysicsSelector>;
     const previousWorld = selector.physicsWorld;
     const nextWrapper = previousWorld && id !== selector.id ? selector.backend[id] : undefined;
     // Keep the current world and its backend together until the next world is ready.
     const nextWorld = createPhysicsWorld(nextWrapper ?? selector.wrapper);
     const nextId = nextWrapper ? id : selector.id;
-    if (previousWorld) {
+    if (HAS_BOX2D_V3 && previousWorld && nextId === 'box2d-v3') {
         try {
-            initializeSwitchedWorld?.(nextWorld, nextId);
+            initializeV3World?.(nextWorld);
         } catch (error) {
             nextWorld.destroy?.();
             throw error;
         }
     }
     // Legacy callers may keep a reference to the old world across switchTo().
-    if (selector.id === 'box2d-v3' || nextId === 'box2d-v3') previousWorld?.destroy?.();
+    if (HAS_BOX2D_V3 && (selector.id === 'box2d-v3' || nextId === 'box2d-v3')) previousWorld?.destroy?.();
     if (nextWrapper) {
         if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
         mutableSelector.id = id;
