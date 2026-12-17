@@ -54,6 +54,14 @@ public:
         ALPHABETIC
     };
 
+    // The direction the lines of a text are laid out in: from the left, from the right, or whichever the platform
+    // takes by itself.
+    enum class TextDirection {
+        INHERIT,
+        LTR,
+        RTL
+    };
+
     class Delegate {
     public:
         using Size = ccstd::array<float, 2>;
@@ -79,6 +87,10 @@ public:
         virtual void updateFont(const ccstd::string &fontName, float fontSize, bool bold, bool italic, bool oblique, bool smallCaps) = 0;
         virtual void setTextAlign(TextAlign align) = 0;
         virtual void setTextBaseline(TextBaseline baseline) = 0;
+        // The direction the lines of a text are laid out in. The text drawing of a platform that takes no direction
+        // is left as it is, and getTextDirection answers INHERIT, which has the engine give its lines a mark instead.
+        virtual void setTextDirection(TextDirection /*direction*/) {}
+        virtual TextDirection getTextDirection() const { return TextDirection::INHERIT; }
         virtual void setFillStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) = 0;
         virtual void setStrokeStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) = 0;
         virtual void setLineWidth(float lineWidth) = 0;
@@ -122,6 +134,10 @@ public:
     virtual void setFont(const ccstd::string &font) = 0;
     virtual void setTextAlign(const ccstd::string &textAlign) = 0;
     virtual void setTextBaseline(const ccstd::string &textBaseline) = 0;
+    // The direction the lines of a text are laid out in: "ltr", "rtl", or "inherit" for whichever the platform takes by itself.
+    virtual void setTextDirection(const ccstd::string &textDirection) = 0;
+    // The direction a text is laid out in: "ltr" or "rtl" where the platform draws in the direction that was set, "inherit" otherwise.
+    virtual const ccstd::string &getTextDirection() const = 0;
     virtual void setFillStyle(const ccstd::string &fillStyle) = 0;
     virtual void setStrokeStyle(const ccstd::string &strokeStyle) = 0;
     virtual void setGlobalCompositeOperation(const ccstd::string &globalCompositeOperation) = 0;

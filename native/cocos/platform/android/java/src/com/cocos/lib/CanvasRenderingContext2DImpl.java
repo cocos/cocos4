@@ -51,6 +51,13 @@ public class CanvasRenderingContext2DImpl {
     private static final int TEXT_BASELINE_BOTTOM = 2;
     private static final int TEXT_BASELINE_ALPHABETIC = 3;
 
+    private static final int TEXT_DIRECTION_INHERIT = 0;
+    private static final int TEXT_DIRECTION_LTR = 1;
+    private static final int TEXT_DIRECTION_RTL = 2;
+
+    private static final String LEFT_TO_RIGHT_MARK = "\u200E";
+    private static final String RIGHT_TO_LEFT_MARK = "\u200F";
+
     private static WeakReference<Context> sContext;
     private TextPaint mTextPaint;
     private Paint mLinePaint;
@@ -59,6 +66,7 @@ public class CanvasRenderingContext2DImpl {
     private Bitmap mBitmap;
     private int mTextAlign = TEXT_ALIGN_LEFT;
     private int mTextBaseline = TEXT_BASELINE_BOTTOM;
+    private int mTextDirection = TEXT_DIRECTION_INHERIT;
     private int mFillStyleR = 0;
     private int mFillStyleG = 0;
     private int mFillStyleB = 0;
@@ -392,6 +400,20 @@ public class CanvasRenderingContext2DImpl {
         textPaint.setTextScaleX(scaleX);
     }
 
+    // Draws a text in the direction that was set. Canvas.drawText runs the bidirectional algorithm, but takes the base
+    // direction from the first strong character of the text and from nothing else; Canvas.drawTextRun, which takes a
+    // direction, lays its whole range out as one run in it without running the algorithm (a Latin word comes out
+    // backwards, an Arabic one as separate letters). A text whose direction is set therefore starts with a mark of that
+    // direction, which Canvas.drawText follows. The mark takes no room, so the text keeps the width it is measured with.
+    private void drawText(String text, float x, float y) {
+        if (mTextDirection == TEXT_DIRECTION_RTL) {
+            text = RIGHT_TO_LEFT_MARK + text;
+        } else if (mTextDirection == TEXT_DIRECTION_LTR) {
+            text = LEFT_TO_RIGHT_MARK + text;
+        }
+        mCanvas.drawText(text, x, y, mTextPaint);
+    }
+
     private void fillText(String text, float x, float y, float maxWidth) {
 //        Log.d(TAG, "this: " + this + ", fillText: " + text + ", " + x + ", " + y + ", " + ", " + maxWidth);
         createTextPaintIfNeeded();
@@ -400,7 +422,7 @@ public class CanvasRenderingContext2DImpl {
         mTextPaint.setStyle(Paint.Style.FILL);
         scaleX(mTextPaint, text, maxWidth);
         Point pt = convertDrawPoint(new Point(x, y), text);
-        mCanvas.drawText(text, pt.x, pt.y, mTextPaint);
+        drawText(text, pt.x, pt.y);
     }
 
     private void strokeText(String text, float x, float y, float maxWidth) {
@@ -412,7 +434,7 @@ public class CanvasRenderingContext2DImpl {
         mTextPaint.setStrokeWidth(mLineWidth);
         scaleX(mTextPaint, text, maxWidth);
         Point pt = convertDrawPoint(new Point(x, y), text);
-        mCanvas.drawText(text, pt.x, pt.y, mTextPaint);
+        drawText(text, pt.x, pt.y);
     }
 
     private void configShadow(Paint paint) {
@@ -449,6 +471,10 @@ public class CanvasRenderingContext2DImpl {
     private void setTextAlign(int align) {
         // Log.d(TAG, "setTextAlign: " + align);
         mTextAlign = align;
+    }
+
+    private void setTextDirection(int direction) {
+        mTextDirection = direction;
     }
 
     private void setTextBaseline(int baseline) {
