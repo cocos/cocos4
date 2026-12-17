@@ -52,6 +52,31 @@ test('triangle proxy preserves an opening and blocks both sides of the wall', as
     assert.equal(scene.nearSurface([0, 1, 1], 0.1), false);
 });
 
+test('paired patches sample both equal-area halves of a triangle, even after single-sided patches', async () => {
+    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const triangle = [0, 0, 0, 0, 0, 1, 1, 0, 0];
+    for (const mixed of [false, true]) {
+        const scene = buildTriangleProxy({
+            positions: Float32Array.from(mixed ? [...triangle, ...triangle.map((v, i) => i % 3 === 1 ? 1 : v)] : triangle),
+            albedos: new Float32Array(mixed ? 6 : 3).fill(0.55),
+            twoSided: Uint8Array.from(mixed ? [0, 1] : [1]),
+            lightDomain: { min: [-1, -1, -1], max: [2, 2, 2] },
+        }, { patchBudget: 255 });
+        for (const { patches } of [scene, scene.spotlightProxy()]) {
+            const paired = patches.filter(p => p.surfaceIndex === Number(mixed));
+            let near = 0;
+            for (let i = 0; i < paired.length; i += 2) {
+                const [x, , z] = paired[i].point;
+                assert.equal(paired[i + 1].point[0], x);
+                assert.equal(paired[i + 1].point[2], z);
+                assert.equal(paired[i + 1].normal[1], -paired[i].normal[1]);
+                if ((x + z) ** 2 < 0.5) ++near;
+            }
+            assert.ok(paired.length > 0 && Math.abs(near - paired.length / 4) <= 1);
+        }
+    }
+});
+
 test('geometry guide keeps spot bounce through a doorway and darkens a sealed room', async () => {
     const { buildTriangleProxy } = await import(source + 'geometry.mjs');
     const { createProbeGeometryGuide, createReceiverGeometryScene, constrainProbePrediction } = await import(source + 'geometry-guide.mjs');
@@ -99,6 +124,24 @@ test('geometry guide keeps spot bounce through a doorway and darkens a sealed ro
     assert.ok(openPlanar.evaluate(lamp, 'spot', 15)[0] > 0);
 });
 
+test('a tiny spotlight turn keeps both probe and receiver samples continuous across the former axis switch', async () => {
+    const { createProbeGeometryGuide, createReceiverGeometryScene } = await import(source + 'geometry-guide.mjs');
+    const scene = roomWithDoor();
+    const probes = [[0, 0.3, -1], [1.2, 0.3, -1], [2, 0.3, -1]];
+    const guide = createProbeGeometryGuide(scene, probes, { spotRays: 48 });
+    const planar = createReceiverGeometryScene(scene).planarGuide;
+    planar.prepare(probes.map(([x, , z]) => [x, 0.035, z, 0, 1, 0]));
+    for (const solver of [guide, planar]) {
+        const [before, after] = [0.899999, 0.900001].map(z => {
+            const x = Math.sqrt(1 - z * z - 0.07 ** 2);
+            return solver.evaluate([0, 1.32, -2, x, -0.07, z, 0.88, 0.36], 'spot', 19);
+        });
+        const energy = Math.hypot(...before);
+        assert.ok(energy > 1e-6);
+        assert.ok(Math.hypot(...after.map((value, i) => value - before[i])) < energy * 0.001);
+    }
+});
+
 test('sampled first surface retains sidedness and directional light orientation', async () => {
     const { buildTriangleProxy } = await import(source + 'geometry.mjs');
     const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
@@ -119,6 +162,62 @@ test('sampled first surface retains sidedness and directional light orientation'
     assert.ok(guide.evaluate([0, 1, 0], 'directional').every(value => value === 0));
 });
 
+test('geometry guide keeps a near-wall point light from spiking on the second bounce', async () => {
+    const { createProbeGeometryGuide, finishGeometryWork } = await import(source + 'geometry-guide.mjs');
+    const scene = roomWithDoor();
+    const probes = [[2, 1, -2]];
+    const guide = createProbeGeometryGuide(scene, probes, { maximumBounces: 2 });
+    const first = createProbeGeometryGuide(scene, probes, { maximumBounces: 1 });
+    const reference = createProbeGeometryGuide(scene, probes, { maximumBounces: 2, raysPerProbe: 512 });
+    const referenceFirst = createProbeGeometryGuide(scene, probes, { maximumBounces: 1, raysPerProbe: 512 });
+
+    // At this distance from the wall a single floor-to-wall path used to supply
+    // more than five times the entire second bounce of the denser angular grid.
+    for (const z of [-0.2, -0.25, -0.3]) {
+        const lamp = [1.5, 2.25, z];
+        const one = first.evaluate(lamp, 'omni', 6);
+        const both = guide.evaluate(lamp, 'omni', 6);
+        const expectedOne = referenceFirst.evaluate(lamp, 'omni', 6)[0];
+        const expectedTwo = reference.evaluate(lamp, 'omni', 6)[0] - expectedOne;
+        // Isolate the second bounce in L0. A blanket reduction or dropping the
+        // second bounce altogether must not pass even when the total looks close.
+        const two = both[0] - one[0];
+        assert.ok(expectedOne > 0 && expectedTwo > 0);
+        assert.ok(Math.abs(one[0] - expectedOne) < 0.15 * expectedOne, `first bounce at z=${z}: ${one[0]} vs ${expectedOne}`);
+        assert.ok(Math.abs(two - expectedTwo) < 0.5 * expectedTwo, `second bounce at z=${z}: ${two} vs ${expectedTwo}`);
+
+        const steps = guide.evaluateSteps(lamp, 'omni', 6, undefined, true);
+        let stage = steps.next();
+        while (!stage.done && !stage.value) stage = steps.next();
+        assert.equal(stage.done, false);
+        assert.deepEqual(stage.value, one);
+        assert.deepEqual(finishGeometryWork(steps), both);
+    }
+});
+
+test('a close spotlight keeps the sampled first bounce and bounds secondary path spikes', async () => {
+    const { createProbeGeometryGuide, finishGeometryWork } = await import(source + 'geometry-guide.mjs');
+    const scene = roomWithDoor();
+    const probes = [[2, 1, -2]];
+    const guide = createProbeGeometryGuide(scene, probes, { maximumBounces: 2 });
+    const first = createProbeGeometryGuide(scene, probes, { maximumBounces: 1 });
+    const dense = createProbeGeometryGuide(scene, probes, { maximumBounces: 2, raysPerProbe: 512 });
+    for (const z of [-0.2, -0.25, -0.3]) {
+        const lamp = [1.5, 2.25, z, 0, -0.6, 0.8, 0.65, 0.36];
+        const one = first.evaluate(lamp, 'spot', 6);
+        const total = guide.evaluate(lamp, 'spot', 6);
+        const reference = dense.evaluate(lamp, 'spot', 6);
+        assert.ok(one[0] > 0 && total[0] > one[0]);
+        assert.ok(Math.abs(total[0] - reference[0]) < 0.25 * reference[0]);
+        const steps = guide.evaluateSteps(lamp, 'spot', 6, undefined, true);
+        let stage = steps.next();
+        while (!stage.done && !stage.value) stage = steps.next();
+        assert.equal(stage.done, false);
+        assert.deepEqual(stage.value, one);
+        assert.deepEqual(finishGeometryWork(steps), total);
+    }
+});
+
 test('geometry guide finds a narrow spotlight footprint between probe ray directions', async () => {
     const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
     const fixture = roomWithDoor();
@@ -137,6 +236,27 @@ test('geometry guide finds a narrow spotlight footprint between probe ray direct
     assert.ok(guide.evaluate(lamp, 'spot', 1).every(value => value === 0));
 });
 
+test('spot aperture is applied once to probe and receiver paths, including a resumed low-ray preview', async () => {
+    const { createProbeGeometryGuide, createReceiverGeometryScene, finishGeometryWork } = await import(source + 'geometry-guide.mjs');
+    const room = roomWithDoor();
+    const probes = [[0.35, 0.8, -0.5], [1.4, 1, -0.3]];
+    const guide = createProbeGeometryGuide(room, probes, { raysPerProbe: 48, spotRays: 96, maximumBounces: 3 });
+    const planar = createReceiverGeometryScene(room).planarGuide;
+    planar.prepare(probes.map(([x, y, z]) => [x, y, z, 0, -1, 0]));
+    const input = [0, 1.4, -1, 0, -1, 0, Math.cos(25 * Math.PI / 180), 0.36];
+    const aperture = { radiusSquared: 19.26, normalization: 1.4 };
+    const exact = guide.evaluate(input, 'spot', 21, undefined, aperture);
+    const plane = planar.evaluate(input, 'spot', 21, aperture);
+    assert.ok(exact[0] > 0 && exact[0] < guide.evaluate(input, 'spot', 21)[0] * 0.3);
+    assert.ok(plane[0] > 0 && plane[0] < planar.evaluate(input, 'spot', 21)[0] * 0.3);
+    const twice = { ...aperture, normalization: 2 * aperture.normalization };
+    assert.deepEqual(guide.evaluate(input, 'spot', 21, undefined, twice), exact.map(v => v * 2));
+    assert.deepEqual(planar.evaluate(input, 'spot', 21, twice), plane.map(v => v * 2));
+    assert.deepEqual(finishGeometryWork(guide.evaluateSteps(input, 'spot', 21, undefined, true, 48, aperture)), exact);
+    const point = input.slice(0, 3);
+    assert.deepEqual(guide.evaluate(point, 'omni', 21, undefined, aperture), guide.evaluate(point, 'omni', 21));
+});
+
 test('guide bounds predictions by geometry while preserving signed SH coefficients', async () => {
     const { constrainProbePrediction } = await import(source + 'geometry-guide.mjs');
     const baseline = new Float32Array(27);
@@ -147,6 +267,9 @@ test('guide bounds predictions by geometry while preserving signed SH coefficien
     const constrained = constrainProbePrediction(prediction, baseline);
     assert.ok(constrained[0] > 1 && constrained[0] <= 1.25);
     assert.ok(constrained[3] < 0);
+    const half = constrainProbePrediction(prediction, baseline, undefined, 0.5);
+    assert.ok(Math.abs(half[0] - (constrained[0] + baseline[0]) / 2) < 1e-6);
+    assert.deepEqual(constrainProbePrediction(prediction, baseline, undefined, 0), baseline);
     prediction[0] = NaN;
     assert.deepEqual(constrainProbePrediction(prediction, baseline), baseline);
 });
@@ -429,6 +552,12 @@ test('incremental fitting traces new path poses and keeps separate holdout label
     });
     assert.equal(rejectedCache.training.reusedSamples, 0);
     assert.deepEqual(rejectedCache.weights, original.weights);
+    const legacy = trainProbeVolume(roomWithDoor(), placement, {
+        ...options,
+        sampleCache: { ...originalCache, version: 1 },
+    });
+    assert.equal(legacy.training.reusedSamples, 0);
+    assert.deepEqual(legacy.weights, original.weights);
 });
 
 test('embedded browser Worker matches its source', () => {
@@ -468,6 +597,18 @@ test('browser geometry Worker reuses the scene for a light range change', async 
     receive({ data: { id: 3, type: 'geometry-guide-evaluate', poses: [{ ...pose, range: 0.2 }] } });
     assert.equal(result.id, 3);
     assert.ok(result.values[0].every(value => value === 0));
+
+    // Same 8 input features, same prepared paths, different emitter sizes.
+    const spot = { input: [0, 1, -1, 0, -1, 0, 0.9, 0.3], kind: 'spot', range: 6 };
+    const aperture = { radiusSquared: 10, normalization: 1.2 };
+    const poses = [spot, { ...spot, aperture }, { ...spot, aperture: { ...aperture, normalization: 2.4 } }];
+    for (const packaged of [true, false]) {
+        receive({ data: { id: 10, type: 'geometry-guide-evaluate', poses: JSON.parse(JSON.stringify(poses)), packaged } });
+        assert.equal(result.type, 'geometry-guide-result');
+        const [unit, finite, twice] = result.values.map(value => new Float32Array(value));
+        assert.ok(finite[0] > 0 && finite[0] < unit[0]);
+        assert.deepEqual(twice, finite.map(v => v * 2));
+    }
 
     // The standalone geometry component generates its layout in the same Worker without fitting a model.
     const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
@@ -1057,6 +1198,76 @@ test('finished WeChat and Douyin builds can load a standalone neural probe Worke
     }
 });
 
+test('mobile spotlight preview takes a shorter paired sample set and settles to the exact full solve', async () => {
+    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const capture = roomWithDoor();
+    const points = [[0, 0.4, -1], [1, 0.7, 1]];
+    const aim = [0, 1, -1, 0, -1, 0, 0.85, 0.25];
+    const first = createProbeGeometryGuide(capture, points, { maximumBounces: 1, spotRays: 48 }).evaluate(aim, 'spot', 6);
+    for (const maximumBounces of [1, 2, 3]) {
+        const guide = createProbeGeometryGuide(capture, points, { maximumBounces, spotRays: 96 });
+        const complete = guide.evaluate(aim, 'spot', 6);
+        const steps = guide.evaluateSteps(aim, 'spot', 6, undefined, true, 48);
+        let previews = 0;
+        for (let step = steps.next(); ; step = steps.next()) {
+            if (step.done) {
+                assert.deepEqual(step.value, complete);
+                break;
+            }
+            if (!(step.value instanceof Float32Array)) continue;
+            ++previews;
+            assert.deepEqual(step.value, first);
+            structuredClone(step.value, { transfer: [step.value.buffer] });
+        }
+        assert.equal(previews, 1);
+    }
+});
+
+test('packaged Worker with native timers resumes cooperative slices without host messages', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const snapshot = roomWithDoor();
+    const { positions, albedos, twoSided, lightDomain } = snapshot;
+    const packed = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };
+    const points = [[0, 0.4, -1]];
+    const pose = { input: [0, 1, -1, 0, -1, 0, 0.85, 0.25], kind: 'spot', range: 6 };
+    let receive;
+    const replies = [];
+    const timers = [];
+    let now = 0;
+    vm.runInNewContext(bundled, {
+        ArrayBuffer,
+        Date: { now: () => (now += 3) },
+        setTimeout: fn => timers.push(fn),
+        worker: {
+            onMessage(listener) { receive = listener; },
+            postMessage(message) {
+                assert.equal(message.probeGeometrySlice, undefined);
+                if (message.payload.type !== 'geometry-guide-progress') replies.push(message.payload);
+            },
+        },
+    });
+    const send = payload => receive({ probeSession: 1, payload: { packaged: true, id: 1, ...payload } });
+    send({ type: 'geometry-guide-init', snapshot: packed, positions: points });
+    assert.equal(replies.shift().type, 'geometry-guide-ready');
+    send({ type: 'geometry-guide-evaluate', poses: [pose], cooperative: true, progressive: true,
+        deferRefinement: true, previewSpotRays: 48 });
+    assert.equal(timers.length, 1);
+    while (timers.length) timers.shift()();
+    const preview = replies.shift();
+    assert.equal(preview.type, 'geometry-guide-first-bounce');
+    const first = createProbeGeometryGuide(snapshot, points, { maximumBounces: 1, spotRays: 48 });
+    assert.deepEqual(new Float32Array(preview.values[0]), first.evaluate(pose.input, pose.kind, pose.range));
+    assert.equal(replies.length, 0);
+    send({ type: 'geometry-guide-continue-bounces', resume: true });
+    while (timers.length) timers.shift()();
+    const full = replies.shift();
+    assert.equal(full.type, 'geometry-guide-result');
+    const guide = createProbeGeometryGuide(snapshot, points);
+    assert.deepEqual(new Float32Array(full.values[0]), guide.evaluate(pose.input, pose.kind, pose.range));
+});
+
 test('packaged WeChat Worker solves both lighting paths in isolated sessions on one host', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
     const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
@@ -1123,6 +1334,8 @@ test('packaged WeChat Worker solves both lighting paths in isolated sessions on 
     const guided = send(1, { ...evaluate, poses: [{ ...pose, ...predict }] });
     assert.deepEqual(new Float32Array(guided.values[0]), constrainProbePrediction(new Float32Array(predict.prediction), expected));
     assert.notDeepEqual(new Float32Array(guided.values[0]), expected);
+    const ignored = send(1, { ...evaluate, poses: [{ ...pose, ...predict, confidence: 0 }] });
+    assert.deepEqual(new Float32Array(ignored.values[0]), expected);
     const moved = send(1, { ...evaluate, poses: [{ ...pose, input: [1, 1, -1] }] });
     assert.notDeepEqual(new Float32Array(moved.values[0]), expected);
 
@@ -1298,4 +1511,55 @@ test('packaged WeChat Worker solves both lighting paths in isolated sessions on 
     receive({ probeSession: 1, release: true });
     assert.equal(send(1, evaluate).type, 'geometry-guide-error');
     assert.equal(new Float32Array(send(2, evaluate).values[0]).length, 54);
+});
+
+test('local transport has no unlit bias, honours range and never pops at the training bounds', async () => {
+    const { trainProbeVolume } = await import(source + 'worker.mjs');
+    const { predictLight } = await import(source + 'model-format.mjs');
+    const { validateLocalTransport, localTransportFormat } = await import(source + 'local-transport-worker.mjs');
+    const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
+    const probes = Array.from({ length: 8 }, (_, i) => [i & 1 ? 2 : -2, i & 2 ? 2 : 1, i & 4 ? -1 : 1]);
+    for (const lightKind of ['omni', 'spot']) {
+        const options = { lightKind, localTransport: true, trainingCount: 32, heldoutCount: 4, probePositions: probes };
+        const asset = trainProbeVolume(roomWithDoor(), placement, options);
+        assert.equal(asset.format, localTransportFormat);
+        assert.ok(validateLocalTransport(asset.weights, 8, asset.layers));
+        for (const { position, expected } of asset.validation) assert.deepEqual(predictLight(asset, position), expected);
+        const pose = x => lightKind === 'spot' ? [x, 1, 1, 0, -1, 0, 0.75, 0.2] : [x, 1, 1];
+        const a = predictLight(asset, pose(2 - 1e-6), 4);
+        const b = predictLight(asset, pose(2 + 1e-6), 4);
+        assert.ok(a.some(value => value > 1e-4));
+        assert.ok(b.every((value, i) => Math.abs(a[i] - value) < 1e-5));
+        assert.ok(predictLight(asset, pose(2), 0.05).every(value => value === 0));
+        assert.ok(predictLight(asset, pose(2), 0).every(value => value === 0));
+        assert.ok(predictLight(asset, pose(40), 4).every(value => value === 0));
+        const black = roomWithDoor();
+        black.albedos.fill(0);
+        const dark = trainProbeVolume(black, placement, options);
+        assert.ok(validateLocalTransport(dark.weights, 8, dark.layers));
+        assert.ok(predictLight(dark, pose(2), 4).every(value => value === 0));
+    }
+});
+
+test('local training reuses only compatible samples, excludes holdouts and checks the previous fit', async () => {
+    const { trainProbeVolume } = await import(source + 'worker.mjs');
+    const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
+    const options = { localTransport: true, trainingCount: 32, heldoutCount: 6, epochs: 3 };
+    let cache;
+    const model = trainProbeVolume(roomWithDoor(), placement, options, undefined, c => { cache = c; });
+    const extra = [0.11, 1, 0.61];
+    let updated;
+    const fit = trainProbeVolume(roomWithDoor(), placement, {
+        ...options, sampleCache: cache, previousWeights: model.weights, probePositions: model.placement.positions,
+        focusPoses: [extra, extra, cache.heldoutPoses[0]],
+    }, undefined, c => { updated = c; });
+    assert.equal(fit.training.newSamples, 1);
+    assert.equal(fit.training.reusedSamples, 32);
+    assert.equal(fit.training.previousHeldoutDiffuseRmse, model.metrics.heldoutDiffuseRmse);
+    assert.deepEqual(updated.heldoutTargets, cache.heldoutTargets);
+    const wrongTeacher = trainProbeVolume(roomWithDoor(), placement, {
+        ...options, sampleCache: { ...cache, recipe: { ...cache.recipe, localTransport: false } },
+    });
+    assert.equal(wrongTeacher.training.reusedSamples, 0);
+    assert.deepEqual(wrongTeacher.weights, model.weights);
 });

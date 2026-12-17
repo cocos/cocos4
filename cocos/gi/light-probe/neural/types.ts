@@ -26,6 +26,14 @@ export type ProbePoint = [number, number, number];
 
 export type ProbeLightKind = 'omni' | 'spot' | 'directional';
 
+/** Per-pose finite spot emitter, separate from the model's eight training features. */
+export interface ProbeSpotAperture {
+    /** Source radius squared divided by the cone's fraction of a sphere. */
+    readonly radiusSquared: number;
+    /** Undo the range-averaged correction already applied to the exposed tint. */
+    readonly normalization: number;
+}
+
 export interface ProbeBounds {
     min: ProbePoint;
     max: ProbePoint;
@@ -43,16 +51,23 @@ export interface ProbePlacement extends ProbeBounds {
 }
 
 export interface ProbeTrainingSampleCache {
-    version: 1;
+    version: 2;
     lightKind: ProbeLightKind;
     positions: ProbePoint[];
     poses: number[][];
     targets: Float32Array;
     heldoutPoses: number[][];
     heldoutTargets: Float32Array;
+    localSampling?: {
+        surfaceSamples: number;
+        refinedSamples: number;
+        highErrorPoses: number;
+    };
     recipe: {
         seed: number;
         baselineCount: number;
+        localSamplingRevision?: number;
+        maximumBounces?: number;
         adaptiveSampling: boolean;
         patchCount: number;
     };
@@ -84,11 +99,19 @@ export interface ProbeModel {
         samples: number;
         heldout: number;
         epochs: number;
+        bounces?: number;
+        fitEpochs?: number;
+        spotQuadrature?: number;
+        planeVisibility?: number;
+        bestEpoch?: number;
+        calibrationPoses?: number;
         patchCount: number;
         adaptiveSampling?: boolean;
         sampleBudget?: number;
         calibrationSamples?: number;
         refinedSamples?: number;
+        surfaceSamples?: number;
+        highErrorPoses?: number;
         calibrationRelativeL2?: number;
         reusedSamples?: number;
         newSamples?: number;
@@ -97,6 +120,13 @@ export interface ProbeModel {
     };
     geometry: { triangles: number; patches: number };
     validation: { position: number[]; expected: Float32Array }[];
-    metrics: { heldoutRelativeL2: number | null; heldoutDiffuseRelativeL2: number | null; heldoutDiffuseRmse?: number };
+    metrics: {
+        heldoutRelativeL2: number | null;
+        heldoutDiffuseRelativeL2: number | null;
+        heldoutDiffuseRmse?: number;
+        heldoutWorstDiffusePose?: number[] | null;
+        heldoutWorstDiffuseErrorShare?: number;
+        heldoutExcessDiffuseErrorShare?: number;
+    };
     timings: { proxyMs: number; transportMs: number; teacherMs: number; fitMs: number; totalMs: number };
 }

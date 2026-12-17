@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { localStride, localTransportFormat, validateLocalTransport } from './local-transport';
 import type { ProbeLightKind, ProbeModel, ProbePlacement, ProbeSceneSnapshot, ProbeTrainingSampleCache } from './types';
 import {
     neuralProbeDirectionalModelFormat, neuralProbeModelFormat, neuralProbeSpotModelFormat,
@@ -36,8 +37,16 @@ const trainingCacheBytes = 48 * 1024 * 1024;
 // compatible when only the trainer changes. Local training artifacts are
 // separately versioned by the worker revision below.
 const sceneInputRevision = '4c94571f885325e69e73e846db1a415b127cc00909bc487406d9d16168c5e14d';
-// New training uses receiver-aware placement. Older cached labels use different probe positions.
-const trainingCacheRevision = 'probe-placement-triangle-irradiance-v5';
+const trainingCacheRevision = 'probe-placement-triangle-irradiance-v7';
+// Preserve dense and explicitly bound assets. The Worker checks its sampling
+// recipe separately so an old uniform corpus cannot silently skip refinement.
+const localFitRevision = 'residual-sampling-v2';
+
+// Old MLP assets can still be refined. Their labels and trained models must
+// never replace local transport data for the same authored scene.
+export function trainingCacheKey (key: string, localTransport: boolean): string {
+    return localTransport ? `${localTransportFormat}:${key}` : key;
+}
 
 export const trainingOptions = {
     // The wider position coverage helps capture changes in diffuse bounce between nearby lamp poses.
@@ -58,13 +67,14 @@ export interface ProbeTrainingOptions {
     epochs: number;
     seed: number;
     adaptiveSampling?: boolean;
+    maximumBounces?: number;
 }
 
 export type ProbeTrainingRecipes = Record<ProbeLightKind, ProbeTrainingOptions>;
 
 export const maxNeuralProbeTrainingPoses = 2048;
 
-export function getProbeTrainingRecipes (quality = NeuralProbeTrainingQuality.Auto, maxPoses = 0): ProbeTrainingRecipes {
+export function getProbeTrainingRecipes (quality = NeuralProbeTrainingQuality.Auto, maxPoses = 0, maximumBounces = 3): ProbeTrainingRecipes {
     const posesOverride = Number.isFinite(maxPoses) && maxPoses > 0
         ? Math.min(maxNeuralProbeTrainingPoses, Math.max(32, Math.round(maxPoses))) : 0;
     const fast = quality === NeuralProbeTrainingQuality.Fast;
@@ -77,6 +87,8 @@ export function getProbeTrainingRecipes (quality = NeuralProbeTrainingQuality.Au
             trainingCount: posesOverride || Math.round(base.trainingCount * poseScale),
             epochs: fast ? Math.round(base.epochs * 0.7) : base.epochs,
             adaptiveSampling: kind === 'omni' && !fast,
+            // Omit the historical default to preserve serialized source keys.
+            ...(maximumBounces !== 3 && { maximumBounces }),
         };
     };
     return { omni: getRecipe('omni'), spot: getRecipe('spot'), directional: getRecipe('directional') };
@@ -109,21 +121,45 @@ export async function sceneModelKeys (
     return new Map(keys);
 }
 
-export function isProbeModel (artifact: ProbeModel | undefined, placement: ProbePlacement, kind: ProbeLightKind): artifact is ProbeModel {
-    const { count, min, max } = placement;
+/** Validate the layout before decoding a potentially large serialized payload. */
+export function probeModelWeightCount (
+    kind: ProbeLightKind,
+    count: number,
+    modelFormat: unknown,
+    activation: unknown,
+    layers: readonly number[],
+): number {
     const { format, input, hidden } = layouts[kind];
-    const { positions } = artifact?.placement ?? {};
-    return artifact?.format === format
+    if (!Array.isArray(layers) || layers.length !== 4 || layers[0] !== input || layers[3] !== count * 27) return 0;
+    if (modelFormat === localTransportFormat) {
+        const [, nodes, stride] = layers;
+        if (kind === 'directional' || activation !== 'local-transport' || !Number.isSafeInteger(nodes)
+            || count > 128 || nodes < 1 || nodes > count * 128 || stride !== localStride) return 0;
+        return nodes * stride;
+    }
+    if (modelFormat !== format || activation !== 'tanh' || layers[1] !== hidden || layers[2] !== hidden) return 0;
+    return hidden * (input + 1) + (hidden + count * 27) * (hidden + 1);
+}
+
+export function isProbeModel (artifact: ProbeModel | undefined, placement: ProbePlacement, kind: ProbeLightKind): artifact is ProbeModel {
+    if (!artifact) return false;
+    const { count, min, max } = placement;
+    const { input } = layouts[kind];
+    const weightCount = probeModelWeightCount(kind, count, artifact.format, artifact.activation, artifact.layers);
+    const positions = artifact.placement?.positions;
+    return weightCount > 0
         && (artifact.lightKind ?? 'omni') === kind
         && artifact.probeCount === count
-        && artifact.layers?.join(',') === `${input},${hidden},${hidden},${count * 27}`
+        && artifact.probeStride === 27 && artifact.output === 'incident-radiance-sh-rgb'
         && artifact.inputCenter?.length === input && artifact.inputCenter.every(Number.isFinite)
         && artifact.inputScale?.length === input && artifact.inputScale.every((value) => Number.isFinite(value) && value > 0)
         && Array.isArray(positions) && positions.length === count
         && positions.every((point) => point.length === 3 && point.every((x, i) => Number.isFinite(x) && x >= min[i] && x <= max[i]))
         && artifact.weights instanceof Float32Array
-        && artifact.weights.length === hidden * (input + 1) + (hidden + count * 27) * (hidden + 1)
-        && artifact.weights.every(Number.isFinite);
+        && artifact.weights.length === weightCount
+        && (artifact.format === localTransportFormat
+            ? validateLocalTransport(artifact.weights, count, artifact.layers)
+            : artifact.weights.every(Number.isFinite));
 }
 
 function openCache (): Promise<IDBDatabase> {
@@ -157,13 +193,22 @@ async function access<T> (name: string, mode: IDBTransactionMode, operation: (st
 }
 
 export async function readModel (key: string, placement: ProbePlacement, kind: ProbeLightKind): Promise<ProbeModel | null> {
-    const artifact = await access(models, 'readonly',
-        (store) => store.get(`${trainingCacheRevision}:${key}`) as IDBRequest<ProbeModel | undefined>);
+    const address = fittedModelKey(key, kind !== 'directional');
+    const artifact = await access(
+        models,
+        'readonly',
+        (store) => store.get(`${trainingCacheRevision}:${address}`) as IDBRequest<ProbeModel | undefined>,
+    );
     return isProbeModel(artifact, placement, kind) ? artifact : null;
 }
 
 export async function writeModel (key: string, artifact: ProbeModel): Promise<void> {
-    await access(models, 'readwrite', (store) => store.put(artifact, `${trainingCacheRevision}:${key}`));
+    const address = fittedModelKey(key, artifact.format === localTransportFormat);
+    await access(models, 'readwrite', (store) => store.put(artifact, `${trainingCacheRevision}:${address}`));
+}
+
+function fittedModelKey (key: string, localTransport: boolean): string {
+    return localTransport ? `${localFitRevision}:${trainingCacheKey(key, true)}` : key;
 }
 
 interface TrainingSampleRecord {
@@ -173,8 +218,11 @@ interface TrainingSampleRecord {
 }
 
 export async function readTrainingSamples (key: string): Promise<ProbeTrainingSampleCache | undefined> {
-    const record = await access(trainingSamples, 'readonly',
-        (store) => store.get(`${trainingCacheRevision}:${key}`) as IDBRequest<TrainingSampleRecord | undefined>);
+    const record = await access(
+        trainingSamples,
+        'readonly',
+        (store) => store.get(`${trainingCacheRevision}:${key}`) as IDBRequest<TrainingSampleRecord | undefined>,
+    );
     return record?.cache;
 }
 

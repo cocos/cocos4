@@ -1,9 +1,11 @@
 import { Mesh } from '../../cocos/3d/assets/mesh';
 import { MeshRenderer } from '../../cocos/3d/framework/mesh-renderer';
 import type { Material } from '../../cocos/asset/assets/material';
+import { PixelFormat } from '../../cocos/asset/assets/asset-enum';
+import { Texture2D } from '../../cocos/asset/assets/texture-2d';
 import { Vec3, Vec4, sys } from '../../cocos/core';
 import { Attribute, AttributeName, CullMode, Format, PrimitiveMode } from '../../cocos/gfx';
-import { captureNeuralScene } from '../../cocos/gi/light-probe/neural-scene';
+import { captureNeuralScene, getEditorTrainingInputRevision } from '../../cocos/gi/light-probe/neural-scene';
 import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
 import { Node } from '../../cocos/scene-graph/node';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
@@ -119,6 +121,66 @@ test('capture checks for cancellation between geometry batches', async () => {
         expect(indices).toHaveBeenCalledTimes(1);
         await expect(capture).rejects.toThrow('Neural probe scene capture was cancelled.');
     } finally {
+        root.destroy();
+        mesh.destroy();
+    }
+});
+
+test('a custom first pass can opt into Standard-compatible transport independently of receiving SH', async () => {
+    const { root, mesh, renderer } = makeCaptureFixture(false, 1);
+    try {
+        const original = renderer.getRenderMaterial(0)!;
+        const baseline = await captureNeuralScene(root, lightDomain, () => false);
+        const pass = original.passes[0];
+        const custom = {
+            effectAsset: { name: 'custom-lighting' },
+            passes: [{ ...pass, defines: { USE_NEURAL_PROBE_TRAINING: true } }],
+        } as unknown as Material;
+        jest.mocked(renderer.getRenderMaterial).mockReturnValue(custom);
+        const result = await captureNeuralScene(root, lightDomain, () => false);
+        expect(result.diagnostics.sourceTriangles).toBe(1);
+        expect(result.snapshot).toEqual(baseline.snapshot);
+        custom.passes[0].defines.USE_ALPHA_TEST = true;
+        const cutout = await captureNeuralScene(root, lightDomain, () => false);
+        expect(cutout.diagnostics.sourceTriangles).toBe(0);
+        custom.passes[0].defines.USE_ALPHA_TEST = false;
+        jest.spyOn(custom.passes[0], 'getHandle').mockReturnValue(0);
+        const incomplete = await captureNeuralScene(root, lightDomain, () => false);
+        expect(incomplete.diagnostics.sourceTriangles).toBe(0);
+    } finally {
+        root.destroy();
+        mesh.destroy();
+    }
+});
+
+test('capture an unconditional custom albedo sampler, respecting disabled maps and texture replacements', async () => {
+    const { root, mesh, renderer } = makeCaptureFixture(false, 1);
+    const texture = new Texture2D();
+    try {
+        const pass = renderer.getRenderMaterial(0)!.passes[0];
+        const image = { data: new Uint8Array([255, 0, 0, 255]), format: PixelFormat.RGBA8888, width: 1, height: 1 };
+        Object.defineProperty(texture, 'image', { get: () => image });
+        const defines = { USE_NEURAL_PROBE_TRAINING: true } as Record<string, boolean>;
+        const custom = {
+            effectAsset: { name: 'custom-lit' },
+            passes: [{ ...pass, defines, getHandle: (key: string) => (key === 'albedoMap' ? 4 : pass.getHandle(key)) }],
+            getProperty: (key: string) => (key === 'albedoMap' ? texture : null),
+        } as unknown as Material;
+        jest.mocked(renderer.getRenderMaterial).mockReturnValue(custom);
+        const capture = async (): Promise<number[]> => Array.from((await captureNeuralScene(root, lightDomain, () => false)).snapshot.albedos);
+        const revision = getEditorTrainingInputRevision(root);
+        expect(await capture()).toEqual([0.125, 0, 0]);
+        image.data = new Uint8Array([0, 255, 0, 255]);
+        expect(getEditorTrainingInputRevision(root)).not.toBe(revision);
+        expect(await capture()).toEqual([0, 0.5, 0]);
+        defines.USE_ALBEDO_MAP = false;
+        expect(await capture()).toEqual([0.125, 0.5, 0.03125]);
+        delete defines.USE_ALBEDO_MAP;
+        defines.USE_NEURAL_PROBE_TRAINING = false;
+        jest.mocked(renderer.getRenderMaterial).mockReturnValue({ ...custom, effectAsset: { name: 'builtin-standard' } } as unknown as Material);
+        expect(await capture()).toEqual([0.125, 0.5, 0.03125]);
+    } finally {
+        texture.destroy();
         root.destroy();
         mesh.destroy();
     }

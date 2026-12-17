@@ -133,6 +133,14 @@ test('model sampling reacts to mobility changes at an unchanged receiver center'
     model.updateSHUBOs();
     expect(model.coefficients[constantRed]).toBeGreaterThan(0);
     expect(query).toHaveBeenCalledTimes(4);
+    const useProbeSpot = (): boolean => !!model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_PROBE_SPOT_LIGHTING');
+    expect(useProbeSpot()).toBe(true);
+    data.setRuntimeCoefficients(null);
+    model.updateSHUBOs();
+    expect(useProbeSpot()).toBe(true);
+    scene.globals.lightProbeInfo.clearNeuralProbeField(model);
+    model.updateSHUBOs();
+    expect(useProbeSpot()).toBe(false);
 });
 
 test('a queued WeChat plane contributes no center SH before its occlusion data is complete', () => {
@@ -199,6 +207,33 @@ test('a queued WeChat plane contributes no center SH before its occlusion data i
         model.detachFromScene();
         clock.mockRestore();
         Object.assign(flags, previous);
+    }
+});
+
+test('starts point shadow tracing immediately and coalesces motion while a trace is pending', async () => {
+    let finish!: (depth: Uint16Array) => void;
+    const trace = jest.fn(() => new Promise<Uint16Array>((resolve) => { finish = resolve; }));
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+    const updated = jest.fn();
+    const shadow = new NeuralPointShadow(trace, updated, jest.fn());
+    try {
+        const move = (x: number): void => shadow.setLight({ id: 'moving', range: 10, position: [x, 0, 0] });
+        move(0);
+        expect(trace).toHaveBeenCalledTimes(1);
+        move(1);
+        move(2);
+        expect(trace).toHaveBeenCalledTimes(1);
+        clock.mockReturnValue(50);
+        finish(new Uint16Array(4096));
+        await Promise.resolve();
+        expect(trace).toHaveBeenLastCalledWith([2, 0, 0], 10, 64);
+        shadow.setLight(null);
+        finish(new Uint16Array(4096));
+        await Promise.resolve();
+        expect(updated).toHaveBeenLastCalledWith(null, 0);
+    } finally {
+        shadow.dispose();
+        clock.mockRestore();
     }
 });
 

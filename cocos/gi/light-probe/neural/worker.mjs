@@ -5,7 +5,7 @@ import {
 } from './geometry-guide.mjs';
 import {
     boxReceiverRayCount, coarsePlanarRayCount, createGeometrySurfaceCache, decodeGeometrySurfaceCache,
-    defaultProbeBounceCount, defaultProbeRayCount, encodeGeometrySurfaceCache,
+    checkedProbeBounceCount, defaultProbeRayCount, encodeGeometrySurfaceCache, planarBounceCount,
 } from './geometry-surface-cache.mjs';
 import { compressedSurfaceCacheRevision, decompressGeometrySurfaceCachePayload } from './geometry-surface-cache-compression.mjs';
 import { learnProbePlacement } from './placement.mjs';
@@ -29,13 +29,14 @@ function reuseProbePlacement(positions, stats, placement) {
 export function trainProbeVolume(snapshot, placement, options = {}, report = () => {}, exportSamples) {
     const start = workerNow();
     report('proxy', 0);
+    const maximumBounces = checkedProbeBounceCount(options.maximumBounces);
     const baseProxy = buildTriangleProxy(snapshot);
     let proxyMs = workerNow() - start;
     report('placement', 0);
     const placementStart = workerNow();
     const { positions, stats } = options.probePositions
         ? reuseProbePlacement(options.probePositions, options.probePlacementStats, placement)
-        : learnProbePlacement(baseProxy, placement, samplePilotField, report);
+        : learnProbePlacement(baseProxy, placement, (scene, points, count) => samplePilotField(scene, points, count, maximumBounces), report);
     const placementMs = workerNow() - placementStart;
     if (options.probePositions) report('placement', 1);
     const referenceStart = workerNow();
@@ -167,7 +168,10 @@ function prepareSceneProxy(data, session) {
         sessionScenes.set(session, shared);
         return shared;
     }
-    const surfaceCache = providedCache ? decodeGeometrySurfaceCache(data.surfaceCache, snapshot) : null;
+    // Packaged logical sessions share this proxy. Keep one index for all its solvers.
+    // Independently spawned browser Workers never need each other's paths.
+    const runtimePaths = session || data.packaged ? 'all' : (data.options?.runtimePaths ?? data.runtimePaths ?? 'all');
+    const surfaceCache = providedCache ? decodeGeometrySurfaceCache(data.surfaceCache, snapshot, { runtimePaths }) : null;
     const proxy = buildTriangleProxy(snapshot, { surfaceCache });
     const prepared = { snapshot, proxy, surfaceCache };
     if (session) sessionScenes.set(session, prepared);
@@ -180,18 +184,19 @@ function bakeSurfaceCache(data, postMessage) {
         const surfaceCache = decodeGeometrySurfaceCache(data.surfaceCache, snapshot) ?? createGeometrySurfaceCache(snapshot);
         if (!surfaceCache) throw new RangeError('Geometry surface cache exceeds its scene budget.');
         const { positions, sites, fineRayCount } = data;
-        surfaceCache.retainLayout(positions, sites, fineRayCount);
+        const maximumBounces = checkedProbeBounceCount(data.maximumBounces);
+        surfaceCache.retainLayout(positions, sites, fineRayCount, maximumBounces);
         const proxy = buildTriangleProxy(snapshot, { surfaceCache });
-        const missingProbes = positions.filter(point => !surfaceCache.findProbe(point, defaultProbeRayCount, defaultProbeBounceCount));
-        if (missingProbes.length) createProbeGeometryGuideFromProxy(proxy, missingProbes);
-        const receivers = createReceiverGeometryFromProxy(proxy);
-        const missingBoxes = sites.boxes.filter(point => !surfaceCache.findProbe(point, boxReceiverRayCount, defaultProbeBounceCount));
+        const missingProbes = positions.filter(point => !surfaceCache.findProbe(point, defaultProbeRayCount, maximumBounces));
+        if (missingProbes.length) createProbeGeometryGuideFromProxy(proxy, missingProbes, { maximumBounces });
+        const receivers = createReceiverGeometryFromProxy(proxy, maximumBounces);
+        const missingBoxes = sites.boxes.filter(point => !surfaceCache.findProbe(point, boxReceiverRayCount, maximumBounces));
         for (let first = 0; first < missingBoxes.length; first += 120) {
             finishGeometryWork(receivers.createReceiverGuideSteps(missingBoxes.slice(first, first + 120)));
         }
         // Seed the lower-cost coverage before allocating the detailed rays.
         for (const [points, rays] of [[sites.coarse, coarsePlanarRayCount], [sites.fine, fineRayCount]]) {
-            const missing = points.filter(point => !surfaceCache.findPlanar(point, rays));
+            const missing = points.filter(point => !surfaceCache.findPlanar(point, rays, planarBounceCount(maximumBounces)));
             for (let first = 0; first < missing.length; first += 768) {
                 receivers.planarGuide.prepare(missing.slice(first, first + 768), rays);
             }
@@ -262,9 +267,11 @@ function createGeometrySession(session) {
             if (data.type === 'geometry-guide-init') {
                 const { proxy, surfaceCache } = prepareSceneProxy(data, session);
                 receiverCache = surfaceCache;
-                const { placement, spotRays, maximumBounces } = data.options ?? {};
+                const { placement, spotRays } = data.options ?? {};
+                const maximumBounces = checkedProbeBounceCount(data.options?.maximumBounces);
                 if (!data.positions && !placement) throw new Error('Geometry probe positions or a placement volume are required.');
-                const positions = data.positions ?? learnProbePlacement(proxy, placement, samplePilotField).positions;
+                const positions = data.positions ?? learnProbePlacement(proxy, placement,
+                    (scene, points, count) => samplePilotField(scene, points, count, maximumBounces)).positions;
                 geometryGuide = yield* createProbeGeometryGuideSteps(proxy, positions, { spotRays, maximumBounces });
                 initializeReceiverScene(geometryGuide);
                 const packedGeometry = data.gpuData ? geometryGuide.receiverOccluders(true) : undefined;
@@ -289,7 +296,7 @@ function createGeometrySession(session) {
             } else if (data.type === 'geometry-guide-init-receiver-scene') {
                 const { proxy, surfaceCache } = prepareSceneProxy(data, session);
                 receiverCache = surfaceCache;
-                initializeReceiverScene(createReceiverGeometryFromProxy(proxy));
+                initializeReceiverScene(createReceiverGeometryFromProxy(proxy, data.maximumBounces));
                 postMessage({ type: 'geometry-guide-receivers-ready', id: data.id, statistics: emptyReceiverStatistics });
             } else if (data.type === 'geometry-guide-point-depth') {
                 if (!pointDepth) throw new Error('Point depth requires an initialized geometry scene.');
@@ -325,29 +332,24 @@ function createGeometrySession(session) {
                     throw new Error('Geometry-guided probe evaluation requires an initialized field and a bounded batch.');
                 }
                 const values = [];
-                if (!local && data.cooperative === true && data.progressive === true && data.poses.length === 1) {
-                    const { input, kind, range, prediction } = data.poses[0];
-                    const predicted = data.packaged && prediction ? new Float32Array(prediction) : prediction;
-                    const evaluation = guide.evaluateSteps(input, kind, range, undefined, true);
+                const progressive = !local && data.cooperative === true && data.progressive === true && data.poses.length === 1;
+                for (const { input, kind, range, aperture, prediction, confidence } of data.poses) {
+                    const predicted = !local && prediction && (data.packaged ? new Float32Array(prediction) : prediction);
+                    const evaluation = guide.evaluateSteps(input, kind, range, undefined, progressive, data.previewSpotRays, aperture);
                     for (let step = evaluation.next(); ; step = evaluation.next()) {
+                        if (!step.done && (!progressive || !(step.value instanceof Float32Array))) {
+                            yield;
+                            continue;
+                        }
+                        // Same correction for an early first bounce and the final field.
+                        const result = predicted ? constrainProbePrediction(predicted, step.value, undefined, confidence) : step.value;
                         if (step.done) {
-                            values.push(predicted ? constrainProbePrediction(predicted, step.value) : step.value);
+                            values.push(result);
                             break;
                         }
-                        if (step.value instanceof Float32Array) {
-                            // Yield back to the scheduler before computing a higher bounce. The client resumes this
-                            // job only after the scene has drawn the first-bounce field.
-                            const first = predicted ? constrainProbePrediction(predicted, step.value) : step.value;
-                            const values = [data.packaged ? first.buffer : first];
-                            postMessage({ type: 'geometry-guide-first-bounce', id: data.id, values }, [first.buffer]);
-                            yield awaitFirstBounceDraw;
-                        } else yield;
-                    }
-                } else {
-                    for (const { input, kind, range, prediction } of data.poses) {
-                        const baseline = yield* guide.evaluateSteps(input, kind, range);
-                        values.push(local ? baseline
-                            : constrainProbePrediction(data.packaged && prediction ? new Float32Array(prediction) : prediction, baseline));
+                        postMessage({ type: 'geometry-guide-first-bounce', id: data.id,
+                            values: [data.packaged ? result.buffer : result] }, [result.buffer]);
+                        yield awaitFirstBounceDraw;
                     }
                 }
                 const buffers = values.map(value => value.buffer);
@@ -498,12 +500,14 @@ function receiveMessage(data, postMessage, useWorkerTimer = false) {
         && (consecutivePrimarySlices < 3 || (!localGeometryJobs.length && !refinementGeometryJobs.length))) {
         // An idle WeChat Worker can answer short requests without a round trip
         // through a main-thread timer. Longer solves still yield every slice.
-        runGeometrySlice(postMessage, false, true);
-    } else scheduleGeometry(postMessage);
+        runGeometrySlice(postMessage, useWorkerTimer, true);
+    } else scheduleGeometry(postMessage, useWorkerTimer);
 }
 
 if (typeof worker !== 'undefined' && worker && typeof worker.onMessage === 'function') {
-    worker.onMessage((data) => receiveMessage(data, (message) => worker.postMessage(message)));
+    // Avoid a main-thread frame and host timer round trip per slice on hosts
+    // with Worker timers. Legacy Worker runtimes still use probeGeometrySlice.
+    worker.onMessage((data) => receiveMessage(data, (message) => worker.postMessage(message), typeof setTimeout === 'function'));
 } else if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope) {
     self.addEventListener('message', ({ data }) => receiveMessage(data, (message, transfer) => self.postMessage(message, transfer ?? []), true));
 }

@@ -31,6 +31,7 @@ exports.methods = {
             bounds: { min: point(min), max: point(max) },
             lightDomain: volume.getLightDomain(),
             probeCount: volume.probeCount,
+            maximumBounces: volume.maximumBounces ?? 3,
         };
     },
 

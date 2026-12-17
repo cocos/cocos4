@@ -1,3 +1,8 @@
+import { learnLocalKernels, fitLocalReadout } from './fit-local-transport.mjs';
+import { sampleLocalTransport } from './local-refinement.mjs';
+import { localTransportFormat, localStride, validateLocalTransport } from './local-transport-worker.mjs';
+import { createProbeGeometryGuideFromProxy } from './geometry-guide.mjs';
+import { checkedProbeBounceCount, defaultProbeBounceCount } from './geometry-surface-cache.mjs';
 import {
     cosineBandGain, directionalModelFormat, evaluateSHBasis, layerSizes, modelFormat, normalizeLight, spotModelFormat,
     predictLight, probeStride, shBasisCount, weightCount,
@@ -5,7 +10,6 @@ import {
 
 const reciprocalPi = 1 / Math.PI;
 const lightSofteningSquared = 0.18 ** 2;
-const bounceCount = 3;
 const patchTransport = new WeakMap();
 
 export function workerNow() {
@@ -164,9 +168,9 @@ function spotAttenuation(light, ray, distance) {
     return falloff * falloff;
 }
 
-export function computeDiffuseTargets(samples, proxy, probeTransport, basisCount, progress, lightKind = 'omni') {
+export function computeDiffuseTargets(samples, proxy, probeTransport, basisCount, progress, lightKind = 'omni', maximumBounces = defaultProbeBounceCount) {
     const { patches, occluded } = proxy;
-    const patchTransport = getPatchTransport(proxy);
+    const transport = checkedProbeBounceCount(maximumBounces) > 1 ? getPatchTransport(proxy) : undefined;
     const outputWidth = probeTransport.length * basisCount * 3;
     const targets = new Float32Array(samples.length * outputWidth);
     let incident = new Float32Array(patches.length * 3);
@@ -197,8 +201,8 @@ export function computeDiffuseTargets(samples, proxy, probeTransport, basisCount
                 reflected[address] = incident[address] = value * patch.albedo[channel];
             }
         }
-        for (let bounce = 1; bounce < bounceCount; ++bounce) {
-            propagateDiffuse(outgoing, incident, patchTransport, patches);
+        for (let bounce = 1; bounce < maximumBounces; ++bounce) {
+            propagateDiffuse(outgoing, incident, transport, patches);
             for (let i = 0; i < reflected.length; ++i) reflected[i] += outgoing[i];
             [incident, outgoing] = [outgoing, incident];
         }
@@ -291,7 +295,8 @@ function sampleEmitterPoses(proxy, { lightKind, trainingCount, heldoutCount }, r
     });
 }
 
-const sampleCacheVersion = 1;
+// Version 1 sampled only half of two-sided triangles when generating labels.
+const sampleCacheVersion = 2;
 const maximumCachedPoses = 2048;
 
 function isEmitterPose(pose, lightKind, { min, max }) {
@@ -318,6 +323,9 @@ function makeSampleRecipe(settings, proxy) {
         baselineCount: settings.trainingCount,
         adaptiveSampling: settings.adaptiveSampling,
         patchCount: proxy.patches.length,
+        ...(settings.localTransport ? { localTransport: true } : {}),
+        ...(settings.refineLocal ? { localSamplingRevision: 2 } : {}),
+        ...(settings.maximumBounces === defaultProbeBounceCount ? {} : { maximumBounces: settings.maximumBounces }),
     };
 }
 
@@ -327,7 +335,8 @@ function reuseSamples(cache, probes, settings, proxy, planned, limit) {
         || !cache.poses.length || cache.poses.length > limit) return null;
 
     const recipe = makeSampleRecipe(settings, proxy);
-    if (!Object.entries(recipe).every(([key, value]) => cache.recipe?.[key] === value)
+    if ((cache.recipe?.maximumBounces ?? defaultProbeBounceCount) !== settings.maximumBounces
+        || !!cache.recipe?.localTransport !== !!settings.localTransport || !Object.entries(recipe).every(([key, value]) => cache.recipe?.[key] === value)
         || !sameRows(cache.heldoutPoses, planned.slice(settings.trainingCount))) return null;
 
     const width = probes.length * probeStride;
@@ -345,8 +354,17 @@ function reuseSamples(cache, probes, settings, proxy, planned, limit) {
     const targets = new Float32Array(cache.targets.length + cache.heldoutTargets.length);
     targets.set(cache.targets);
     targets.set(cache.heldoutTargets, cache.targets.length);
-    const sampling = (settings.lightKind === 'omni' && settings.adaptiveSampling)
-        ? { adaptiveSampling: true, sampleBudget: settings.trainingCount } : undefined;
+    let sampling;
+    if (settings.refineLocal) {
+        const { surfaceSamples, refinedSamples, highErrorPoses } = cache.localSampling ?? {};
+        const limit = Math.min(96, Math.floor(settings.trainingCount / 8));
+        if (cache.poses.length < settings.trainingCount || !sameRows(cache.poses.slice(0, 56), planned.slice(0, 56))
+            || ![surfaceSamples, refinedSamples, highErrorPoses].every(n => Number.isSafeInteger(n) && n >= 0)
+            || surfaceSamples > limit || refinedSamples > limit || highErrorPoses > settings.trainingCount) return null;
+        sampling = { adaptiveSampling: true, sampleBudget: settings.trainingCount, surfaceSamples, refinedSamples, highErrorPoses };
+    } else if (settings.lightKind === 'omni' && settings.adaptiveSampling) {
+        sampling = { adaptiveSampling: true, sampleBudget: settings.trainingCount };
+    }
     return { samples: [...cache.poses, ...cache.heldoutPoses], targets, trainingCount: cache.poses.length, sampling };
 }
 
@@ -369,9 +387,9 @@ function appendFocusSamples(sampled, focusPoses, limit, probeCount, proxy, setti
     if (!candidates.length) return sampled;
     const focus = candidates.length <= available ? candidates
         : Array.from({ length: available }, (_, i) => candidates[Math.floor((i + 0.5) * candidates.length / available)]);
-    const reference = computeDiffuseTargets(focus, proxy, getTransport(), shBasisCount, (phase, fraction) => {
+    const reference = sampleTargets(focus, proxy, getTransport(), (phase, fraction) => {
         progress(phase, 0.75 + fraction * 0.25);
-    }, lightKind);
+    }, settings);
 
     const { samples, targets, trainingCount } = sampled;
     const split = trainingCount * probeCount * probeStride;
@@ -484,7 +502,7 @@ function sampleAdaptiveOmni(proxy, probeTransport, settings, random, inputCenter
     const trace = (points) => {
         const result = computeDiffuseTargets(points, proxy, probeTransport, shBasisCount, (phase, fraction) => {
             progress(phase, (traceCount + fraction * points.length) / total);
-        });
+        }, 'omni', settings.maximumBounces);
         traceCount += points.length;
         return result;
     };
@@ -541,33 +559,35 @@ function sampleAdaptiveOmni(proxy, probeTransport, settings, random, inputCenter
     };
 }
 
-function standardizeTargets(targets, trainingCount, outputWidth) {
+function standardizeTargets(targets, trainingCount, outputWidth, rows) {
     const mean = new Float32Array(outputWidth);
     const scale = new Float32Array(outputWidth);
     for (let channel = 0; channel < outputWidth; ++channel) {
         let sum = 0;
         let squares = 0;
         for (let sample = 0; sample < trainingCount; ++sample) {
-            const value = targets[sample * outputWidth + channel];
+            const value = targets[rows[sample] * outputWidth + channel];
             sum += value;
             squares += value * value;
         }
         mean[channel] = sum / trainingCount;
         scale[channel] = Math.sqrt(Math.max(0.00000025, squares / trainingCount - mean[channel] ** 2));
     }
-    const normalized = new Float32Array(trainingCount * outputWidth);
-    for (let i = 0; i < normalized.length; ++i) {
-        const channel = i % outputWidth;
-        normalized[i] = (targets[i] - mean[channel]) / scale[channel];
+    const normalized = new Float32Array(rows.length * outputWidth);
+    for (let row = 0; row < rows.length; ++row) {
+        const start = rows[row] * outputWidth;
+        for (let channel = 0; channel < outputWidth; ++channel) {
+            normalized[row * outputWidth + channel] = (targets[start + channel] - mean[channel]) / scale[channel];
+        }
     }
-    return { mean, scale, normalized };
+    return normalized;
 }
 
-function fitMlp(inputs, targets, layers, random, progress, epochCount) {
-    const sampleCount = inputs.length;
+function fitMlp(inputs, targets, layers, random, progress, epochCount, calibrationPoses) {
+    const sampleCount = inputs.length - calibrationPoses;
     const lastLayer = layers.length - 1;
     const outputWidth = layers[lastLayer];
-    const { normalized, mean, scale } = standardizeTargets(targets, sampleCount, outputWidth);
+    const normalized = standardizeTargets(targets, sampleCount, outputWidth, inputs.map((_, i) => i));
     const weights = new Float32Array(weightCount(layers));
     const grad = new Float32Array(weights.length);
     const moment = new Float32Array(weights.length);
@@ -586,7 +606,29 @@ function fitMlp(inputs, targets, layers, random, progress, epochCount) {
         base = bias + output;
     }
 
+    function forward(sample) {
+        activations[0].set(inputs[sample]);
+        for (let layer = 1; layer <= lastLayer; ++layer) {
+            const { base: weightBase, bias, input, output } = config[layer - 1];
+            const previous = activations[layer - 1];
+            const current = activations[layer];
+            for (let row = 0; row < output; ++row) {
+                let value = weights[bias + row];
+                const rowBase = weightBase + row * input;
+                for (let column = 0; column < input; ++column) {
+                    value += weights[rowBase + column] * previous[column];
+                }
+                current[row] = layer < lastLayer ? Math.tanh(value) : value;
+            }
+        }
+    }
+
     const sampleOrder = Uint32Array.from({ length: sampleCount }, (_, index) => index);
+    const interval = Math.max(8, Math.ceil(epochCount / 16));
+    const best = new Float32Array(weights.length);
+    let bestLoss = Infinity;
+    let bestEpoch = 0;
+    let fitEpochs = 0;
     const batchSize = 16;
     let beta1Power = 1;
     let beta2Power = 1;
@@ -601,20 +643,7 @@ function fitMlp(inputs, targets, layers, random, progress, epochCount) {
             const end = Math.min(sampleCount, batch + batchSize);
             for (let position = batch; position < end; ++position) {
                 const sample = sampleOrder[position];
-                activations[0].set(inputs[sample]);
-                for (let layer = 1; layer <= lastLayer; ++layer) {
-                    const { base: weightBase, bias, input, output } = config[layer - 1];
-                    const previous = activations[layer - 1];
-                    const current = activations[layer];
-                    for (let row = 0; row < output; ++row) {
-                        let value = weights[bias + row];
-                        const rowBase = weightBase + row * input;
-                        for (let column = 0; column < input; ++column) {
-                            value += weights[rowBase + column] * previous[column];
-                        }
-                        current[row] = layer < lastLayer ? Math.tanh(value) : value;
-                    }
-                }
+                forward(sample);
                 for (let output = 0; output < outputWidth; ++output) {
                     delta[lastLayer][output] = (activations[lastLayer][output]
                         - normalized[sample * outputWidth + output]) / outputWidth;
@@ -650,29 +679,39 @@ function fitMlp(inputs, targets, layers, random, progress, epochCount) {
                     / (Math.sqrt(variance[i] * correctedSecond) + 1e-8);
             }
         }
-        if ((epoch + 1) % 8 === 0 || epoch + 1 === epochCount) {
-            progress('training', (epoch + 1) / epochCount);
-        }
-    }
+        fitEpochs = epoch + 1;
+        if (fitEpochs % 8 === 0 || fitEpochs === epochCount) progress('training', fitEpochs / epochCount);
+        if (!calibrationPoses || (fitEpochs % interval && fitEpochs !== epochCount)) continue;
 
-    // Export the linear layer in unnormalized physical units for GPU inference.
-    const final = config[lastLayer - 1];
-    for (let row = 0; row < outputWidth; ++row) {
-        for (let column = 0; column < final.input; ++column) {
-            weights[final.base + row * final.input + column] *= scale[row];
+        // Monitor the latent field on separate poses, never the final test set.
+        // Leave the initial quarter of the budget as warm-up for Adam.
+        if (fitEpochs < epochCount / 4) continue;
+        let loss = 0;
+        for (let s = sampleCount; s < inputs.length; ++s) {
+            forward(s);
+            for (let j = 0; j < outputWidth; ++j) {
+                loss += (activations[lastLayer][j] - normalized[s * outputWidth + j]) ** 2;
+            }
         }
-        weights[final.bias + row] = weights[final.bias + row] * scale[row] + mean[row];
+        if (loss < bestLoss) {
+            bestLoss = loss;
+            bestEpoch = fitEpochs;
+            best.set(weights);
+        }
+        if (fitEpochs - bestEpoch >= interval * 3) break;
     }
     if (!weights.every(Number.isFinite)) throw new Error('Training produced invalid model weights.');
-    return weights;
+    // Only the hidden layers are exported. The final physical SH readout is
+    // solved once, on all training poses, after selecting the representation.
+    return { weights: bestEpoch ? best : weights, fitEpochs, bestEpoch: bestEpoch || fitEpochs };
 }
 
 // Train a shared nonlinear representation before solving all SH readouts.
 // Greedily orthogonalizing the sampled fields retains directional modes
 // without backpropagating through thousands of mostly correlated outputs.
-function makeLatentTargets(targets, sampleCount, outputWidth, rank) {
-    const residual = standardizeTargets(targets, sampleCount, outputWidth).normalized;
-    const latent = new Float32Array(sampleCount * rank);
+function makeLatentTargets(targets, sampleCount, outputWidth, rank, rows) {
+    const residual = standardizeTargets(targets, sampleCount, outputWidth, rows);
+    const latent = new Float32Array(rows.length * rank);
     for (let component = 0; component < rank; ++component) {
         let pivot = 0;
         let maxNormSquared = 0;
@@ -689,7 +728,8 @@ function makeLatentTargets(targets, sampleCount, outputWidth, rank) {
         const inverseNorm = 1 / Math.sqrt(maxNormSquared);
         const axis = residual.slice(pivot, pivot + outputWidth);
         for (let i = 0; i < outputWidth; ++i) axis[i] *= inverseNorm;
-        for (let sample = 0; sample < sampleCount; ++sample) {
+        // Project calibration rows using only axes fitted on the training rows.
+        for (let sample = 0; sample < rows.length; ++sample) {
             const start = sample * outputWidth;
             let score = 0;
             for (let i = 0; i < outputWidth; ++i) score += residual[start + i] * axis[i];
@@ -811,12 +851,16 @@ function validateTraining(artifact, samples, targets, start) {
     let squaredTarget = 0;
     let diffuseSquaredError = 0;
     let diffuseSquaredTarget = 0;
+    let excessSquaredError = 0;
+    let worstError = 0;
+    let worstPose = null;
     const diffuseDirections = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
     const diffuseBasis = diffuseDirections.map((direction) => evaluateSHBasis(direction)
         .map((basis, coefficient) => basis * cosineBandGain[coefficient] * reciprocalPi));
     for (let sample = start; sample < samples.length; ++sample) {
         const position = samples[sample];
         const result = predictLight(artifact, position);
+        const before = diffuseSquaredError;
         for (let i = 0; i < outputWidth; ++i) {
             const target = targets[sample * outputWidth + i];
             const error = target - result[i];
@@ -835,9 +879,17 @@ function validateTraining(artifact, samples, targets, start) {
                     }
                     const error = Math.max(0, reference) - Math.max(0, predicted);
                     diffuseSquaredError += error * error;
+                    if (error < 0) excessSquaredError += error * error;
                     diffuseSquaredTarget += Math.max(0, reference) ** 2;
                 }
             }
+        }
+        // A single bright pose can dominate relative L2. Report its location
+        // and the share due to excess light without using test poses to fit.
+        const poseError = diffuseSquaredError - before;
+        if (poseError > worstError) {
+            worstError = poseError;
+            worstPose = Array.from(position);
         }
         if (validation.length < 3) validation.push({ position, expected: result });
     }
@@ -850,6 +902,9 @@ function validateTraining(artifact, samples, targets, start) {
                 / ((samples.length - start) * artifact.probeCount * diffuseDirections.length * 3)),
             heldoutDiffuseRelativeL2: diffuseSquaredTarget > 0
                 ? Math.sqrt(diffuseSquaredError / diffuseSquaredTarget) : null,
+            heldoutWorstDiffusePose: worstPose,
+            heldoutWorstDiffuseErrorShare: diffuseSquaredError > 0 ? worstError / diffuseSquaredError : 0,
+            heldoutExcessDiffuseErrorShare: diffuseSquaredError > 0 ? excessSquaredError / diffuseSquaredError : 0,
         },
     };
 }
@@ -859,7 +914,7 @@ function validateTraining(artifact, samples, targets, start) {
  * deterministic pilot lamp, then linear RGB. Values represent upward-facing
  * diffuse irradiance divided by pi, before multiplying a receiver's albedo.
  */
-export function samplePilotField(proxy, positions, count = 12) {
+export function samplePilotField(proxy, positions, count = 12, maximumBounces = defaultProbeBounceCount) {
     if (!Number.isSafeInteger(count) || count < 1) throw new Error('Invalid pilot lamp count.');
     if (!positions.length) return new Float32Array();
     const points = positions.map((point) => readVector(point, 'Pilot probe position'));
@@ -871,7 +926,7 @@ export function samplePilotField(proxy, positions, count = 12) {
         if (!proxy.nearSurface(world, proxy.surfaceBias * 16)) samples.push(world);
     }
     if (samples.length < count) throw new Error('Pilot bounds contain too little open space.');
-    const targets = computeDiffuseTargets(samples, proxy, buildProbeTransport(points, proxy, false), 1, () => {});
+    const targets = computeDiffuseTargets(samples, proxy, buildProbeTransport(points, proxy, false), 1, () => {}, 'omni', maximumBounces);
     const candidateMajor = new Float32Array(targets.length);
     for (let candidate = 0; candidate < points.length; ++candidate) {
         for (let light = 0; light < count; ++light) {
@@ -882,12 +937,24 @@ export function samplePilotField(proxy, positions, count = 12) {
     return candidateMajor;
 }
 
+function sampleTargets(poses, proxy, transport, progress, { lightKind: kind, maximumBounces }) {
+    if (!transport.evaluate) return computeDiffuseTargets(poses, proxy, transport, shBasisCount, progress, kind, maximumBounces);
+    const width = transport.statistics.probeCount * probeStride;
+    const targets = new Float32Array(poses.length * width);
+    for (let i = 0; i < poses.length; ++i) {
+        targets.set(transport.evaluate(poses[i], kind), i * width);
+        progress('samples', (i + 1) / poses.length);
+    }
+    return targets;
+}
+
 export function trainSceneModel(proxy, options = {}, progress = () => {}, exportSamples) {
     const started = workerNow();
     const settings = {
         trainingCount: options.trainingCount ?? 192,
         heldoutCount: options.heldoutCount ?? 24,
         epochs: options.epochs ?? 220,
+        maximumBounces: checkedProbeBounceCount(options.maximumBounces),
         seed: options.seed ?? 4211,
         lightKind: options.lightKind ?? 'omni',
         adaptiveSampling: options.adaptiveSampling ?? false,
@@ -902,6 +969,14 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}, export
     }
 
     const { lightKind } = settings;
+    const local = options.localTransport === true && lightKind !== 'directional';
+    if (local) {
+        settings.localTransport = true;
+        // The global interpolator samples only omni lights. Local kernels use
+        // a separate pass over real transport residuals for both lamp types.
+        settings.refineLocal = settings.trainingCount >= 96;
+        settings.adaptiveSampling = false;
+    }
     const domain = proxy.lightDomain;
     const inputCenter = lightKind === 'directional' ? [0, 0, 0] : scaleBy(plus(domain.min, domain.max), 0.5);
     const inputScale = lightKind === 'directional' ? [1, 1, 1] : scaleBy(minus(domain.max, domain.min), 0.5);
@@ -925,14 +1000,24 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}, export
         if (!probeTransport) {
             const start = workerNow();
             progress('transport', 0);
-            getPatchTransport(proxy);
-            probeTransport = buildProbeTransport(probes, proxy, true);
+            if (local) {
+                probeTransport = createProbeGeometryGuideFromProxy(proxy, probes, {
+                    raysPerProbe: 96, spotRays: 96, maximumBounces: settings.maximumBounces,
+                });
+            } else {
+                if (settings.maximumBounces > 1) getPatchTransport(proxy);
+                probeTransport = buildProbeTransport(probes, proxy, true);
+            }
             progress('transport', 1);
             transportMs = workerNow() - start;
         }
         return probeTransport;
     };
 
+    const calibrationCount = settings.trainingCount >= 96 ? Math.min(24, Math.floor(settings.trainingCount / 8)) : 0;
+    const kernelStart = workerNow();
+    const kernels = local && learnLocalKernels(proxy, probes, settings, progress);
+    const kernelMs = local ? workerNow() - kernelStart : 0;
     let random = createRandom(settings.seed);
     const samplesStart = workerNow();
     let sampled;
@@ -944,13 +1029,19 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}, export
     const reusedSamples = sampled?.trainingCount ?? 0;
     if (!sampled) {
         const transport = getTransport();
-        if (settings.adaptiveSampling && lightKind === 'omni') {
+        if (settings.refineLocal) {
+            const poses = sampleEmitterPoses(proxy, settings, random);
+            baselineProgress('samples', 0);
+            sampled = sampleLocalTransport(proxy, kernels, probes.length, poses, settings.trainingCount, calibrationCount,
+                createRandom(settings.seed ^ 0x3e51221d), (batch, start) => sampleTargets(batch, proxy, transport,
+                    (phase, fraction) => baselineProgress(phase, (start + batch.length * fraction) / poses.length), settings));
+        } else if (settings.adaptiveSampling && lightKind === 'omni') {
             baselineProgress('samples', 0);
             sampled = sampleAdaptiveOmni(proxy, transport, settings, random, inputCenter, inputScale, baselineProgress);
         } else {
             const samples = sampleEmitterPoses(proxy, settings, random);
             baselineProgress('samples', 0);
-            const targets = computeDiffuseTargets(samples, proxy, transport, shBasisCount, baselineProgress, lightKind);
+            const targets = sampleTargets(samples, proxy, transport, baselineProgress, settings);
             sampled = { samples, targets, trainingCount: settings.trainingCount };
         }
     } else {
@@ -964,25 +1055,42 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}, export
     const { samples, targets, trainingCount, sampling } = sampled;
     const samplesEnd = workerNow();
 
-    const layers = layerSizes(probes.length, lightKind);
-    const inputs = samples.slice(0, trainingCount)
-        .map((position) => normalizeLight(position, inputCenter, inputScale));
-    progress('training', 0);
     const outputWidth = probes.length * probeStride;
-    const rank = Math.min(24, trainingCount, outputWidth);
-    const latent = makeLatentTargets(targets, inputs.length, outputWidth, rank);
-    const latentLayers = [...layers.slice(0, -1), rank];
-    const latentWeights = fitMlp(inputs, latent, latentLayers, random, (phase, fraction) => {
-        progress(phase, 0.1 + 0.85 * fraction);
-    }, settings.epochs);
-    const weights = fitRadianceReadout(inputs, targets, layers, latentWeights, lightKind);
+    // Keep boundary examples, incremental focus poses and final test labels
+    // out of the calibration split. The first 60% of the planned Halton rows
+    // are always sampled, even if adaptive sampling stops early.
+    const calibrationPoses = trainingCount >= 56 ? calibrationCount : 0;
+    const rows = Array.from({ length: trainingCount }, (_, i) => i);
+    rows.push(...rows.splice(32, calibrationPoses));
+    const fitCount = trainingCount - calibrationPoses;
+    let layers, weights, rank, fit;
+    if (local) {
+        weights = kernels;
+        layers = [inputCenter.length, weights.length / localStride, localStride, outputWidth];
+        // One coordinate sweep visits every sparse unit. Keep this budget
+        // separate from the dense Adam schedule, even for expensive scenes.
+        fit = fitLocalReadout(weights, samples, targets, rows, probes.length, Math.min(12, settings.epochs), progress,
+            calibrationPoses, settings.refineLocal ? settings.trainingCount - sampling.refinedSamples : settings.trainingCount);
+    } else {
+        layers = layerSizes(probes.length, lightKind);
+        const inputs = samples.slice(0, trainingCount)
+            .map((position) => normalizeLight(position, inputCenter, inputScale));
+        progress('training', 0);
+        rank = Math.min(24, fitCount, outputWidth);
+        const latent = makeLatentTargets(targets, fitCount, outputWidth, rank, rows);
+        const latentLayers = [...layers.slice(0, -1), rank];
+        fit = fitMlp(rows.map(i => inputs[i]), latent, latentLayers, random, (phase, fraction) => {
+            progress(phase, 0.1 + 0.85 * fraction);
+        }, settings.epochs, calibrationPoses);
+        weights = fitRadianceReadout(inputs, targets, layers, fit.weights, lightKind);
+    }
     progress('training', 1);
     const trainingEnd = workerNow();
-    const format = lightKind === 'omni' ? modelFormat : lightKind === 'spot' ? spotModelFormat : directionalModelFormat;
+    const format = local ? localTransportFormat : lightKind === 'omni' ? modelFormat : lightKind === 'spot' ? spotModelFormat : directionalModelFormat;
     const artifact = {
         format,
         ...(lightKind === 'omni' ? {} : { lightKind }),
-        activation: 'tanh',
+        activation: local ? 'local-transport' : 'tanh',
         output: 'incident-radiance-sh-rgb',
         weights,
         layers,
@@ -993,24 +1101,36 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}, export
         lightDomain: domain,
         training: {
             samples: trainingCount,
+            ...(local && lightKind === 'spot' ? { spotQuadrature: 1 } : {}),
             ...sampling,
             reusedSamples,
             newSamples: trainingCount - reusedSamples,
             focusSamples: trainingCount - baselineCount,
             heldout: settings.heldoutCount,
             epochs: settings.epochs,
+            fitEpochs: fit.fitEpochs,
+            bestEpoch: fit.bestEpoch,
+            calibrationPoses,
             seed: settings.seed,
             triangleCount: proxy.triangleCount,
             patchCount: proxy.patches.length,
-            bounces: bounceCount,
-            latentRank: rank,
+            bounces: settings.maximumBounces,
+            ...(local ? { kernels: layers[1], planeVisibility: 1 } : { latentRank: rank }),
         },
     };
     progress('verify', 0);
     const { validation, metrics } = validateTraining(artifact, samples, targets, trainingCount);
     const previousWeights = options.previousWeights;
-    if (previousWeights instanceof Float32Array && previousWeights.length === weights.length && previousWeights.every(Number.isFinite)) {
-        const { metrics: previous } = validateTraining({ ...artifact, weights: previousWeights }, samples, targets, trainingCount);
+    if (previousWeights instanceof Float32Array && previousWeights.length === weights.length
+        && (local ? validateLocalTransport(previousWeights, probes.length, layers) : previousWeights.every(Number.isFinite))) {
+        // Compare an older bound model with its own decoder, never silently
+        // reinterpret the saved gains using the new near-field integrator.
+        const previousTraining = {
+            spotQuadrature: options.previousSpotQuadrature ?? artifact.training.spotQuadrature,
+            planeVisibility: options.previousPlaneVisibility ?? artifact.training.planeVisibility,
+        };
+        const { metrics: previous } = validateTraining({ ...artifact, training: previousTraining, weights: previousWeights },
+            samples, targets, trainingCount);
         artifact.training.previousHeldoutDiffuseRelativeL2 = previous.heldoutDiffuseRelativeL2;
         artifact.training.previousHeldoutDiffuseRmse = previous.heldoutDiffuseRmse;
     }
@@ -1020,6 +1140,7 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}, export
             version: sampleCacheVersion,
             lightKind,
             recipe: makeSampleRecipe(settings, proxy),
+            ...(settings.refineLocal ? { localSampling: sampling } : {}),
             positions: probes,
             poses: samples.slice(0, trainingCount),
             targets: targets.slice(0, split),
@@ -1036,7 +1157,7 @@ export function trainSceneModel(proxy, options = {}, progress = () => {}, export
         timings: {
             transportMs,
             teacherMs: Math.max(0, samplesEnd - samplesStart - transportMs),
-            fitMs: trainingEnd - samplesEnd,
+            fitMs: trainingEnd - samplesEnd + kernelMs,
             verificationMs: finished - trainingEnd,
             totalMs: finished - started,
         },

@@ -83,11 +83,15 @@ export class NeuralPointShadow {
 
     private schedule (): void {
         if (this.unavailable || this.pending || this.timer !== null || !this.wanted || samePose(this.published, this.wanted)) return;
+        const delay = this.nextUpdate - performance.now();
+        if (delay <= 0) {
+            this.evaluate(this.wanted).catch((reason) => warn(String(reason)));
+            return;
+        }
         this.timer = setTimeout(() => {
             this.timer = null;
-            const pose = this.wanted;
-            if (pose) this.evaluate(pose).catch((reason) => warn(String(reason)));
-        }, Math.max(0, this.nextUpdate - performance.now()));
+            this.schedule();
+        }, delay);
     }
 
     private async evaluate (pose: NeuralPointShadowPose): Promise<void> {
@@ -121,7 +125,7 @@ export class NeuralPointShadow {
 
 /** The Worker owns the static capture once the first shadow map is requested. */
 export function createPointShadowSolver (
-    snapshot: ProbeSceneSnapshot,
+    acquireSnapshot: () => ProbeSceneSnapshot,
     onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
     workerScriptPath?: string,
 ): NeuralPointShadow {
@@ -129,7 +133,7 @@ export function createPointShadowSolver (
     return new NeuralPointShadow(async (position, range, resolution) => {
         if (!client) {
             client = new ProbeGeometryGuideClient(openProbeWorker(workerScriptPath));
-            await client.prepareReceiverScene(snapshot);
+            await client.prepareReceiverScene(acquireSnapshot());
         }
         return client.evaluatePointDepth(position, range, resolution);
     }, onUpdated, () => client?.destroy());

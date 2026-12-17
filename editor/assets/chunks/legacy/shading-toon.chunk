@@ -66,6 +66,12 @@ struct ToonSurface {
         att = GetDistAtt(distSqr, attRadiusSqrInv);
 
         if (IS_SPOT_LIGHT(cc_lightPos[i].w)) {
+          #if CC_USE_PROBE_SPOT_LIGHTING
+            if (cc_lightBoundingSizeVS[i].x > 0.5) {
+              illum = 1.0;
+              att = CCProbeSpotDistance(distSqr, cc_lightSizeRangeAngle[i].xyz);
+            }
+          #endif
           float cosInner = max(dot(-cc_lightDir[i].xyz, SL), 0.01);
           float cosOuter = cc_lightSizeRangeAngle[i].z;
           float litAngleScale = 1.0 / max(0.001, cosInner - cosOuter);

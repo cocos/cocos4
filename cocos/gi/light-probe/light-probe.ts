@@ -113,6 +113,11 @@ export class LightProbesData {
         return this._runtimeMovableVisibility !== null;
     }
 
+    /** @engineInternal Geometry-guided fields already reconstruct the incoming light on sparse planes. */
+    public get hasRuntimePlanarReceivers (): boolean {
+        return !!(this._runtimePlanarReceivers || this._runtimeCoarsePlanarReceivers);
+    }
+
     /** @engineInternal Precompiled receivers use the exact automatic query without a separate depth override. */
     public get hasBakedReceiverVisibility (): boolean {
         return !this._runtimeVisibility && !!this._runtimeMovableVisibility?.readBakedReceiver;
@@ -131,6 +136,18 @@ export class LightProbesData {
     /** @engineInternal Used to invalidate receiver weights independently of SH uploads. */
     public get runtimeVisibilityRevision (): number {
         return this._runtimeVisibilityRevision;
+    }
+
+    /** @engineInternal Whether a neighbouring probe can support the same visible region. */
+    public isRuntimeProbeConnected (index: number, neighbor: number): boolean {
+        const query = this._runtimeVisibility ?? this._runtimeMovableVisibility;
+        return !query || query(index, this._probes[neighbor].position);
+    }
+
+    /** @engineInternal Used only while caching receiver support for a new static layout. */
+    public getRuntimeProbeEnclosure (index: number, radius: number): number {
+        const query = this._runtimeVisibility ?? this._runtimeMovableVisibility;
+        return query?.enclosedFraction?.(index, radius) ?? 0;
     }
 
     /** @engineInternal Optional local surface solve for static box receivers. */
@@ -159,8 +176,12 @@ export class LightProbesData {
     }
 
     /** @engineInternal Enlists the corners and center of a static plane for its coarse diffuse result. */
-    public registerCoarsePlaneReceiver (points: readonly Readonly<Vec3>[], normal: Readonly<Vec3>): LocalReceiverLighting | null {
-        return this._runtimeCoarsePlanarReceivers?.register(points, normal) ?? null;
+    public registerCoarsePlaneReceiver (
+        points: readonly Readonly<Vec3>[],
+        normal: Readonly<Vec3>,
+        weights?: readonly (RuntimeProbeWeights | null)[],
+    ): LocalReceiverLighting | null {
+        return this._runtimeCoarsePlanarReceivers?.register(points, normal, weights) ?? null;
     }
 
     /** @engineInternal Installs a query for the current probe positions. */

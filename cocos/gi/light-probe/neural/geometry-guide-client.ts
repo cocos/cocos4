@@ -1,18 +1,26 @@
+import { BUILD, WEBGPU } from 'internal:constants';
 import type { IWorker } from '../../../misc/worker';
 import { warn } from '../../../core';
-import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './types';
+import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeSpotAperture } from './types';
 import type { ProbeDepthVisibilityData } from './probe-visibility';
 import type { ProbeReceiverOccluders } from './exact-probe-visibility';
 import type { PackagedGeometryGPUData, ProbeGeometryBackendName, ProbeGeometryBackendPreference, ProbeGeometryGPUBackend,
     ProbeGeometryGPUData, ProbeGeometryResidentResult } from './geometry-gpu-contract';
 import { usesPackagedGeometryWorker } from './probe-worker';
+import { createWebGPUProbeGeometry } from './geometry-webgpu';
 import type { ProbeBounceStage } from './probe-bounce-stage';
+
+// Keep the build-time choice outside the downlevel async state machine, so
+// non-WebGPU targets can discard the resident solver and its WGSL entirely.
+const residentSolver = BUILD && !WEBGPU ? null : createWebGPUProbeGeometry;
 
 export interface ProbeGeometryPose {
     input: readonly number[];
     kind: ProbeLightKind;
     range?: number;
+    aperture?: ProbeSpotAperture;
     prediction?: Float32Array;
+    confidence?: number;
 }
 
 export type ProbePlanarSite = readonly [number, number, number, number, number, number];
@@ -54,6 +62,8 @@ interface ProbeGeometryOptions {
     spotRays?: number;
     maximumBounces?: number;
     surfaceCache?: ArrayBuffer | null;
+    /** A dedicated Worker only needs the paths that its solver can request. */
+    runtimePaths?: 'main' | 'geometry';
 }
 
 interface PendingRequest {
@@ -200,7 +210,7 @@ export class ProbeGeometryGuideClient {
             receiverDistance,
             options: guideOptions,
             surfaceCache,
-            gpuData: this.preferred === 'webgpu-resident',
+            gpuData: !!residentSolver && this.preferred === 'webgpu-resident',
             cooperative: usesPackagedGeometryWorker,
         };
         const reply = await this.request(message, 30_000, encoded.transfer, usesPackagedGeometryWorker);
@@ -213,6 +223,9 @@ export class ProbeGeometryGuideClient {
         if (!Array.isArray(layout) || layout.length !== count || reply.statistics?.probeCount !== count
             || !layout.every((point) => point?.length === 3 && point.every(Number.isFinite))) {
             throw new Error('Invalid geometry-guided probe layout reply.');
+        }
+        if ((reply.statistics.maximumBounces ?? 3) !== (options?.maximumBounces ?? 3)) {
+            throw new Error('Geometry Worker returned a different bounce count. Rebuild the packaged Worker.');
         }
         if (this.preferred === 'webgpu-resident') await this.prepareGPU(reply.gpuData);
         const statistics = { ...reply.statistics, backend: this.backend, backendReason: this.backendReason };
@@ -257,11 +270,18 @@ export class ProbeGeometryGuideClient {
         sites: ProbeSurfaceCacheSites,
         fineRayCount: ProbePlanarRayCount,
         previous?: ArrayBuffer,
+        maximumBounces = 3,
     ): Promise<{ cache: ArrayBuffer | null; statistics: ProbeSurfaceCacheStatistics }> {
         const encoded = encodeSnapshot(snapshot);
         if (previous) encoded.transfer.push(previous);
         const reply = await this.request({
-            type: 'geometry-guide-bake-surface-cache', snapshot: encoded.snapshot, positions, sites, fineRayCount, surfaceCache: previous,
+            type: 'geometry-guide-bake-surface-cache',
+            snapshot: encoded.snapshot,
+            positions,
+            sites,
+            fineRayCount,
+            surfaceCache: previous,
+            maximumBounces,
         }, 90_000, encoded.transfer);
         if (reply.type !== 'geometry-guide-surface-cache-ready' || (reply.cache !== null && !(reply.cache instanceof ArrayBuffer))) {
             throw new Error('Invalid baked probe surface cache reply.');
@@ -279,6 +299,7 @@ export class ProbeGeometryGuideClient {
         coefficientCount: number,
         firstBounce: (values: Float32Array) => Promise<boolean>,
         stage?: ProbeBounceStage,
+        previewSpotRays?: number,
     ): Promise<Float32Array | null> {
         const reply = await this.request(
             {
@@ -287,6 +308,7 @@ export class ProbeGeometryGuideClient {
                 cooperative: true,
                 progressive: true,
                 ...(stage && { deferRefinement: true }),
+                ...(previewSpotRays && pose.kind === 'spot' && { previewSpotRays }),
             },
             5_000,
             [],
@@ -327,6 +349,10 @@ export class ProbeGeometryGuideClient {
 
     private async prepareGPU (packed?: PackagedGeometryGPUData): Promise<void> {
         if (this.closed) return;
+        if (!residentSolver) {
+            this.useWorker('This build does not include WebGPU.');
+            return;
+        }
         if (!packed) {
             this.useWorker('Static geometry exceeds the GPU experiment limit.');
             return;
@@ -345,8 +371,7 @@ export class ProbeGeometryGuideClient {
             spotRays: packed.spotRays,
         };
         try {
-            const { createWebGPUProbeGeometry } = await import('./geometry-webgpu');
-            const gpu = await createWebGPUProbeGeometry(data);
+            const gpu = await residentSolver(data);
             if (this.closed) gpu.destroy();
             else this.gpu = gpu;
         } catch (error) {
@@ -370,10 +395,21 @@ export class ProbeGeometryGuideClient {
         }
     }
 
-    public async prepareReceiverScene (snapshot: ProbeSceneSnapshot, surfaceCache?: ArrayBuffer | null): Promise<void> {
+    public async prepareReceiverScene (
+        snapshot: ProbeSceneSnapshot,
+        surfaceCache?: ArrayBuffer | null,
+        maximumBounces?: number,
+        runtimePaths?: 'box' | 'coarse' | 'fine',
+    ): Promise<void> {
         const encoded = encodeSnapshot(snapshot);
         if (surfaceCache) encoded.transfer.push(surfaceCache);
-        const message = { type: 'geometry-guide-init-receiver-scene', snapshot: encoded.snapshot, surfaceCache };
+        const message = {
+            type: 'geometry-guide-init-receiver-scene',
+            snapshot: encoded.snapshot,
+            surfaceCache,
+            maximumBounces: maximumBounces ?? 3,
+            runtimePaths,
+        };
         const reply = await this.request(message, 30_000, encoded.transfer);
         if (reply.type !== 'geometry-guide-receivers-ready' || reply.statistics?.probeCount !== 0) {
             throw new Error('Invalid local probe receiver scene.');

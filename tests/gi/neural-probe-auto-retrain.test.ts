@@ -2,19 +2,23 @@ import { webcrypto } from 'node:crypto';
 import { TextEncoder } from 'node:util';
 import { director, Director } from '../../cocos/game/director';
 import { SphereLight } from '../../cocos/3d/lights/sphere-light-component';
+import { SpotLight } from '../../cocos/3d/lights/spot-light-component';
 import JsonAsset from '../../cocos/asset/assets/json-asset';
+import { BufferAsset } from '../../cocos/asset/assets/buffer-asset';
 import { Node } from '../../cocos/scene-graph/node';
 import { Scene } from '../../cocos/scene-graph/scene';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
 import type { NeuralSceneCapture } from '../../cocos/gi/light-probe/neural-scene';
 import type { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import * as cache from '../../cocos/gi/light-probe/neural/cache';
+import { NeuralProbeSurfaceQuality, ProbeLocalReceivers } from '../../cocos/gi/light-probe/neural/local-receivers';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
+import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/neural/receiver-visibility';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { saveProbeModelsInCreator } from '../../cocos/gi/light-probe/neural/creator-preview';
 import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from '../../cocos/gi/light-probe/neural/model-asset';
 import type { ProbeModel, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/neural/types';
-import { neuralProbeModelFormat } from '../../cocos/gi/light-probe/neural/worker-source';
+import { neuralProbeModelFormat, neuralProbeSpotModelFormat } from '../../cocos/gi/light-probe/neural/worker-source';
 
 jest.mock('internal:constants', () => ({ ...jest.requireActual('internal:constants'), PREVIEW: true, JSB: false }));
 jest.mock('../../cocos/gi/light-probe/neural/probe-worker', () => ({ ...jest.requireActual('../../cocos/gi/light-probe/neural/probe-worker') }));
@@ -50,6 +54,47 @@ afterEach(() => {
 afterAll(() => {
     if (previousCrypto) Object.defineProperty(globalThis, 'crypto', previousCrypto);
     else Reflect.deleteProperty(globalThis, 'crypto');
+});
+
+test('only model occlusion sends a copy of the geometry prefix, preserving the original cache for baking', () => {
+    const volume = new NeuralProbeVolume();
+    const asset = new BufferAsset();
+    const bytes = new ArrayBuffer(512);
+    const header = new DataView(bytes);
+    header.setUint32(0, 0x4353504e, true);
+    header.setUint32(4, 5, true);
+    header.setUint32(20, 128, true);
+    asset._nativeAsset = bytes;
+    volume.surfaceCacheAsset = asset;
+    expect(volume.copySurfaceCacheBytes(false, true)).toBeUndefined();
+    const prefix = volume.copySurfaceCacheBytes(true, true)!;
+    expect(prefix.byteLength).toBe(128);
+    new Uint8Array(prefix).fill(0);
+    expect(header.getUint32(4, true)).toBe(5);
+    expect(volume.copySurfaceCacheBytes(true)!.byteLength).toBe(512);
+    header.setUint32(20, 513, true);
+    expect(volume.copySurfaceCacheBytes(true, true)).toBeUndefined();
+    header.setUint32(4, 4, true);
+    expect(volume.copySurfaceCacheBytes(true, true)!.byteLength).toBe(512);
+});
+
+test('Creator preview still asks the Worker for precomputed receiver visibility', async () => {
+    const asset = new BufferAsset();
+    const bytes = new ArrayBuffer(16);
+    const header = new DataView(bytes);
+    header.setUint32(0, 0x5253504e, true);
+    header.setUint32(4, 4, true);
+    asset._nativeAsset = bytes;
+    const client = { decodeReceiverVisibilityCache: jest.fn().mockResolvedValue(undefined) };
+    const occluders = {
+        bounds: new Float32Array([-1, -1, 3, 1, 1, 3]),
+        links: new Int32Array([0, 1, -1, -1]),
+        triangles: new Float32Array([-1, -1, 3, 2, 0, 0, 1, 2, 0]),
+        surfaceBias: 0.001,
+    };
+    await prepareReceiverVisibility([], { occluders }, client, asset, () => true);
+    expect(client.decodeReceiverVisibilityCache).toHaveBeenCalledWith(bytes);
+    asset.destroy();
 });
 
 function mockTrainingWorkers () {
@@ -660,14 +705,94 @@ test('only the final settled edit captures, clears a stale field and reuses a ma
     expect(saveProbeModelsInCreator).toHaveBeenCalledTimes(1);
 });
 
-test.each([true, false])('packaged hybrid keeps the latest lamp and handles Worker deferred-bounce support %s', async (supported) => {
-    const { state, volume, apply, light, lightNode } = await fixture();
+test('a late hybrid first bounce skips queued spotlight poses, then restores full quality after settling', async () => {
+    const { state, volume, apply, lightNode, makeModel, snapshot } = await fixture();
+    const spot = lightNode.addComponent(SpotLight);
+    volume.lights = [spot];
+    Object.defineProperty(spot, 'enabledInHierarchy', { value: true });
+    jest.spyOn(spot, 'luminousFlux', 'get').mockReturnValue(100);
+    const key = (await cache.sceneModelKeys(snapshot, volume.getProbePlacement(), ['spot'])).get('spot')!;
+    const output = volume.probeCount * 27;
+    volume.modelAsset!.json = serializeProbeModels([{
+        ...makeModel(key),
+        format: neuralProbeSpotModelFormat, lightKind: 'spot', layers: [8, 48, 48, output],
+        weights: new Float32Array(48 * 9 + (48 + output) * 49), inputCenter: Array(8).fill(0), inputScale: Array(8).fill(1),
+        validation: [{ position: [0, 0, 0, 0, 0, -1, 0.8, 0.3], expected: new Float32Array(output) }],
+    }]);
+    volume.geometryGuidedIndirect = true;
+    volume.surfaceLightingQuality = NeuralProbeSurfaceQuality.High;
+    apply.mockReturnValue({
+        setRuntimeCoefficients: jest.fn(), setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
+        setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
+    } as unknown as LightProbesData);
+    const workers = mockTrainingWorkers();
+    const bridge = jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker');
+    bridge.usesPackagedGeometryWorker = true;
+    const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+        const created = workers.next();
+        const startup = state.start();
+        const worker = await Promise.race([created, startup.then(() => { throw Error(state.state.error); })]);
+        const last = () => worker.postMessage.mock.lastCall![0];
+        const move = (x: number): void => { lightNode.setPosition(x, 0, 0); state.update(); };
+        const reply = (id: number, first = false): void => worker.onmessage?.({ data: {
+            id, type: first ? 'geometry-guide-first-bounce' : 'geometry-guide-result',
+            values: [new Float32Array(output).fill(0.5).buffer],
+        } });
+        worker.onmessage?.({ data: {
+            type: 'geometry-guide-ready', id: last().id, deferredBounces: true, statistics: { probeCount: 8 },
+            visibility: { depths: new Uint16Array(8).fill(0xffff).buffer, resolution: 1, maxDistance: 30 },
+        } });
+        await flush();
+        reply(last().id);
+        await startup;
+        move(0.1);
+        await flush();
+        const first = last();
+        expect(first.previewSpotRays).toBeUndefined();
+        move(0.2);
+        move(0.3);
+        expect(last()).toBe(first);
+        reply(first.id, true);
+        await flush();
+        // No third update is necessary to fill the free Worker slot.
+        const replacement = last();
+        expect(replacement).toMatchObject({ type: 'geometry-guide-evaluate', previewSpotRays: 48, progressive: true });
+        expect(replacement.poses[0].input[0]).toBe(0.3);
+        expect(replacement.poses[0].prediction).toBeInstanceOf(ArrayBuffer);
+        const calls = worker.postMessage.mock.calls;
+        expect(calls[calls.length - 2][0]).toMatchObject({ id: first.id, resume: false, interrupt: true });
+        reply(replacement.id, true);
+        director.emit(Director.EVENT_AFTER_DRAW);
+        await flush();
+        expect(last()).toMatchObject({ id: replacement.id, resume: true });
+        reply(replacement.id);
+        await flush();
+        move(0.4);
+        await flush();
+        expect(last().poses[0].input[0]).toBe(0.4);
+        expect(last().previewSpotRays).toBeUndefined();
+    } finally {
+        bridge.usesPackagedGeometryWorker = false;
+        workers.restore();
+    }
+});
+
+test.each([
+    { supported: true, error: 0.6, confidence: 0.64 },
+    { supported: false, error: 0, confidence: 1 },
+    { supported: true, error: 1.2, confidence: 0 },
+])('packaged hybrid handles deferred bounces $supported with held-out error $error', async ({ supported, error, confidence }) => {
+    const { state, volume, apply, light, lightNode, makeModel, sourceKeyFor, snapshot } = await fixture();
+    const model = makeModel(await sourceKeyFor(snapshot));
+    model.metrics.heldoutDiffuseRelativeL2 = error;
+    volume.modelAsset!.json = serializeProbeModels([model]);
     Object.defineProperty(light, 'enabledInHierarchy', { value: true });
     jest.spyOn(light, 'luminousFlux', 'get').mockReturnValue(100);
     volume.geometryGuidedIndirect = true;
     const values: number[] = [];
     apply.mockReturnValue({
-        setRuntimeCoefficients: (sh: Float32Array): void => { values.push(sh[0]); },
+        setRuntimeCoefficients: (sh: Float32Array | null): void => { values.push(sh?.[0] ?? 0); },
         setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
     } as unknown as LightProbesData);
@@ -695,18 +820,26 @@ test.each([true, false])('packaged hybrid keeps the latest lamp and handles Work
         const last = () => worker.postMessage.mock.lastCall![0];
         expect(last()).toMatchObject({ type: 'geometry-guide-evaluate', packaged: true });
         expect(last().progressive).toBeUndefined();
+        expect(last().poses[0].confidence).toBeCloseTo(confidence);
+        expect(!!last().poses[0].prediction).toBe(confidence > 0);
         reply(last().id, 1);
         await startup;
         expect(state.state.phase).toBe('ready');
         expect(state.state.geometryGuidance?.status).toBe('ready');
+        expect(state.state.geometryOnlyKinds).toEqual(confidence ? [] : ['omni']);
         const base = values[0];
         expect(base).toBeGreaterThan(0);
 
+        const localLights = jest.spyOn(ProbeLocalReceivers.prototype, 'setLights');
+        for (let frame = 0; frame < 10; ++frame) state.update();
+        expect(localLights).not.toHaveBeenCalled();
         lightNode.setPosition(0.1, 0, 0);
         state.update();
+        expect(localLights).toHaveBeenCalledTimes(3);
         await flush();
         const moved = last();
-        expect(moved.poses[0].prediction).toBeInstanceOf(ArrayBuffer);
+        if (confidence) expect(moved.poses[0].prediction).toBeInstanceOf(ArrayBuffer);
+        else expect(moved.poses[0].prediction).toBeUndefined();
         if (!supported) {
             expect(moved.progressive).toBeUndefined();
             reply(moved.id, 0.6);
@@ -724,8 +857,12 @@ test.each([true, false])('packaged hybrid keeps the latest lamp and handles Work
         await flush();
         expect(last()).toMatchObject({ id: moved.id, resume: true });
         lightNode.setPosition(0.2, 0, 0);
+        // Without inference, the replacement request follows the interrupt synchronously.
+        const firstNewCall = worker.postMessage.mock.calls.length;
         state.update();
-        expect(last()).toMatchObject({ id: moved.id, resume: false, interrupt: true, packaged: true });
+        expect(worker.postMessage.mock.calls[firstNewCall][0]).toMatchObject({
+            id: moved.id, resume: false, interrupt: true, packaged: true,
+        });
         await flush();
         const latest = last();
         expect(latest.poses[0].input).toEqual([0.2, 0, 0]);
@@ -737,11 +874,39 @@ test.each([true, false])('packaged hybrid keeps the latest lamp and handles Work
         await flush();
         reply(latest.id, 0.8);
         await flush();
-        expect(values[values.length - 1]).toBeCloseTo(base * 0.8);
         const requests = worker.postMessage.mock.calls.length;
+        expect(values[values.length - 1]).toBeGreaterThan(base * 0.4);
+        expect(values[values.length - 1]).toBeLessThan(base * 0.8);
+        for (let i = 0; i < 4; ++i) state.update();
+        expect(values[values.length - 1]).toBeCloseTo(base * 0.8);
         state.update();
         await flush();
         expect(worker.postMessage).toHaveBeenCalledTimes(requests);
+
+        localLights.mockClear();
+        volume.indirectIntensity *= 2;
+        state.update();
+        expect(localLights).toHaveBeenCalledTimes(3);
+        const tint = localLights.mock.calls[0][0][0].tint;
+        volume.indirectIntensity = 0;
+        state.update();
+        expect(localLights).toHaveBeenLastCalledWith([]);
+        expect(values[values.length - 1]).toBe(0);
+        volume.indirectIntensity = 1;
+        state.update();
+        expect(localLights).toHaveBeenCalledTimes(9);
+        expect(localLights.mock.calls[8][0][0].tint[0] * 2).toBeCloseTo(tint[0]);
+
+        // Switching to the model keeps the trained weights and creates no second training job.
+        const bound = state.state.models;
+        volume.geometryGuidedIndirect = false;
+        state.update();
+        await flush();
+        expect(state.state.phase).toBe('ready');
+        expect(state.state.geometryGuidance).toBeUndefined();
+        expect(state.state.models).toBe(bound);
+        expect(state.state.modelSource).toBe('asset');
+        expect(worker.terminate).toHaveBeenCalled();
     } finally {
         bridge.usesPackagedGeometryWorker = false;
         workers.restore();

@@ -50,6 +50,11 @@
           vec4 shadowPos = vec4(0.0), shadowPosWithDepthBias = vec4(0.0);
           if (CCSurfacesLightingEnableShadow(lightingData.NoL)) {
             shadowPos = cc_matLightViewProj * vec4(worldPos, 1.0);
+            #if CC_USE_PROBE_SPOT_LIGHTING
+              if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightBoundingSizeVS[i].x > 0.5) {
+                shadowPos = CCProbeSpotShadowPosition(shadowPos, lightingData.N, lightingData.NoL, shadowBias.y);
+              }
+            #endif
             shadow = CCSpotShadowFactorBase(shadowPosWithDepthBias, shadowPos, worldPos, shadowBias);
           }
           #if CC_SURFACES_LIGHTING_TRANSMIT_DIFFUSE && CC_SURFACES_LIGHTING_USE_SHADOWMAP_TRANSMIT
@@ -85,6 +90,11 @@
 
         float angleAtt = 1.0;
         if (IS_SPOT_LIGHT(cc_lightPos[i].w)) {
+          #if CC_USE_PROBE_SPOT_LIGHTING
+            if (cc_lightBoundingSizeVS[i].x > 0.5) {
+              distAtt = CCProbeSpotDistance(lightingData.distToLightSqr, cc_lightSizeRangeAngle[i].xyz);
+            }
+          #endif
           angleAtt = CCSurfacesLightingCalculateAngleAttenuationWithStrength(lightingData, cc_lightSizeRangeAngle[i], -cc_lightDir[i].xyz, cc_lightBoundingSizeVS[i].w);
         }
 

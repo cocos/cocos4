@@ -127,6 +127,12 @@ vec4 CCClusterShadingAdditive (StandardSurface s, vec4 shadowPos) {
     vec3 lspec = specular * CalcSpecular(s.roughness, SNH, SH, N);
 
     if (IS_SPOT_LIGHT(light.cc_lightPos.w)) {
+      #if CC_USE_PROBE_SPOT_LIGHTING
+        if (light.cc_lightBoundingSizeVS.x > 0.5) {
+          illum = 1.0;
+          att = CCProbeSpotDistance(distSqr, light.cc_lightSizeRangeAngle.xyz);
+        }
+      #endif
       float cosInner = max(dot(-light.cc_lightDir.xyz, SL), 0.01);
       float cosOuter = light.cc_lightSizeRangeAngle.z;
       float litAngleScale = 1.0 / max(0.001, cosInner - cosOuter);
@@ -139,7 +145,12 @@ vec4 CCClusterShadingAdditive (StandardSurface s, vec4 shadowPos) {
     float shadow = 1.0;
     #if CC_RECEIVE_SHADOW && CC_SHADOW_TYPE == CC_SHADOW_MAP
       if (IS_SPOT_LIGHT(light.cc_lightPos.w)  && light.cc_lightSizeRangeAngle.w > 0.0) {
-        shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);
+        #if CC_USE_PROBE_SPOT_LIGHTING
+          vec4 receiverPos = light.cc_lightBoundingSizeVS.x > 0.5 ? CCProbeSpotShadowPosition(shadowPos, N, SNL, s.shadowBias.y) : shadowPos;
+          shadow = CCSpotShadowFactorBase(receiverPos, position, s.shadowBias);
+        #else
+          shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);
+        #endif
       }
     #endif
     #if CC_USE_NEURAL_POINT_SHADOW && !USE_INSTANCING && defined(CC_NEURAL_POINT_SHADOW_INCLUDED)

@@ -1,7 +1,7 @@
 import { Mat4, Vec3, Vec4 } from '../../cocos/core';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
-import { readReceiverVisibilityCache } from '../../cocos/gi/light-probe/neural/receiver-visibility-cache';
+import { prepareReceiverVisibilityCache, readReceiverVisibilityCache } from '../../cocos/gi/light-probe/neural/receiver-visibility-cache';
 import { SH } from '../../cocos/gi/light-probe/sh';
 import { Director, director } from '../../cocos/game/director';
 import { API } from '../../cocos/gfx';
@@ -266,6 +266,44 @@ test('shared receiver cells omit fully blocked donors and skip masks for fully v
     surface.dispose();
 });
 
+test.each([32, 64] as const)('shared visibility retains the full filtered footprint of each %i-wide mask', (resolution) => {
+    const weights = Array.from({ length: 16 }, () => ({ indices: [127, 5], weights: [0.25, 0.75] }));
+    const shape = {
+        points: Array.from({ length: 16 }, () => new Vec3()),
+        edgeU: new Vec3(1, 0, 0), edgeV: new Vec3(0, 0, 1), normal: new Vec3(0, 1, 0), projection: new Float32Array(8),
+    };
+    // Enumerate the taps independently from the CPU word masks, including
+    // the outer clamped edges, the grid seams and the 64-wide word boundary.
+    const cells = Array.from({ length: 3 }, () => new Set<number>());
+    for (let step = 0; step <= resolution * 12; ++step) {
+        const uv = step / (resolution * 12);
+        const lower = Math.floor(uv * resolution - 0.5);
+        const cell = cells[Math.min(2, Math.floor(3 * uv))];
+        for (let tap = -1; tap <= 2; ++tap) {
+            cell.add(Math.max(0, Math.min(resolution - 1, lower + tap)));
+        }
+    }
+    for (let x = 0; x < resolution; ++x) {
+        const y = (x * 7) % resolution;
+        const sparse = new Uint32Array(resolution * resolution / 32);
+        sparse[(y * resolution + x) >>> 5] = 1 << (x % 32);
+        const dense = sparse.map((bits) => ~bits);
+        const surface = new NeuralSurfaceProbeSamples(new LightProbesData(), new Mat4(), shape, false, {
+            weights, resolution, ids: [5, 127], masks: [dense, sparse], blockers: [],
+        });
+        const update = jest.fn();
+        surface.uploadSharedLayout({ gfxAPI: API.WEBGL2 } as Device, { update } as unknown as Buffer);
+        const metadata = new Float32Array(update.mock.calls[0][0]).subarray(UBONeuralSurfaceSH.PROBE_SH_OFFSET);
+        for (let cell = 0; cell < 9; ++cell) {
+            const touches = cells[cell % 3].has(x) && cells[Math.floor(cell / 3)].has(y);
+            const start = 144 * 4 + cell * 16;
+            const count = metadata[180 * 4 + cell];
+            expect(Array.from(metadata.slice(start, start + count))).toEqual(touches ? [127 + 2 * 128, 5 + 128] : [127]);
+        }
+        surface.dispose();
+    }
+});
+
 test('shared receiver cells keep all sixteen distinct donors when four corners do not overlap', () => {
     const weights = Array.from({ length: 16 }, (_, site) => ({
         indices: [4 * site, 4 * site + 1, 4 * site + 2, 4 * site + 3], weights: [0.25, 0.25, 0.25, 0.25],
@@ -443,7 +481,7 @@ test('a slow receiver consumes its frame allowance without starving background r
     }
 });
 
-test('precompiled receiver data requires exact geometry, probe topology, and world samples', () => {
+test('precompiled receiver data requires exact geometry, probe topology, and world samples', async () => {
     const data = new LightProbesData();
     const probes = [new Vec3(), new Vec3(4, 0, 0), new Vec3(0, 4, 0), new Vec3(0, 0, 4)];
     data.updateProbes(probes);
@@ -515,6 +553,22 @@ test('precompiled receiver data requires exact geometry, probe topology, and wor
     const corrupted = raw.slice(0);
     new Uint8Array(corrupted)[100] ^= 0x80;
     expect(readReceiverVisibilityCache(corrupted, positions, geometry)).toBeUndefined();
+    const container = raw.slice(0, 12);
+    new DataView(container).setUint32(4, 4, true);
+    const scratch = raw.slice(0);
+    const unpack = jest.fn(async () => scratch);
+    expect(await prepareReceiverVisibilityCache(container, async () => { throw new Error('cancelled'); })).toBeUndefined();
+    const [firstKey, secondKey] = await Promise.all([
+        prepareReceiverVisibilityCache(container, unpack),
+        prepareReceiverVisibilityCache(container, unpack),
+    ]);
+    expect(firstKey).toBe(container);
+    expect(secondKey).toBe(firstKey);
+    new Uint8Array(scratch).fill(0);
+    expect(await prepareReceiverVisibilityCache(container, unpack)).toBe(firstKey);
+    expect(unpack).toHaveBeenCalledTimes(1);
+    expect(readReceiverVisibilityCache(container, positions, geometry)!(shape, data.tetrahedrons)).toEqual(baked);
+    expect(readReceiverVisibilityCache(container, positions, changed)).toBeUndefined();
 
     data.setRuntimeMovableVisibility((index) => index === 1);
     const reference = new NeuralSurfaceProbeSamples(data, new Mat4(), shape);
@@ -522,4 +576,38 @@ test('precompiled receiver data requires exact geometry, probe topology, and wor
     reference.update(0.1);
     first.update(0.1);
     expect(new Uint32Array(first.buffer)).toEqual(new Uint32Array(reference.buffer));
+});
+
+test('shared blocker lists preserve order at boundaries, empty cells and maximum segment count', () => {
+    const { PROBE_SH_OFFSET, MAX_BLOCKERS } = UBONeuralSurfaceSH;
+    const weights = Array.from({ length: 16 }, () => ({ indices: [1], weights: [1] }));
+    const surface = new NeuralSurfaceProbeSamples(new LightProbesData(), new Mat4(), {
+        points: Array.from({ length: 16 }, () => new Vec3()),
+        edgeU: new Vec3(1, 0, 0), edgeV: new Vec3(0, 0, 1), normal: new Vec3(0, 1, 0), projection: new Float32Array(8),
+    }, false, { weights, resolution: 32, ids: [1], masks: [new Uint32Array(32).fill(0xffffffff)], blockers: [] });
+    const update = jest.fn();
+    const counts = 183 * 4;
+    const ids = 186 * 4;
+    function pack (segments: number[][]): Float32Array {
+        surface.values[UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET] = segments.length;
+        surface.values.set(segments.flat(), UBONeuralSurfaceSH.BLOCKERS_OFFSET);
+        surface.uploadSharedLayout({ gfxAPI: API.WEBGL2 } as Device, { update } as unknown as Buffer);
+        return new Float32Array(update.mock.calls[update.mock.calls.length - 1][0]).subarray(PROBE_SH_OFFSET);
+    }
+    const boundary = 1 / 3 + 0.000009;
+    const list = pack([[0.89, 0.87, 0.9, 0.8], [boundary, 0.12, boundary, 0.2], [0.01, 0.02, 0.2, 0.2]]);
+    expect(Array.from(list.slice(counts, counts + 9))).toEqual([3, 2, 1, 1, 1, 1, 1, 1, 2]);
+    expect(Array.from(list.slice(ids, ids + 2))).toEqual([1, 2]);
+    expect(list[ids + MAX_BLOCKERS]).toBe(1);
+    expect(list[ids + 8 * MAX_BLOCKERS]).toBe(0);
+    const all = pack(Array.from({ length: MAX_BLOCKERS }, () => [0.01, 0.01, 0.99, 0.99]));
+    for (let cell = 0; cell < 9; ++cell) {
+        expect(all[counts + cell]).toBe(MAX_BLOCKERS + 1);
+        const start = ids + cell * MAX_BLOCKERS;
+        expect(Array.from(all.slice(start, start + MAX_BLOCKERS))).toEqual(Array.from({ length: MAX_BLOCKERS }, (_, i) => i));
+    }
+    const empty = pack([]);
+    expect(Array.from(empty.slice(counts, counts + 9))).toEqual(Array(9).fill(1));
+    expect(PROBE_SH_OFFSET + ids + 9 * MAX_BLOCKERS).toBeLessThanOrEqual(UBONeuralSurfaceSH.PROBE_MASK_OFFSET);
+    surface.dispose();
 });

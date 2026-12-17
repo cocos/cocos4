@@ -1247,6 +1247,7 @@ export interface ILightProbeNode {
 
 /** @engineInternal Scene-local runtime data from a NeuralProbeVolume. */
 export interface NeuralProbeField {
+    readonly usesLight?: (light: object) => boolean;
     readonly owner: object;
     readonly id: string;
     readonly priority: number;
@@ -1262,6 +1263,17 @@ export interface NeuralProbeField {
 @ccclass('cc.LightProbeInfo')
 export class LightProbeInfo {
     private _neuralProbeFields = new Map<object, NeuralProbeField>();
+
+    /** @engineInternal Independent of SH readiness, receiver bounds and indirect gain. */
+    public get hasRuntimeProbeVolumes (): boolean { return this._neuralProbeFields.size !== 0; }
+
+    /** @engineInternal Query once per submitted light, independent of receiver count or indirect gain. */
+    public usesRuntimeProbeLight (light: object): boolean {
+        for (const field of this._neuralProbeFields.values()) {
+            if (field.usesLight?.(light)) return true;
+        }
+        return false;
+    }
 
     /** @engineInternal */
     public findNeuralProbeField (center: Readonly<Vec3>, source: 'indirect' | 'point-shadow' = 'indirect'): NeuralProbeField | null {

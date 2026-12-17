@@ -1,4 +1,4 @@
-import { compressedSurfaceCacheRevision, compressGeometrySurfaceCachePayload,
+import { compressedSurfaceCacheRevision, splitSurfaceCacheRevision, compressGeometrySurfaceCachePayload,
     decompressGeometrySurfaceCachePayload } from './geometry-surface-cache-compression.mjs';
 
 /** Exact, versioned static ray paths for a single captured scene. Bump the
@@ -13,7 +13,18 @@ const defaultFileBytes = 8 * 1024 * 1024;
 const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const probePath = 0;
 const planarPath = 1;
-const planarBounceCount = 2;
+const planarBounceLimit = 2;
+
+// Planar surface refinement is an auxiliary solver. Keep its old cost cap while
+// allowing one-bounce scenes to exclude all higher-order contributions.
+export function planarBounceCount(maximumBounces) {
+    return Math.min(maximumBounces, planarBounceLimit);
+}
+
+export function checkedProbeBounceCount(count = defaultProbeBounceCount) {
+    if (!Number.isInteger(count) || count < 1 || count > 4) throw new RangeError('Invalid diffuse probe bounce count.');
+    return count;
+}
 export const defaultProbeRayCount = 96;
 export const defaultProbeBounceCount = 3;
 export const boxReceiverRayCount = 256;
@@ -58,8 +69,8 @@ function pathKey(kind, site, rays, bounces) {
 }
 
 function validPathSettings(kind, rays, bounces) {
-    if (kind === probePath) return rays >= 12 && rays <= 512 && bounces >= 1 && bounces <= 3;
-    return kind === planarPath && (rays === 32 || rays === 64 || rays === 96) && bounces === planarBounceCount;
+    if (kind === probePath) return rays >= 12 && rays <= 512 && bounces >= 1 && bounces <= 4;
+    return kind === planarPath && (rays === 32 || rays === 64 || rays === 96) && bounces >= 1 && bounces <= planarBounceLimit;
 }
 
 /** Store the selected triangle for each recorded ray step. Replaying a
@@ -108,10 +119,98 @@ class SurfaceRayTrace {
     }
 }
 
+function keepsPath(role, kind, rays) {
+    if (role === 'all') return true;
+    if (kind === probePath) {
+        return role === 'box' ? rays === boxReceiverRayCount
+            : (role === 'main' || role === 'geometry') && rays === defaultProbeRayCount;
+    }
+    return role === 'fine' || ((role === 'coarse' || role === 'geometry') && rays === coarsePlanarRayCount);
+}
+
+// Worker sessions only need site -> path. Keep the decoded records in one
+// byte array and index their offsets, not one JS object and string per site.
+// The immutable table is at most half full. A collision must match every
+// Float64 coordinate (including signed zero) before a path can be reused.
+const hashCoordinate = new Float64Array(1);
+const hashWords = new Uint32Array(hashCoordinate.buffer);
+class RuntimePaths {
+    constructor(bytes, capacity, stride) {
+        this.bytes = bytes;
+        this.view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        this.slots = new Uint32Array(1 << Math.ceil(Math.log2(Math.max(2, capacity * 2))));
+        this.stride = stride;
+        this.size = 0;
+        this.pathBytes = 0;
+    }
+
+    slot(kind, site, rays, bounces) {
+        const header = (rays << 16) | (bounces << 8) | kind;
+        let hash = header;
+        for (let i = 0; i < site.length; ++i) {
+            hashCoordinate[0] = site[i];
+            hash = Math.imul(Math.imul(hash ^ hashWords[0], 16777619) ^ hashWords[1], 16777619);
+        }
+        const mask = this.slots.length - 1;
+        let index = (hash ^ (hash >>> 16)) & mask;
+        while (this.slots[index]) {
+            const offset = this.slots[index] - 1;
+            if (this.view.getUint32(offset, true) === header) {
+                let i = 0;
+                while (i < site.length && Object.is(this.view.getFloat64(offset + 8 + i * 8, true), site[i])) ++i;
+                if (i === site.length) break;
+            }
+            index = (index + 1) & mask;
+        }
+        return index;
+    }
+
+    get(kind, site, rays, bounces) {
+        if (site.length !== (kind === probePath ? 3 : 6) || !Number.isInteger(rays) || !Number.isInteger(bounces)
+            || !validPathSettings(kind, rays, bounces)) return;
+        const offset = this.slots[this.slot(kind, site, rays, bounces)] - 1;
+        if (offset < 0) return;
+        const start = offset + 8 + site.length * 8;
+        return this.bytes.subarray(start, start + this.view.getUint32(offset + 4, true) * this.stride);
+    }
+
+    insert(kind, site, rays, bounces, offset, length) {
+        const index = this.slot(kind, site, rays, bounces);
+        if (this.slots[index]) return false;
+        this.slots[index] = offset + 1;
+        ++this.size;
+        this.pathBytes += length;
+        return true;
+    }
+
+    // Narrow only after validating the entire input, including records that
+    // belong to other solvers. Copy the kept records to release the large buffer.
+    project(starts, count, byteLength) {
+        if (!starts || count === this.size) return this;
+        const subset = new RuntimePaths(new Uint8Array(byteLength), count, this.stride);
+        const site = [];
+        let cursor = 0;
+        for (let i = 0; i < count; ++i) {
+            const start = starts[i];
+            const kind = this.view.getUint8(start);
+            const length = this.view.getUint32(start + 4, true) * this.stride;
+            site.length = kind === planarPath ? 6 : 3;
+            for (let j = 0; j < site.length; ++j) site[j] = this.view.getFloat64(start + 8 + j * 8, true);
+            const size = 8 + site.length * 8 + length;
+            subset.bytes.set(this.bytes.subarray(start, start + size), cursor);
+            subset.insert(kind, site, this.view.getUint16(start + 2, true), this.view.getUint8(start + 1), cursor, length);
+            cursor += size;
+        }
+        return subset;
+    }
+}
+
 class GeometrySurfaceCache {
-    constructor(snapshot) {
+    constructor(snapshot, workerOwned = false) {
         const { positions, albedos, twoSided, lightDomain: { min, max } } = snapshot;
-        this.snapshot = {
+        // A runtime Worker already owns an immutable snapshot for its proxy.
+        // Authoring caches still need independent copies for invalidation.
+        this.snapshot = workerOwned ? snapshot : {
             positions: positions.slice(),
             albedos: albedos.slice(),
             twoSided: twoSided?.slice(),
@@ -121,6 +220,7 @@ class GeometrySurfaceCache {
         this.recordBytes = this.triangleBytes + 2;
         this.hierarchy = null;
         this.entries = new Map();
+        this.runtimePaths = null;
         this.pathBytes = 0;
         this.bvhHits = 0;
         this.probeHits = 0;
@@ -141,7 +241,8 @@ class GeometrySurfaceCache {
     }
 
     findProbe(site, rays, bounces) {
-        const paths = this.entries.get(pathKey(probePath, site, rays, bounces))?.paths;
+        const paths = this.runtimePaths?.get(probePath, site, rays, bounces)
+            ?? this.entries.get(pathKey(probePath, site, rays, bounces))?.paths;
         if (paths) ++this.probeHits;
         return paths;
     }
@@ -150,38 +251,41 @@ class GeometrySurfaceCache {
         this.rememberPath(probePath, site, rays, bounces, paths);
     }
 
-    findPlanar(site, rays) {
-        const paths = this.entries.get(pathKey(planarPath, site, rays, planarBounceCount))?.paths;
+    findPlanar(site, rays, bounces = planarBounceLimit) {
+        const paths = this.runtimePaths?.get(planarPath, site, rays, bounces)
+            ?? this.entries.get(pathKey(planarPath, site, rays, bounces))?.paths;
         if (paths) ++this.planarHits;
         return paths;
     }
 
-    rememberPlanar(site, rays, paths) {
-        this.rememberPath(planarPath, site, rays, planarBounceCount, paths);
+    rememberPlanar(site, rays, paths, bounces = planarBounceLimit) {
+        this.rememberPath(planarPath, site, rays, bounces, paths);
     }
 
     rememberPath(kind, site, rays, bounces, paths) {
         const key = pathKey(kind, site, rays, bounces);
-        if (this.entries.has(key) || this.entries.size >= maximumEntries
+        if (this.entries.has(key) || this.runtimePaths?.get(kind, site, rays, bounces)
+            || this.entries.size + (this.runtimePaths?.size ?? 0) >= maximumEntries
             || this.pathBytes + paths.byteLength > maximumPathBytes) return;
         this.entries.set(key, { kind, site: Array.from(site), rays, bounces, paths });
         this.pathBytes += paths.byteLength;
     }
 
     discardPaths() {
+        this.runtimePaths = null;
         this.entries.clear();
         this.pathBytes = 0;
     }
 
-    retainLayout(positions, sites, fineRayCount) {
+    retainLayout(positions, sites, fineRayCount, maximumBounces = defaultProbeBounceCount) {
         const keys = new Set();
         const collect = (points, kind, rays, bounces) => {
             for (const point of points) keys.add(pathKey(kind, point, rays, bounces));
         };
-        collect(positions, probePath, defaultProbeRayCount, defaultProbeBounceCount);
-        collect(sites.boxes, probePath, boxReceiverRayCount, defaultProbeBounceCount);
-        collect(sites.coarse, planarPath, coarsePlanarRayCount, planarBounceCount);
-        collect(sites.fine, planarPath, fineRayCount, planarBounceCount);
+        collect(positions, probePath, defaultProbeRayCount, maximumBounces);
+        collect(sites.boxes, probePath, boxReceiverRayCount, maximumBounces);
+        collect(sites.coarse, planarPath, coarsePlanarRayCount, planarBounceCount(maximumBounces));
+        collect(sites.fine, planarPath, fineRayCount, planarBounceCount(maximumBounces));
         for (const [key, { paths }] of this.entries) {
             if (keys.has(key)) continue;
             this.pathBytes -= paths.byteLength;
@@ -194,7 +298,7 @@ class GeometrySurfaceCache {
             bvhHits: this.bvhHits,
             probeHits: this.probeHits,
             planarHits: this.planarHits,
-            entryCount: this.entries.size,
+            entryCount: this.entries.size + (this.runtimePaths?.size ?? 0),
             pathBytes: this.pathBytes,
         };
     }
@@ -281,16 +385,21 @@ export function encodeGeometrySurfaceCache(cache, maximumBytes = defaultFileByte
     }
     view.setUint32(28, count, true);
     view.setUint32(offset, checksum(bytes.subarray(0, offset)), true);
-    return compressGeometrySurfaceCachePayload(storage.slice(0, offset + 4));
+    // A standalone visibility job never reads surface transport. Keep the
+    // smaller legacy container for tiny payloads and BVH-only assets.
+    const split = offset - fixedBytes >= 256 * 1024;
+    return compressGeometrySurfaceCachePayload(storage.slice(0, offset + 4),
+        split ? fixedBytes : 0, split ? checksum(bytes.subarray(0, fixedBytes)) : 0);
 }
 
-export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = false } = {}) {
+export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = false, runtimePaths } = {}) {
     if (!littleEndian || !(payload instanceof ArrayBuffer) || !validScene(snapshot)
         || payload.byteLength < 8 || payload.byteLength > maximumFileBytes) return null;
     const wrapper = new DataView(payload);
     if (wrapper.getUint32(0, true) !== magic) return null;
-    if (wrapper.getUint32(4, true) === compressedSurfaceCacheRevision) {
-        payload = decompressGeometrySurfaceCachePayload(payload, headerBytes + 4, maximumFileBytes);
+    const version = wrapper.getUint32(4, true);
+    if (version === compressedSurfaceCacheRevision || version === splitSurfaceCacheRevision) {
+        payload = decompressGeometrySurfaceCachePayload(payload, headerBytes + 4, maximumFileBytes, occlusionOnly);
     }
     if (!payload || payload.byteLength < headerBytes + 4) return null;
     const view = new DataView(payload);
@@ -316,7 +425,8 @@ export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = 
         if (!(occlusionOnly && array === albedos) && !equalBytes(bytes.subarray(offset, offset + size), array)) return null;
         offset += size;
     }
-    if (offset + (validCount + nodeCount * 10) * 4 > limit
+    const endOfGeometry = offset + (validCount + nodeCount * 10) * 4;
+    if (endOfGeometry > limit || (version === splitSurfaceCacheRevision && endOfGeometry !== wrapper.getUint32(12, true))
         || view.getUint32(limit, true) !== checksum(bytes.subarray(0, limit))) return null;
 
     function readArray(type, length) {
@@ -326,16 +436,24 @@ export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = 
         return array;
     }
 
-    const cache = new GeometrySurfaceCache(snapshot);
+    const cache = new GeometrySurfaceCache(snapshot, !!runtimePaths);
     cache.hierarchy = { order: readArray(Uint32Array, validCount), bounds: readArray(Float32Array, nodeCount * 6),
         links: readArray(Int32Array, nodeCount * 4) };
     // Occlusion uses only the hierarchy. Do not retain reflection paths across a material change.
     if (occlusionOnly) return cache;
-    const packed = bytes.slice(offset, limit);
+    // Decompression returns a private buffer. Legacy uncompressed files
+    // may still belong to the caller, so they cannot be borrowed.
+    const packed = runtimePaths && payload !== wrapper.buffer ? bytes.subarray(offset, limit) : bytes.slice(offset, limit);
     const packedOffset = offset;
     const triangleCount = snapshot.positions.length / 9;
+    const index = runtimePaths && new RuntimePaths(packed, entries, cache.recordBytes);
+    const selected = index && runtimePaths !== 'all' ? new Uint32Array(entries) : null;
+    let selectedCount = 0;
+    let selectedBytes = 0;
+    const site = [];
     for (let i = 0; i < entries; ++i) {
         if (offset + 8 > limit) return null;
+        const start = offset - packedOffset;
         const kind = view.getUint8(offset);
         const bounces = view.getUint8(offset + 1);
         const rays = view.getUint16(offset + 2, true);
@@ -344,22 +462,35 @@ export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = 
         const siteSize = kind === planarPath ? 6 : 3;
         offset += 8;
         if (!validPathSettings(kind, rays, bounces) || records > rays * bounces
-            || cache.pathBytes + length > maximumPathBytes || offset + siteSize * 8 + length > limit) return null;
-        const site = [];
+            || (index?.pathBytes ?? cache.pathBytes) + length > maximumPathBytes || offset + siteSize * 8 + length > limit) return null;
+        site.length = siteSize;
         for (let coordinate = 0; coordinate < siteSize; ++coordinate) {
             const value = view.getFloat64(offset, true);
             if (!Number.isFinite(value)) return null;
-            site.push(value);
+            site[coordinate] = value;
             offset += 8;
         }
-        if (kind === planarPath && !(Math.hypot(...site.slice(3)) > 1e-8)) return null;
-        if (cache.entries.has(pathKey(kind, site, rays, bounces))) return null;
+        if (kind === planarPath && !(Math.hypot(site[3], site[4], site[5]) > 1e-8)) return null;
         const end = offset + length;
         if (!validRayTrace(view, offset, end, rays, bounces, cache.triangleBytes, triangleCount)) return null;
-        cache.rememberPath(kind, site, rays, bounces, packed.subarray(offset - packedOffset, end - packedOffset));
+        if (index) {
+            if (!index.insert(kind, site, rays, bounces, start, length)) return null;
+            if (selected && keepsPath(runtimePaths, kind, rays)) {
+                selected[selectedCount++] = start;
+                selectedBytes += end - packedOffset - start;
+            }
+        } else {
+            if (cache.entries.has(pathKey(kind, site, rays, bounces))) return null;
+            cache.rememberPath(kind, site, rays, bounces, packed.subarray(offset - packedOffset, end - packedOffset));
+        }
         offset = end;
     }
-    return offset === limit ? cache : null;
+    if (offset !== limit) return null;
+    if (index) {
+        cache.runtimePaths = index.project(selected, selectedCount, selectedBytes);
+        cache.pathBytes = cache.runtimePaths.pathBytes;
+    }
+    return cache;
 }
 
 /** Validate the preorder tree and enclosure against current source bounds

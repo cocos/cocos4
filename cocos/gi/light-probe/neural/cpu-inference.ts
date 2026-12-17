@@ -23,6 +23,7 @@
 */
 
 import type { ProbeInference } from './inference';
+import { localTransportFormat, predictLocalTransport } from './local-transport';
 import type { ProbeModel } from './types';
 
 /**
@@ -30,6 +31,26 @@ import type { ProbeModel } from './types';
  * The weight layout and per-layer precision match the worker's CPU reference.
  */
 export function createCPUProbeInference (model: ProbeModel): ProbeInference {
+    function cpu (runSync: NonNullable<ProbeInference['runSync']>): ProbeInference {
+        return {
+            backend: 'cpu',
+            runSync,
+            run (inputs, validate, ranges, apertures): Promise<Float32Array[]> {
+                const outputs = runSync(inputs, ranges, apertures);
+                validate?.(outputs);
+                return Promise.resolve(outputs);
+            },
+            destroy (): void {},
+        };
+    }
+
+    if (model.format === localTransportFormat) {
+        // Validation fixtures describe unit emitters without a finite range.
+        return cpu((inputs, ranges, apertures) => inputs.map(
+            (input, i) => predictLocalTransport(model, input, ranges?.[i] ?? Infinity, apertures?.[i]),
+        ));
+    }
+
     const [inputWidth, firstWidth, secondWidth, outputWidth] = model.layers;
     const { weights, inputCenter, inputScale } = model;
     const input = new Float32Array(inputWidth);
@@ -50,21 +71,15 @@ export function createCPUProbeInference (model: ProbeModel): ProbeInference {
         }
     }
 
-    return {
-        backend: 'cpu',
-        run (inputs, validate): Promise<Float32Array[]> {
-            const values = new Float32Array(outputWidth * inputs.length);
-            const outputs = inputs.map((features, sample) => {
-                for (let i = 0; i < inputWidth; ++i) input[i] = (features[i] - inputCenter[i]) / inputScale[i];
-                evaluateLayer(input, first, 0, true);
-                evaluateLayer(first, second, secondOffset, true);
-                const output = values.subarray(sample * outputWidth, (sample + 1) * outputWidth);
-                evaluateLayer(second, output, outputOffset, false);
-                return output;
-            });
-            validate?.(outputs);
-            return Promise.resolve(outputs);
-        },
-        destroy (): void {},
-    };
+    return cpu((inputs) => {
+        const values = new Float32Array(outputWidth * inputs.length);
+        return inputs.map((features, sample) => {
+            for (let i = 0; i < inputWidth; ++i) input[i] = (features[i] - inputCenter[i]) / inputScale[i];
+            evaluateLayer(input, first, 0, true);
+            evaluateLayer(first, second, secondOffset, true);
+            const output = values.subarray(sample * outputWidth, (sample + 1) * outputWidth);
+            evaluateLayer(second, output, outputOffset, false);
+            return output;
+        });
+    });
 }

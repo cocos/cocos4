@@ -38,7 +38,7 @@ export async function prepareGeometryPointShadowField (
     const owner = {};
     let disposed = false;
     let result: GeometryPointShadowField['result'] = null;
-    const shadow = createPointShadowSolver(snapshot, (pose, milliseconds) => {
+    const shadow = createPointShadowSolver(() => snapshot, (pose, milliseconds) => {
         data.runtimePointShadow = pose ? shadow : null;
         result = pose ? { position: pose.position, milliseconds } : null;
     });

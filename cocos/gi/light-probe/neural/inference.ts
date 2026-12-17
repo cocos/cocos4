@@ -27,7 +27,8 @@ import { warn } from '../../../core';
 import { deviceManager } from '../../../gfx/device-manager';
 import { API } from '../../../gfx/base/define';
 import { createCPUProbeInference } from './cpu-inference';
-import type { ProbeModel } from './types';
+import { localTransportFormat } from './local-transport';
+import type { ProbeModel, ProbeSpotAperture } from './types';
 
 const groupSize = 64;
 export const probeInferenceBatchSize = 64;
@@ -75,9 +76,16 @@ fn main(@builtin(local_invocation_index) lane: u32, @builtin(global_invocation_i
 
 type ValidateProbeOutput = (values: readonly Float32Array[]) => void;
 
+type SpotApertures = readonly (ProbeSpotAperture | undefined)[];
+
 export interface ProbeInference {
     readonly backend: 'cpu' | 'webgpu';
-    run(inputs: readonly (readonly number[])[], validate?: ValidateProbeOutput): Promise<Float32Array[]>;
+    /** CPU evaluators can publish before drawing without a microtask round trip. */
+    runSync?(inputs: readonly (readonly number[])[], ranges?: readonly (number | undefined)[], apertures?: SpotApertures): Float32Array[];
+    run(
+        inputs: readonly (readonly number[])[], validate?: ValidateProbeOutput,
+        ranges?: readonly (number | undefined)[], apertures?: SpotApertures,
+    ): Promise<Float32Array[]>;
     destroy(): void;
 }
 
@@ -111,7 +119,8 @@ async function withGPUErrorScopes<T> (gpu: GPUDevice, operation: () => T | Promi
 }
 
 export function createProbeInference (model: ProbeModel): ProbeInference {
-    if (JSB) return createCPUProbeInference(model);
+    // The WebGPU kernel implements only the original dense tanh network.
+    if (JSB || model.format === localTransportFormat) return createCPUProbeInference(model);
     const gfx = deviceManager.gfxDevice;
     if (gfx.gfxAPI === API.WEBGL || gfx.gfxAPI === API.WEBGL2) return createCPUProbeInference(model);
     if (gfx.gfxAPI !== API.WEBGPU) throw new Error('Neural light probe inference requires Cocos WebGPU or WebGL.');

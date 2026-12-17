@@ -142,57 +142,6 @@ test('Scene View preview button edits the numeric property while the model check
     }
 });
 
-test('Scene View correction bake reports its AssetDB result without binding it', async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
-    const previousEditor = global.Editor;
-    t.after(() => {
-        if (previousEditor) global.Editor = previousEditor;
-        else delete global.Editor;
-    });
-    const url = 'db://assets/NeuralProbeModels/local-correction-fixture.json';
-    let finishBake;
-    const bake = new Promise((resolve) => { finishBake = resolve; });
-    const requests = [];
-    global.Editor = {
-        I18n: { t: (key) => key },
-        Message: {
-            addBroadcastListener() {},
-            removeBroadcastListener() {},
-            request(module, method, data) { requests.push([module, method, data]); return bake; },
-        },
-    };
-    function button() {
-        const attrs = new Set();
-        return {
-            attrs,
-            setAttribute(name) { attrs.add(name); },
-            removeAttribute(name) { attrs.delete(name); },
-            addEventListener(name, callback) { this.confirm = callback; },
-            removeEventListener() {},
-        };
-    }
-    const panel = { $: { preview: button(), correction: button(), status: {}, correctionStatus: {} } };
-    const model = { value: 'trained-model' };
-    const correction = { value: null };
-    const dump = { value: { uuid: { value: 'volume' }, modelAsset: model, localProbeCorrectionAsset: correction, editorPreview: { value: 0 } } };
-    neuralProbeVolumeFooter.ready.call(panel);
-    try {
-        neuralProbeVolumeFooter.update.call(panel, dump);
-        const pending = panel.$.correction.confirm();
-        await panel.$.correction.confirm();
-        assert.deepEqual(requests, [['scene', 'execute-component-method', { uuid: 'volume', name: 'bakeAutomaticProbeCorrectionInEditor', args: [] }]]);
-        assert.ok(panel.$.correction.attrs.has('disabled'));
-        finishBake({ count: 2, url });
-        await pending;
-        assert.match(panel.$.correctionStatus.textContent, /correctionComplete.*local-correction-fixture\.json/);
-        assert.equal(correction.value, null);
-        assert.equal(model.value, 'trained-model');
-    } finally {
-        finishBake({ count: 0 });
-        neuralProbeVolumeFooter.close.call(panel);
-    }
-});
-
 test('concurrent Creator saves persist and bind each trained volume independently', { timeout: 5000 }, async (t) => {
     const project = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-creator-save-'));
     const previousEditor = global.Editor;
@@ -354,6 +303,7 @@ test('build preflight checks saved model references and distinguishes authoritat
         volume('missing', null),
         volume('broken-reference', 'missing'),
         volume('probe-count-mismatch', 'model', 8),
+        { ...volume('wrong-bounces', 'model'), maximumBounces: 1 },
         volume('valid', 'model'),
         volume('invalid-format', 'invalid'),
     ];
@@ -376,9 +326,9 @@ test('build preflight checks saved model references and distinguishes authoritat
 
     const report = await runNeuralProbeBuildPreflight(context);
     assert.equal(report.status, 'checked');
-    assert.equal(report.checkedVolumes, 5);
+    assert.equal(report.checkedVolumes, 6);
     assert.equal(report.unverifiedFingerprints, 1);
-    assert.deepEqual(report.warnings.map(({ code }) => code), ['missing-model', 'missing-model', 'probe-count-mismatch', 'invalid-model']);
+    assert.deepEqual(report.warnings.map(({ code }) => code), ['missing-model', 'missing-model', 'probe-count-mismatch', 'bounce-count-mismatch', 'invalid-model']);
     assert.ok(report.warnings.every((warning) => warning.scene === scene.url && warning.node === 'Lamp room'));
 
     const verified = await runNeuralProbeBuildPreflight({ ...context, getAuthoritativeSourceKeys: () => [['omni', sourceKey]] });
@@ -520,4 +470,59 @@ test('Scene View saves persist and reuse a binary Surface Cache alongside a one-
     cancel();
     await manager.saveScene();
     assert.equal(prepared, 6);
+});
+
+test('probe inspector keeps only bounds, intensity and neural mode on the first screen', () => {
+    const inspector = require('../../editor/inspector/components/probe-volume');
+    const prop = require('../../editor/inspector/utils/prop');
+    const update = prop.updateCustomPropElements;
+    const footer = neuralProbeVolumeFooter.update;
+    try {
+        neuralProbeVolumeFooter.update = () => {};
+        prop.updateCustomPropElements = (section, exclude, dump) => { section.keys = Object.keys(dump.value); };
+        // Require again after installing the test renderer, because the inspector imports the function directly.
+        delete require.cache[require.resolve('../../editor/inspector/components/probe-volume')];
+        const panel = require('../../editor/inspector/components/probe-volume');
+        const $ = Object.fromEntries(Object.keys(inspector.$).map((key) => [key, { parentElement: {} }]));
+        for (const geometry of [false, true]) {
+            const type = geometry ? 'cc.GeometryProbeVolume' : 'cc.NeuralProbeVolume';
+            const fields = ['minPosition', 'maxPosition', 'boundsCenter', 'boundsSize', 'showProbePositions', 'lights',
+                'editorPreview', 'probeCount', 'surfaceCacheAsset', 'indirectIntensity', 'futureOption',
+                ...(geometry ? ['layoutPositions', 'geometryQuality'] : ['geometryGuidedIndirect', 'modelAsset', 'modelProbeOcclusion'])];
+            const value = Object.fromEntries(fields.map((key) => [key, { visible: true }]));
+            panel.update.call({ $ }, { type, value });
+            assert.deepEqual($.range.keys, ['boundsCenter', 'boundsSize']);
+            assert.deepEqual($.lighting.keys, geometry ? ['indirectIntensity'] : ['indirectIntensity', 'geometryGuidedIndirect']);
+            assert.deepEqual($.training.keys, geometry ? [] : ['modelAsset']);
+            assert.equal($.training.parentElement.hidden, geometry);
+            assert.deepEqual($.probes.keys, ['showProbePositions', 'probeCount',
+                ...(geometry ? ['layoutPositions', 'geometryQuality'] : ['modelProbeOcclusion'])]);
+            assert.deepEqual($.sources.keys, ['lights']);
+            assert.deepEqual($.advanced.keys, ['editorPreview', 'surfaceCacheAsset', 'futureOption']);
+            if (!geometry) {
+                value.modelProbeOcclusion.visible = false;
+                value.surfaceLightingQuality = value.geometryPointShadows = { visible: true };
+                panel.update.call({ $ }, { type, value });
+                assert.deepEqual($.probes.keys, ['showProbePositions', 'probeCount', 'surfaceLightingQuality', 'geometryPointShadows']);
+            }
+            value.boundsCenter.visible = false;
+            panel.update.call({ $ }, { type, value });
+            assert.deepEqual($.range.keys, ['minPosition', 'maxPosition']);
+        }
+    } finally {
+        neuralProbeVolumeFooter.update = footer;
+        prop.updateCustomPropElements = update;
+        delete require.cache[require.resolve('../../editor/inspector/components/probe-volume')];
+    }
+});
+
+test('probe inspector group names, property labels and hints have both Chinese and English copy', async () => {
+    const panel = require('../../editor/inspector/components/probe-volume');
+    const sources = await Promise.all(['geometry', 'neural'].map((name) =>
+        fs.readFile(path.join(__dirname, '../../cocos/gi/light-probe', name + '-probe-volume.ts'), 'utf8')));
+    const keys = [panel.template, ...sources].join('\n').matchAll(/i18n:ENGINE.components\.(\w+)\.(\w+)/g);
+    const translations = ['en', 'zh'].map((lang) => require('../../editor/i18n/' + lang + '/components').components);
+    for (const [label, group, key] of keys) {
+        for (const copy of translations) assert.ok(copy[group]?.[key], label);
+    }
 });

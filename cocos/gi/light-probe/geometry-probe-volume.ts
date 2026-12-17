@@ -31,6 +31,7 @@ import { Director, director } from '../../game/director';
 import { CameraUsage } from '../../render-scene/scene/camera';
 import { Component } from '../../scene-graph/component';
 import { Node } from '../../scene-graph/node';
+import { finiteVolume, includesProbeLight, probeLightScale, setProbeVolumeBounds, useMobileProbeDefaults } from './probe-volume-settings';
 import type { LightProbeInfo, NeuralProbeField } from '../../scene-graph/scene-globals';
 import type { LightProbesData } from './light-probe';
 import { GeometryProbeController } from './geometry-probe-controller';
@@ -52,10 +53,6 @@ const editorEditQuietTime = 500;
 
 function worldPoint (offset: Readonly<Vec3>, origin: Readonly<Vec3>, scale: Readonly<Vec3>): ProbePoint {
     return [origin.x + scale.x * offset.x, origin.y + scale.y * offset.y, origin.z + scale.z * offset.z];
-}
-
-function finiteVolume (min: ProbePoint, max: ProbePoint): boolean {
-    return min.every((value, i) => Number.isFinite(value) && Number.isFinite(max[i]) && value < max[i]);
 }
 
 function isSceneView (): boolean {
@@ -80,91 +77,101 @@ export class GeometryProbeVolume extends Component {
 
     @editable
     @type(Vec3)
-    @displayName('Bounds Center')
+    @displayName('i18n:ENGINE.components.probeVolume.center')
     public get boundsCenter (): Vec3 {
         return Vec3.lerp(new Vec3(), this.minPosition, this.maxPosition, 0.5);
     }
 
     public set boundsCenter (value: Readonly<Vec3>) {
-        this.setLocalBounds(value, this.boundsSize);
+        setProbeVolumeBounds(this, value, this.boundsSize);
     }
 
     @editable
     @type(Vec3)
-    @displayName('Bounds Size')
+    @displayName('i18n:ENGINE.components.probeVolume.size')
     public get boundsSize (): Vec3 {
         return Vec3.subtract(new Vec3(), this.maxPosition, this.minPosition);
     }
 
     public set boundsSize (value: Readonly<Vec3>) {
-        this.setLocalBounds(this.boundsCenter, value);
+        setProbeVolumeBounds(this, this.boundsCenter, value);
     }
 
     @serializable
     @editable
     @type(CCInteger)
     @range([8, 128, 1])
-    @displayName('Probe Count')
+    @displayName('i18n:ENGINE.components.probeVolume.probeCount')
+    @tooltip('i18n:ENGINE.components.probeVolume.probeCountTip')
     public probeCount = 24;
+
+    /** Maximum static diffuse bounces. Rebuild geometry or retrain a saved model after changing this. */
+    @serializable
+    @editable
+    @type(CCInteger)
+    @range([1, 4, 1])
+    @displayName('i18n:ENGINE.components.probeVolume.maximumBounces')
+    @tooltip('i18n:ENGINE.components.probeVolume.maximumBouncesTip')
+    public maximumBounces = 3;
 
     /** Optional positions measured relative to this node in world axes. */
     @serializable
     @editable
     @type([Vec3])
-    @displayName('Probe Layout')
-    @tooltip('An empty layout places probes automatically. Saved offsets follow the node position and absolute scale along world axes.')
+    @displayName('i18n:ENGINE.components.probeVolume.layoutPositions')
+    @tooltip('i18n:ENGINE.components.probeVolume.layoutPositionsTip')
     public layoutPositions: Vec3[] = [];
 
     @serializable
     @editable
     @type(Enum(GeometryProbeQuality))
-    @displayName('Geometry Quality')
+    @displayName('i18n:ENGINE.components.probeVolume.quality')
     public geometryQuality = GeometryProbeQuality.Balanced;
 
     @serializable
     @editable
     @type([Light])
-    @displayName('Lights')
-    @tooltip('An empty list discovers supported lights in the scene.')
+    @displayName('i18n:ENGINE.components.probeVolume.lights')
+    @tooltip('i18n:ENGINE.components.probeVolume.lightsTip')
     public lights: (Light | null)[] = [];
 
     /** Optional runtime indirect multipliers in the same order as Lights. */
     public lightIndirectScales: number[] = [];
 
     public getLightIndirectScale (light: Light): number {
-        const scale = this.lightIndirectScales[this.lights.indexOf(light)];
-        return Number.isFinite(scale) ? Math.max(0, scale) : 1;
+        return probeLightScale(this.lights, this.lightIndirectScales, light);
     }
 
     @serializable
     @editable
     @type(CCFloat)
     @range([0, 100, 0.01])
-    @displayName('Indirect Intensity')
+    @displayName('i18n:ENGINE.components.probeVolume.intensity')
+    @tooltip('i18n:ENGINE.components.probeVolume.intensityTip')
     public indirectIntensity = 1;
 
     @serializable
     @editable
     @type(Node)
-    @displayName('Source Root')
-    @tooltip('The subtree containing static geometry. The entire scene is used when this is empty.')
+    @displayName('i18n:ENGINE.components.probeVolume.sourceRoot')
+    @tooltip('i18n:ENGINE.components.probeVolume.sourceRootTip')
     public sourceRoot: Node | null = null;
 
     @serializable
     @editable
     @type(BufferAsset)
-    @displayName('Surface Cache Asset')
-    @tooltip('Optional baked visibility and receiver paths for the same scene and light domain.')
+    @displayName('i18n:ENGINE.components.probeVolume.surfaceCacheAsset')
+    @tooltip('i18n:ENGINE.components.probeVolume.surfaceCacheAssetTip')
     public surfaceCacheAsset: BufferAsset | null = null;
 
     @serializable
     @editable
     @type(BufferAsset)
-    @displayName('Receiver Visibility Cache')
-    @tooltip('Optional baked static receiver visibility. Used only when its geometry and probe layout match exactly.')
+    @displayName('i18n:ENGINE.components.probeVolume.receiverVisibilityCacheAsset')
+    @tooltip('i18n:ENGINE.components.probeVolume.receiverVisibilityCacheAssetTip')
     public receiverVisibilityCacheAsset: BufferAsset | null = null;
 
-    private _useSharedReceiverSH = false;
+    private _useSharedReceiverSH = useMobileProbeDefaults;
 
     /** @experimental Shares the light field's SH buffer on compatible WebGL2 receivers. */
     public get useSharedReceiverSH (): boolean { return this._useSharedReceiverSH; }
@@ -178,8 +185,8 @@ export class GeometryProbeVolume extends Component {
     private _useSurfaceCache = true;
 
     @editable
-    @displayName('Use Surface Cache')
-    @tooltip('Use a saved Surface Cache Asset when preparing geometry lighting.')
+    @displayName('i18n:ENGINE.components.probeVolume.useSurfaceCache')
+    @tooltip('i18n:ENGINE.components.probeVolume.useSurfaceCacheTip')
     public get useSurfaceCache (): boolean { return this._useSurfaceCache; }
 
     public set useSurfaceCache (enabled: boolean) {
@@ -200,7 +207,7 @@ export class GeometryProbeVolume extends Component {
     /** File packaged under the Worker directory in a mini-game build. */
     @serializable
     @editable
-    @displayName('Mini-game Probe Worker Script')
+    @displayName('i18n:ENGINE.components.probeVolume.workerScriptPath')
     public workerScriptPath = 'workers/neural-probe.js';
 
     /** @engineInternal Selects the experimental evaluator on the next refresh. */
@@ -208,14 +215,14 @@ export class GeometryProbeVolume extends Component {
 
     @serializable
     @editable
-    @displayName('Experimental Progressive Bounces')
-    @tooltip('In Creator Web preview or the WeChat CPU Worker, draw one indirect bounce before refining the other bounces.')
-    public experimentalProgressiveBounces = false;
+    @displayName('i18n:ENGINE.components.probeVolume.experimentalProgressiveBounces')
+    @tooltip('i18n:ENGINE.components.probeVolume.experimentalProgressiveBouncesTip')
+    public experimentalProgressiveBounces = useMobileProbeDefaults;
 
     @serializable
     @editable
     @type(CCInteger)
-    @displayName('Probe Priority')
+    @displayName('i18n:ENGINE.components.probeVolume.priority')
     public priority = 0;
 
     @serializable
@@ -237,8 +244,8 @@ export class GeometryProbeVolume extends Component {
     @editable
     @type(CCInteger)
     @range([0, 1, 1])
-    @displayName('Editor Realtime Preview')
-    @tooltip('Set 1 to illuminate Scene View or 0 to restore the normal scene lighting.')
+    @displayName('i18n:ENGINE.components.probeVolume.editorPreview')
+    @tooltip('i18n:ENGINE.components.probeVolume.editorPreviewTip')
     public set editorPreview (value: number) {
         const preview = value === 1 ? 1 : 0;
         if (preview === this._editorPreview) return;
@@ -339,7 +346,15 @@ export class GeometryProbeVolume extends Component {
         this._probeInfo = probeInfo;
         const { min, max } = bounds;
         data.useSharedReceiverSH = this._useSharedReceiverSH;
-        this._field = { owner: this, id: this.uuid, priority: this.priority | 0, data, min: new Vec3(...min), max: new Vec3(...max) };
+        this._field = {
+            owner: this,
+            id: this.uuid,
+            priority: this.priority | 0,
+            data,
+            min: new Vec3(...min),
+            max: new Vec3(...max),
+            usesLight: (source: object) => includesProbeLight(this.lights, source),
+        };
         probeInfo.setNeuralProbeField(this._field);
     }
 
@@ -412,15 +427,6 @@ export class GeometryProbeVolume extends Component {
         this._controller = null;
     }
 
-    private setLocalBounds (center: Readonly<Vec3>, size: Readonly<Vec3>): void {
-        const halfSize = Vec3.multiplyScalar(new Vec3(), size, 0.5);
-        const min = Vec3.subtract(new Vec3(), center, halfSize);
-        const max = Vec3.add(new Vec3(), center, halfSize);
-        if (!finiteVolume([min.x, min.y, min.z], [max.x, max.y, max.z])) return;
-        this.minPosition.set(min);
-        this.maxPosition.set(max);
-    }
-
     private getWorldVolume (): { origin: Vec3; scale: Vec3; min: ProbePoint; max: ProbePoint } {
         const origin = this.node.worldPosition.clone();
         const { x, y, z } = this.node.worldScale;
@@ -433,7 +439,8 @@ export class GeometryProbeVolume extends Component {
         const root = this.sourceRoot ?? scene;
         const { origin, scale } = this.getWorldVolume();
         return JSON.stringify([origin, scale, this.minPosition, this.maxPosition, this.probeCount, this.layoutPositions,
-            this.geometryQuality, root?.uuid, root && (root === scene || root.scene === scene) ? getEditorTrainingInputRevision(root) : null]);
+            this.geometryQuality, this.maximumBounces, root?.uuid,
+            root && (root === scene || root.scene === scene) ? getEditorTrainingInputRevision(root) : null]);
     }
 
     private scheduleEditorPoll (): void {

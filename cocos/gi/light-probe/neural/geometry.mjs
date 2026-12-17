@@ -200,9 +200,9 @@ export function buildTriangleProxy(snapshot, options = {}) {
             const patchImportance = importance(triangle);
             totals[stratum] += areas[triangle] * patchImportance;
             while ((taken[stratum] + 0.5) * interval < totals[stratum]) {
-                // Keep each location on the exact scene mesh. Pair the orientations
-                // of a two-sided sheet so thin triangles can reflect on both sides.
-                const index = patches.length + 1;
+                // Advance once per location. Counting both faces would skip every
+                // other base-2 sample and leave half of a two-sided triangle empty.
+                const index = taken[stratum] + 1;
                 const r = Math.sqrt(radicalInverse(index, 2));
                 const s = radicalInverse(index, 3);
                 const u = r * (1 - s);

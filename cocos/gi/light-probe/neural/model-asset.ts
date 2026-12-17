@@ -22,14 +22,18 @@
  THE SOFTWARE.
 */
 
-import { isProbeModel } from './cache';
+import { isProbeModel, probeModelWeightCount } from './cache';
+import { localStride, localTransportFormat } from './local-transport';
 import { decodeProbeFloats, encodeProbeFloats } from './model-float-storage';
 import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint } from './types';
 
 const legacyAssetFormat = 'cocos-neural-probe-models-v1';
 const assetFormat = 'cocos-neural-probe-models-v2';
+const gainOffset = 15;
 
 type SerializedProbeModel = Omit<ProbeModel, 'weights' | 'validation'> & {
+    /** With a preceding local model as the base, weights contains only per-node gains. */
+    sharedTransportFrom?: 'omni' | 'spot';
     weights: string;
     validation: { position: number[]; expected: string }[];
 };
@@ -39,7 +43,30 @@ export interface NeuralProbeModelAssetData {
     models: SerializedProbeModel[];
 }
 
+function encodeWeights (model: ProbeModel, base?: ProbeModel): Pick<SerializedProbeModel, 'weights' | 'sharedTransportFrom'> {
+    const { weights, layers } = model;
+    const kind = base?.lightKind ?? 'omni';
+    if (base && base !== model && model.format === localTransportFormat && kind !== 'directional'
+        && (model.lightKind ?? 'omni') === (kind === 'omni' ? 'spot' : 'omni')
+        && model.probeCount === base.probeCount && layers[1] === base.layers[1]
+        && layers[2] === localStride && base.layers[2] === localStride && layers[3] === base.layers[3]
+        && weights.length === base.weights.length && weights.length === layers[1] * localStride
+        && sameNumbers(model.lightDomain.min, base.lightDomain.min) && sameNumbers(model.lightDomain.max, base.lightDomain.max)
+        && model.placement.positions.length === base.placement.positions.length
+        && model.placement.positions.every((point, i) => sameNumbers(point, base.placement.positions[i]))) {
+        const gains = new Float32Array(layers[1]);
+        for (let i = 0; i < weights.length; ++i) {
+            if (i % localStride === gainOffset) gains[Math.floor(i / localStride)] = weights[i];
+            // Preserve even signed zero in the common transport.
+            else if (!Object.is(weights[i], base.weights[i])) return { weights: encodeProbeFloats(weights) };
+        }
+        return { sharedTransportFrom: kind, weights: encodeProbeFloats(gains) };
+    }
+    return { weights: encodeProbeFloats(weights) };
+}
+
 export function serializeProbeModels (models: readonly ProbeModel[]): NeuralProbeModelAssetData {
+    const base = models.find((model) => model.format === localTransportFormat);
     return {
         format: assetFormat,
         models: models.map((model) => ({
@@ -57,7 +84,7 @@ export function serializeProbeModels (models: readonly ProbeModel[]): NeuralProb
             geometry: { ...model.geometry },
             metrics: { ...model.metrics },
             timings: { ...model.timings },
-            weights: encodeProbeFloats(model.weights),
+            ...encodeWeights(model, base),
             validation: model.validation.map(({ position, expected }) => ({ position: [...position], expected: encodeProbeFloats(expected) })),
         })),
     };
@@ -100,8 +127,15 @@ function hasNumbersIn (value: unknown, fields: readonly string[]): boolean {
     return isRecord(value) && fields.every((field) => Number.isFinite(value[field]));
 }
 
-function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: ProbeBounds, compact: boolean): ProbeModel {
+function decodeModel (
+    value: unknown,
+    placement: ProbePlacement,
+    lightDomain: ProbeBounds,
+    compact: boolean,
+    decodedModels: ReadonlyMap<ProbeLightKind, ProbeModel>,
+): ProbeModel {
     if (!isRecord(value)) throw new Error('Invalid neural probe model entry.');
+    const { sharedTransportFrom, ...entry } = value;
     const {
         lightKind = 'omni', layers, weights, validation, inputCenter, inputScale, activation, output, probeStride,
         lightDomain: trainedDomain, placement: trainedPlacement, training, geometry, metrics, timings, sourceKey,
@@ -109,6 +143,7 @@ function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: Pr
     if (lightKind !== 'omni' && lightKind !== 'spot' && lightKind !== 'directional') {
         throw new Error('Unsupported neural probe light kind.');
     }
+    if (decodedModels.has(lightKind)) throw new Error('Duplicate light kind in neural probe model asset.');
     if (sourceKey !== undefined && (typeof sourceKey !== 'string' || !/^[a-f0-9]{64}$/.test(sourceKey))) {
         throw new Error('The saved neural probe training fingerprint is invalid.');
     }
@@ -116,9 +151,8 @@ function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: Pr
         || !sameNumbers(trainedDomain.min, lightDomain.min) || !sameNumbers(trainedDomain.max, lightDomain.max)) {
         throw new Error('The saved neural probe light bounds do not match this volume.');
     }
-    if (activation !== 'tanh' || output !== 'incident-radiance-sh-rgb' || probeStride !== 27
-        || !hasNumbers(layers, 4) || !layers.every((width) => Number.isSafeInteger(width) && width > 0)
-        || layers[3] !== placement.count * probeStride
+    if (output !== 'incident-radiance-sh-rgb' || probeStride !== 27
+        || !hasNumbers(layers, 4)
         || !hasNumbers(inputCenter, layers[0]) || !hasNumbers(inputScale, layers[0])
         || !isRecord(trainedPlacement) || !Array.isArray(trainedPlacement.positions)
         || trainedPlacement.positions.length !== placement.count) {
@@ -127,8 +161,25 @@ function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: Pr
     for (const point of trainedPlacement.positions) {
         if (!hasNumbers(point, 3)) throw new Error('The saved neural probe positions are invalid.');
     }
-    const weightCount = layers.slice(1).reduce((count, width, index) => count + width * (layers[index] + 1), 0);
-    const modelWeights = readFloats(weights, weightCount, compact);
+    const weightCount = probeModelWeightCount(lightKind, placement.count, value.format, activation, layers);
+    if (!weightCount) throw new Error('The saved neural probe model has invalid dimensions.');
+    let modelWeights: Float32Array | null;
+    if (sharedTransportFrom === undefined) {
+        modelWeights = readFloats(weights, weightCount, compact);
+    } else {
+        // Only a preceding, independently validated opposite light kind can
+        // supply the base. This rules out self-references and cycles.
+        const source = lightKind === 'omni' ? 'spot' : 'omni';
+        const base = decodedModels.get(source);
+        if (!compact || value.format !== localTransportFormat || sharedTransportFrom !== source
+            || base?.format !== localTransportFormat || base.weights.length !== weightCount) {
+            throw new Error('Invalid shared probe transport source.');
+        }
+        const gains = decodeProbeFloats(weights, layers[1]);
+        if (!gains) throw new Error('Invalid shared probe transport gains.');
+        modelWeights = base.weights.slice();
+        for (let i = 0; i < gains.length; ++i) modelWeights[i * localStride + gainOffset] = gains[i];
+    }
     if (!modelWeights || !Array.isArray(validation) || validation.length < 1 || validation.length > 3) {
         throw new Error('The saved neural probe weights or inference fixtures are invalid.');
     }
@@ -150,7 +201,7 @@ function decodeModel (value: unknown, placement: ProbePlacement, lightDomain: Pr
         throw new Error('The saved neural probe model metadata is invalid.');
     }
 
-    const decoded = { ...value, weights: modelWeights, validation: fixtures } as unknown as ProbeModel;
+    const decoded = { ...entry, weights: modelWeights, validation: fixtures } as unknown as ProbeModel;
     if (!isProbeModel(decoded, placement, lightKind)) throw new Error('The saved neural probe model does not match this volume.');
     return decoded;
 }
@@ -162,7 +213,12 @@ function readFloats (value: unknown, count: number, compact: boolean): Float32Ar
     return floats.every(Number.isFinite) ? floats : null;
 }
 
-export function deserializeProbeModels (value: unknown, placement: ProbePlacement, lightDomain: ProbeBounds): Map<ProbeLightKind, ProbeModel> {
+export function deserializeProbeModels (
+    value: unknown,
+    placement: ProbePlacement,
+    lightDomain: ProbeBounds,
+    maximumBounces?: number,
+): Map<ProbeLightKind, ProbeModel> {
     if (!isModelAsset(value)
         || value.models.length < 1 || value.models.length > 3) {
         throw new Error('Unrecognized neural probe model asset.');
@@ -170,9 +226,12 @@ export function deserializeProbeModels (value: unknown, placement: ProbePlacemen
     const models = new Map<ProbeLightKind, ProbeModel>();
     let positions: ProbeModel['placement']['positions'] | undefined;
     for (const entry of value.models) {
-        const model = decodeModel(entry, placement, lightDomain, value.format === assetFormat);
+        const model = decodeModel(entry, placement, lightDomain, value.format === assetFormat, models);
+        // Older assets have no bounce metadata and used the original three-bounce teacher.
+        if (maximumBounces !== undefined && (model.training.bounces ?? 3) !== maximumBounces) {
+            throw new Error('The saved model uses a different bounce count. Retrain and save the model.');
+        }
         const kind = model.lightKind ?? 'omni';
-        if (models.has(kind)) throw new Error('Duplicate light kind in neural probe model asset.');
         const current = model.placement.positions;
         if (positions && !positions.every((point, index) => sameNumbers(point, current[index]))) {
             throw new Error('The saved neural probe models must share the same probe positions.');

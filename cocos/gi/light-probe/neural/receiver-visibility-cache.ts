@@ -35,7 +35,7 @@ interface ReceiverTable {
 }
 
 const tables = new WeakMap<ArrayBuffer, ReceiverTable | null>();
-const decodedAssets = new WeakMap<ArrayBuffer, Promise<ArrayBuffer | undefined>>();
+const pendingTables = new WeakMap<ArrayBuffer, Promise<ArrayBuffer | undefined>>();
 const pointValues = ({ x, y, z }: Readonly<Vec3>): number[] => [x, y, z];
 
 function shapeKey (kind: number, values: readonly number[]): string {
@@ -48,7 +48,7 @@ function checksum (bytes: Uint8Array): number {
     return value >>> 0;
 }
 
-function parseTable (source: ArrayBuffer): ReceiverTable | null {
+function parseTable (source: ArrayBuffer, temporary = false): ReceiverTable | null {
     if (source.byteLength <= headerSize || source.byteLength > maxBytes) return null;
     const payload = source;
     const view = new DataView(payload);
@@ -124,13 +124,15 @@ function parseTable (source: ArrayBuffer): ReceiverTable | null {
         if (ids.length && weights.some((site) => site?.indices.some((id) => !ids.includes(id)))) return null;
         records.set(key, { blockers, weights, resolution, ids, masks });
     }
-    return offset === limit ? {
-        surfaceBias, geometry: new Uint8Array(payload, headerSize, geometryBytes), geometryLengths, positions, topology, records,
-    } : null;
+    if (offset !== limit) return null;
+    const geometry = new Uint8Array(payload, headerSize, geometryBytes);
+    // The records already own their weights and masks. One view into the
+    // temporary decode would otherwise keep a second copy of every mask alive.
+    return { surfaceBias, geometry: temporary ? geometry.slice() : geometry, geometryLengths, positions, topology, records };
 }
 
-/** Decode the optional asset once through the same Worker used for visibility preparation. */
-export async function decodeReceiverVisibilityPayload (
+/** Return the asset key, never the temporary decompressed payload. */
+export async function prepareReceiverVisibilityCache (
     source: ArrayBuffer,
     decompress: (source: ArrayBuffer) => Promise<ArrayBuffer | undefined>,
 ): Promise<ArrayBuffer | undefined> {
@@ -138,14 +140,23 @@ export async function decodeReceiverVisibilityPayload (
     const header = new DataView(source);
     if (header.getUint32(0, true) !== magic) return undefined;
     if (header.getUint32(4, true) !== compressedRevision) return source;
-    let decoded = decodedAssets.get(source);
+    if (tables.has(source)) return tables.get(source) ? source : undefined;
+    let decoded = pendingTables.get(source);
     if (!decoded) {
-        decoded = decompress(source).catch(() => {
-            // A superseded volume can close its Worker while the decode is in flight.
-            decodedAssets.delete(source);
-            return undefined;
-        });
-        decodedAssets.set(source, decoded);
+        decoded = decompress(source).then((bytes) => {
+            if (!bytes) return undefined;
+            const table = parseTable(bytes, true);
+            tables.set(source, table);
+            return table ? source : undefined;
+        }).catch(() => undefined);
+        pendingTables.set(source, decoded);
+        // A superseded volume can close its Worker while the decode is in flight.
+        // Keep only successful parses. Failed transfers may be retried.
+        try {
+            return await decoded;
+        } finally {
+            pendingTables.delete(source);
+        }
     }
     return decoded;
 }

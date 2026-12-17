@@ -31,7 +31,7 @@ import { SH } from '../sh';
 import { lightKind, sampleLight } from './light-sources';
 import type { ProbeLight } from './light-sources';
 import { isNeuralProbeTrainingMaterial } from './material';
-import type { ProbeBounds, ProbeLightKind, ProbePoint } from './types';
+import type { ProbeBounds, ProbeLightKind, ProbePoint, ProbeSpotAperture } from './types';
 
 export interface DynamicProbeBounceStats {
     movableRenderers: number;
@@ -64,6 +64,7 @@ interface BounceLight {
     input: number[];
     tint: ProbePoint;
     range: number;
+    aperture?: ProbeSpotAperture;
 }
 
 interface CachedReflector {
@@ -95,6 +96,7 @@ function sameLights (a: readonly BounceLight[], b: readonly BounceLight[]): bool
     return a.length === b.length && a.every((light, index) => {
         const other = b[index];
         return light.kind === other.kind && light.range === other.range
+            && light.aperture?.radiusSquared === other.aperture?.radiusSquared
             && equalValues(light.input, other.input) && equalValues(light.tint, other.tint);
     });
 }
@@ -148,7 +150,11 @@ class BounceTransport implements DynamicProbeBounce {
     }
 
     public update (
-        root: Node, lights: readonly ProbeLight[], intensity: number, lightScale?: (light: ProbeLight) => number, matchSceneExposure = false,
+        root: Node,
+        lights: readonly ProbeLight[],
+        intensity: number,
+        lightScale?: (light: ProbeLight) => number,
+        matchSceneExposure = false,
     ): readonly number[] {
         const started = performance.now();
         if (root !== this._root || started >= this._nextScan) {
@@ -159,7 +165,7 @@ class BounceTransport implements DynamicProbeBounce {
 
         const currentLights: BounceLight[] = [];
         for (const light of lights) {
-            const lightSample = sampleLight(light, unbounded, intensity * (lightScale?.(light) ?? 1), false, matchSceneExposure);
+            const lightSample = sampleLight(light, unbounded, intensity * (lightScale?.(light) ?? 1), true, matchSceneExposure);
             if (lightSample) {
                 currentLights.push({
                     ...lightSample,
@@ -365,8 +371,15 @@ class BounceTransport implements DynamicProbeBounce {
                 const [, , , fx, fy, fz, cutoff, coneStrength] = light.input;
                 const alignment = -(toLight.x * fx + toLight.y * fy + toLight.z * fz);
                 if (alignment <= cutoff) return 0;
-                const cone = clamp01((alignment - cutoff) / Math.max(1e-4, 1 - cutoff));
-                attenuation *= 1 - coneStrength * (1 - cone * cone);
+                // Match spotConeWeight in the static geometry worker, including its soft edge.
+                const inner = (1 - coneStrength) * Math.max(alignment, 0.01) + coneStrength;
+                const cone = clamp01((alignment - cutoff) / Math.max(0.001, inner - cutoff));
+                if (light.aperture) {
+                    const fade = 1 - (distanceSquared / (light.range * light.range)) ** 2;
+                    const effectiveDistance = Math.max(distanceSquared + light.aperture.radiusSquared, radius * radius);
+                    attenuation = light.aperture.normalization * fade * fade / effectiveDistance;
+                }
+                attenuation *= cone * cone;
             }
         }
         Vec3.subtract(toProbe, probe, patch);

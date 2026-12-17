@@ -3,9 +3,18 @@ const preview = require('./neural-probe-volume-footer');
 
 const rangeFields = ['boundsCenter', 'boundsSize'];
 const rangeLimits = ['minPosition', 'maxPosition'];
-const lightingFields = ['lights', 'indirectIntensity'];
-const surfaceCacheFields = ['useSurfaceCache', 'surfaceCacheAsset'];
-const internalFields = ['uuid', 'enabled', '__scriptAsset'];
+const lightingFields = ['indirectIntensity', 'geometryGuidedIndirect'];
+const sections = {
+    training: ['modelAsset', 'trainingQuality', 'maxTrainingPoses', 'trainingLightPath', 'editorAutoRetrain', 'autoRetrainOnEdit', 'autoTrain'],
+    probes: ['showProbePositions', 'probeCount', 'layoutPositions', 'geometryQuality', 'dynamicIndirectLighting',
+             'modelProbeOcclusion', 'surfaceLightingQuality', 'geometryPointShadows'],
+    sources: ['sourceRoot', 'lights', 'light', 'lightIndirectScales', 'matchSceneExposure', 'priority',
+              'useProbeBoundsForLight', 'minLightPosition', 'maxLightPosition'],
+    advanced: ['maximumBounces', 'editorPreview', 'showProbeDiagnostics', 'diagnosticReceiver', 'useSurfaceCache', 'bakeSurfaceCacheOnSave',
+               'surfaceCacheAsset', 'receiverVisibilityCacheAsset', 'probeVisibilityAsset', 'experimentalProgressiveBounces', 'workerScriptPath'],
+};
+const keys = Object.keys(sections);
+const handled = new Set(['uuid', 'enabled', '__scriptAsset', ...rangeFields, ...rangeLimits, ...lightingFields, ...Object.values(sections).flat()]);
 
 exports.template = `
 <ui-label class="probe-experimental" value="i18n:ENGINE.components.neuralProbeVolume.experimental"></ui-label>
@@ -15,19 +24,20 @@ exports.template = `
     <ui-label class="probe-range-hint" value="i18n:ENGINE.components.geometryProbeVolume.rangeHint" hidden></ui-label>
 </ui-section>
 <div class="probe-lighting"></div>
-<div class="probe-model"></div>
 ${preview.template}
-<ui-section cache-expand="probe-volume-advanced">
-    <ui-label slot="header" value="i18n:ENGINE.components.probeVolume.advanced"></ui-label>
-    <div class="probe-advanced"></div>
-</ui-section>
+${keys.map((key) => `
+<ui-section class="probe-${key}" cache-expand="probe-volume-options-${key}">
+    <ui-label slot="header" value="i18n:ENGINE.components.probeVolume.${key}"></ui-label>
+    <div class="fields"></div>
+</ui-section>`).join('')}
 `;
 
 exports.style = `
 ${preview.style}
 .probe-experimental { margin-bottom: 4px; color: var(--color-warn-fill); }
-.probe-range-hint { margin-top: 4px; }
+.probe-range-hint { margin-top: 4px; white-space: normal; }
 ui-section { margin-top: 6px; }
+ui-section[hidden] { display: none; }
 `;
 
 exports.$ = {
@@ -36,13 +46,15 @@ exports.$ = {
     range: '.probe-range',
     rangeHint: '.probe-range-hint',
     lighting: '.probe-lighting',
-    model: '.probe-model',
-    advanced: '.probe-advanced',
+    ...Object.fromEntries(keys.map((key) => [key, `.probe-${key} .fields`])),
 };
 
 function renderFields(container, values, names) {
-    const value = Object.fromEntries(names.filter((name) => values[name]).map((name) => [name, values[name]]));
+    // Use Creator's original property dumps so mode-dependent visibility, undo and multi-edit keep working.
+    const visible = names.filter((name) => values[name]?.visible);
+    const value = Object.fromEntries(visible.map((name) => [name, values[name]]));
     updateCustomPropElements(container, [], { value }, (element, prop) => element.render(prop.dump));
+    return visible.length;
 }
 
 exports.ready = preview.ready;
@@ -50,15 +62,16 @@ exports.close = preview.close;
 exports.update = function(dump) {
     const values = dump?.value || {};
     const geometry = dump?.type === 'cc.GeometryProbeVolume';
-    const mainRangeFields = [...(rangeFields.every((name) => values[name]?.visible) ? rangeFields : rangeLimits), 'showProbePositions'];
-    const primaryLightingFields = geometry ? [...lightingFields, 'geometryQuality'] : lightingFields;
-    const primaryModelFields = geometry ? surfaceCacheFields : ['modelAsset', ...surfaceCacheFields, 'bakeSurfaceCacheOnSave'];
-    const primary = new Set([...internalFields, ...mainRangeFields, ...primaryLightingFields, ...primaryModelFields]);
     this.$.experimental.hidden = geometry;
     this.$.rangeHint.hidden = !geometry;
-    renderFields(this.$.range, values, mainRangeFields);
-    renderFields(this.$.lighting, values, primaryLightingFields);
-    renderFields(this.$.model, values, primaryModelFields);
-    renderFields(this.$.advanced, values, Object.keys(values).filter((name) => !primary.has(name)));
+    // The endpoints remain the serialized representation and the fallback for older engines.
+    renderFields(this.$.range, values, rangeFields.every((name) => values[name]?.visible) ? rangeFields : rangeLimits);
+    renderFields(this.$.lighting, values, lightingFields);
+    const extra = Object.keys(values).filter((name) => !handled.has(name));
+    for (const key of keys) {
+        const container = this.$[key];
+        const names = key === 'advanced' ? sections[key].concat(extra) : sections[key];
+        container.parentElement.hidden = !renderFields(container, values, names);
+    }
     preview.update.call(this, dump);
 };

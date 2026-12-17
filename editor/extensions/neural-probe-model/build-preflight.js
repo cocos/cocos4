@@ -125,6 +125,8 @@ async function runNeuralProbeBuildPreflight(context = {}) {
                         warn('invalid-model', 'The saved Probe Model Asset has an unsupported or invalid format.', details);
                     } else if (Number.isSafeInteger(volume.probeCount) && model.models[0].probeCount !== volume.probeCount) {
                         warn('probe-count-mismatch', 'The saved model and volume have different probe counts.', details);
+                    } else if (model.models.some((entry) => (entry.training.bounces ?? 3) !== (volume.maximumBounces ?? 3))) {
+                        warn('bounce-count-mismatch', 'The saved model and volume have different bounce counts. Retrain and save the model.', details);
                     } else {
                         const fingerprint = await inspectFingerprint(context.getAuthoritativeSourceKeys, { scene, volume, modelUuid }, model);
                         if (fingerprint === 'stale') {

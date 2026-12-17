@@ -59,14 +59,41 @@ export function createExactProbeVisibility (
         }
         return true;
     };
+    query.enclosedFraction = (index, radius): number => {
+        const p = positions[index];
+        if (!p || radius <= surfaceBias) return 0;
+        // 13 antipodal pairs (cube faces, edges and corners). A single plane
+        // cannot block both ends, regardless of its orientation. The result is
+        // cached per probe, independent of the light, material and receiver.
+        const end = p.clone();
+        let enclosed = 0;
+        for (let x = 0; x <= 1; ++x) {
+            for (let y = -1; y <= 1; ++y) {
+                for (let z = -1; z <= 1; ++z) {
+                    if (x === 0 && (y < 0 || (y === 0 && z <= 0))) continue;
+                    const step = radius / Math.sqrt(x * x + y * y + z * z);
+                    end.set(p.x + step * x, p.y + step * y, p.z + step * z);
+                    if (query(index, end)) continue;
+                    end.set(p.x - step * x, p.y - step * y, p.z - step * z);
+                    if (!query(index, end)) ++enclosed;
+                }
+            }
+        }
+        return enclosed / 13;
+    };
     query.getSurfaceBlockers = (origin, edgeU, edgeV, maxSegments): readonly number[] | null => (
         findSurfaceBlockers(bounds, links, triangles, origin, edgeU, edgeV, maxSegments)
     );
-    query.getSurfaceBlockerSteps = (origin, edgeU, edgeV, maxSegments) => findSurfaceBlockerSteps(
-        bounds, links, triangles, origin, edgeU, edgeV, maxSegments,
+    query.getSurfaceBlockerSteps = (origin, edgeU, edgeV, maxSegments): ReturnType<typeof findSurfaceBlockerSteps> => (
+        findSurfaceBlockerSteps(bounds, links, triangles, origin, edgeU, edgeV, maxSegments)
     );
     function* prepareMask (
-        origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, probeIndex: number, resolution: 32 | 64, cooperative: boolean,
+        origin: Readonly<Vec3>,
+        edgeU: Readonly<Vec3>,
+        edgeV: Readonly<Vec3>,
+        probeIndex: number,
+        resolution: 32 | 64,
+        cooperative: boolean,
     ): Generator<void, Uint32Array | null, undefined> {
         const probe = positions[probeIndex];
         if (!probe) return null;
@@ -88,14 +115,17 @@ export function createExactProbeVisibility (
         const visible = (point: Readonly<Vec3>): boolean => query(probeIndex, point);
         const args = [geometry, origin, edgeU, edgeV, probe, triangleOccludes, visible, resolution] as const;
         const mask = cooperative ? yield* findSurfaceProbeMaskSteps(...args) : findSurfaceProbeMask(...args);
-        if (surfaceMasks.size >= maxCachedSurfaceMasks) surfaceMasks.delete(surfaceMasks.keys().next().value!);
+        if (surfaceMasks.size >= maxCachedSurfaceMasks) {
+            const oldest = surfaceMasks.keys().next();
+            if (!oldest.done) surfaceMasks.delete(oldest.value);
+        }
         surfaceMasks.set(key, mask?.slice() ?? null);
         return mask;
     }
     query.getSurfaceProbeMask = (origin, edgeU, edgeV, probeIndex, resolution = 32): Uint32Array | null => (
         finishProbeVisibilityWork(prepareMask(origin, edgeU, edgeV, probeIndex, resolution, false))
     );
-    query.getSurfaceProbeMaskSteps = (origin, edgeU, edgeV, probeIndex, resolution = 32) => (
+    query.getSurfaceProbeMaskSteps = (origin, edgeU, edgeV, probeIndex, resolution = 32): ReturnType<typeof prepareMask> => (
         prepareMask(origin, edgeU, edgeV, probeIndex, resolution, true)
     );
     query.readBakedReceiver = readReceiverVisibilityCache(receiverCache, positions, geometry);

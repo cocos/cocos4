@@ -23,7 +23,6 @@
 */
 
 import { MINIGAME, PREVIEW } from 'internal:constants';
-import { Light } from '../../3d/lights/light-component';
 import { Vec3, warn } from '../../core';
 import { director, Director } from '../../game/director';
 import type { Node } from '../../scene-graph/node';
@@ -32,16 +31,14 @@ import type { GeometryProbeVolume } from './geometry-probe-volume';
 import type { LightProbesData } from './light-probe';
 import { captureNeuralScene } from './neural-scene';
 import { createRuntimeProbeData } from './runtime-probe-field';
-import { createExactProbeVisibility } from './neural/exact-probe-visibility';
+import { prepareReceiverVisibility } from './neural/receiver-visibility';
 import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './neural/geometry-guide-client';
 import type { ProbeGeometryPose, ProbeGeometryStatistics } from './neural/geometry-guide-client';
 import type { ProbeGeometryBackendName, ProbeGeometryResidentResult } from './neural/geometry-gpu-contract';
-import { isProbeLight, lightKind, sampleLight } from './neural/light-sources';
+import { lightKind, ProbeLightSources, sampleLight } from './neural/light-sources';
 import type { ProbeLight } from './neural/light-sources';
-import { accumulateProbeLighting } from './neural/local-receivers';
-import { ProbeBounceStage } from './neural/probe-bounce-stage';
-import { createProbeDepthVisibility } from './neural/probe-visibility';
-import { decodeReceiverVisibilityPayload } from './neural/receiver-visibility-cache';
+import { accumulateProbeLighting, nominalProbeSpacing, ProbeLocalReceivers } from './neural/local-receivers';
+import { ProbeBounceBlend, ProbeBounceStage } from './neural/probe-bounce-stage';
 import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from './neural/probe-worker';
 import { RuntimeProbeGPUCoefficients } from './neural/runtime-gpu-coefficients';
 import type { ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './neural/types';
@@ -83,6 +80,19 @@ interface LightSample {
     result?: { pose: ProbeGeometryPose; values: Float32Array; partial?: boolean };
     residentPose?: ProbeGeometryPose;
     bounce?: DeferredBounce;
+    blend?: ProbeBounceBlend;
+}
+
+function setResult (sample: LightSample, pose: ProbeGeometryPose, values: Float32Array, partial = false): void {
+    const last = sample.result;
+    if (last && (partial || (last.partial && equalPoses(last.pose, pose)))) {
+        sample.blend ??= new ProbeBounceBlend();
+        sample.blend.accept(last.pose, pose, last.values, values, partial);
+    } else if (last && pose.range !== undefined) {
+        sample.blend ??= new ProbeBounceBlend();
+        sample.blend.acceptMotion(last.pose, pose, last.values, values);
+    } else sample.blend = undefined;
+    sample.result = { pose, values, partial };
 }
 
 interface DeferredBounce {
@@ -104,6 +114,7 @@ interface GeometryField extends GeometryLayout {
     snapshot?: ProbeSceneSnapshot;
     coefficients: Float32Array;
     lights: Map<ProbeLight, LightSample>;
+    planes?: ProbeLocalReceivers;
     evaluating: boolean;
     dirty: boolean;
     cancelBounceWait?: () => void;
@@ -119,7 +130,6 @@ interface GeometryField extends GeometryLayout {
 }
 
 const batchSize = 12;
-const discoverIntervalMs = 250;
 const legacyComponent = 'cc.NeuralProbeVolume';
 const legacyActive = 'An enabled NeuralProbeVolume already provides lighting on this node.';
 const staleLayout = 'Saved probe positions are outside the volume. An automatic layout is active.';
@@ -131,7 +141,7 @@ function equalValues (a: ArrayLike<number>, b: ArrayLike<number>): boolean {
 }
 
 function equalPoses (a: ProbeGeometryPose, b: ProbeGeometryPose): boolean {
-    return a.range === b.range && equalValues(a.input, b.input);
+    return a.range === b.range && a.aperture?.radiusSquared === b.aperture?.radiusSquared && equalValues(a.input, b.input);
 }
 
 export class GeometryProbeController {
@@ -140,8 +150,7 @@ export class GeometryProbeController {
     private pending: ProbeGeometryGuideClient | null = null;
     private revision = 0;
     private disposed = false;
-    private discovered: ProbeLight[] = [];
-    private nextDiscovery = 0;
+    private readonly lightSources = new ProbeLightSources();
 
     constructor (private readonly volume: GeometryProbeVolume, private readonly onUpdated?: () => void) {}
 
@@ -239,15 +248,22 @@ export class GeometryProbeController {
             const receiverDistance = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) * 1.001;
             const asset = this.volume.surfaceCacheAsset;
             const hasCache = asset?.validate();
-            const surfaceCache = this.volume.useSurfaceCache && asset?.validate() ? asset.buffer().slice(0) : null;
+            const surfaceCache = this.volume.useSurfaceCache && hasCache && asset ? asset.buffer().slice(0) : null;
             const retained = reusable ?? (install && hasCache ? copyProbeSceneSnapshot(snapshot) : undefined);
-            const { positions, statistics, visibility, occluders } = await client.prepare(
+            const prepared = await client.prepare(
                 snapshot,
                 input.positions.length ? input.positions : null,
                 receiverDistance,
-                { placement: input.bounds, spotRays: input.highQuality ? 96 : 48, surfaceCache },
+                {
+                    placement: input.bounds,
+                    spotRays: input.highQuality ? 96 : 48,
+                    maximumBounces: this.volume.maximumBounces,
+                    surfaceCache,
+                    runtimePaths: 'geometry',
+                },
             );
             if (!current()) return null;
+            const { positions, statistics, occluders } = prepared;
             if (positions.length !== input.bounds.count || !positions.every((point) => point.every((x, i) => x >= min[i] && x <= max[i]))) {
                 throw new Error('Geometry probe preparation returned positions outside the volume.');
             }
@@ -262,14 +278,9 @@ export class GeometryProbeController {
             }
             const worldPositions = positions.map(([x, y, z]) => new Vec3(x, y, z));
             const data = createRuntimeProbeData(worldPositions);
-            const receiverAsset = this.volume.receiverVisibilityCacheAsset;
-            const receiverCache = receiverAsset?.validate()
-                ? await decodeReceiverVisibilityPayload(receiverAsset.buffer(), client.decodeReceiverVisibilityCache.bind(client)) : undefined;
-            if (!current()) return null;
-            const receiverVisibility = occluders
-                ? createExactProbeVisibility(worldPositions, occluders, receiverCache)
-                : createProbeDepthVisibility(worldPositions, visibility);
-            data.setRuntimeMovableVisibility(receiverVisibility);
+            const query = await prepareReceiverVisibility(worldPositions, prepared, client, this.volume.receiverVisibilityCacheAsset, current);
+            if (!query || !current()) return null;
+            data.setRuntimeMovableVisibility(query);
             next = {
                 scene,
                 client,
@@ -284,10 +295,11 @@ export class GeometryProbeController {
                 evaluating: false,
                 dirty: true,
             };
-            const prepared = performance.now();
+            const preparedAt = performance.now();
             this.syncLights(next);
             const evaluationMs = await this.evaluate(next, current);
             if (!current()) return null;
+            if (client.backend === 'worker') this.preparePlanes(next);
             this.publish(next);
             this.volume.setGeometryField(data, input.bounds);
             if (this.active) this.releaseField(this.active);
@@ -298,7 +310,7 @@ export class GeometryProbeController {
                 backend: client.backend,
                 backendReason: client.backendReason,
                 captureMs: captured - started,
-                preparationMs: prepared - captured,
+                preparationMs: preparedAt - captured,
                 evaluationMs,
                 totalMs: performance.now() - started,
                 lightCount: next.lights.size,
@@ -345,12 +357,15 @@ export class GeometryProbeController {
         if (!field) return;
         if (field.scene !== this.volume.node.scene) {
             this.clear();
-            this.nextDiscovery = 0;
+            this.lightSources.reset();
             this.refresh().catch(warn);
             return;
         }
         const current = (): boolean => !this.disposed && this.active === field;
         const changedPose = this.syncLights(field);
+        for (const sample of field.lights.values()) {
+            if (sample.result && sample.blend?.advance(sample.result.values)) field.dirty = true;
+        }
         this.publish(field);
         if (this.usesDeferredBounces(field)) {
             if (changedPose && !field.evaluating) this.advanceBounces(field);
@@ -384,7 +399,7 @@ export class GeometryProbeController {
         this.disposed = true;
         this.cancelRefresh();
         this.clear();
-        this.discovered.length = 0;
+        this.lightSources.reset();
     }
 
     private clear (): void {
@@ -408,8 +423,30 @@ export class GeometryProbeController {
     private releaseField (field: GeometryField): void {
         field.cancelBounceWait?.();
         this.stopBounces(field);
+        field.planes?.dispose();
+        field.data.setRuntimePlanarReceivers(null);
+        field.data.setRuntimeCoarsePlaneReceivers(null);
         this.releaseResident(field);
         field.client.destroy();
+    }
+
+    // A single visible probe can be a poor proxy for a large surface beyond
+    // a doorway. Reuse this Worker's BVH, cached plane paths and bounded
+    // scheduler for sparse planes only. Packaged Workers prioritize motion.
+    private preparePlanes (field: GeometryField): void {
+        const { client, data } = field;
+        const { min, max } = field.input.bounds;
+        const center = Vec3.lerp(new Vec3(), new Vec3(...min), new Vec3(...max), 0.5);
+        const area = (Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) * 0.02) ** 2;
+        const spacing = nominalProbeSpacing(max[0] - min[0], max[1] - min[1], max[2] - min[2], field.input.bounds.count);
+        field.planes = new ProbeLocalReceivers({
+            prepareReceivers: (_, sites, rays) => client.preparePlanarReceivers(sites, rays),
+            evaluateReceivers: (poses, size) => client.evaluatePlanarReceivers(poses, size),
+        }, center, () => {
+            if (this.active === field) this.onUpdated?.();
+        }, undefined, 'fallback', area, usesPackagedGeometryWorker, spacing);
+        data.setRuntimePlanarReceivers(field.planes);
+        data.setRuntimeCoarsePlaneReceivers(field.planes);
     }
 
     private releaseResident (field: GeometryField): void {
@@ -421,29 +458,16 @@ export class GeometryProbeController {
         field.resident = undefined;
     }
 
-    private getLights (): readonly ProbeLight[] {
-        const scene = this.volume.node.scene;
-        const current = (light: Light | null): light is ProbeLight => isProbeLight(light) && light.isValid && light.node.scene === scene;
-        if (this.volume.lights.length) return this.volume.lights.filter(current);
-        const now = performance.now();
-        if (now >= this.nextDiscovery) {
-            this.nextDiscovery = now + discoverIntervalMs;
-            this.discovered = scene?.getComponentsInChildren(Light).filter(current) ?? [];
-        }
-        return this.discovered;
-    }
-
     private syncLights (field: GeometryField): boolean {
         const useResident = field.client.backend === 'webgpu-resident';
         let changedPose = false;
         const obsolete = new Set(field.lights.keys());
-        for (const light of new Set(this.getLights())) {
-            if (!light.isValid || light.node.scene !== this.volume.node.scene) continue;
+        for (const light of this.lightSources.collect(this.volume.node.scene, this.volume.lights)) {
             const intensity = this.volume.indirectIntensity * this.volume.getLightIndirectScale(light);
             const sampled = sampleLight(light, field.input.bounds, intensity, true, true);
             if (!sampled) continue;
             obsolete.delete(light);
-            const pose = { input: sampled.input, kind: lightKind(light), range: sampled.range };
+            const pose = { input: sampled.input, kind: lightKind(light), range: sampled.range, aperture: sampled.aperture };
             const existing = field.lights.get(light);
             if (!existing) {
                 field.lights.set(light, { pose, tint: sampled.tint });
@@ -512,7 +536,7 @@ export class GeometryProbeController {
             this.syncLights(field);
             if (!current()) return false;
             if (!equalPoses(sample.pose, pose) && sample.result && equalPoses(sample.result.pose, sample.pose)) return false;
-            sample.result = { pose, values: firstBounce, partial: true };
+            setResult(sample, pose, firstBounce, true);
             field.dirty = true;
             const firstBounceMs = performance.now() - started;
             this._state = {
@@ -537,7 +561,7 @@ export class GeometryProbeController {
             if (!values || !current()) return;
             this.syncLights(field);
             if (!current() || !equalPoses(sample.pose, pose)) return;
-            sample.result = { pose, values };
+            setResult(sample, pose, values);
             field.dirty = true;
             this._state = { ...this._state, evaluationMs: performance.now() - started };
             this.publish(field);
@@ -591,7 +615,7 @@ export class GeometryProbeController {
                         if (!current()) return false;
                         this.syncLights(field);
                         if (field.lights.get(light) !== sample) return false;
-                        sample.result = { pose, values: firstBounce, partial: true };
+                        setResult(sample, pose, firstBounce, true);
                         field.dirty = true;
                         this._state = {
                             ...this._state,
@@ -617,7 +641,7 @@ export class GeometryProbeController {
                     if (field.lights.get(light) !== sample) continue;
                     // The preview already follows a moving lamp. Higher bounces only refine its matching pose.
                     if (progressive && sample.result?.partial && !equalPoses(sample.pose, poses[resultIndex])) continue;
-                    sample.result = { pose: poses[resultIndex], values: results[resultIndex] };
+                    setResult(sample, poses[resultIndex], results[resultIndex]);
                     field.dirty = true;
                 }
             }
@@ -713,12 +737,18 @@ export class GeometryProbeController {
         const { coefficients } = field;
         coefficients.fill(0);
         let hasResult = false;
-        for (const { result, tint } of field.lights.values()) {
+        for (const { result, tint, blend } of field.lights.values()) {
             if (!result) continue;
-            accumulateProbeLighting(coefficients, result.values, tint);
+            accumulateProbeLighting(coefficients, blend?.values ?? result.values, tint);
             hasResult = true;
         }
-        if (field.resident && !hasResult && field.lights.size) return;
+        // A lamp swap removes the old sample before the Worker returns the first
+        // new bounce. Keep the published field and planes together until then.
+        // An empty light set is an explicit blackout and must clear immediately.
+        if (!hasResult && field.lights.size) return;
+        field.planes?.setLights(Array.from(field.lights, ([light, sample]) => ({
+            ...sample.pose, id: light.uuid, tint: sample.tint,
+        })));
         this.releaseResident(field);
         field.data.setRuntimeCoefficients(hasResult ? coefficients : null);
         if (field === this.active) this.onUpdated?.();

@@ -1,3 +1,5 @@
+import { localTransportFormat, predictLocalTransport } from './local-transport-worker.mjs';
+
 export const modelFormat = 'cocos-neural-probe-radiance-sh-mlp-f32-v2';
 export const spotModelFormat = 'cocos-neural-probe-spot-radiance-sh-mlp-f32-v1';
 export const directionalModelFormat = 'cocos-neural-probe-directional-radiance-sh-mlp-f32-v1';
@@ -51,7 +53,8 @@ export function normalizeLight(position, center, scale) {
 }
 
 /** CPU reference of the exported model, also used to produce GPU parity fixtures. */
-export function predictLight(artifact, position) {
+export function predictLight(artifact, position, range) {
+    if (artifact.format === localTransportFormat) return predictLocalTransport(artifact, position, range);
     const { layers, weights, inputCenter, inputScale } = artifact;
     let inputs = normalizeLight(position, inputCenter, inputScale);
     let offset = 0;

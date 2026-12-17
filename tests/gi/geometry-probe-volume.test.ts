@@ -1,6 +1,8 @@
 import { PointLight } from '../../cocos/3d/lights/point-light-component';
+import { SpotLight } from '../../cocos/3d/lights/spot-light-component';
 import { GeometryProbeController } from '../../cocos/gi/light-probe/geometry-probe-controller';
 import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-volume';
+import { ProbeBounceBlend } from '../../cocos/gi/light-probe/neural/probe-bounce-stage';
 import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/neural/probe-worker';
 import type { NeuralSceneCapture } from '../../cocos/gi/light-probe/neural-scene';
 import { Vec3 } from '../../cocos/core';
@@ -156,6 +158,79 @@ test('publishes live geometry SH and only reevaluates when the lamp pose changes
     expect(volume.runtimeProbeData?.hasRuntimeCoefficients).toBe(false);
 });
 
+test('changing only a spot emitter radius refreshes its response without rebuilding static paths', async () => {
+    const { scene, volume } = fixture();
+    const node = new Node('Spot');
+    scene.addChild(node);
+    Object.defineProperty(node, 'scene', { value: scene });
+    const spot = node.addComponent(SpotLight);
+    Object.defineProperty(spot, 'enabledInHierarchy', { value: true });
+    spot.range = 12;
+    spot.size = 0.1;
+    volume.lights = [spot];
+    volume.experimentalProgressiveBounces = false;
+    controller = new GeometryProbeController(volume);
+    await expect(controller.refresh()).resolves.toBe(true);
+    const initial = worker.postMessage.mock.lastCall![0].poses[0];
+    expect(initial.input.length).toBe(8);
+    spot.size = 0.2;
+    controller.update();
+    await settleUpdate();
+    const next = worker.postMessage.mock.lastCall![0].poses[0];
+    expect(next.input).toEqual(initial.input);
+    expect(next.aperture.radiusSquared).toBeCloseTo(initial.aperture.radiusSquared * 4);
+    controller.update();
+    expect(worker.postMessage.mock.calls.map(([msg]) => msg.type)).toEqual([
+        'geometry-guide-init', 'geometry-guide-evaluate', 'geometry-guide-evaluate',
+    ]);
+});
+
+test.each(['full', 'progressive', 'off', 'failure'])('switching from point to spot preserves the field during a pending solve (%s)', async (mode) => {
+    useBrowserPreview();
+    const { scene, volume, lamp } = fixture();
+    const node = new Node('flashlight');
+    scene.addChild(node);
+    Object.defineProperty(node, 'scene', { value: scene });
+    const spot = node.addComponent(SpotLight);
+    Object.defineProperty(spot, 'enabledInHierarchy', { get: () => spot.enabled });
+    spot.enabled = false;
+    volume.lights.push(spot);
+    volume.experimentalProgressiveBounces = mode === 'progressive';
+    controller = new GeometryProbeController(volume);
+    await expect(controller.refresh()).resolves.toBe(true);
+    const field = volume.runtimeProbeData!;
+    const revision = field.revision;
+
+    lamp.enabled = false;
+    spot.enabled = true;
+    worker.holdFirst = mode === 'progressive';
+    worker.failEvaluation = mode === 'failure';
+    controller.update();
+    const [request] = worker.postMessage.mock.lastCall!;
+    expect(request.poses[0].kind).toBe('spot');
+    expect(field.hasRuntimeCoefficients).toBe(true);
+    expect(field.revision).toBe(revision);
+    if (mode === 'off') {
+        spot.enabled = false;
+        controller.update();
+        expect(field.hasRuntimeCoefficients).toBe(false);
+    }
+    if (mode === 'progressive') {
+        worker.reply(request.id, 0.25, true);
+        expect(field.revision).toBeGreaterThan(revision);
+        director.emit(Director.EVENT_AFTER_DRAW);
+    }
+    await settleUpdate();
+    if (mode === 'failure') {
+        expect(controller.state.phase).toBe('fallback');
+        expect(volume.runtimeProbeData).toBeNull();
+        expect(worker.terminated).toBe(true);
+    } else {
+        expect(field.hasRuntimeCoefficients).toBe(mode !== 'off');
+        expect(field.revision).toBeGreaterThan(revision);
+    }
+});
+
 test('authoring returns probe offsets without installing lighting or changing the serialized layout', async () => {
     const { volume } = fixture();
     expect(volume.editorPreview).toBe(0);
@@ -196,7 +271,35 @@ test.each(['packaged', 'legacy', 'preview'])('%s worker draws one bounce before 
     director.emit(Director.EVENT_AFTER_DRAW);
     await settleUpdate();
     expect(worker.postMessage.mock.calls[5][0]).toMatchObject({ type: 'geometry-guide-continue-bounces', resume: true });
+    const calls = worker.postMessage.mock.calls.length;
+    for (let i = 0; i < 4; ++i) {
+        const previous = coefficient();
+        expect(previous).toBeLessThan(full);
+        controller.update();
+        expect(coefficient()).toBeGreaterThan(previous);
+    }
     expect(coefficient()).toBeCloseTo(full);
+    expect(worker.postMessage.mock.calls).toHaveLength(calls);
+});
+
+test('moving a light drops newly occluded residuals immediately, and never blends across a teleport', () => {
+    const blend = new ProbeBounceBlend();
+    const pose = { input: [1, 0, 0], range: 10 };
+    const first = new Float32Array(54).fill(1);
+    const full = new Float32Array(54).fill(2);
+    blend.accept(pose, pose, first, full, false);
+    for (let i = 0; i < 4; ++i) blend.advance(full);
+    expect(blend.values).toBeUndefined();
+    const next = new Float32Array(54).fill(1).fill(0, 0, 27);
+    const moved = { input: [1.05, 0, 0], range: 10 };
+    blend.accept(pose, moved, full, next, true);
+    expect(blend.values!.slice(0, 27)).toEqual(new Float32Array(27));
+    expect(blend.values![27]).toBeGreaterThan(1);
+    expect(blend.values![27]).toBeLessThan(2);
+    blend.accept(moved, { input: [4, 0, 0], range: 10 }, next, first, true);
+    expect(blend.values).toBeUndefined();
+    expect(first[0]).toBe(1);
+    expect(full[0]).toBe(2);
 });
 
 test.each(['preview', 'packaged'])('%s dispatches the latest pose while an older refinement is in flight and ignores its late reply', async (mode) => {

@@ -1,6 +1,6 @@
 import { Vec3 } from '../../cocos/core';
-import { NeuralProbeSurfaceQuality, ProbeLocalReceivers } from '../../cocos/gi/light-probe/neural/local-receivers';
-import type { LocalReceiverLight } from '../../cocos/gi/light-probe/neural/local-receivers';
+import { NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from '../../cocos/gi/light-probe/neural/local-receivers';
+import type { LocalReceiverLight, LocalReceiverLighting } from '../../cocos/gi/light-probe/neural/local-receivers';
 import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cocos/gi/light-probe/neural/geometry-guide-client';
 import type { ProbePoint } from '../../cocos/gi/light-probe/neural/types';
 
@@ -113,10 +113,14 @@ test('mobile receivers retire stale local light and solve the final pose after m
         await advance(1);
         await advance(250);
         expect(box.result?.weight).toBe(1);
+        const visits = jest.spyOn(receivers['receivers'], Symbol.iterator);
         for (let x = 1; x <= 6; ++x) {
+            visits.mockClear();
             receivers.setLights([lightAt(x)]);
+            if (x > 1) expect(visits).not.toHaveBeenCalled();
             await advance(50);
         }
+        visits.mockRestore();
         expect(box.result).toBeNull();
         expect(evaluate).toHaveBeenCalledTimes(1);
         await advance(140);
@@ -166,6 +170,149 @@ test('switches the local solver without clearing its current lighting or accepti
         expect(newGuide.evaluateReceivers).toHaveBeenCalledTimes(1);
         await advance(250);
         expect(box.result?.coefficients[0]).toBeCloseTo(4 * Math.PI);
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
+test('geometry fallback only samples planes where a single donor dominates the interior', async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async (_points: readonly ProbePoint[], _sites: readonly ProbePlanarSite[], _raysPerSite: ProbePlanarRayCount) => {});
+    const evaluate = jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]);
+    const receivers = new ProbeLocalReceivers({ prepareReceivers: prepare, evaluateReceivers: evaluate },
+        new Vec3(), jest.fn(), undefined, 'fallback');
+    try {
+        const points = Array.from({ length: 16 }, (_, i) => new Vec3(i % 4, Math.floor(i / 4), 0));
+        const normal = new Vec3(0, 0, 1);
+        const multi = { indices: [1, 2], weights: [0.6, 0.4] };
+        const lone = { indices: [1], weights: [1] };
+        const weights = points.map(() => lone);
+        weights[5] = multi;
+        weights[6] = { indices: [2], weights: [1] };
+        expect(receivers.register(points, normal, weights)).toBeNull();
+        weights[6] = lone;
+        const receiver = receivers.register(points, normal, weights)!;
+        expect(receiver).not.toBeNull();
+        receivers.setLights([lightAt(0)]);
+        await advance(1);
+        expect(prepare.mock.calls[0][1]).toHaveLength(5);
+        expect(prepare.mock.calls[0][2]).toBe(32);
+        await advance(100);
+        expect(receiver.result?.coefficients).toHaveLength(15);
+        receivers.setLights([lightAt(1)]);
+        await advance(1);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(evaluate).toHaveBeenCalledTimes(2);
+        receivers.setLights([]);
+        expect(receiver.result).toBeNull();
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
+test('one geometry batch packs five-site donor fallbacks and sparse 4x4 planes without duplicate receivers', async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async (_points: readonly ProbePoint[], _sites: readonly ProbePlanarSite[], _raysPerSite: ProbePlanarRayCount) => {});
+    const evaluate = jest.fn(async (_, count: number) => [Float32Array.from({ length: count }, (__, i) => i + 1)]);
+    const spacing = nominalProbeSpacing(24, 8, 24, 72);
+    expect(spacing).toBeCloseTo(4);
+    expect(nominalProbeSpacing(24, 0, 24, 72)).toBe(Infinity);
+    const receivers = new ProbeLocalReceivers({ prepareReceivers: prepare, evaluateReceivers: evaluate },
+        new Vec3(), jest.fn(), undefined, 'fallback', 0, true, spacing);
+    try {
+        const grid = (width: number, height: number): Vec3[] => Array.from({ length: 16 },
+            (_, i) => new Vec3(i % 4 * width / 3, 0, Math.floor(i / 4) * height / 3));
+        const normal = new Vec3(0, 1, 0);
+        const large = grid(24, 8);
+        const regular = grid(15, 8);
+        const multi = large.map(() => ({ indices: [1, 2], weights: [0.6, 0.4] }));
+        const lone = large.map(() => ({ indices: [1], weights: [1] }));
+        expect(receivers.register(regular, normal)).toBeNull();
+        expect(receivers.register(regular, normal, multi)).toBeNull();
+        expect(receivers.register(grid(24, 0.5), normal)).toBeNull();
+        expect(receivers.register(large, normal, lone)).toBeNull();
+        const before = receivers.register(regular, normal, lone)!;
+        const detail = receivers.register(large, normal)!;
+        const after = receivers.register(regular, normal, lone)!;
+        receivers.setLights([lightAt(0)]);
+        await advance(1);
+        await advance(250);
+        expect(prepare.mock.calls[0][1]).toHaveLength(5 + 16 + 5);
+        expect(prepare.mock.calls[0][2]).toBe(32);
+        expect(before.result?.coefficients[0]).toBe(2);
+        expect(detail.result?.coefficients).toHaveLength(48);
+        expect(detail.result?.coefficients[0]).toBe(32);
+        expect(detail.result?.weight).toBe(1);
+        expect(after.result?.coefficients[0]).toBe(128);
+        receivers.setLights([lightAt(1)]);
+        await advance(100);
+        expect(evaluate).toHaveBeenCalledTimes(1);
+        await advance(100);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(evaluate).toHaveBeenCalledTimes(2);
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
+test('geometry limits sparse grids to the four nearest eligible planes while retaining the donor fallback', async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async (_points: readonly ProbePoint[], _sites: readonly ProbePlanarSite[]) => {});
+    const evaluate = jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]);
+    const receivers = new ProbeLocalReceivers({ prepareReceivers: prepare, evaluateReceivers: evaluate },
+        new Vec3(), jest.fn(), undefined, 'fallback', 0, false, 1);
+    try {
+        const grid = (x: number, pitch: number): Vec3[] => Array.from({ length: 16 },
+            (_, i) => new Vec3(x, i % 4 * pitch, Math.floor(i / 4) * pitch));
+        const normal = new Vec3(-1, 0, 0);
+        const planes = [50, 40, 30, 20, 10, 0].map((x) => receivers.register(grid(x, 2), normal)!);
+        const small = grid(0, 1);
+        const fallback = receivers.register(small, normal, small.map(() => ({ indices: [2], weights: [1] })))!;
+        receivers.setLights([lightAt(0)]);
+        await advance(1);
+        await advance(100);
+        expect(prepare.mock.calls[0][1]).toHaveLength(4 * 16 + 5);
+        expect(planes[0].result).toBeNull();
+        // The surface cells have twice the nominal pitch on both axes.
+        // Their 16 local answers must leave room for masked probe detail.
+        expect(planes[5].result?.weight).toBeCloseTo(0.25);
+        expect(fallback.result?.weight).toBe(1);
+        receivers.setLights([lightAt(50)]);
+        await advance(1);
+        await advance(100);
+        expect(planes[0].result?.weight).toBeCloseTo(0.25);
+        expect(planes[5].result).toBeNull();
+        expect(fallback.result?.weight).toBe(1);
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
+test('hybrid prioritizes a sparse wall within its detailed site budget without promoting ordinary walls', async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async (_points: readonly ProbePoint[], _sites: readonly ProbePlanarSite[]) => {});
+    const evaluate = jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]);
+    const receivers = new ProbeLocalReceivers({ prepareReceivers: prepare, evaluateReceivers: evaluate },
+        new Vec3(), jest.fn(), undefined, true, 1, false, 1);
+    try {
+        receivers.setPlanarQuality(NeuralProbeSurfaceQuality.Low);
+        const wall = (x: number, pitch: number): LocalReceiverLighting => receivers.register(
+            Array.from({ length: 16 }, (_, i) => new Vec3(x, i % 4 * pitch, Math.floor(i / 4) * pitch)),
+            new Vec3(-1, 0, 0),
+        )!;
+        for (let i = 0; i < 12; ++i) wall(2 + i * 0.1, 1);
+        const sparse = wall(6, 2);
+        const regular = wall(5, 1);
+        receivers.setLights([lightAt(0)]);
+        await advance(1);
+        await advance(250);
+        expect(prepare.mock.calls[0][1]).toHaveLength(12 * 16);
+        expect(sparse.result?.weight).toBeCloseTo(0.25);
+        expect(regular.result).toBeNull();
     } finally {
         receivers.dispose();
         jest.useRealTimers();
@@ -280,6 +427,40 @@ test('fades detailed diffuse near the budget cutoff while keeping nearby detail'
         await advance(250);
         expect(edge.result?.weight).toBe(1);
     } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
+test.each([false, true, 'coarse'] as const)('skips ranking within the receiver budget (%s)', async (mode) => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async () => {});
+    const evaluate = jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]);
+    const receivers = new ProbeLocalReceivers(
+        { prepareReceivers: prepare, evaluateReceivers: evaluate }, new Vec3(), () => {}, undefined, mode,
+    );
+    const distance = jest.spyOn(Vec3, 'distance');
+    const hypot = jest.spyOn(Math, 'hypot');
+    try {
+        const boxes = [3, 0].map((x) => (mode ? receivers.register(
+            Array.from({ length: 16 }, (_, i) => new Vec3(x, i % 4, Math.floor(i / 4))),
+            new Vec3(-1, 0, 0),
+        ) : receivers.register(boxAt(x))));
+        distance.mockClear();
+        hypot.mockClear();
+        for (const x of [0, 3]) {
+            receivers.setLights([lightAt(x)]);
+            await advance(1);
+            await advance(250);
+            expect(boxes.map((box) => box?.result?.weight)).toEqual([1, 1]);
+        }
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(evaluate).toHaveBeenCalledTimes(2);
+        expect(distance).not.toHaveBeenCalled();
+        expect(hypot).not.toHaveBeenCalled();
+    } finally {
+        distance.mockRestore();
+        hypot.mockRestore();
         receivers.dispose();
         jest.useRealTimers();
     }

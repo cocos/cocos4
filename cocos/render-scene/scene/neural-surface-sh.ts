@@ -1,21 +1,21 @@
 import { EDITOR_NOT_IN_PREVIEW, MINIGAME, PREVIEW } from 'internal:constants';
-import { geometry, Mat4, Vec3, Vec4, warn } from '../../core';
-import { Director, director } from '../../game/director';
+import { cclegacy, geometry, Mat4, Vec3, Vec4, warn } from '../../core';
 import { API, BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../gfx';
 import type { Buffer, Device } from '../../gfx';
 import type { WebGPUBuffer } from '../../gfx/webgpu/webgpu-buffer';
 import type { WebGPUDevice } from '../../gfx/webgpu/webgpu-device';
 import type { LightProbesData } from '../../gi/light-probe/light-probe';
 import type { LocalReceiverLighting } from '../../gi/light-probe/neural/local-receivers';
-import { finishProbeVisibilityWork } from '../../gi/light-probe/neural/probe-visibility';
+import { finishProbeVisibilityWork, limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../gi/light-probe/neural/probe-visibility';
 import type { RuntimeProbeWeights } from '../../gi/light-probe/neural/probe-visibility';
 import type { BakedReceiverVisibility } from '../../gi/light-probe/neural/receiver-visibility-cache';
 import type { RuntimeProbeGPUReceiverRange } from '../../gi/light-probe/neural/runtime-gpu-coefficients';
 import { SH } from '../../gi/light-probe/sh';
-import { UBONeuralSurfaceSH, UBONeuralVolumeSH, UBOSHEnum } from '../../rendering/define';
+import { HAS_NEURAL_VOLUME_SH_LAYOUT, UBONeuralSurfaceSH, UBONeuralVolumeSH, UBOSHEnum } from '../../rendering/define';
 import type { NeuralBoxSamples } from './neural-box-sh';
 
 const axes = ['x', 'y', 'z'] as const;
+const planeTolerance = 0.0001;
 const receiverBias = 0.035;
 const gridSize = UBONeuralSurfaceSH.GRID_SIZE;
 // Shared planes reuse the per-receiver coefficient array for static data.
@@ -24,13 +24,46 @@ const gridCellWidth = gridSize - 1;
 const maxCellDonors = 16;
 const sharedCellIdsOffset = gridCellWidth ** 2 * maxCellDonors * 4;
 const sharedCellCountsOffset = sharedCellIdsOffset + gridCellWidth ** 2 * maxCellDonors;
+// Static blocker lists occupy vec4 slots 183..257 of the existing 336-slot plane buffer.
+const sharedBlockerCountsOffset = sharedCellCountsOffset + Math.ceil(gridCellWidth ** 2 / 4) * 4;
+const sharedBlockerIdsOffset = sharedBlockerCountsOffset + Math.ceil(gridCellWidth ** 2 / 4) * 4;
 const largeSurfaceExtent = 5;
 const inversePi = 1 / Math.PI;
 const coarseSampleUV = [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]] as const;
 const segmentEpsilon = 1e-5;
 
+// Match the four clamped rows and columns in SHSurfaceMaskFilter. A mixed
+// halo keeps its mask slot, including blockers just across a cell boundary.
+function sharedCellVisibility (masks: Uint32Array, resolution: number, slot: number, cell: number): number {
+    const x = cell % gridCellWidth;
+    const y = Math.floor(cell / gridCellWidth);
+    const scale = resolution / gridCellWidth;
+    const left = Math.max(0, Math.floor(x * scale - 0.5) - 1);
+    const right = Math.min(resolution - 1, Math.floor((x + 1) * scale - 0.5) + 2);
+    const bottom = Math.max(0, Math.floor(y * scale - 0.5) - 1);
+    const top = Math.min(resolution - 1, Math.floor((y + 1) * scale - 0.5) + 2);
+    const stride = resolution / 32;
+    const start = UBONeuralSurfaceSH.PROBE_MASK_OFFSET + slot * resolution * stride;
+    let blocked = false;
+    let clear = false;
+    for (let word = left >>> 5; word <= (right >>> 5); ++word) {
+        const first = Math.max(0, left - word * 32);
+        const last = Math.min(31, right - word * 32);
+        const columns = (0xffffffff << first) & (0xffffffff >>> (31 - last));
+        for (let row = bottom; row <= top; ++row) {
+            const bits = masks[start + row * stride + word] & columns;
+            blocked = blocked || bits !== 0;
+            clear = clear || bits !== columns;
+            if (blocked && clear) return slot + 1;
+        }
+    }
+    return blocked ? -1 : 0;
+}
+
 // Receiver preparation and refresh do not require the optional shared UBO.
 export const USE_PREVIEW_NEURAL_RECEIVER_BUDGET = PREVIEW && !EDITOR_NOT_IN_PREVIEW && !MINIGAME;
+// Only the incremental receiver preparation path consumes precomputed visibility records.
+export const USE_NEURAL_RECEIVER_BUDGET = USE_PREVIEW_NEURAL_RECEIVER_BUDGET || HAS_NEURAL_VOLUME_SH_LAYOUT;
 
 interface PackedProbeCoefficients {
     revision: number;
@@ -75,6 +108,22 @@ function writePackedProbe (
         cache.ready[index] = 1;
     }
     target.set(cache.values[index], offset);
+}
+
+// A cut along the outer rim cannot separate two points on this plane. Keep its edge samples.
+function interiorBlockers (segments: readonly number[]): readonly number[] {
+    if (!segments.length) return segments;
+    const cuts: number[] = [];
+    for (let i = 0; i < segments.length; i += 4) {
+        const x = segments[i];
+        const y = segments[i + 1];
+        const u = segments[i + 2];
+        const v = segments[i + 3];
+        if (Math.max(x, u) <= segmentEpsilon || Math.min(x, u) >= 1 - segmentEpsilon
+            || Math.max(y, v) <= segmentEpsilon || Math.min(y, v) >= 1 - segmentEpsilon) continue;
+        cuts.push(x, y, u, v);
+    }
+    return cuts;
 }
 
 function reachesCoarseSample (
@@ -149,10 +198,17 @@ export interface NeuralSurfacePlane {
     readonly side: number;
 }
 
+/** Without a visibility field, only broad planes justify sampling beyond the model center. */
+export function isLargeNeuralPlane (bounds: geometry.AABB, scale: Readonly<Vec3>): boolean {
+    const h = bounds.halfExtents;
+    return Math.min(h.x, h.y, h.z) < planeTolerance
+        && 2 * Math.max(Math.abs(h.x * scale.x), Math.abs(h.y * scale.y), Math.abs(h.z * scale.z)) >= largeSurfaceExtent;
+}
+
 /** Use spatial sampling only for a plane whose vertices agree on the receiving side. */
 export function getNeuralSurfacePlane (bounds: geometry.AABB, normals: ArrayLike<number>): NeuralSurfacePlane | null {
     const h = bounds.halfExtents;
-    const thinAxis = axes.findIndex((axis) => h[axis] < 0.0001);
+    const thinAxis = axes.findIndex((axis) => h[axis] < planeTolerance);
     if (thinAxis < 0 || !normals.length || axes.some((axis, i) => i !== thinAxis && h[axis] < 0.001)) return null;
 
     const side = Math.sign(normals[thinAxis]);
@@ -338,35 +394,50 @@ export class NeuralSurfaceProbeSamples {
         let blockers: readonly number[] = [];
         if ('edgeU' in samples) {
             const args = [samples.points[0], samples.edgeU, samples.edgeV, UBONeuralSurfaceSH.MAX_BLOCKERS] as const;
-            blockers = baked?.blockers ?? (cooperative
+            const segments = baked?.blockers ?? (cooperative
                 ? yield* data.getRuntimeSurfaceBlockerSteps(...args) : data.getRuntimeSurfaceBlockers(...args));
+            blockers = interiorBlockers(segments);
             this.values[UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET] = blockers.length / 4;
             this.values.set(blockers, UBONeuralSurfaceSH.BLOCKERS_OFFSET);
         } else {
             this.values[UBONeuralSurfaceSH.BOX_MODE_OFFSET] = 1;
             this.values.set(samples.projection.subarray(8, 12), UBONeuralSurfaceSH.BOX_PROJECTION_OFFSET);
         }
+        const normal = 'normal' in samples ? samples.normal : undefined;
         if (baked) {
-            this.weights.push(...baked.weights);
+            for (let i = 0; i < samples.points.length; ++i) {
+                this.weights.push(limitProbeExtrapolation(data, samples.points[i], baked.weights[i], normal));
+            }
         } else {
             const interpolation = new Vec4();
+            const unfiltered = this.isPlanar && !data.hasRuntimeVisibility && !data.hasRuntimeMovableVisibility;
             let last = -1;
             for (const point of samples.points) {
                 if (cooperative) yield;
                 last = data.getInterpolationWeights(point, last, interpolation);
+                // A failed visibility test must stay dark. Only bypass the query when none exists.
+                if (unfiltered) {
+                    this.weights.push(data.getRuntimeInterpolationSample(last, interpolation));
+                    continue;
+                }
                 const weights = cooperative
                     ? yield* data.getVisibleRuntimeProbeWeightSteps(point, last, interpolation, true)
                     : data.getVisibleRuntimeProbeWeights(point, last, interpolation, true);
-                this.weights.push(weights);
+                this.weights.push(limitProbeExtrapolation(data, point, weights, normal));
             }
         }
         if ('edgeU' in samples) {
-            this.contributingProbes = baked
-                ? (baked.resolution ? this.packProbeMasks(baked.ids, baked.masks, baked.resolution) : [])
-                : yield* this.prepareProbeMasks(samples, cooperative);
-            this.coarseReceiver = data.registerCoarsePlaneReceiver(samples.points, samples.normal);
+            if (baked?.resolution) this.contributingProbes = this.packProbeMasks(baked.ids, baked.masks, baked.resolution);
+            else if (!baked && data.hasRuntimeMovableVisibility) this.contributingProbes = yield* this.prepareProbeMasks(samples, cooperative);
+            this.coarseReceiver = data.registerCoarsePlaneReceiver(samples.points, samples.normal, this.weights);
             this.coarseWeights = this.coarseReceiver ? interpolateCoarsePlane(blockers) : null;
             this.localReceiver = data.registerLocalPlaneReceiver(samples.points, samples.normal);
+            if (!data.hasRuntimePlanarReceivers && !data.runtimeGPUCoefficients && !blockers.length && this.contributingProbes.length > 1) {
+                // Planes do not need a third projection row. Its zero default keeps old layouts unchanged.
+                const loss = surfaceProbeBandwidthLoss(data, samples.edgeU, samples.edgeV, gridCellWidth, this.weights);
+                this.values[UBONeuralSurfaceSH.BOX_PROJECTION_OFFSET] = loss;
+                this.values[UBONeuralSurfaceSH.BOX_PROJECTION_OFFSET + 1] = 1 - (1 - loss) ** 3;
+            }
         } else {
             this.localReceiver = data.registerLocalBoxReceiver(samples.points);
         }
@@ -468,7 +539,8 @@ export class NeuralSurfaceProbeSamples {
 
     private packSharedPlaneCells (staging: Float32Array, maskSlots: ReadonlyMap<number, number>): void {
         const base = UBONeuralSurfaceSH.PROBE_SH_OFFSET;
-        const wordsPerMask = this.values[UBONeuralSurfaceSH.MASK_RESOLUTION_OFFSET] ** 2 / 32;
+        const resolution = this.values[UBONeuralSurfaceSH.MASK_RESOLUTION_OFFSET];
+        const wordsPerMask = resolution ** 2 / 32;
         const masks = new Uint32Array(this.buffer);
         const visibility = this.contributingProbes.map((_, slot) => {
             const start = UBONeuralSurfaceSH.PROBE_MASK_OFFSET + slot * wordsPerMask;
@@ -479,6 +551,24 @@ export class NeuralSurfaceProbeSamples {
         });
         for (let cell = 0; cell < gridCellWidth ** 2; ++cell) {
             const firstSite = cell % gridCellWidth + Math.floor(cell / gridCellWidth) * gridSize;
+            // Cull only segments that cannot overlap this cell. Keep a conservative
+            // margin around the shader's 1e-5 test and preserve the original order.
+            const x = cell % gridCellWidth;
+            const y = Math.floor(cell / gridCellWidth);
+            const left = x / gridCellWidth - 2 * segmentEpsilon;
+            const bottom = y / gridCellWidth - 2 * segmentEpsilon;
+            const right = (x + 1) / gridCellWidth + 2 * segmentEpsilon;
+            const top = (y + 1) / gridCellWidth + 2 * segmentEpsilon;
+            const start = base + sharedBlockerIdsOffset + cell * UBONeuralSurfaceSH.MAX_BLOCKERS;
+            let count = 0;
+            for (let i = 0; i < staging[UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET]; ++i) {
+                const b = UBONeuralSurfaceSH.BLOCKERS_OFFSET + i * 4;
+                if (Math.min(staging[b], staging[b + 2]) > right || Math.max(staging[b], staging[b + 2]) < left
+                    || Math.min(staging[b + 1], staging[b + 3]) > top || Math.max(staging[b + 1], staging[b + 3]) < bottom) continue;
+                staging[start + count++] = i;
+            }
+            // Zero is reserved for an older layout without the table.
+            staging[base + sharedBlockerCountsOffset + cell] = count + 1;
             const donors = new Map<number, number>();
             const weightStart = base + cell * maxCellDonors * 4;
             const idStart = base + sharedCellIdsOffset + cell * maxCellDonors;
@@ -491,10 +581,12 @@ export class NeuralSurfaceProbeSamples {
                     const weight = sample.weights[lane];
                     if (!(weight > 0)) continue;
                     const probe = sample.indices[lane];
-                    const mask = visibility[maskSlots.get(probe) ?? 0] ?? 0;
-                    if (mask < 0) continue;
                     let donor = donors.get(probe);
                     if (donor === undefined) {
+                        const slot = maskSlots.get(probe);
+                        let mask = slot === undefined ? 0 : visibility[slot];
+                        if (mask > 0) mask = sharedCellVisibility(masks, resolution, mask - 1, cell);
+                        if (mask < 0) continue;
                         donor = donors.size;
                         donors.set(probe, donor);
                         staging[idStart + donor] = probe + mask * UBONeuralVolumeSH.MAX_PROBES;
@@ -673,7 +765,7 @@ export class NeuralSurfacePreparation {
             return yield* NeuralSurfaceProbeSamples.prepareInSteps(data, world, samples, baked);
         }());
         const { pending } = NeuralSurfacePreparation;
-        if (!pending.size) director.on(Director.EVENT_AFTER_DRAW, NeuralSurfacePreparation.advanceFrame);
+        if (!pending.size) cclegacy.director.on(cclegacy.DirectorEvent.AFTER_DRAW, NeuralSurfacePreparation.advanceFrame);
         pending.add(this);
         ++data.receiverCacheStats.pending;
     }
@@ -696,7 +788,7 @@ export class NeuralSurfacePreparation {
         this.result = null;
         const { pending, advanceFrame } = NeuralSurfacePreparation;
         if (pending.delete(this)) --this.data.receiverCacheStats.pending;
-        if (!pending.size) director.off(Director.EVENT_AFTER_DRAW, advanceFrame);
+        if (!pending.size) cclegacy.director.off(cclegacy.DirectorEvent.AFTER_DRAW, advanceFrame);
     }
 
     private current (): boolean {
@@ -736,7 +828,7 @@ export class NeuralSurfacePreparation {
             if (pending.delete(work)) --work.data.receiverCacheStats.pending;
             if (++completed === completedPerFrame || performance.now() >= deadline) break;
         }
-        if (!pending.size) director.off(Director.EVENT_AFTER_DRAW, NeuralSurfacePreparation.advanceFrame);
+        if (!pending.size) cclegacy.director.off(cclegacy.DirectorEvent.AFTER_DRAW, NeuralSurfacePreparation.advanceFrame);
     }
 }
 
@@ -761,7 +853,9 @@ export class NeuralSurfaceRefresh {
     public enqueue (visible: boolean, local = false): void {
         if (this.queued) return;
         const queues = NeuralSurfaceRefresh;
-        if (!queues.local.size && !queues.visible.size && !queues.background.size) director.on(Director.EVENT_AFTER_DRAW, queues.flushFrame);
+        if (!queues.local.size && !queues.visible.size && !queues.background.size) {
+            cclegacy.director.on(cclegacy.DirectorEvent.AFTER_DRAW, queues.flushFrame);
+        }
         (visible ? (local ? queues.local : queues.visible) : queues.background).add(this);
         this.queued = true;
     }
@@ -786,7 +880,7 @@ export class NeuralSurfaceRefresh {
         if (this.local.size || this.visible.size || this.background.size) return;
         this.visibleCount = 0;
         this.localCount = 0;
-        director.off(Director.EVENT_AFTER_DRAW, this.flushFrame);
+        cclegacy.director.off(cclegacy.DirectorEvent.AFTER_DRAW, this.flushFrame);
     }
 
     private static flushFrame (): void {

@@ -723,7 +723,7 @@ export class WebSetter implements Setter {
             _uboVec.w = (light).luminance;
         }
         this.setVec4('cc_lightColor', _uboVec);
-        _uboVec.set(0, 0, 0, light.angleAttenuationStrength);
+        _uboVec.set(light.usesProbeLighting ? 1 : 0, 0, 0, light.angleAttenuationStrength);
         this.setVec4('cc_lightBoundingSizeVS', _uboVec);
     }
     public setBuiltinPointLightConstants (light: PointLight, camera: Camera): void {

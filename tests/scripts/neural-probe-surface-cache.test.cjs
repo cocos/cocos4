@@ -44,6 +44,45 @@ async function load() {
     ]));
 }
 
+test('occlusion can use a checked geometry prefix without sending or decoding the transport section', async () => {
+    const { buildTriangleProxy, createGeometrySurfaceCache, encodeGeometrySurfaceCache, decodeGeometrySurfaceCache,
+        compressGeometrySurfaceCachePayload, decompressGeometrySurfaceCachePayload } = await load();
+    const snapshot = room();
+    const seed = createGeometrySurfaceCache(snapshot);
+    buildTriangleProxy(snapshot, { surfaceCache: seed });
+    const records = new Uint8Array(256 * 3 * seed.recordBytes);
+    const view = new DataView(records.buffer);
+    for (let i = 0; i < 256 * 3; ++i) view.setUint16(i * seed.recordBytes, Math.floor(i / 3), true);
+    for (let i = 0; i < 128; ++i) seed.rememberProbe([8192, 1, i / 128], 256, 3, records);
+    const file = encodeGeometrySurfaceCache(seed);
+    const header = new DataView(file);
+    assert.equal(header.getUint32(4, true), 5);
+    const size = header.getUint32(20, true);
+    assert.ok(size < file.byteLength);
+    const prefix = file.slice(0, size);
+    const read = bytes => decodeGeometrySurfaceCache(bytes, snapshot, { occlusionOnly: true });
+    assert.deepEqual(read(prefix).hierarchy, seed.hierarchy);
+    assert.equal(read(prefix).entries.size, 0);
+    assert.equal(decodeGeometrySurfaceCache(prefix, snapshot), null);
+    assert.equal(read(file.slice(0, size - 1)), null);
+    assert.equal(decodeGeometrySurfaceCache(file, snapshot).entries.size, 128);
+    const raw = decompressGeometrySurfaceCachePayload(file, 84, 32 * 1024 * 1024);
+    const legacy = compressGeometrySurfaceCachePayload(raw);
+    for (const bytes of [raw, legacy]) {
+        assert.deepEqual(read(bytes).hierarchy, seed.hierarchy);
+        assert.equal(decodeGeometrySurfaceCache(bytes, snapshot).entries.size, 128);
+    }
+    for (const field of [8, 12, 16, 20]) {
+        const broken = prefix.slice(0);
+        new DataView(broken).setUint32(field, 0xffffffff, true);
+        assert.equal(read(broken), null);
+    }
+    const damaged = file.slice(0);
+    new Uint8Array(damaged)[damaged.byteLength - 1] ^= 0x80;
+    assert.deepEqual(read(damaged).hierarchy, seed.hierarchy);
+    assert.equal(decodeGeometrySurfaceCache(damaged, snapshot), null);
+});
+
 test('surface cache reuses the BVH and Float64 paths for each receiver layout and quality', async () => {
     const { buildTriangleProxy, createProbeGeometryGuideFromProxy, finishGeometryWork,
         createGeometrySurfaceCache, encodeGeometrySurfaceCache, decodeGeometrySurfaceCache,
@@ -222,4 +261,38 @@ test('an unchanged scene adds exact new sites without rebuilding already cached 
     assert.ok(saved.findPlanar(moved[1], 96));
     assert.equal(saved.findProbe(probes[1], 96, 3), undefined);
     assert.equal(saved.findPlanar(planar[1], 32), undefined);
+});
+
+test('one to four diffuse bounces survive serialization and only reuse compatible paths', async () => {
+    const { buildTriangleProxy, createProbeGeometryGuideFromProxy, finishGeometryWork, trainingProbePaths,
+        createGeometrySurfaceCache, encodeGeometrySurfaceCache, decodeGeometrySurfaceCache } = await load();
+    const snapshot = room();
+    const cache = createGeometrySurfaceCache(snapshot);
+    const proxy = buildTriangleProxy(snapshot, { surfaceCache: cache });
+    let last = 0;
+    for (const maximumBounces of [1, 2, 3, 4]) {
+        const guide = createProbeGeometryGuideFromProxy(proxy, probes, { maximumBounces });
+        const receiver = finishGeometryWork(guide.createReceiverGuideSteps(boxes));
+        assert.equal(guide.statistics.maximumBounces, maximumBounces);
+        assert.equal(receiver.statistics.maximumBounces, maximumBounces);
+        const firstBand = guide.evaluate(lamps[0].input, 'omni')[0];
+        assert.ok(firstBand > last, 'additional paths in a closed diffuse room should contribute light');
+        last = firstBand;
+        guide.planarGuide.prepare(planar, 32);
+        const { paths, stride } = trainingProbePaths(proxy, probes, maximumBounces).next().value;
+        let highestBounce = 0;
+        for (let i = 10; i < paths.length; i += stride) highestBounce = Math.max(highestBounce, 1 + paths[i]);
+        assert.equal(highestBounce, maximumBounces);
+    }
+    const restored = decodeGeometrySurfaceCache(encodeGeometrySurfaceCache(cache), snapshot);
+    for (const n of [1, 2, 3, 4]) assert.ok(restored.findProbe(probes[0], 96, n));
+    for (const n of [1, 2]) assert.ok(restored.findPlanar(planar[0], 32, n));
+    restored.retainLayout(probes, { boxes, coarse: planar, fine: [] }, 96, 1);
+    assert.ok(restored.findProbe(probes[0], 96, 1));
+    assert.ok(restored.findPlanar(planar[0], 32, 1));
+    assert.equal(restored.findPlanar(planar[0], 32, 2), undefined);
+    assert.equal(restored.findProbe(probes[0], 96, 3), undefined);
+    for (const n of [0, 5, 1.5, Infinity]) {
+        assert.throws(() => createProbeGeometryGuideFromProxy(proxy, probes, { maximumBounces: n }), RangeError);
+    }
 });

@@ -28,7 +28,6 @@ import { BufferAsset } from '../../../asset/assets/buffer-asset';
 import { warn } from '../../../core';
 import { director } from '../../../game/director';
 import type { Scene } from '../../../scene-graph/scene';
-import type { AutomaticProbeCorrectionResult } from './automatic-probe-correction';
 import type { ProbeModelEditorReference } from './creator-preview';
 import { serializeProbeModels } from './model-asset';
 import type { ProbeModel } from './types';
@@ -196,15 +195,6 @@ export async function importSceneViewProbeAsset (
 ): Promise<ProbeModelEditorReference | null> {
     if (!EDITOR_NOT_IN_PREVIEW || !current()) return null;
     return importNeuralAsset('scene-view', JSON.stringify({ ...serializeProbeModels(models), owner }), current);
-}
-
-export async function importSceneViewProbeCorrection (
-    owner: SceneViewProbeAssetOwner,
-    asset: AutomaticProbeCorrectionResult['asset'],
-    current: () => boolean,
-): Promise<ProbeModelEditorReference | null> {
-    if (!asset.models.length) return null;
-    return importNeuralAsset('local-correction', JSON.stringify({ ...asset, owner }), current);
 }
 
 export async function importSceneViewProbeSurfaceCache (

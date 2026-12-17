@@ -162,7 +162,13 @@ function readSurfaceInputs (material: Material | null): SurfaceInputs | null {
     const albedo: ProbePoint = [color.x * scale.x, color.y * scale.y, color.z * scale.z];
     if (!albedo.every(Number.isFinite) || !Number.isFinite(metallic)) return null;
 
-    let approximate = !!(pass.defines.USE_VERTEX_COLOR || pass.defines.USE_PBR_MAP || pass.defines.USE_ALBEDO_MAP
+    // An opted-in custom pass may sample albedoMap unconditionally. Only infer
+    // that convention when the pass has no USE_ALBEDO_MAP switch. Never revive
+    // a texture left on a disabled Standard variant.
+    const useAlbedoMap = pass.defines.USE_ALBEDO_MAP
+        ?? (pass.defines.USE_NEURAL_PROBE_TRAINING === true && !!pass.getHandle('albedoMap'));
+    const albedoTexture = useAlbedoMap ? material.getProperty('albedoMap', 0) ?? material.getProperty('mainTexture', 0) : null;
+    let approximate = !!(pass.defines.USE_VERTEX_COLOR || pass.defines.USE_PBR_MAP || pass.defines.USE_ALBEDO_MAP || albedoTexture
         || pass.defines.USE_METALLIC_ROUGHNESS_MAP || pass.defines.USE_EMISSIVE_MAP);
     const emissiveHandle = pass.getHandle('emissive');
     if (!approximate && emissiveHandle) {
@@ -174,7 +180,7 @@ function readSurfaceInputs (material: Material | null): SurfaceInputs | null {
         metallic,
         cullMode: pass.rasterizerState.cullMode,
         approximate,
-        albedoTexture: pass.defines.USE_ALBEDO_MAP ? material.getProperty('albedoMap', 0) ?? material.getProperty('mainTexture', 0) : null,
+        albedoTexture,
         pbrTexture: pass.defines.USE_PBR_MAP ? material.getProperty('pbrMap', 0) : null,
         metallicRoughnessTexture: pass.defines.USE_METALLIC_ROUGHNESS_MAP ? material.getProperty('metallicRoughnessMap', 0) : null,
     };

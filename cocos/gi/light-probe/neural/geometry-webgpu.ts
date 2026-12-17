@@ -5,7 +5,7 @@ import type { ProbeGeometryGPUBackend, ProbeGeometryGPUData, ProbeGeometryReside
 const workgroupSize = 64;
 const basisCount = 9;
 const probeStride = basisCount * 3;
-const poseStride = 12;
+const poseStride = 13;
 const spotStride = 16;
 const floatMax = 3.4028234663852886e38;
 const maxBatch = 64;
@@ -48,7 +48,6 @@ const GROUP_SIZE = ${workgroupSize}u;
 const PI_INV = 0.3183098861837907;
 const FOUR_PI = 12.566370614359172;
 const TWO_PI = 6.283185307179586;
-const SOFTENING_SQUARED = 0.0324;
 const FLT_MAX = 3.4028234663852886e38;
 const POS = 0u;
 const PATHS = 1u;
@@ -154,13 +153,15 @@ struct Light {
     softness: f32,
     range: f32,
     inverse_range_squared: f32,
+    radius_squared: f32,
+    normalization: f32,
 }
 
 fn light_at(index: u32) -> Light {
     let i = index * ${poseStride}u;
     return Light(vec3f(lights[i], lights[i + 1u], lights[i + 2u]), u32(lights[i + 3u]),
         vec3f(lights[i + 4u], lights[i + 5u], lights[i + 6u]), lights[i + 7u], lights[i + 8u],
-        lights[i + 9u], lights[i + 10u]);
+        lights[i + 9u], lights[i + 10u], lights[i + 11u], lights[i + 12u]);
 }
 
 fn spot_density(light: Light) -> f32 {
@@ -177,9 +178,12 @@ fn cone_weight(cosine: f32, outer: f32, softness: f32) -> f32 {
 }
 
 fn sampled_beam(axis: vec3f, axial: f32, index: u32) -> vec3f {
-    var tangent: vec3f;
-    if (abs(axis.z) < 0.9) { tangent = normalize(vec3f(axis.y, -axis.x, 0.0)); }
-    else { tangent = normalize(vec3f(-axis.z, 0.0, axis.x)); }
+    // Same rotation as spotTangent in geometry-guide.mjs, including vertical beams.
+    let horizontal = dot(axis.xz, axis.xz);
+    var scale = 0.0;
+    if (axis.y <= 0.0) { scale = 1.0 / (1.0 - axis.y); }
+    else if (horizontal > 0.0) { scale = (1.0 + axis.y) / horizontal; }
+    let tangent = vec3f(scale * axis.x * axis.x - 1.0, -axis.x, scale * axis.x * axis.z);
     let bitangent = cross(axis, tangent);
     let radial = sqrt(max(0.0, 1.0 - axial * axial));
     let angle = f32(reverseBits(index)) * 2.3283064365386963e-10 * TWO_PI;
@@ -209,7 +213,8 @@ fn sample_spot(@builtin(global_invocation_id) id: vec3u) {
     let d2 = hit.distance * hit.distance;
     let fraction = d2 * light.inverse_range_squared;
     let fade = 1.0 - fraction * fraction;
-    let scale = PI_INV * cone_weight(axial, light.outer, light.softness) * fade * fade * d2 / (d2 + SOFTENING_SQUARED) / density;
+    let scale = PI_INV * light.normalization * cone_weight(axial, light.outer, light.softness)
+        * fade * fade * d2 / (d2 + light.radius_squared) / density;
     let surface = light.origin + hit.distance * beam + scf(BIAS) * normal;
     let albedo = vec_at(material + 3u);
     for (var channel = 0u; channel < 3u; channel++) {
@@ -260,10 +265,10 @@ fn path_illumination(vertex: u32, light: Light, probe: vec3f, density: f32) -> f
     if (facing <= 0.0 || d2 <= 1e-7 || fraction >= 1.0) { return 0.0; }
     let distance = sqrt(d2);
     var angular = 1.0;
-    if (light.kind == 1u) { angular = cone_weight(-dot(light.direction, delta) / distance, light.outer, light.softness); }
+    if (light.kind == 1u) { angular = light.normalization * cone_weight(-dot(light.direction, delta) / distance, light.outer, light.softness); }
     if (angular <= 0.0 || occluded(point, light.origin)) { return 0.0; }
     let fade = 1.0 - fraction * fraction;
-    var scale = PI_INV * angular * fade * fade * facing / (distance * (d2 + SOFTENING_SQUARED));
+    var scale = PI_INV * angular * fade * fade * facing / (distance * (d2 + light.radius_squared));
     if (density > 0.0 && scf(vertex + 10u) == 0.0) {
         scale *= spot_mis(point, normal, probe, density, facing / distance, d2).path_weight;
     }
@@ -410,6 +415,9 @@ function encodeLight (lights: Float32Array, pose: ProbeGeometryPose, index: numb
     lights[address + 8] = spot ? Math.max(0, Math.min(1, input[7])) : 0;
     lights[address + 9] = Math.max(-floatMax, Math.min(floatMax, range));
     lights[address + 10] = Math.min(floatMax, 1 / (range * range));
+    const aperture = spot ? pose.aperture : undefined;
+    lights[address + 11] = aperture?.radiusSquared ?? 0.18 ** 2;
+    lights[address + 12] = aperture?.normalization ?? 1;
 }
 
 function pushSubmissionScopes (gpu: GPUDevice): void {

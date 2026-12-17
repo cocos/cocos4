@@ -13,6 +13,18 @@ function makeQuery (probe: Vec3, triangles: readonly number[]) {
     });
 }
 
+test('only opposing short occluders restrict support, including near a floor-wall junction', () => {
+    const floor = [-5, 0, -5, 0, 0, 10, 10, 0, 0, 5, 0, 5, 0, 0, -10, -10, 0, 0];
+    const wall = [0, -5, -5, 0, 10, 0, 0, 0, 10, 0, 5, 5, 0, -10, 0, 0, 0, -10];
+    const p = new Vec3(0.04, 0.04, 0);
+    expect(makeQuery(p, floor).enclosedFraction!(0, 0.4)).toBe(0);
+    expect(makeQuery(p, wall).enclosedFraction!(0, 0.4)).toBe(0);
+    const query = makeQuery(p, [...floor, ...wall]);
+    expect(query.enclosedFraction!(0, 0.01)).toBe(0);
+    expect(query.enclosedFraction!(0, 0.4)).toBeCloseTo(3 / 13);
+    expect(p).toEqual(new Vec3(0.04, 0.04, 0));
+});
+
 function compareMaskAgainstRays (
     probe: Vec3,
     origin: Vec3,

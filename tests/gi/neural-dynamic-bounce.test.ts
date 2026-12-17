@@ -106,6 +106,37 @@ test('reflector reacts to spot direction and clearing leaves no residual coeffic
     }
 });
 
+test('a moving spotlight fades off a Movable reflector with the static geometry cone profile', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    try {
+        const light = lamp.addComponent(SpotLight);
+        light.range = 12;
+        light.spotAngle = 2 * Math.acos(0.8) * 180 / Math.PI;
+        light.angleAttenuationStrength = 0.36;
+        light.luminousFlux = 10000;
+        lamp.setPosition(3, 0, 0);
+        const bounce = createDynamicProbeBounce([[2, 0, 0]]);
+        // Keep the reflection patch and distance fixed. Only the beam rotates.
+        const sample = (cosine: number): number => {
+            lamp.lookAt(new Vec3(3 - cosine, 0, Math.sqrt(1 - cosine * cosine)));
+            bounce.update(scene, [light], 1);
+            return bounce.coefficients[0];
+        };
+        const peak = sample(1);
+        expect(peak).toBeGreaterThan(0);
+        // Halfway in cosine space, the static falloff is (1 / (1 + strength))².
+        expect(sample(0.9) / peak).toBeCloseTo(1 / (1.36 ** 2), 5);
+        expect(sample(0.8001) / peak).toBeLessThan(0.00001);
+        expect(sample(0.7999)).toBe(0);
+        light.angleAttenuationStrength = 0;
+        expect(sample(0.9) / peak).toBeCloseTo(1, 5);
+        light.angleAttenuationStrength = 1;
+        expect(sample(0.9) / peak).toBeCloseTo(0.25, 5);
+    } finally {
+        cleanup();
+    }
+});
+
 test('probe input follows the authored lamp while its direct contribution is hidden', () => {
     const { scene, lamp, cleanup } = createFixture();
     try {
@@ -170,7 +201,9 @@ test('scene exposure matching scales HDR probe tint and dynamic bounce while pre
         const bounds = volume.getLightDomain();
         const intensity = volume.indirectIntensity * volume.getLightIndirectScale(point);
         const legacy = sampleLight(point, bounds, intensity, true);
-        expect(volume.matchSceneExposure).toBe(false);
+        expect(volume.matchSceneExposure).toBe(true);
+        // Existing assets with explicit legacy exposure keep the original shading.
+        volume.matchSceneExposure = false;
         expect(volume.getLightIndirectTint(point)).toEqual(legacy!.tint);
         expect(legacy?.input).toEqual([3, 0, 3]);
         expect(legacy?.tint[0]).toBe(point.luminousFlux * (0.08 / (4 * Math.PI)) * intensity);

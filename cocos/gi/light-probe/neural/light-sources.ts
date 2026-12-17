@@ -23,21 +23,55 @@
 */
 
 import { DirectionalLight } from '../../../3d/lights/directional-light-component';
-import type { Light } from '../../../3d/lights/light-component';
+import { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
 import { SphereLight } from '../../../3d/lights/sphere-light-component';
 import { SpotLight } from '../../../3d/lights/spot-light-component';
 import { clamp01, Quat, toRadian, Vec3 } from '../../../core';
 import { srgbToLinear } from '../../../core/math/color';
 import { Camera } from '../../../render-scene/scene/camera';
-import { ColorTemperatureToRGB } from '../../../render-scene/scene/light';
+import { ColorTemperatureToRGB, nt2lm } from '../../../render-scene/scene/light';
 import { getPipelineSceneData } from '../../../rendering/pipeline-scene-data-utils';
-import type { ProbeBounds, ProbeLightKind, ProbeLightTrainingPath, ProbePoint } from './types';
+import type { Scene } from '../../../scene-graph/scene';
+import type { ProbeBounds, ProbeLightKind, ProbeLightTrainingPath, ProbePoint, ProbeSpotAperture } from './types';
 
 export type ProbeLight = DirectionalLight | PointLight | SphereLight | SpotLight;
 
 export function isProbeLight (light: Light | null): light is ProbeLight {
     return light instanceof SphereLight || light instanceof PointLight || light instanceof SpotLight || light instanceof DirectionalLight;
+}
+
+/** Share discovery rules across all solvers. Explicit bindings never require a scene scan. */
+export class ProbeLightSources {
+    private scene: Scene | null = null;
+    private discovered: Light[] = [];
+    private nextDiscovery = 0;
+
+    public reset (): void {
+        this.scene = null;
+        this.discovered = [];
+        this.nextDiscovery = 0;
+    }
+
+    public collect (scene: Scene | null, configured: readonly (Light | null)[], legacy?: Light | null): ProbeLight[] {
+        if (!scene) return [];
+        if (configured.length) {
+            const result = new Set<ProbeLight>();
+            for (const light of configured) {
+                if (isProbeLight(light) && light.isValid && light.node.scene === scene) result.add(light);
+            }
+            return Array.from(result);
+        }
+        if (legacy) return isProbeLight(legacy) && legacy.isValid && legacy.node.scene === scene ? [legacy] : [];
+        const now = performance.now();
+        if (this.scene !== scene || now >= this.nextDiscovery) {
+            this.scene = scene;
+            this.nextDiscovery = now + 250;
+            this.discovered = scene.getComponentsInChildren(Light);
+        }
+        // Ignore lights detached between two discovery scans.
+        return this.discovered.filter((light): light is ProbeLight => isProbeLight(light) && light.isValid && light.node.scene === scene);
+    }
 }
 
 export function lightKind (light: ProbeLight): ProbeLightKind {
@@ -125,14 +159,49 @@ export interface ProbeLightSample {
     tint: ProbePoint;
     range?: number;
     outsideModel?: boolean;
+    aperture?: ProbeSpotAperture;
+}
+
+/**
+ * The stored SH and local transport weights assume unit on-axis intensity.
+ * A cone covers (1 - cos(halfAngle)) / 2 of a sphere. Average the finite
+ * aperture factor d²/(d² + r²/fraction) over the usable throw, since a
+ * precomputed response no longer contains individual path distances.
+ */
+export function probeSpotFluxGain (cosOuter: number, radius: number, range: number): number {
+    if (!(range > 0) || !Number.isFinite(radius) || !Number.isFinite(cosOuter)) return 0;
+    const fraction = Math.max(0.0001, (1 - clamp01(cosOuter)) * 0.5);
+    const ratio = Math.abs(radius) / (range * Math.sqrt(fraction));
+    if (ratio > 100) return 1 / (3 * ratio * ratio * fraction);
+    return (1 - ratio * Math.atan2(1, ratio)) / fraction;
+}
+
+/**
+ * Recover 1 / (radius² + fraction * d²) at each transport sample. Dense
+ * models and custom consumers only have aggregate SH, so retain their
+ * range-averaged gain in the tint and cancel it once for resolved paths.
+ */
+export function probeSpotAperture (cosOuter: number, radius: number, range: number): ProbeSpotAperture | undefined {
+    if (!(radius > 0) || !Number.isFinite(radius)) return undefined;
+    const gain = probeSpotFluxGain(cosOuter, radius, range);
+    const fraction = Math.max(0.0001, (1 - clamp01(cosOuter)) * 0.5);
+    const radiusSquared = radius * radius / fraction;
+    const normalization = 1 / (fraction * gain);
+    return gain > 0 && Number.isFinite(radiusSquared) && Number.isFinite(normalization) ? { radiusSquared, normalization } : undefined;
 }
 
 /** Returns the light tint in the exposure convention expected by the probe shader. */
 export function getProbeLightTint (source: ProbeLight, indirectIntensity: number, matchSceneExposure = false): ProbePoint | null {
     if (!(indirectIntensity > 0) || !Number.isFinite(indirectIntensity)) return null;
-    const gain = source instanceof DirectionalLight
+    let gain = source instanceof DirectionalLight
         ? source.illuminance * 0.08 * indirectIntensity
         : source.luminousFlux * (0.08 / (4 * Math.PI)) * indirectIntensity;
+    if (source instanceof SpotLight) {
+        // The LDR luminousFlux getter returns luminance. Convert to the same units as HDR.
+        if (!(source.size > 0) || !Number.isFinite(source.size)) return null;
+        if (!getPipelineSceneData().isHDR) gain *= nt2lm(source.size);
+        gain *= probeSpotFluxGain(Math.cos(toRadian(source.spotAngle * 0.5)), source.size, source.range);
+    }
     if (!(gain > 0) || !Number.isFinite(gain)) return null;
 
     const { r, g, b } = source.color;
@@ -156,7 +225,11 @@ export function getProbeLightTint (source: ProbeLight, indirectIntensity: number
 }
 
 export function sampleLight (
-    source: ProbeLight, bounds: ProbeBounds, indirectIntensity: number, geometryGuided = false, matchSceneExposure = false,
+    source: ProbeLight,
+    bounds: ProbeBounds,
+    indirectIntensity: number,
+    geometryGuided = false,
+    matchSceneExposure = false,
 ): ProbeLightSample | null {
     if (!source.enabledInHierarchy || source.baked || !(indirectIntensity > 0) || !Number.isFinite(indirectIntensity)) return null;
 
@@ -183,5 +256,8 @@ export function sampleLight (
     if (!input.every(Number.isFinite)) return null;
     const tint = getProbeLightTint(source, indirectIntensity, matchSceneExposure);
     if (!tint) return null;
-    return geometryGuided && range !== undefined ? { input, tint, range, outsideModel } : { input, tint };
+    if (!geometryGuided || range === undefined) return { input, tint };
+    const sampled: ProbeLightSample = { input, tint, range, outsideModel };
+    if (source instanceof SpotLight) sampled.aperture = probeSpotAperture(input[6], source.size, range);
+    return sampled;
 }
