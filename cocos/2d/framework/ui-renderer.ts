@@ -522,7 +522,7 @@ export class UIRenderer extends Renderer {
             assert(this.isValid, 'this component should not be invalid!');
         }
         return this.getSharedMaterial(0) !== null
-            && this._enabled
+            && this.enabledInHierarchy
             && this._color.a > 0;
     }
 
