@@ -30,6 +30,7 @@ import {
     getJoiningType,
     isContextualWordChar,
 } from '../../utils/text-characters';
+import { getBitmapGlyph } from '../../utils/text-joining';
 import { getMirroredUnit, getVisualOrder, hasRightToLeftUnit, resolveBidiLevels } from '../../utils/text-bidi';
 import {
     contextTakesDirection,
@@ -117,6 +118,11 @@ export function createRtlLayoutState (): IRtlLayoutState {
         tokenEndsLine: false,
         lineStart: 0,
     };
+}
+
+// Whether a font has a tile for a character
+function hasTile (fontAtlas: FontAtlas, text: string): boolean {
+    return fontAtlas.getLetterDefinitionForChar(text, shareLabelInfo) != null;
 }
 
 // LRE, RLE, LRO, RLO, PDF, LRI, RLI, FSI or PDI.
@@ -349,6 +355,14 @@ export function getUnitTile (
     fontAtlas: FontAtlas,
 ): FontLetterDefinition | null {
     let glyph = units.texts[index];
+    if (state.needsShaping) {
+        let joining = units.joining;
+        if (!joining) {
+            joining = units.texts.map((unitText) => ({ text: unitText }));
+            units.joining = joining;
+        }
+        glyph = getBitmapGlyph(joining, index, lineStart, isLast ? index + 1 : units.texts.length, (text) => hasTile(fontAtlas, text));
+    }
     if (units.glyphs) {
         units.glyphs[index] = glyph;
     }
