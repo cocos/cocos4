@@ -225,7 +225,7 @@ test('automatic HDR metering follows material and camera, never the light pose o
     }
 });
 
-test('probe exposure is independent per component and never locks in an inactive or zero-output light', () => {
+test('probe exposure keeps lamp types independent and never locks in an inactive or zero-output light', () => {
     const { scene, lamp, cleanup } = createFixture();
     const pipeline = getPipelineSceneData();
     const previousHDR = pipeline.isHDR;
@@ -256,7 +256,9 @@ test('probe exposure is independent per component and never locks in an inactive
         expect(spotSecond).toBeLessThan(pointFirst);
         expect(spotSecond).toBeGreaterThan(1);
         second.luminousFlux = point.luminousFlux * 4;
-        expect(field.scale(second)).toBeLessThan(pointFirst);
+        // The second point light uses the first valid reference, just as a
+        // fourfold power increase on the original light would.
+        expect(field.scale(second)).toBe(pointFirst);
         const reversed = new ProbeExposure(scene, bounds);
         expect(reversed.scale(spot)).toBe(spotSecond);
         expect(reversed.scale(point)).toBe(pointFirst);
@@ -272,6 +274,47 @@ test('probe exposure is independent per component and never locks in an inactive
         spot.baked = true;
         expect(meterProbeExposure(scene, spot, bounds)).toBeUndefined();
         expect(sampleLight(spot, bounds, field.scale(spot), true, true)).toBeNull();
+    } finally {
+        pipeline.isHDR = previousHDR;
+        cleanup();
+    }
+});
+
+test.each(['point', 'spot'])('%s lights retain their authored power ratio across discovery, switches and fades', (kind) => {
+    const { scene, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const previousHDR = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
+        const create = (flux: number): PointLight | SpotLight => {
+            const node = new Node('Lamp');
+            scene.addChild(node);
+            const light = kind === 'spot' ? node.addComponent(SpotLight) : node.addComponent(PointLight);
+            light.range = 15;
+            light.luminousFlux = flux;
+            return light;
+        };
+        const weak = create(150000);
+        const strong = create(1500000);
+        const disabled = create(150000000);
+        disabled.enabled = false;
+        const baked = create(150000000);
+        baked.baked = true;
+        const lamps = [disabled, weak, baked, strong];
+        const field = new ProbeExposure(scene, bounds);
+        const tint = (lamp: PointLight | SpotLight): number => sampleLight(lamp, bounds, field.scale(lamp, lamps), true, true)!.tint[0];
+        const dim = tint(weak);
+        expect(tint(strong) / dim).toBeCloseTo(10, 5);
+        expect(field.scale(weak)).toBe(meterProbeExposure(scene, strong, bounds));
+        const reversed = new ProbeExposure(scene, bounds);
+        expect(reversed.scale(strong, lamps.slice().reverse())).toBe(field.scale(weak));
+        strong.enabled = false;
+        expect(tint(weak)).toBe(dim);
+        strong.enabled = true;
+        strong.luminousFlux *= 0.5;
+        expect(tint(strong) / dim).toBeCloseTo(5, 5);
+        expect(tint(weak)).toBe(dim);
     } finally {
         pipeline.isHDR = previousHDR;
         cleanup();

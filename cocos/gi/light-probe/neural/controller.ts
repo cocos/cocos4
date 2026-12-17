@@ -150,7 +150,7 @@ interface LoadedProbeModels {
 
 interface ActiveField {
     exposure?: ProbeExposure;
-    lightScale: (light: ProbeLight) => number;
+    lightScale: (light: ProbeLight, sources?: readonly ProbeLight[]) => number;
     diffuseReflectance?: number;
     data: LightProbesData | null;
     models: Map<ProbeLightKind, ActiveModel>;
@@ -357,7 +357,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const item = field.models.get(lightKind(light));
             if (!item) continue;
             remaining.delete(light);
-            const intensity = volume.indirectIntensity * field.lightScale(light);
+            const intensity = volume.indirectIntensity * field.lightScale(light, lights);
             // Local transport evaluates the actual source-to-surface distance. Like
             // geometry, it can illuminate the volume from outside the training box.
             const useRange = !!field.geometryGuide || item.model.format === localTransportFormat;
@@ -1244,7 +1244,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 diffuseReflectance: model.geometry.diffuseReflectance,
                 // During retraining both fields can be live. Each bounce must
                 // use the same calibration as its own static probe samples.
-                lightScale: (light): number => volume.getLightIndirectScale(light) * (next.exposure?.scale(light) ?? 1),
+                lightScale: (light, lamps): number => volume.getLightIndirectScale(light) * (next.exposure?.scale(light, lamps) ?? 1),
                 models,
                 samples: new Map(),
                 coefficients: new Float32Array(model.layers[3]),

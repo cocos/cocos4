@@ -478,7 +478,7 @@ export class GeometryProbeController {
                 ? new ProbeExposure(scene, field.input.bounds, field.diffuseReflectance) : null;
         }
         for (const light of lights) {
-            const gain = this.volume.indirectIntensity * (field.exposure?.scale(light) ?? 1);
+            const gain = this.volume.indirectIntensity * (field.exposure?.scale(light, lights) ?? 1);
             const intensity = gain * this.volume.getLightIndirectScale(light);
             const sampled = sampleLight(light, field.input.bounds, intensity, true, true);
             if (!sampled) continue;
