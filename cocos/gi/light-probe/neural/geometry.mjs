@@ -1,7 +1,5 @@
 import { unpackSurfaceHierarchy } from './geometry-surface-cache.mjs';
 
-export const triangleProxyVersion = 'static-triangle-diffuse-proxy-v1';
-
 const leafSize = 8;
 const defaultPatchBudget = 384;
 const maxPatchBudget = 512;

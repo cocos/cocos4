@@ -80,7 +80,6 @@ function getPatchTransport(proxy) {
  * Visibility is always a mesh ray to a point on the source triangle. */
 export function buildProbeTransport(points, proxy, directional) {
     const { patches, occluded } = proxy;
-    const basisCount = directional ? shBasisCount : 1;
     return points.map((point) => {
         const offsets = [];
         const factors = [];

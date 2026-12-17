@@ -73,7 +73,6 @@ export interface ProbeTrainingSampleCache {
         adaptiveSampling: boolean;
         patchCount: number;
     };
-    placementStats?: ProbeModel['placement']['stats'];
 }
 
 export type ProbeLightTrainingPath = ReadonlyMap<ProbeLightKind, readonly number[][]>;

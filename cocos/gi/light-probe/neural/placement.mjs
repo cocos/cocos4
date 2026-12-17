@@ -1,5 +1,3 @@
-export const placementVersion = 'probe-placement-triangle-irradiance-v5';
-
 const resolution = [15, 7, 9];
 const pilotCount = 12;
 const fitIterations = 7;

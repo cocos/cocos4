@@ -42,9 +42,7 @@ export function trainProbeVolume(snapshot, placement, options = {}, report = () 
     const referenceStart = workerNow();
     const proxy = options.lightKind === 'spot' ? baseProxy.spotlightProxy() : baseProxy;
     proxyMs += workerNow() - referenceStart;
-    const artifact = trainSceneModel(proxy, { ...options, probes: positions }, report, exportSamples
-        ? (sampleCache) => exportSamples({ ...sampleCache, placementStats: stats })
-        : undefined);
+    const artifact = trainSceneModel(proxy, { ...options, probes: positions }, report, exportSamples);
     artifact.placement = { positions, stats, placementMs };
     artifact.geometry = { triangles: snapshot.positions.length / 9, patches: artifact.training.patchCount };
     artifact.timings.proxyMs = proxyMs;
@@ -361,7 +359,7 @@ function createGeometrySession(session) {
     };
 }
 
-function receive(data, postMessage, session = 0, useWorkerTimer = false) {
+function receive(data, postMessage, session = 0) {
     if (data?.type === 'geometry-guide-decode-receiver-cache') {
         const { source } = data;
         const maximumBytes = 8 * 1024 * 1024;
@@ -480,7 +478,7 @@ function receiveMessage(data, postMessage, useWorkerTimer = false) {
     if (!Number.isSafeInteger(probeSession) || probeSession < 1) {
         if (data?.probeGeometrySlice === true) runGeometrySlice(postMessage);
         else {
-            receive(data, postMessage, 0, useWorkerTimer);
+            receive(data, postMessage);
             if (useWorkerTimer) scheduleGeometry(postMessage, true);
         }
         return;

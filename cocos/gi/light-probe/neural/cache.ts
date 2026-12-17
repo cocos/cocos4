@@ -35,7 +35,7 @@ const trainingSampleAge = 'by-age-and-size';
 const trainingCacheBytes = 48 * 1024 * 1024;
 // This salt identifies the authored scene input layout. Keep saved assets
 // compatible when only the trainer changes. Local training artifacts are
-// separately versioned by the worker revision below.
+// separately versioned by the training and sampling revisions below.
 const sceneInputRevision = '4c94571f885325e69e73e846db1a415b127cc00909bc487406d9d16168c5e14d';
 const trainingCacheRevision = 'probe-placement-triangle-irradiance-v7';
 // Preserve dense and explicitly bound assets. The Worker checks its sampling
