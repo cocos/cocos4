@@ -594,9 +594,11 @@ jobs:
           USE_AI: ${{ steps.node.outcome == 'success' }}
         with:
           script: |
-            const publish = result => {
+            const publish = (result, recovered) => {
               const json = JSON.stringify(result);
-              require('node:fs').writeFileSync(process.env.RUNNER_TEMP + '/selection.json', json);
+              // Keep recovered reports available to future baseline lookups, out of runner inputs.
+              const snapshot = recovered ? JSON.stringify({ ...result, recovered }) : json;
+              require('node:fs').writeFileSync(process.env.RUNNER_TEMP + '/selection.json', snapshot);
               core.setOutput('mode', result.mode);
               for (const host of ['windows', 'macos']) core.setOutput(host, String(result.targets.includes(host)));
               core.setOutput('selection', json);
@@ -646,6 +648,74 @@ jobs:
               }
             }
 
+            // Return null only for confirmed missing coverage. An unverifiable report must not start another run.
+            async function recoverReport(id, key, platforms, selection) {
+              const get = async path => {
+                const res = await fetch('https://cctest.cocos.org/autotest/' + path,
+                  { signal: AbortSignal.timeout(15000), redirect: 'error' });
+                if (!res.ok) throw Error('CCTest HTTP ' + res.status);
+                const body = await res.json();
+                if (path.startsWith('planConfig/')) return body;
+                if (body.code !== 200) throw Error('CCTest API error');
+                return body.data;
+              };
+              const job = await get('common/private/job/getStatusById?id=' + id);
+              if (job?.id !== id || job.planId !== 'PR-TEST' || job.editorVersion !== ref ||
+                  (job.projectName && job.projectName !== 'test-cases') ||
+                  !['PASS','FAIL'].includes(job.status) || !/^\d+$/.test(job.planStamp) ||
+                  !Array.isArray(job.platforms) || !job.platforms.length) throw Error('Job not confirmed terminal');
+              const config = await get('planConfig/PR-TEST/' + job.planStamp + '/testConfig.json');
+              if (config.planId !== job.planId || config.projectName !== 'test-cases') throw Error('Wrong frozen plan');
+              const indexes = key === 'windows' ? [1,3,5] : [0,2,4];
+              const expected = new Map();
+              for (const [i, index] of indexes.entries()) {
+                const entries = config.platforms.filter(p => p.platformIndex === index);
+                const p = entries[0];
+                if (entries.length !== 1 || p.platformName !== platforms[i] || !p.platformId || !p.testScripts?.length ||
+                    p.testScripts.some(t => !t.scriptName || !Array.isArray(t.classNames) || t.classNames.length !== 1 || !t.classNames[0]) ||
+                    new Set(p.testScripts.map(t => t.scriptName)).size !== p.testScripts.length) throw Error('Invalid frozen platform');
+                expected.set(index, p);
+              }
+              const seen = new Set();
+              for (const p of job.platforms) {
+                const spec = expected.get(p.platformIndex);
+                if (!spec || seen.has(p.platformIndex) || p.platformId !== spec.platformId || p.platformName !== spec.platformName ||
+                    !['PASS','FAIL'].includes(p.status) || p.totalNum !== spec.testScripts.length ||
+                    ![p.passNum, p.failNum, p.completeNum].every(n => Number.isSafeInteger(n) && n >= 0) ||
+                    p.passNum + p.failNum > p.completeNum || p.completeNum > p.totalNum) {
+                  throw Error('Unexpected platform or counts');
+                }
+                seen.add(p.platformIndex);
+              }
+              if (seen.size < indexes.length || job.platforms.some(p => p.completeNum < p.totalNum)) return null;
+
+              const rows = await Promise.all(job.platforms.map(async p => {
+                const { platformIndex, platformId, runnedResultId, totalNum } = p;
+                const query = new URLSearchParams({ jobId: id, platformIndex, platformId, runnedResultId, pageNum: 1, pageSize: 1000 });
+                const { list, total } = await get('engine/private/script_result/getByPage?' + query);
+                const byName = new Map(list.map(r => [r.scriptName, r]));
+                if (!runnedResultId || total !== totalNum || list.length !== totalNum || byName.size !== totalNum ||
+                    expected.get(platformIndex).testScripts.some(t => {
+                      const r = byName.get(t.scriptName);
+                      return !r || r.jobId !== id || r.platformId !== platformId || r.platformIndex !== platformIndex ||
+                        r.runnedResultId !== runnedResultId || r.classNames !== t.classNames[0] ||
+                        !['PASS','FAIL','SKIP'].includes(r.status);
+                    })) throw Error('Missing or inconsistent script results');
+                const names = status => list.filter(r => r.status === status).map(r => r.scriptName);
+                const pass = names('PASS').length, fail = names('FAIL'), skip = names('SKIP');
+                if (pass !== p.passNum || fail.length !== p.failNum || pass + fail.length + skip.length !== p.completeNum) {
+                  throw Error('Inconsistent script counts');
+                }
+                return { platform: p.platformName, status: p.status, pass, fail, skip };
+              }));
+              // CCTest can report a platform failure even when no individual script is marked FAIL.
+              const failed = job.status === 'FAIL' || rows.some(r => r.status === 'FAIL' || r.fail.length);
+              if (!failed && rows.some(r => !r.pass)) throw Error('No passing tests on platform');
+              const { day, head, testSha } = selection;
+              return { nightly: true, mode: 'full', day, head, testSha, ref, runner: key, plan: job.planId,
+                job: id, status: failed ? 'FAIL' : 'PASS', rows, incomplete: [] };
+            }
+
             // Aggregate both scheduled runs. A check without tests must not replace a real report.
             async function inspect(runs, date, current = false) {
               const state = { complete: {}, busy: {}, partial: {}, slot: 0 };
@@ -669,7 +739,7 @@ jobs:
                   if (active && (job ? job.status !== 'completed' : (!s || s.targets.includes(key)))) state.busy[key] = run.id;
                   let result;
                   try {
-                    if (s) result = await load(artifact(os), 'cctest-result.json');
+                    if (s) result = s.targets.includes(key) ? await load(artifact(os), 'cctest-result.json') : s.recovered?.[key];
                   } catch {
                     core.warning(os + ' result could not be read for run ' + run.id);
                   }
@@ -687,12 +757,13 @@ jobs:
                   if (job?.conclusion === 'skipped' || step?.conclusion === 'skipped') continue;
                   // A completed Actions job alone is not evidence that the remote devices stopped.
                   const pending = result?.pending || result?.job || await dispatchId(run, key, job, step);
-                  if (!s || !uuid.test(pending) || (result?.job && result.job !== pending) ||
+                  if (!s || s.head !== state.selection.head || s.testSha !== state.selection.testSha ||
+                      !uuid.test(pending) || (result?.job && result.job !== pending) ||
                       (state.partial[key] && state.partial[key].pending !== pending)) {
                     state.busy[key] = run.id;
                     core.warning(os + ' dispatch could not be confirmed for run ' + run.id + '. Deferring retry.');
                   } else {
-                    state.partial[key] = { run: run.id, pending };
+                    state.partial[key] = { run: run.id, pending, reportedFailure: result?.reportedFailure };
                   }
                 }
               }
@@ -731,8 +802,28 @@ jobs:
               runs = runs.filter(r => r.id !== context.runId);
 
               const today = await inspect(runs, scheduled ? day : null, true);
-              const expired = scheduled && Date.now() >= cutoff;
               const duplicate = scheduled && today.slot >= slot;
+              let recovered;
+              // Recover evidence before considering runner availability. A busy runner can still have a finished report.
+              if (slot === 5 && !duplicate && Date.now() < cutoff) {
+                for (const [key, os, platforms] of hosts) {
+                  const partial = today.partial[key];
+                  if (!partial || today.complete[key] || today.busy[key]) continue;
+                  try {
+                    const result = await recoverReport(partial.pending, key, platforms, today.selection);
+                    if (result) {
+                      if (partial.reportedFailure) result.status = 'FAIL';
+                      today.complete[key] = { run: partial.run, result };
+                      recovered ??= {};
+                      recovered[key] = result;
+                    }
+                  } catch (e) {
+                    today.busy[key] = partial.run;
+                    core.warning(os + ' CCTest report could not be verified. Deferring retry: ' + e.message);
+                  }
+                }
+              }
+              const expired = scheduled && Date.now() >= cutoff;
               // Give existing PR runs priority. Only defer the affected runner group.
               if (scheduled && !expired && !duplicate && Object.keys(today.complete).length < hosts.length) {
                 try {
@@ -753,24 +844,11 @@ jobs:
               const errors = [];
               for (const [key, os] of hosts) {
                 const done = today.complete[key];
-                const pending = today.partial[key]?.pending;
-                let busy = today.busy[key];
-                if (!done && !busy && !expired && !duplicate && uuid.test(pending)) {
-                  // A GitHub timeout may leave a device running a scheduler job.
-                  try {
-                    const res = await fetch('https://cctest.cocos.org/autotest/common/private/job/getStatusById?id=' + pending,
-                      { signal: AbortSignal.timeout(10000), redirect: 'error' });
-                    const { data, code } = await res.json();
-                    if (!res.ok || code !== 200 || data?.id !== pending || data.planId !== 'PR-TEST' ||
-                        data.editorVersion !== ref || !['PASS','FAIL'].includes(data.status)) busy = today.partial[key].run;
-                  } catch {
-                    busy = today.partial[key].run;
-                    core.warning(os + ' CCTest status unknown. Deferring this runner only.');
-                  }
-                }
+                const busy = today.busy[key];
                 let status;
                 if (done) {
                   status = done.result.status + ' · verified report';
+                  if (recovered?.[key]) status += ' (recovered from CCTest)';
                   if (done.result.status === 'FAIL') errors.push(os + ' already reported test failures');
                 } else if (busy) {
                   status = 'queued, running or awaiting confirmation';
@@ -789,12 +867,15 @@ jobs:
                 if (done) {
                   summary.addRaw(' · ').addLink('CCTest report', 'https://cctest.cocos.org/#/reportview/PR-TEST/' + done.result.job + '/-1');
                   for (const row of done.result.rows) {
-                    summary.addRaw('\n\n- ' + row.platform + ' · PASS ' + row.pass + ' · FAIL ' + row.fail.length +
+                    summary.addRaw('\n\n- ' + row.platform + (row.status ? ' (' + row.status + ')' : '') +
+                      ' · PASS ' + row.pass + ' · FAIL ' + row.fail.length +
                       ' · SKIP ' + row.skip.length + ' · new ' + (row.baseline ? row.added.join(', ') || '0' : 'unclassified'));
+                    if (row.status === 'FAIL' && !row.fail.length) summary.addRaw(' · platform failed without a failing script');
                   }
                 }
               }
               if (!targets.length) {
+                if (recovered) publish({ ...today.selection, targets, slot, cutoff }, recovered);
                 await summary.write();
                 if (expired && Object.keys(today.complete).length < hosts.length) core.setFailed('06:00 cutoff · full reports unavailable');
                 else if (errors.length) core.setFailed(errors.join('. '));
@@ -833,7 +914,7 @@ jobs:
               summary.addRaw('\n\nEngine ' + selection.head + '\n\nTest project ' + selection.testSha +
                 '\n\nPrevious reports · ' + (Object.keys(selection.previous).join(', ') || 'none'));
               await summary.write();
-              publish({ ...selection, targets, slot, cutoff });
+              publish({ ...selection, targets, slot, cutoff }, recovered);
               return;
             }
 
@@ -1010,7 +1091,7 @@ jobs:
             }
 
       - name: Upload selection
-        if: steps.select.outputs.mode != ''
+        if: (success() || (failure() && github.event_name == 'schedule')) && steps.select.outputs.mode != ''
         uses: actions/upload-artifact@v4
         with:
           name: cctest-selection-${{ github.run_attempt }}
