@@ -23,7 +23,7 @@
  THE SOFTWARE.
 */
 
-import { EDITOR, JSB } from 'internal:constants';
+import { BYTEDANCE, EDITOR, JSB } from 'internal:constants';
 import { cclegacy, getError, sys, screen, settings, errorID, Settings } from '../core';
 import { BindingMappingInfo, DeviceInfo, SwapchainInfo } from './base/define';
 import { Device } from './base/device';
@@ -134,8 +134,11 @@ export class DeviceManager {
             return true;
         }
         if (DeviceConstructor) {
-            this._gfxDevice = new DeviceConstructor();
-            this._deviceInitialized = this._gfxDevice.initialize(info) as boolean;
+            const device = new DeviceConstructor();
+            if (device.initialize(info) as boolean) {
+                this._gfxDevice = device;
+                this._deviceInitialized = true;
+            }
         }
         return this._deviceInitialized;
     }
@@ -154,7 +157,10 @@ export class DeviceManager {
             if (JSB && (globalThis as any).gfx) {
                 this._gfxDevice = gfx.DeviceManager.create(deviceInfo);
             } else {
-                let useWebGL2 = (!!globalThis.WebGL2RenderingContext);
+                // ByteDance mini-game runtime may support canvas.getContext('webgl2') without exposing
+                // globalThis.WebGL2RenderingContext; allow probing WebGL2Device directly (and fallback to WebGL1 on failure).
+                let useWebGL2 = (!!globalThis.WebGL2RenderingContext)
+                    || (BYTEDANCE && globalThis.WebGL2RenderingContext !== false);
                 const userAgent = globalThis.navigator.userAgent.toLowerCase();
                 // UC browser implementation doesn't conform to WebGL2 standard
                 if (sys.browserType === BrowserType.UC) {
@@ -180,7 +186,9 @@ export class DeviceManager {
                 if (cclegacy.EmptyDevice) {
                     this._tryInitializeDeviceSync(cclegacy.EmptyDevice, deviceInfo);
                 }
-                this._initSwapchain();
+                if (this._deviceInitialized) {
+                    this._initSwapchain();
+                }
             }
         } else if (this._renderType === RenderType.HEADLESS && cclegacy.EmptyDevice) {
             this._tryInitializeDeviceSync(cclegacy.EmptyDevice, deviceInfo);

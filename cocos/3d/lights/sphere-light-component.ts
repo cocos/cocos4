@@ -41,6 +41,24 @@ import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils'
 @executeInEditMode
 export class SphereLight extends Light {
     @serializable
+    private _artisticSoftEdge = 1;
+
+    @editable
+    @slide
+    @range([0, 1, 0.001])
+    @type(CCFloat)
+    @tooltip('i18n:lights.artistic_edge_attenuation')
+    get artisticSoftEdge (): number {
+        return this._artisticSoftEdge;
+    }
+    set artisticSoftEdge (value: number) {
+        this._artisticSoftEdge = Math.min(1, Math.max(0, value));
+        if (this._light) {
+            (this._light as scene.SphereLight).artisticSoftEdge = this._artisticSoftEdge;
+        }
+    }
+
+    @serializable
     private _size = 0.15;
     @serializable
     @formerlySerializedAs('_luminance')
@@ -60,7 +78,6 @@ export class SphereLight extends Light {
     @tooltip('i18n:lights.luminous_flux')
     @editable
     @range([0, Number.POSITIVE_INFINITY, 100])
-    @type(CCInteger)
     get luminousFlux (): number {
         const isHDR = getPipelineSceneData().isHDR;
         if (isHDR) {
@@ -90,7 +107,6 @@ export class SphereLight extends Light {
     @tooltip('i18n:lights.luminance')
     @editable
     @range([0, Number.POSITIVE_INFINITY, 10])
-    @type(CCInteger)
     get luminance (): number {
         const isHDR = getPipelineSceneData().isHDR;
         if (isHDR) {
@@ -169,6 +185,7 @@ export class SphereLight extends Light {
 
     protected _createLight (): void {
         super._createLight();
+        this.artisticSoftEdge = this._artisticSoftEdge;
         this._type = scene.LightType.SPHERE;
         this.size = this._size;
         this.range = this._range;

@@ -620,6 +620,21 @@ AudioEngineImpl *AudioEngine::getDecoderImpl() {
 #endif
 }
 
+#if CC_PLATFORM == CC_PLATFORM_ANDROID || CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+void AudioEngine::getPCMBufferAsync(const ccstd::string &path, uint32_t channel, const PCMBufferCallback &callback) {
+    auto *impl = getDecoderImpl();
+    if (impl == nullptr) {
+        callback({});
+        return;
+    }
+    impl->getPCMBufferAsync(path, channel, callback);
+}
+
+int AudioEngine::getPCMOutputSampleRate() {
+    return getDecoderImpl() != nullptr ? AudioEngineImpl::getPCMOutputSampleRate() : 0;
+}
+#endif
+
 PCMHeader AudioEngine::getPCMHeader(const char *url) {
     AudioEngineImpl *impl = AudioEngine::getDecoderImpl();
     if (impl == nullptr) {

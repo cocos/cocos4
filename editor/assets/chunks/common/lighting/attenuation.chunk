@@ -14,8 +14,9 @@ float SmoothDistAtt (float distSqr, float invSqrAttRadius) {
 }
 
 float GetDistAtt (float distSqr, float invSqrAttRadius) {
-  float attenuation = 1.0 / max(distSqr, 0.01*0.01);
-  attenuation *= SmoothDistAtt(distSqr , invSqrAttRadius);
+  // nit->lux
+  float attenuation = PI / max(distSqr, 0.01*0.01);
+  attenuation *= SmoothDistAtt(distSqr, invSqrAttRadius);
   return attenuation;
 }
 
@@ -38,15 +39,16 @@ float GetOutOfRange (vec3 worldPos, vec3 lightPos, vec3 lookAt, vec3 right, vec3
 }
 
 // advanced
-float CalculateDistanceAttenuation(float distToLightSqr, float lightRadius, float lightRange, float lightType)
+float CalculateDistanceAttenuation(float distToLightSqr, float lightRadius, float lightRange, vec3 attenuationParameters, float lightType)
 {
   // physical attenuation
   float attRadiusSqrInv = 1.0 / max(lightRange, 0.01);
   attRadiusSqrInv *= attRadiusSqrInv;
 
-  // artical soft edge fading
+  // artistic soft edge fading
   float litRadiusSqr = lightRadius * lightRadius;
   float edgeAttenuation = (IS_POINT_LIGHT(lightType) || IS_RANGED_DIRECTIONAL_LIGHT(lightType)) ? 1.0 : litRadiusSqr / max(litRadiusSqr, distToLightSqr);
+  edgeAttenuation = lerp(1.0, edgeAttenuation / PI, attenuationParameters.x);
 
   return GetDistAtt(distToLightSqr, attRadiusSqrInv) * edgeAttenuation;
 }

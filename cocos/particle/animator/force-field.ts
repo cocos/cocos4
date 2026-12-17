@@ -121,6 +121,6 @@ export class ForceFieldModule extends ParticleModuleBase {
         Vec3.multiplyScalar(offset, offset, this.strength * attenuation / distance);
         if (this._transform) Vec3.transformMat4Normal(offset, offset, this._toSimulation);
         Vec3.scaleAndAdd(p.velocity, p.velocity, offset, dt);
-        Vec3.copy(p.ultimateVelocity, p.velocity);
+        Vec3.scaleAndAdd(p.ultimateVelocity, p.ultimateVelocity, offset, dt);
     }
 }

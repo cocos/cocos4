@@ -22,7 +22,9 @@
  THE SOFTWARE.
 */
 
-import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
+import { EDITOR_NOT_IN_PREVIEW, USE_PARTICLE_BATCH } from 'internal:constants';
+import { director } from '../../game/director';
+import type { PhysicsSystem } from '../../physics/framework/physics-system';
 import { SubEmitterEvent } from '../sub-emitter';
 import { builtinResMgr } from '../../asset/asset-manager';
 import { Material, Texture2D } from '../../asset/assets';
@@ -41,6 +43,9 @@ import { isCurveTwoValues } from '../particle-general-function';
 import type { ParticleSystem } from '../particle-system';
 import type ParticleSystemRenderer from './particle-system-renderer-data';
 
+const frameStart = new Vec3();
+const collisionWorld = new Mat4();
+const collisionInverse = new Mat4();
 const _tempNodeScale = new Vec4();
 const _tempAttribUV = v3();
 const _tempWorldTrans = new Mat4();
@@ -184,6 +189,13 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     private _defaultMat: Material | null = null;
     private _node_scale: Vec3;
     private _particleVertexData: PVData;
+    private readonly _contacts: Vec3[] = [];
+    private _contactCount = 0;
+    private readonly _recordContact = (_particle: Particle, position: Vec3): void => {
+        const index = this._contactCount++;
+        (this._contacts[index] ??= new Vec3()).set(position);
+    };
+
     private _particles: RecyclePool<Particle> | null = null;
     private readonly _eventOrigins = new Map<Particle, Vec3>();
     private readonly _eventBounds = new geometry.AABB();
@@ -439,7 +451,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         if (!ps) {
             return this._particles!.length;
         }
-        ps.node.getWorldMatrix(_tempWorldTrans);
+
         const mat: Material | null = ps.getMaterialInstance(0) || this._defaultMat;
         const pass = mat?.passes[0];
         if (pass) {
@@ -447,24 +459,27 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             this.doUpdateRotation(pass);
         }
 
-        this._updateList.forEach((value: IParticleModule, key: string): void => {
-            // TODO(cjh): Bug here? _updateList is a Map, the old code uses `this._updateList['some_key'] = some_value;`
-            // to do the assignment which forEach will not take care of it.
-            // In order not to change the behavior in this PR ( https://github.com/cocos/cocos-engine/pull/17289 )
-            // We commented the update the particle module temporarily.
-            // value.update(ps.simulationSpace, _tempWorldTrans);
-        });
-
-        const trailModule = ps._trailModule;
-        const forceField = ps._forceFieldModule;
-        if (forceField?.enable) {
+        if (this._updateList.size) {
             ps.getParticleWorldMatrix(_tempWorldTrans);
-            forceField.update(ps.simulationSpace, _tempWorldTrans);
+            this._updateList.forEach((module) => module.update(ps.simulationSpace, _tempWorldTrans));
         }
+        const trailModule = ps._trailModule;
         const trailEnable = trailModule && trailModule.enable;
         if (trailEnable) {
             trailModule.update();
         }
+
+        const collision = ps.collisionModule;
+        const reportContacts = collision.enable && ps.subEmitters.some((entry) => entry?.event === SubEmitterEvent.Collision);
+        let collide = dt > 0 && collision.enable && (collision.usePlane || collision.useColliders);
+        let world: Mat4 | null = null;
+        if (collide && ps.simulationSpace !== ParticleSpace.World) {
+            world = ps.getParticleWorldMatrix(collisionWorld);
+            collide = Mat4.determinant(world) !== 0;
+            if (collide) Mat4.invert(collisionInverse, world);
+        }
+        if (collide) collision.prepare();
+        const physics = collide && collision.useColliders ? director.getSystem('PHYSICS') as PhysicsSystem | undefined : undefined;
 
         const useGravity = !ps.gravityModifier.isZero();
         if (useGravity) {
@@ -521,13 +536,23 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
                     p.velocity.y -= ps.gravityModifier.evaluate(1 - p.remainingLifetime / p.startLifetime, rand)! * 9.8 * dt;
                 }
             }
+            p.velocityMultiplier = 1;
             Vec3.copy(p.ultimateVelocity, p.velocity);
 
+            if (collide) frameStart.set(p.position);
             this._runAnimateList.forEach((value): void => {
                 value.animate(p, dt);
             });
 
-            Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt); // apply velocity.
+            if (collide) {
+                this._contactCount = 0;
+                collision.move(p, dt, world, collisionInverse, physics, frameStart, reportContacts ? this._recordContact : undefined);
+                for (let j = 0; j < this._contactCount && p.remainingLifetime >= 0; ++j) {
+                    ps.onParticleCollision(p, this._contacts[j]);
+                }
+            } else {
+                Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
+            }
             if (trailEnable) {
                 trailModule.animate(p, dt);
             }
@@ -565,6 +590,17 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     public beforeRender (): void {
         // because we use index buffer, per particle index count = 6.
         this._model!.updateIA(this._particles!.length);
+    }
+
+    public override updateWorldTransform (pass?: Pass): void {
+        super.updateWorldTransform(pass);
+        // The component refreshes eligibility after late transforms, even while playback is paused.
+        if (!USE_PARTICLE_BATCH || pass || !this._model || !this._particleSystem) return;
+        const ps = this._particleSystem;
+        const group = ps.drawBatchGroup;
+        const material = group && (ps.getMaterialInstance(0) || this._defaultMat);
+        const builtin = material && builtinResMgr.get<Material>('default-particle-material');
+        this._model.setDrawBatchGroup(builtin && material && material.effectAsset === builtin.effectAsset ? group : '');
     }
 
     public getParticleCount (): number {

@@ -33,6 +33,9 @@ namespace scene {
 
 class SphereLight final : public Light {
 public:
+    inline float getArtisticSoftEdge() const { return _artisticSoftEdge; }
+    inline void setArtisticSoftEdge(float value) { _artisticSoftEdge = value; }
+
     SphereLight();
     ~SphereLight() override = default;
 
@@ -63,6 +66,7 @@ public:
     inline const geometry::AABB &getAABB() const { return _aabb; }
 
 private:
+    float _artisticSoftEdge{1.F};
     bool _needUpdate{false};
     float _luminanceHDR{0.F};
     float _luminanceLDR{0.F};

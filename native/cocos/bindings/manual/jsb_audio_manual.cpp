@@ -24,6 +24,7 @@
 
 #include "jsb_audio_manual.h"
 #include <cstdint>
+#include <unordered_map>
 #include "State.h"
 #include "audio/include/AudioDef.h"
 #include "audio/include/AudioEngine.h"
@@ -90,6 +91,50 @@ static bool js_audio_AudioEngine_getOriginalPCMBuffer(se::State& s) // NOLINT
 }
 SE_BIND_FUNC(js_audio_AudioEngine_getOriginalPCMBuffer)
 
+#if CC_PLATFORM == CC_PLATFORM_ANDROID || CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+namespace {
+// JS roots stay on the game thread, including when the VM shuts down during a decode.
+uint64_t nextPcmRequest = 0;
+std::unordered_map<uint64_t, se::Value> pcmCallbacks;
+} // namespace
+
+static bool jsAudioGetPCMBufferAsync(se::State& s) {
+    const auto& args = s.args();
+    const bool hasCallback = args.size() == 3 && args[2].isObject() && args[2].toObject()->isFunction();
+    SE_PRECONDITION2(hasCallback, false, "Expected path, channel, callback");
+    ccstd::string path;
+    uint32_t channel = 0;
+    SE_PRECONDITION2(sevalue_to_native(args[0], &path, nullptr) && sevalue_to_native(args[1], &channel, nullptr), false, "Invalid PCM arguments");
+    const auto request = ++nextPcmRequest;
+    pcmCallbacks.emplace(request, se::Value(args[2].toObject(), true));
+    cc::AudioEngine::getPCMBufferAsync(path, channel, [request](const ccstd::vector<uint8_t>& bytes) {
+        const auto it = pcmCallbacks.find(request);
+        if (it == pcmCallbacks.end()) {
+            return;
+        }
+        const se::AutoHandleScope scope;
+        auto callback = std::move(it->second);
+        pcmCallbacks.erase(it);
+        se::Value data;
+        if (!bytes.empty()) {
+            const se::HandleObject buffer(se::Object::createArrayBufferObject(bytes.data(), bytes.size()));
+            data.setObject(buffer);
+        }
+        if (!callback.toObject()->call({data}, nullptr)) {
+            se::ScriptEngine::getInstance()->clearException();
+        }
+    });
+    return true;
+}
+SE_BIND_FUNC(jsAudioGetPCMBufferAsync)
+
+static bool jsAudioGetPCMOutputSampleRate(se::State& s) {
+    s.rval().setInt32(cc::AudioEngine::getPCMOutputSampleRate());
+    return true;
+}
+SE_BIND_FUNC(jsAudioGetPCMOutputSampleRate)
+#endif
+
 bool register_all_audio_manual(se::Object* obj) // NOLINT
 {
     se::Value jsbVal;
@@ -97,6 +142,11 @@ bool register_all_audio_manual(se::Object* obj) // NOLINT
     se::Value audioEngineVal;
     jsbVal.toObject()->getProperty("AudioEngine", &audioEngineVal);
 
+#if CC_PLATFORM == CC_PLATFORM_ANDROID || CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    se::ScriptEngine::getInstance()->addBeforeCleanupHook([]() { pcmCallbacks.clear(); });
+    audioEngineVal.toObject()->defineFunction("getPCMBufferAsync", _SE(jsAudioGetPCMBufferAsync));
+    audioEngineVal.toObject()->defineFunction("getPCMOutputSampleRate", _SE(jsAudioGetPCMOutputSampleRate));
+#endif
     audioEngineVal.toObject()->defineFunction("getPCMHeader", _SE(js_audio_AudioEngine_getPCMHeader));
     audioEngineVal.toObject()->defineFunction("getOriginalPCMBuffer", _SE(js_audio_AudioEngine_getOriginalPCMBuffer));
     return true;
