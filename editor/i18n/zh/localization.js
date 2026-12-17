@@ -1112,6 +1112,10 @@ module.exports = link(mixin({
             label: "程序化动画",
             description: "启用程序化动画相关的功能，例如姿态图等。",
         },
+        rtl_text: {
+            label: "从右到左的文字",
+            description: "从右到左书写的文字（阿拉伯文、希伯来文等）的书写方向、所有文字按 Unicode 规则断行，以及位图字体里字母的连写形式。项目里用不到时可以去掉：引擎的字符表会随它一起不进包。",
+        },
         xr: {
             label: "XR",
             description: "启用 XR 功能系统。",

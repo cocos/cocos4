@@ -41,7 +41,8 @@ import { Sprite } from './sprite';
 import { UITransform } from '../framework';
 import { Component } from '../../scene-graph/component';
 import { NodeEventType } from '../../scene-graph/node-event';
-import type { ILineDirectionState, IRichTextBidiHost, ISegment } from './rich-text-rtl';
+import { RTL_ENABLED } from '../utils/text-direction';
+import type { ILineDirectionState, IRichTextBidiHost, IRtlSegment, ISegment } from './rich-text-rtl';
 import { getSegmentVisualX, resolveLineDirection, resolveSegmentsBidi } from './rich-text-rtl';
 import {
     BASELINE_RATIO,
@@ -79,6 +80,23 @@ const labelPool = new js.Pool((seg: ISegment) => {
     return true;
 }, 20);
 
+// Records the room the style of a label segment takes on either side of its text, for the pieces of one segment
+// split by the bidi resolution to share it.
+function updateSegmentPadding (segment: IRtlSegment): void {
+    const label = segment.comp as Label;
+    if (!label) {
+        segment.paddingLeft = 0;
+        segment.paddingRight = 0;
+        return;
+    }
+    const outline = label.enableOutline && label.outlineWidth > 0 ? label.outlineWidth : 0;
+    // The letter atlas of the CHAR cache mode takes no italic slant into its size; the Canvas mode does.
+    const italic = label.cacheMode !== CacheMode.CHAR && label.isItalic
+        ? label.fontSize * Math.tan(12 * 0.0174532925) : 0;
+    segment.paddingLeft = outline;
+    segment.paddingRight = outline + italic;
+}
+
 let nextStyleRunId = 0;
 
 const imagePool = new js.Pool((seg: ISegment) => {
@@ -98,23 +116,19 @@ function createSegment (type: string): ISegment {
         imageOffset: '',
         clickParam: '',
         clickHandler: '',
-        bidiLevel: 0,
-        styleRunId: nextStyleRunId++,
-        paddingLeft: 0,
-        paddingRight: 0,
         type,
     };
 }
 
 function getSegmentByPool (type: string, content: string | SpriteFrame): ISegment | null {
-    let seg;
+    let seg: ISegment | null = null;
     if (type === RichTextChildName) {
         seg = labelPool._get();
     } else if (type === RichTextChildImageName) {
         seg = imagePool._get();
     }
     seg = seg || createSegment(type);
-    let node = seg.node as Node;
+    let node = seg.node;
     if (!node) {
         node = new Node(type);
     }
@@ -142,13 +156,17 @@ function getSegmentByPool (type: string, content: string | SpriteFrame): ISegmen
     seg.imageOffset = '';
     seg.clickParam = '';
     seg.clickHandler = '';
-    seg.bidiLevel = 0;
-    seg.styleRunId = nextStyleRunId++;
-    seg.paddingLeft = 0;
-    seg.paddingRight = 0;
-    seg.advanceWidth = undefined;
-    seg.visualOffsetX = undefined;
-    return seg as ISegment | null;
+    // Initialise both new and recycled segments here so LTR-only builds need no bidi fields.
+    if (RTL_ENABLED) {
+        const rtlSegment = seg as IRtlSegment;
+        rtlSegment.bidiLevel = 0;
+        rtlSegment.styleRunId = nextStyleRunId++;
+        rtlSegment.paddingLeft = 0;
+        rtlSegment.paddingRight = 0;
+        rtlSegment.advanceWidth = undefined;
+        rtlSegment.visualOffsetX = undefined;
+    }
+    return seg;
 }
 
 /**
@@ -537,11 +555,11 @@ export class RichText extends Component implements IRichTextBidiHost {
     protected _segments: ISegment[] = [];
     protected _labelSegmentsCache: ISegment[] = [];
     protected _linesWidth: number[] = [];
-    protected _linesRtl: boolean[] = [];
+    protected declare _linesRtl: boolean[];
     // The direction of the line being laid out; AUTO until it is set or the first strong character of the line is found
-    protected _currentLineDirection: TextDirection = TextDirection.AUTO;
+    protected declare _currentLineDirection: TextDirection;
     // The isolates left open by the segments of the line scanned for its direction
-    protected _currentLineDirectionState: ILineDirectionState = { isolateLevel: 0 };
+    protected declare _currentLineDirectionState: ILineDirectionState;
     protected _lineCount = 1;
     protected _labelWidth = 0;
     protected _labelHeight = 0;
@@ -557,6 +575,11 @@ export class RichText extends Component implements IRichTextBidiHost {
 
     constructor () {
         super();
+        if (RTL_ENABLED) {
+            this._linesRtl = [];
+            this._currentLineDirection = TextDirection.AUTO;
+            this._currentLineDirectionState = { isolateLevel: 0 };
+        }
         this._updateRichTextStatus = this._updateRichText;
     }
 
@@ -811,6 +834,10 @@ export class RichText extends Component implements IRichTextBidiHost {
             label.node.getComponent(Label)!.string = s;
         }
         label.styleIndex = styleIndex;
+        if (RTL_ENABLED) {
+            (label.comp as Label).direction = this._currentLineDirection === TextDirection.AUTO
+                ? this._direction : this._currentLineDirection;
+        }
         this._applyTextAttribute(label);
         const size = label.node._getUITransformComp()!.contentSize;
         Vec2.set(out, size.x, size.y);
@@ -819,19 +846,33 @@ export class RichText extends Component implements IRichTextBidiHost {
 
     protected _onTouchEnded (event: EventTouch): void {
         const components = this.node.getComponents(Component);
+        const hitRuns = RTL_ENABLED ? new Set<number>() : null;
+        const hits: [string, string][] = [];
 
-        this._segments.forEach((seg) => {
+        for (const seg of this._segments) {
             const clickHandler = seg.clickHandler;
             const clickParam = seg.clickParam;
             if (clickHandler && this._containsTouchLocation(seg, event.touch!.getUILocation())) {
-                components.forEach((component) => {
-                    const func = component[clickHandler];
-                    if (component.enabledInHierarchy && func) {
-                        func.call(component, event, clickParam);
+                // Bidi pieces of one label share a run and may overlap at their outline margins.
+                if (RTL_ENABLED && hitRuns && seg.type === RichTextChildName) {
+                    const id = (seg as IRtlSegment).styleRunId;
+                    if (hitRuns.has(id)) {
+                        continue;
                     }
-                });
-                event.propagationStopped = true;
+                    hitRuns.add(id);
+                }
+                hits.push([clickHandler, clickParam]);
             }
+        }
+
+        hits.forEach(([clickHandler, clickParam]) => {
+            components.forEach((component) => {
+                const func = component[clickHandler];
+                if (component.enabledInHierarchy && func) {
+                    func.call(component, event, clickParam);
+                }
+            });
+            event.propagationStopped = true;
         });
     }
 
@@ -872,9 +913,11 @@ export class RichText extends Component implements IRichTextBidiHost {
         this._segments.length = 0;
         this._labelSegmentsCache.length = 0;
         this._linesWidth.length = 0;
-        this._linesRtl.length = 0;
-        this._currentLineDirection = this._direction;
-        this._currentLineDirectionState.isolateLevel = 0;
+        if (RTL_ENABLED) {
+            this._linesRtl.length = 0;
+            this._currentLineDirection = this._direction;
+            this._currentLineDirectionState.isolateLevel = 0;
+        }
         this._lineOffsetX = 0;
         this._paragraphHasSoftWrap = false;
         this._lineBreakPending = false;
@@ -915,20 +958,24 @@ export class RichText extends Component implements IRichTextBidiHost {
         labelSegment.styleIndex = styleIndex;
         labelSegment.lineCount = this._lineCount;
         // Use the paragraph direction for measurement until we know the bidi levels of the complete line.
-        if (this._currentLineDirection === TextDirection.AUTO) {
-            const direction = resolveLineDirection(this._currentLineDirection, stringToken, this._currentLineDirectionState);
-            if (direction !== TextDirection.AUTO) {
-                this._currentLineDirection = direction;
-                this._updateLineSegmentsDirection();
+        if (RTL_ENABLED) {
+            if (this._currentLineDirection === TextDirection.AUTO) {
+                const direction = resolveLineDirection(this._currentLineDirection, stringToken, this._currentLineDirectionState);
+                if (direction !== TextDirection.AUTO) {
+                    this._currentLineDirection = direction;
+                    this._updateLineSegmentsDirection();
+                }
             }
+            (labelSegment.comp as Label).direction = this._currentLineDirection === TextDirection.AUTO
+                ? this._direction : this._currentLineDirection;
         }
-        (labelSegment.comp as Label).direction = this._currentLineDirection === TextDirection.AUTO
-            ? this._direction : this._currentLineDirection;
         labelSegment.node._getUITransformComp()!.setAnchorPoint(0, 0);
         labelSegment.node.layer = this.node.layer;
         this.node.insertChild(labelSegment.node, this._labelChildrenNum++);
         this._applyTextAttribute(labelSegment);
-        this._updateSegmentPadding(labelSegment);
+        if (RTL_ENABLED) {
+            updateSegmentPadding(labelSegment as IRtlSegment);
+        }
         this._segments.push(labelSegment);
 
         return labelSegment;
@@ -940,9 +987,10 @@ export class RichText extends Component implements IRichTextBidiHost {
             if (labelString === '') {
                 return;
             }
-            labelWidth = this._measureText(styleIndex, labelString) as number;
             this._lineBreakPending = false;
+            // Change the line before measuring it: the measurement takes the direction of the new line.
             this._updateLineInfo(true);
+            labelWidth = this._measureText(styleIndex, labelString) as number;
         }
         let fragmentWidth = labelWidth;
         let labelSegment: ISegment;
@@ -958,6 +1006,9 @@ export class RichText extends Component implements IRichTextBidiHost {
                     // line, as if it had not been packed by words.
                     this._lineOffsetX = lineOffsetStart;
                     this._updateLineInfo(true);
+                    if (RTL_ENABLED) {
+                        fragmentWidth = this._measureText(styleIndex, labelString) as number;
+                    }
                     break;
                 }
                 const checkString = labelString.substr(checkStartIndex, checkEndIndex);
@@ -981,8 +1032,9 @@ export class RichText extends Component implements IRichTextBidiHost {
                         fragmentWidth = 0;
                         this._lineBreakPending = true;
                     } else {
-                        fragmentWidth = this._measureText(styleIndex, labelString) as number;
+                        // Change the line before measuring it: the measurement takes the direction of the new line.
                         this._updateLineInfo(true);
+                        fragmentWidth = this._measureText(styleIndex, labelString) as number;
                     }
                     break;
                 }
@@ -1045,25 +1097,9 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
         return stringToken.length - 1 === stringToken.lastIndexOf('\n');
     }
 
-    // Records the room the style of a label segment takes on either side of its text, for the pieces of one segment
-    // split by the bidi resolution to share it.
-    protected _updateSegmentPadding (segment: ISegment): void {
-        const label = segment.comp as Label;
-        if (!label) {
-            segment.paddingLeft = 0;
-            segment.paddingRight = 0;
-            return;
-        }
-        const outline = label.enableOutline && label.outlineWidth > 0 ? label.outlineWidth : 0;
-        // The letter atlas of the CHAR cache mode takes no italic slant into its size; the Canvas mode does.
-        const italic = label.cacheMode !== CacheMode.CHAR && label.isItalic
-            ? label.fontSize * Math.tan(12 * 0.0174532925) : 0;
-        segment.paddingLeft = outline;
-        segment.paddingRight = outline + italic;
-    }
-
     // Applies the direction of the line being laid out to the segments of this line added so far.
     protected _updateLineSegmentsDirection (): void {
+        if (!RTL_ENABLED) { return; }
         const direction = this._currentLineDirection === TextDirection.RTL ? TextDirection.RTL : TextDirection.LTR;
         for (let i = this._segments.length - 1; i >= 0; i--) {
             const segment = this._segments[i];
@@ -1087,11 +1123,15 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
             this._lineBreakPending = false;
         }
         this._linesWidth.push(this._lineOffsetX);
-        this._linesRtl.push(this._currentLineDirection === TextDirection.RTL);
+        if (RTL_ENABLED) {
+            this._linesRtl.push(this._currentLineDirection === TextDirection.RTL);
+        }
         this._lineOffsetX = 0;
         this._lineCount++;
-        this._currentLineDirection = this._direction;
-        this._currentLineDirectionState.isolateLevel = 0;
+        if (RTL_ENABLED) {
+            this._currentLineDirection = this._direction;
+            this._currentLineDirectionState.isolateLevel = 0;
+        }
     }
 
     protected _needsUpdateTextLayout (newTextArray: IHtmlTextParserResultObj[]): boolean {
@@ -1317,20 +1357,24 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
                 this._trimLineEnd();
             }
             this._linesWidth.push(this._lineOffsetX);
-            this._linesRtl.push(this._currentLineDirection === TextDirection.RTL);
+            if (RTL_ENABLED) {
+                this._linesRtl.push(this._currentLineDirection === TextDirection.RTL);
+            }
         }
         this._lineBreakPending = false;
 
-        // Every label segment is one bidi run: a segment whose text spans several levels is split into one label
-        // segment for each run, so that the segments of the line can be put in the order they are read in.
-        this._labelWidth = resolveSegmentsBidi(
-            this._segments,
-            this._linesRtl,
-            this._linesWidth,
-            this._maxWidth,
-            this._labelWidth,
-            this,
-        );
+        if (RTL_ENABLED) {
+            // Every label segment is one bidi run: a segment whose text spans several levels is split into one label
+            // segment for each run, so that the segments of the line can be put in the order they are read in.
+            this._labelWidth = resolveSegmentsBidi(
+                this._segments as IRtlSegment[],
+                this._linesRtl,
+                this._linesWidth,
+                this._maxWidth,
+                this._labelWidth,
+                this,
+            );
+        }
         if (this._maxWidth > 0) {
             this._labelWidth = this._maxWidth;
         }
@@ -1374,7 +1418,8 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     // Gives the text of the segment to the bidi resolution, and applies the style again to it
-    public _bidiSetLabelText (segment: ISegment, text: string, level: number): void {
+    public _bidiSetLabelText (segment: IRtlSegment, text: string, level: number): void {
+        if (!RTL_ENABLED) { return; }
         const label = segment.comp as Label;
         label.direction = level % 2 ? TextDirection.RTL : TextDirection.LTR;
         if (label.string !== text) {
@@ -1385,8 +1430,9 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
 
     // Adds a segment next to `segment` for a piece of its text the bidi resolution split off: it has the style,
     // the line and the direction of the segment it comes from
-    public _bidiSplitLabelSegment (segment: ISegment, text: string, level: number): ISegment {
-        const pieceSegment = this._createFontLabel(text);
+    public _bidiSplitLabelSegment (segment: IRtlSegment, text: string, level: number): IRtlSegment {
+        if (!RTL_ENABLED) { return segment; }
+        const pieceSegment = this._createFontLabel(text) as IRtlSegment;
         const label = pieceSegment.comp as Label;
         pieceSegment.styleIndex = segment.styleIndex;
         pieceSegment.lineCount = segment.lineCount;
@@ -1397,7 +1443,7 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
         pieceSegment.node.layer = this.node.layer;
         this.node.insertChild(pieceSegment.node, this._labelChildrenNum++);
         this._applyTextAttribute(pieceSegment);
-        this._updateSegmentPadding(pieceSegment);
+        updateSegmentPadding(pieceSegment);
 
         return pieceSegment;
     }
@@ -1410,7 +1456,8 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
         const anchorY = trans.anchorY;
         // The place of every segment in its line, from the left: the segments are ordered by their bidi levels, the
         // ones of an odd level from the right of the line (UAX #9, rule L2).
-        const visualX = getSegmentVisualX(segments);
+        const visualX = RTL_ENABLED ? getSegmentVisualX(segments as IRtlSegment[]) : null;
+        let x = 0;
 
         for (let i = 0; i < segments.length; ++i) {
             const segment = segments[i];
@@ -1430,7 +1477,13 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
             }
 
             const segmentNode = segment.node;
-            const tokenX = visualX[i];
+            if (!RTL_ENABLED && (i === 0 || lineCount !== segments[i - 1].lineCount)) {
+                x = 0;
+            }
+            const tokenX = visualX ? visualX[i] : x;
+            if (!RTL_ENABLED) {
+                x += segmentNode._getUITransformComp()!.width;
+            }
             const pos = segmentNode.position;
             segmentNode.setPosition(
                 tokenX + lineOffsetX,

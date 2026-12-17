@@ -1134,6 +1134,10 @@ module.exports = link(mixin({
             label: "Procedural Animation",
             description: "Enable the procedural animation related features, such as pose graph etc.",
         },
+        rtl_text: {
+            label: "RTL Text",
+            description: "The writing direction of the scripts that read right to left (Arabic, Hebrew and the like), line breaking by the Unicode rules for every script, and the contextual forms of the letters of a bitmap font. Leave it out when a project shows none of these: the character tables of the engine are left out of the build with it.",
+        },
         xr: {
             label: "XR",
             description: "Enable the XR function system",

@@ -27,6 +27,8 @@ import { RUNTIME_BASED } from 'internal:constants';
 import { minigame } from 'pal/minigame';
 import { js } from '../../core';
 import { forEach } from '../../asset/asset-manager/utilities';
+import { FIRST_ENGLISH_REG, LAST_ENGLISH_REG } from './text-word-regex';
+import { RTL_ENABLED } from './text-direction';
 import { getBidiClass, getCodePointAt, isContextualWordChar, isWordChar } from './text-characters';
 
 export const BASELINE_RATIO = 0.26;
@@ -158,24 +160,15 @@ export class LRUCache {
 
 const measureCache = new LRUCache(MAX_CACHE_SIZE);
 
+// Both punctuation sets contain only BMP characters, so each match consumes one UTF-16 code unit.
 // The opening brackets and quotes of the scripts the engine supports: a line must not break after one of them.
 // The table is kept here, rather than read from `text-characters`, because line breaking must not change when the
 // rtl-text feature is left out of a build.
-let _openingPunctuation: Set<number> | null = null;
-function getOpeningPunctuation (): Set<number> {
+let _openingPunctuation: Set<string> | null = null;
+function getOpeningPunctuation (): Set<string> {
     let punctuation = _openingPunctuation;
     if (punctuation === null) {
-        punctuation = new Set<number>([
-    0x0028, 0x005B, 0x007B, 0x00AB, 0x00A1, 0x00BF, 0x0F3A, 0x0F3C,
-    0x169B, 0x2018, 0x201A, 0x201C, 0x201E, 0x2039, 0x2045, 0x207D,
-    0x208D, 0x2308, 0x230A, 0x2329, 0x2768, 0x276A, 0x276C, 0x276E,
-    0x2770, 0x2772, 0x2774, 0x27C5, 0x27E6, 0x27E8, 0x27EA, 0x27EC,
-    0x27EE, 0x2983, 0x2985, 0x2987, 0x2989, 0x298B, 0x298D, 0x298F,
-    0x2991, 0x2993, 0x2995, 0x2997, 0x29D8, 0x29DA, 0x29FC, 0x2E22,
-    0x2E24, 0x2E26, 0x2E28, 0x3008, 0x300A, 0x300C, 0x300E, 0x3010,
-    0x3014, 0x3016, 0x3018, 0x301A, 0xFE59, 0xFE5B, 0xFE5D, 0xFF08,
-    0xFF3B, 0xFF5B, 0xFF5F, 0xFF62,
-]);
+        punctuation = new Set('([{«¡¿༺༼᚛‘‚“„‹⁅⁽₍⌈⌊〈❨❪❬❮❰❲❴⟅⟦⟨⟪⟬⟮⦃⦅⦇⦉⦋⦍⦏⦑⦓⦕⦗⧘⧚⧼⸢⸤⸦⸨〈《「『【〔〖〘〚﹙﹛﹝（［｛｟｢');
         _openingPunctuation = punctuation;
     }
     return punctuation;
@@ -183,43 +176,27 @@ function getOpeningPunctuation (): Set<number> {
 
 // The closing brackets and punctuation that may not begin a line: the closing halves of the brackets above, and the
 // punctuation that ends a sentence or a word in the scripts the engine supports.
-let _closingPunctuation: Set<number> | null = null;
-function getClosingPunctuation (): Set<number> {
+let _closingPunctuation: Set<string> | null = null;
+function getClosingPunctuation (): Set<string> {
     let punctuation = _closingPunctuation;
     if (punctuation === null) {
-        punctuation = new Set<number>([
-    0x0021, 0x0025, 0x0027, 0x0029, 0x002C, 0x002E, 0x003A, 0x003B,
-    0x003E, 0x003F, 0x005D, 0x007D, 0x00BB, 0x060C, 0x061B, 0x061F,
-    0x06D4, 0x0964, 0x0965, 0x0F3B, 0x0F3D, 0x169C, 0x2019, 0x201D,
-    0x203A, 0x2046, 0x207E, 0x208E, 0x2309, 0x230B, 0x232A, 0x2769,
-    0x276B, 0x276D, 0x276F, 0x2771, 0x2773, 0x2775, 0x27C6, 0x27E7,
-    0x27E9, 0x27EB, 0x27ED, 0x27EF, 0x2984, 0x2986, 0x2988, 0x298A,
-    0x298C, 0x298E, 0x2990, 0x2992, 0x2994, 0x2996, 0x2998, 0x29D9,
-    0x29DB, 0x29FD, 0x2E23, 0x2E25, 0x2E27, 0x2E29, 0x3001, 0x3002,
-    0x3009, 0x300B, 0x300D, 0x300F, 0x3011, 0x3015, 0x3017, 0x3019,
-    0x301B, 0xFE5A, 0xFE5C, 0xFE5E, 0xFF01, 0xFF09, 0xFF0C, 0xFF1A,
-    0xFF1B, 0xFF1F, 0xFF3D, 0xFF5D, 0xFF60, 0xFF63,
-]);
+        punctuation = new Set('!%\'),.:;>?]}»،؛؟۔।॥༻༽᚜’”›⁆⁾₎⌉⌋〉❩❫❭❯❱❳❵⟆⟧⟩⟫⟭⟯⦄⦆⦈⦊⦌⦎⦐⦒⦔⦖⦘⧙⧛⧽⸣⸥⸧⸩、。〉》」』】〕〗〙〛﹚﹜﹞！），：；？］｝｠｣');
         _closingPunctuation = punctuation;
     }
     return punctuation;
 }
 
-const CHAR_SET = '[a-zA-Z0-9ÄÖÜäöüßéèçàùêâîôûаíìÍÌïÁÀáàÉÈÒÓòóŐőÙÚŰúűñÑæÆœŒÃÂãÔõěščřžýáíéóúůťďňĚŠČŘŽÁÍÉÓÚŤżźśóńłęćąŻŹŚÓŃŁĘĆĄ-яА-ЯЁёáàảạãăắằẳẵặâấầẩẫậéèẻẽẹêếềểễệiíìỉĩịóòỏõọôốồổỗộơớờởỡợúùủũụưứừửữựýỳỷỹỵđÁÀẢẠÃĂẮẰẲẴẶÂẤẦẨẪẬÉÈẺẼẸÊẾỀỂỄỆIÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴĐ]';
-const LAST_ENGLISH_REG = new RegExp(`${CHAR_SET}+$`);
-const FIRST_ENGLISH_REG = new RegExp(`^${CHAR_SET}`);
-
 // The closing punctuation of each opening punctuation, in the order of OPENING_PUNCTUATION. The brackets mirror
 // each other, the quotes and inverted punctuation close with the ordinary punctuation of their script.
 const OPENING_PUNCTUATION_CLOSINGS = ')]}»!?༻༽᚜’’””›⁆⁾₎⌉⌋〉❩❫❭❯❱❳❵⟆⟧⟩⟫⟭⟯⦄⦆⦈⦊⦌⦎⦐⦒⦔⦖⦘⧙⧛⧽⸣⸥⸧⸩〉》」』】〕〗〙〛﹚﹜﹞）］｝｠｣';
-let _openingPunctuationClosing: Map<number, number> | null = null;
-function getOpeningPunctuationClosing (): Map<number, number> {
+let _openingPunctuationClosing: Map<string, string> | null = null;
+function getOpeningPunctuationClosing (): Map<string, string> {
     let closing = _openingPunctuationClosing;
     if (closing === null) {
-        closing = new Map<number, number>();
+        closing = new Map<string, string>();
         let index = 0;
         for (const opening of getOpeningPunctuation()) {
-            closing.set(opening, OPENING_PUNCTUATION_CLOSINGS.charCodeAt(index++));
+            closing.set(opening, OPENING_PUNCTUATION_CLOSINGS[index++]);
         }
         _openingPunctuationClosing = closing;
     }
@@ -273,7 +250,8 @@ export function isUnicodeSpace (ch: string): boolean {
  */
 export function safeMeasureText (ctx: CanvasRenderingContext2D, string: string, desc?: string): number {
     const font = desc || ctx.font;
-    const key = `${font}\uD83C\uDFAE${string}`;
+    // The same text can have different kerning in opposite paragraph directions.
+    const key = `${RTL_ENABLED ? ctx.direction : ''}${font}\uD83C\uDFAE${string}`;
     const cache = measureCache.get(key);
     if (cache !== null) {
         return cache;
@@ -284,54 +262,6 @@ export function safeMeasureText (ctx: CanvasRenderingContext2D, string: string, 
     measureCache.put(key, width);
 
     return width;
-}
-
-// The native canvas behind the context of a native platform, which the adapter of the platform keeps in `_nativeObj`.
-// A canvas that takes a direction has it as a property that is only written, and tells the direction in effect when it is
-// asked; the canvas of a platform that has no direction has neither. The context of a browser has no native canvas.
-interface INativeCanvas {
-    direction?: string;
-    getTextDirection?: () => string;
-}
-
-function nativeCanvasOf (context: CanvasRenderingContext2D): INativeCanvas | undefined {
-    return (context as unknown as { _nativeObj?: INativeCanvas })._nativeObj;
-}
-
-// Sets the direction the lines of a text read in on the context of a canvas.
-// A context that has the `direction` property itself, as the context of a browser does, is set it. The context of a
-// native platform is an object of the adapter around a native canvas, which is told the direction directly: the adapter
-// does not hand it over before a text is measured, if it hands it over at all.
-export function setContextDirection (context: CanvasRenderingContext2D, direction: 'ltr' | 'rtl'): void {
-    context.direction = direction;
-
-    const nativeCanvas = nativeCanvasOf(context);
-    if (nativeCanvas && typeof nativeCanvas.getTextDirection === 'function') {
-        nativeCanvas.direction = direction;
-    }
-}
-
-// Whether a canvas context lays a text out in the direction that `setContextDirection` set on it.
-// The context of a browser has the property on its prototype. A native canvas is asked for the direction in effect: the
-// canvas of a platform that takes no direction keeps the one it takes by itself and answers 'inherit'.
-export function contextTakesDirection (context: CanvasRenderingContext2D): boolean {
-    const nativeCanvas = nativeCanvasOf(context);
-    if (nativeCanvas && typeof nativeCanvas.getTextDirection === 'function') {
-        return nativeCanvas.getTextDirection() === context.direction;
-    }
-
-    try {
-        for (let prototype = Object.getPrototypeOf(context); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
-            if (Object.prototype.hasOwnProperty.call(prototype, 'direction')) {
-                return true;
-            }
-        }
-    } catch (e) {
-        // a context that cannot be looked at is left alone
-        return true;
-    }
-
-    return false;
 }
 
 const ZERO_WIDTH_JOINER = 0x200d;
@@ -497,10 +427,9 @@ export function getEnglishWordPartAtLast (stringToken: string): RegExpExecArray 
     return result;
 }
 // The start index of the last character of the string, or -1 when the string is empty.
-function getLastCharStart (text: string): number {
-    const last = text.length - 1;
-    if (last > 0 && text.charCodeAt(last) >= 0xDC00 && text.charCodeAt(last) <= 0xDFFF
-        && text.charCodeAt(last - 1) >= 0xD800 && text.charCodeAt(last - 1) <= 0xDBFF) {
+function getLastCharStart (text: string, end = text.length): number {
+    const last = end - 1;
+    if (last > 0 && isLowSurrogate(text.charCodeAt(last)) && isHighSurrogate(text.charCodeAt(last - 1))) {
         return last - 1;
     }
 
@@ -509,11 +438,11 @@ function getLastCharStart (text: string): number {
 
 // Whether a character is a part of a word for line breaking. U+2060 WORD JOINER joins the characters on both its
 // sides so that no line breaks between them, and is treated as a word character for that reason.
-function isLineBreakWordChar (codePoint: number): boolean {
+function isLineBreakWordChar (text: string, index: number): boolean {
     // Fullwidth digits form numbers even though their Unicode block normally allows breaks anywhere.
-    return codePoint === WORD_JOINER
-        || (codePoint >= FULLWIDTH_DIGIT_ZERO && codePoint <= FULLWIDTH_DIGIT_NINE)
-        || isWordChar(codePoint);
+    const code = text.charCodeAt(index);
+    return code === WORD_JOINER || (code >= FULLWIDTH_DIGIT_ZERO && code <= FULLWIDTH_DIGIT_NINE)
+        || (RTL_ENABLED ? isWordChar(getCodePointAt(text, index)) : FIRST_ENGLISH_REG.test(text[index]));
 }
 
 // Whether a text holds a character that reads right to left, a number in an Arabic script, the extended Persian
@@ -521,6 +450,9 @@ function isLineBreakWordChar (codePoint: number): boolean {
 // no-break rule only the new line breaker applies. Ordinary text that holds none of them keeps the line breaks and
 // the line-end spaces it had before the rtl-text work.
 function hasRtlText (text: string): boolean {
+    if (!RTL_ENABLED) {
+        return false;
+    }
     for (let i = 0; i < text.length;) {
         const codePoint = getCodePointAt(text, i);
         i += codePoint > 0xFFFF ? 2 : 1;
@@ -535,28 +467,16 @@ function hasRtlText (text: string): boolean {
     return false;
 }
 
-// The length of the word at the end of the string, or 0 when the string does not end with a word character.
-// A word is a run of letters, digits and combining marks; whitespace, punctuation and symbols end it.
 function getTrailingWordLength (text: string): number {
-    let start = getLastCharStart(text);
-    if (start < 0 || !isLineBreakWordChar(getCodePointAt(text, start))) {
-        return 0;
-    }
-
-    let index = start;
-    while (index > 0) {
-        start = index - 1;
-        if (start > 0 && text.charCodeAt(start) >= 0xDC00 && text.charCodeAt(start) <= 0xDFFF
-            && text.charCodeAt(start - 1) >= 0xD800 && text.charCodeAt(start - 1) <= 0xDBFF) {
-            start--;
-        }
-        if (!isLineBreakWordChar(getCodePointAt(text, start))) {
+    let end = text.length;
+    while (end > 0) {
+        const start = RTL_ENABLED ? getLastCharStart(text, end) : end - 1;
+        if (!isLineBreakWordChar(text, start)) {
             break;
         }
-        index = start;
+        end = start;
     }
-
-    return text.length - index;
+    return text.length - end;
 }
 
 // The length of the unit at the end of the string: the last word, or the last character when it is not part of a
@@ -587,19 +507,17 @@ function getLeadingUnitLength (text: string): number {
     }
 
     let end = start;
-    const first = getCodePointAt(text, start);
+    const first = text[start];
     if (openingPunctuation.has(first)) {
         // no line may break after opening punctuation: the bracket and what it opens stay together
-        while (end < text.length && openingPunctuation.has(getCodePointAt(text, end))) {
-            const codePoint = getCodePointAt(text, end);
-            end += codePoint > 0xFFFF ? 2 : 1;
+        while (end < text.length && openingPunctuation.has(text[end])) {
+            end++;
         }
     } else if (closingPunctuation.has(first)) {
         // a closing bracket or punctuation goes with the text before it, which a line is only given up when the
         // unit has to be split for its width
-        while (end < text.length && closingPunctuation.has(getCodePointAt(text, end))) {
-            const codePoint = getCodePointAt(text, end);
-            end += codePoint > 0xFFFF ? 2 : 1;
+        while (end < text.length && closingPunctuation.has(text[end])) {
+            end++;
         }
 
         return end - start;
@@ -607,13 +525,11 @@ function getLeadingUnitLength (text: string): number {
 
     // The words after the opening punctuation, or the word the unit starts with, and then the punctuation that
     // closes it.
-    while (end < text.length && isLineBreakWordChar(getCodePointAt(text, end))) {
-        const codePoint = getCodePointAt(text, end);
-        end += codePoint > 0xFFFF ? 2 : 1;
+    while (end < text.length && isLineBreakWordChar(text, end)) {
+        end += RTL_ENABLED && getCodePointAt(text, end) > 0xFFFF ? 2 : 1;
     }
-    while (end < text.length && closingPunctuation.has(getCodePointAt(text, end))) {
-        const codePoint = getCodePointAt(text, end);
-        end += codePoint > 0xFFFF ? 2 : 1;
+    while (end < text.length && closingPunctuation.has(text[end])) {
+        end++;
     }
 
     return end > start ? end - start : 1;
@@ -630,7 +546,7 @@ function startsWithClosingPunctuation (text: string): boolean {
         return false;
     }
 
-    return closingPunctuation.has(getCodePointAt(text, start));
+    return closingPunctuation.has(text[start]);
 }
 
 // The start of the opening punctuation that ends the text, spaces at the end left out, or -1 when it does not end
@@ -647,7 +563,7 @@ function getTrailingOpeningStart (text: string): number {
 
     const start = getSymbolStartIndex(text, end - 1);
 
-    return openingPunctuation.has(getCodePointAt(text, start)) ? start : -1;
+    return openingPunctuation.has(text[start]) ? start : -1;
 }
 
 // The length of the group an opening punctuation opens: the opening punctuation, what follows it, and the closing
@@ -657,35 +573,32 @@ function getTrailingOpeningStart (text: string): number {
 function getOpeningGroupLength (text: string): number {
     const openingPunctuationClosing = getOpeningPunctuationClosing();
     const closingPunctuation = getClosingPunctuation();
-    const stack: number[] = [];
+    const stack: string[] = [];
     let end = 0;
     while (end < text.length) {
-        const codePoint = getCodePointAt(text, end);
-        const closing = openingPunctuationClosing.get(codePoint);
+        const character = text[end];
+        const closing = openingPunctuationClosing.get(character);
         if (closing !== undefined) {
             stack.push(closing);
-            end += codePoint > 0xFFFF ? 2 : 1;
+            end++;
             continue;
         }
         if (stack.length === 0) {
             break;
         }
-        if (codePoint === stack[stack.length - 1]) {
+        if (character === stack[stack.length - 1]) {
             stack.pop();
-            end += codePoint > 0xFFFF ? 2 : 1;
+            end++;
             if (stack.length === 0) {
-                while (end < text.length) {
-                    const next = getCodePointAt(text, end);
-                    if (!closingPunctuation.has(next) || openingPunctuationClosing.has(next)) {
-                        break;
-                    }
-                    end += next > 0xFFFF ? 2 : 1;
+                while (end < text.length && closingPunctuation.has(text[end])
+                    && !openingPunctuationClosing.has(text[end])) {
+                    end++;
                 }
                 break;
             }
             continue;
         }
-        end += codePoint > 0xFFFF ? 2 : 1;
+        end++;
     }
     return end;
 }
@@ -699,7 +612,7 @@ function endsWithOpeningOnly (text: string): boolean {
 
 // Whether the string starts with a word character.
 function startsWithWordChar (text: string): boolean {
-    return text.length > 0 && isLineBreakWordChar(getCodePointAt(text, 0));
+    return text.length > 0 && isLineBreakWordChar(text, 0);
 }
 
 // A combining mark or variation selector belongs to its base symbol.
@@ -725,7 +638,7 @@ function getJoinedBreak (text: string, end: number, maxWidth: number, measure: (
     let start = end;
     while (start > 0 && (text.charCodeAt(start - 1) === WORD_JOINER || text.charCodeAt(start) === WORD_JOINER)) {
         start = getBaseSymbolStart(text, start - 1);
-        if (text.charCodeAt(start) !== WORD_JOINER && isLineBreakWordChar(getCodePointAt(text, start))) {
+        if (text.charCodeAt(start) !== WORD_JOINER && isLineBreakWordChar(text, start)) {
             // The word classifier can include a mark whose base is a non-word symbol.
             const wordStart = getBaseSymbolStart(text, start - getTrailingWordLength(text.slice(0, start)));
             if (wordStart > 0 && text.slice(0, wordStart).trim()) {
@@ -872,7 +785,7 @@ function fragmentTextRtl (stringToken: string, allWidth: number, maxWidth: numbe
             sLine = _safeSubstring(text, 1);
         }
 
-        if (sText.length < text.length
+        if (RTL_ENABLED && sText.length < text.length
             && (isContextualWordChar(getCodePointAt(sText, getLastCharStart(sText)))
                 || getBidiClass(getCodePointAt(text, sText.length)) === 'NSM')) {
             const end = fitJoinedPrefix(text, sText.length, maxWidth, measureText);
@@ -1039,7 +952,7 @@ function fragmentTextLegacy (stringToken: string, allWidth: number, maxWidth: nu
  * @deprecated since v3.7.2, this is an engine private interface that will be removed in the future.
  */
 export function fragmentText (stringToken: string, allWidth: number, maxWidth: number, measureText: (string: string) => number): string[] {
-    if (hasRtlText(stringToken)) {
+    if (RTL_ENABLED && hasRtlText(stringToken)) {
         return fragmentTextRtl(stringToken, allWidth, maxWidth, measureText);
     }
 

@@ -14,6 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+      with:
+        # The bundle test compares against the commit the rtl-text work is based on.
+        fetch-depth: 0
 
     - uses: actions/setup-node@v4
       with:

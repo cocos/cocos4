@@ -33,6 +33,7 @@ import { CanvasPool, getLetterKey, ISharedLabelData, shareLabelInfo } from './fo
 import { TextOutputLayoutData, TextOutputRenderData } from './text-output-data';
 import { TextStyle } from './text-style';
 import { TextLayout } from './text-layout';
+import { RTL_ENABLED } from '../../utils/text-direction';
 import {
     isExplicitDirectionCode,
     analyzeLayoutText,
@@ -197,7 +198,7 @@ export class TextProcessing {
     private _tmpRect = new Rect();
     // the state of the layout of the text that needs the right-to-left rules; a text that needs none of them, or
     // a build in which the feature is left out, leaves it inactive and allocates nothing for it
-    private readonly _rtl: IRtlLayoutState = createRtlLayoutState();
+    private readonly _rtl: IRtlLayoutState | null = RTL_ENABLED ? createRtlLayoutState() : null;
 
     private _maxFontSize = 100;
     private _fontScale = 1;
@@ -236,7 +237,9 @@ export class TextProcessing {
 
         // Directions of the paragraphs; wrapping replaces them with one entry per wrapped line, each one keeping the
         // direction of its paragraph
-        outputLayoutData.lineIsRtl = paragraphedStrings.map((paragraph) => resolveParagraphDirection(this._context!, paragraph, layout.direction));
+        outputLayoutData.lineIsRtl = RTL_ENABLED
+            ? paragraphedStrings.map((paragraph) => resolveParagraphDirection(this._context!, paragraph, layout.direction))
+            : new Array<boolean>(paragraphedStrings.length).fill(false);
 
         const { canvasSize, nodeContentSize, canvasPadding, contentSizeExtend } = outputLayoutData;
         const fontScale = this._fontScale;
@@ -246,7 +249,10 @@ export class TextProcessing {
             let canvasSizeX = 0;
             let canvasSizeY = 0;
             for (let i = 0; i < paragraphedStrings.length; ++i) {
-                const paraLength = this._measureLine(paragraphedStrings[i], outputLayoutData.lineIsRtl[i], _fontDesc);
+                if (RTL_ENABLED) {
+                    setLineDirection(this._context, outputLayoutData.lineIsRtl[i]);
+                }
+                const paraLength = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
                 canvasSizeX = canvasSizeX > paraLength ? canvasSizeX : paraLength;
             }
             canvasSizeY = (_splitStrings.length + BASELINE_RATIO) * this._getLineHeight(layout.lineHeight, style.actualFontSize, style.fontSize);
@@ -310,7 +316,12 @@ export class TextProcessing {
         if (!this._context) return;
         let _fontDesc = this._getFontDesc(style.actualFontSize, style.fontFamily, style.isBold, style.isItalic);
         this._context.font = _fontDesc;
-        const paragraphLength = this._calculateParagraphLength(paragraphedStrings, outputLayoutData.lineIsRtl, _fontDesc);
+        const paragraphLength = paragraphedStrings.map((para, i) => {
+            if (RTL_ENABLED) {
+                setLineDirection(this._context!, outputLayoutData.lineIsRtl[i]);
+            }
+            return safeMeasureText(this._context!, para, _fontDesc);
+        });
 
         let i = 0;
         let totalHeight = 0;
@@ -348,7 +359,9 @@ export class TextProcessing {
 
                 totalHeight = 0;
                 for (i = 0; i < paragraphedStrings.length; ++i) {
-                    setLineDirection(this._context, outputLayoutData.lineIsRtl[i]);
+                    if (RTL_ENABLED) {
+                        setLineDirection(this._context, outputLayoutData.lineIsRtl[i]);
+                    }
                     const allWidth = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
                     textFragment = fragmentText(
                         paragraphedStrings[i],
@@ -402,7 +415,7 @@ export class TextProcessing {
         const _fontDesc = this._getFontDesc(style.actualFontSize, style.fontFamily, style.isBold, style.isItalic);
         this._context.font = _fontDesc;
         for (let i = 0; i < paragraphedStrings.length; ++i) {
-            const isRtl = resolveParagraphDirection(this._context, paragraphedStrings[i], layout.direction);
+            const isRtl = RTL_ENABLED && resolveParagraphDirection(this._context, paragraphedStrings[i], layout.direction);
             const allWidth = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
             const textFragment = fragmentText(
                 paragraphedStrings[i],
@@ -411,26 +424,17 @@ export class TextProcessing {
                 this._measureText(this._context, _fontDesc),
             );
             _splitStrings = _splitStrings.concat(textFragment);
-            _lineIsRtl = _lineIsRtl.concat(textFragment.map(() => isRtl));
+            if (RTL_ENABLED) {
+                _lineIsRtl = _lineIsRtl.concat(textFragment.map(() => isRtl));
+            }
         }
         outputLayoutData.parsedString = _splitStrings;
-        outputLayoutData.lineIsRtl = _lineIsRtl;
+        outputLayoutData.lineIsRtl = RTL_ENABLED ? _lineIsRtl : new Array<boolean>(_splitStrings.length).fill(false);
         style.fontDesc = _fontDesc;
     }
 
     private _measureText (ctx: CanvasRenderingContext2D, fontDesc: string): (str: string) => number {
         return (str: string): number => safeMeasureText(ctx, str, fontDesc);
-    }
-
-    // The width of a line of the text, measured in the direction the line reads in
-    private _measureLine (text: string, isRtl: boolean, fontDesc: string): number {
-        setLineDirection(this._context!, isRtl);
-
-        return safeMeasureText(this._context!, text, fontDesc);
-    }
-
-    private _calculateParagraphLength (paragraphedStrings: string[], lineIsRtl: boolean[], fontDesc: string): number[] {
-        return paragraphedStrings.map((para, i) => this._measureLine(para, lineIsRtl[i], fontDesc));
     }
 
     private _updatePaddingRect (style: TextStyle, outputLayoutData: TextOutputLayoutData): void {
@@ -571,12 +575,14 @@ export class TextProcessing {
         // draw text and outline
         for (let i = 0; i < parsedString.length; ++i) {
             drawTextPosY = tempPos.y + i * lineHeight;
-            setLineDirection(context, lineIsRtl[i]);
-            const lineAlign = getLineAlign(context, i, style, layout, outputLayoutData);
+            if (RTL_ENABLED) {
+                setLineDirection(context, lineIsRtl[i]);
+            }
+            const lineAlign = RTL_ENABLED ? getLineAlign(context, i, style, layout, outputLayoutData) : layout.horizontalAlign;
             // The alignment has to follow the anchor, as a right-to-left line may be anchored at the right edge
             context.textAlign = Alignment[lineAlign] as CanvasTextAlign;
             drawTextPosX = this._getLineAnchorX(lineAlign, outputLayoutData);
-            const text = getPlatformText(context, parsedString[i], lineIsRtl[i]);
+            const text = RTL_ENABLED ? getPlatformText(context, parsedString[i], lineIsRtl[i]) : parsedString[i];
             //draw shadow
             if (style.hasShadow) {
                 this._setupShadow(style);
@@ -662,11 +668,13 @@ export class TextProcessing {
         // draw shadow and (outline or text)
         for (let i = 0; i < parsedString.length; ++i) {
             // The direction decides the order of the runs of the line, for example of a trailing '!'
-            setLineDirection(context, outputLayoutData.lineIsRtl[i]);
-            const lineAlign = getLineAlign(context, i, style, layout, outputLayoutData);
+            if (RTL_ENABLED) {
+                setLineDirection(context, outputLayoutData.lineIsRtl[i]);
+            }
+            const lineAlign = RTL_ENABLED ? getLineAlign(context, i, style, layout, outputLayoutData) : layout.horizontalAlign;
             drawTextPosX = this._getLineAnchorX(lineAlign, outputLayoutData);
             drawTextPosY = startPosition.y + i * lineHeight;
-            const text = getPlatformText(context, parsedString[i], outputLayoutData.lineIsRtl[i]);
+            const text = RTL_ENABLED ? getPlatformText(context, parsedString[i], outputLayoutData.lineIsRtl[i]) : parsedString[i];
             // multiple lines need to be drawn outline and fill text
             if (isMultiple) {
                 context.textAlign = Alignment[lineAlign] as CanvasTextAlign;
@@ -843,7 +851,7 @@ export class TextProcessing {
         layout.linesWidth.length = 0;
 
         const _string = inputString;
-        const state = this._rtl;
+        const state = RTL_ENABLED ? this._rtl : null;
         const units = splitTextUnits(_string, style, layout);
         const isCharMode = style.fntConfig == null;
         const fontAtlas = shareLabelInfo.fontAtlas!;
@@ -868,9 +876,9 @@ export class TextProcessing {
                 ? [] : getUnitsDrawnFromEnd(units, paragraphsDirection);
             state.lineRtl = paragraphsDirection[0] === true;
         }
+        const needsRtlLayout = state !== null && state.active;
         // A line of a bitmap font that needs neither the bidi rules nor the shaping keeps the width it had before
         // the rtl-text work when it ends with a space: the pen before the space, not the ink of the letter before it.
-        const needsRtlLayout = state !== null && state.active;
         const keepsLegacyLineWidth = style.fntConfig != null && !needsRtlLayout;
         let paragraphIndex = 0;
 
@@ -896,7 +904,7 @@ export class TextProcessing {
         // no room, as the canvas mode leaves them out. The ones before a line break of the text, or at the end of
         // the text, are kept.
         const closeLine = (hangingEnd: boolean): number => {
-            const isRtl = paragraphsDirection[paragraphIndex] === true;
+            const isRtl = RTL_ENABLED && paragraphsDirection[paragraphIndex] === true;
             lineIsRtl[lineIndex] = isRtl;
             if (state && state.needsBidi) {
                 letterRight = orderLine(lineUnits, isRtl, letterRight, style, layout, hangingEnd, this._lettersInfo);
@@ -909,9 +917,9 @@ export class TextProcessing {
             return letterRight;
         };
 
-        const starts = units.starts;
-        const lengths = units.lengths;
-        const glyphs = units.glyphs;
+        const starts = RTL_ENABLED ? units.starts : null;
+        const lengths = RTL_ENABLED ? units.lengths : null;
+        const glyphs = RTL_ENABLED ? units.glyphs : null;
         for (let unitIndex = 0; unitIndex < units.texts.length;) {
             const unitText = units.texts[unitIndex];
             const index = starts ? starts[unitIndex] : unitIndex;
@@ -958,7 +966,7 @@ export class TextProcessing {
                 if (state && state.active) {
                     enterLine(state, unitIndex + tmp);
                 }
-                if (letterLength > 1) {
+                if (RTL_ENABLED && letterLength > 1) {
                     // the unit stands for these symbols as well
                     for (let i = 1; i < letterLength; i++) {
                         this._recordPlaceholderInfo(letterIndex + i, '');
@@ -984,7 +992,7 @@ export class TextProcessing {
 
                 // In a bitmap font a letter is drawn with the tile of its form, which the token was measured with
                 const glyph = (glyphs ? glyphs[unitIndex + tmp] : undefined) ?? character;
-                if (glyph === '') {
+                if (RTL_ENABLED && glyph === '') {
                     // a letter of a ligature: it is drawn by the tile of the letter that starts it
                     this._recordPlaceholderInfo(letterIndex, character);
                     continue;
@@ -1045,7 +1053,7 @@ export class TextProcessing {
                 // are drawn by the tile of a ligature, so that the text of the line stays as it was written
                 let text = character;
                 for (let next = unitIndex + tmp + 1;
-                    next < unitIndex + tokenLen && glyphs !== null && glyphs[next] === '';
+                    RTL_ENABLED && next < unitIndex + tokenLen && glyphs !== null && glyphs[next] === '';
                     next++) {
                     text += units.texts[next];
                 }
@@ -1189,7 +1197,7 @@ export class TextProcessing {
     // Arabic block takes its form from the letters next to it on the line, and a letter that ends a line made
     // by wrapping, where a word is cut, its final form.
     private _getFirstWordLen (style: TextStyle, layout: TextLayout, units: ITextUnits, unitIndex: number, priorTile: number): number {
-        const state = this._rtl;
+        const state = RTL_ENABLED ? this._rtl : null;
         let character = units.texts[unitIndex];
         if (isUnicodeCJK(character)
             || character === '\n'
@@ -1222,7 +1230,7 @@ export class TextProcessing {
         // the kerning of a bitmap font is given between the tiles next to each other on the line, the one before
         // the token among them, and is included in the pen the letters are measured at
         let previousTile = isBitmapFont ? priorTile : -1;
-        const glyphs = units.glyphs;
+        const glyphs = RTL_ENABLED ? units.glyphs : null;
         let glyph = (glyphs ? glyphs[unitIndex] : undefined) ?? character;
         let nextLetterX = kerningBefore(previousTile, glyph)
             + letterDef.xAdvance * style.bmfontScale + layout.spacingX;
@@ -1266,7 +1274,7 @@ export class TextProcessing {
                 enterLine(state, index);
             }
             if (!letterDef) {
-                if (isBitmapFont && glyphs !== null && glyphs[index] === '') {
+                if (RTL_ENABLED && isBitmapFont && glyphs !== null && glyphs[index] === '') {
                     // a letter of a ligature: it is drawn by the tile that was measured with the letter before it,
                     // at the place of that letter
                     len++;
@@ -1332,7 +1340,7 @@ export class TextProcessing {
         case HorizontalTextAlignment.LEFT:
             for (let i = 0; i < layout.numberOfLines; ++i) {
                 // a right-to-left line that is wider than the node keeps its beginning, as it is read from the right
-                const isTooWide = outputLayoutData.lineIsRtl[i] && layout.linesWidth[i] > nodeContentSize.width;
+                const isTooWide = RTL_ENABLED && outputLayoutData.lineIsRtl[i] && layout.linesWidth[i] > nodeContentSize.width;
                 layout.linesOffsetX.push(isTooWide ? nodeContentSize.width - layout.linesWidth[i] : 0);
             }
             break;
@@ -1375,7 +1383,7 @@ export class TextProcessing {
             return 1;
         }
         if (style.fntConfig != null) {
-            if (this._rtl !== null && this._rtl.active) {
+            if (RTL_ENABLED && this._rtl !== null && this._rtl.active) {
                 return style.fontSize > 0 ? style.bmfontScale * style.originFontSize * this._fontScale / style.fontSize : 0;
             }
             return style.bmfontScale;

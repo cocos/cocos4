@@ -40,6 +40,12 @@ export interface ISegment {
     imageOffset: string;
     clickParam: string;
     clickHandler: string;
+    type: string;
+}
+
+// The state the bidi resolution keeps on a child of a RichText for the line it lies on. A build in which the
+// rtl-text feature is left out never sets it.
+export interface IRtlSegment extends ISegment {
     // the embedding level of the segment in the order of its line (UAX #9): odd reads right to left
     bidiLevel: number;
     // the label segment the segment was split from, for sharing the style margin between the pieces of one segment
@@ -51,15 +57,14 @@ export interface ISegment {
     advanceWidth?: number;
     // where the node starts, relative to the ink of the segment: the left margin shared with the piece before is left out
     visualOffsetX?: number;
-    type: string;
 }
 
 // What the RichText does for the bidi resolution of its segments
 export interface IRichTextBidiHost {
     // gives a label segment another text, and applies its style again to it
-    _bidiSetLabelText (segment: ISegment, text: string, level: number): void;
+    _bidiSetLabelText (segment: IRtlSegment, text: string, level: number): void;
     // adds a label segment next to `segment`, with the same style and in the same line, and returns it
-    _bidiSplitLabelSegment (segment: ISegment, text: string, level: number): ISegment;
+    _bidiSplitLabelSegment (segment: IRtlSegment, text: string, level: number): IRtlSegment;
 }
 
 // The isolate depth left open by the segments of a line scanned so far.
@@ -128,7 +133,7 @@ function needsBidiText (text: string): boolean {
 // one run of one level in the order of its line, and records the level of each segment. Returns the width of the
 // label, which may change when a segment is split.
 export function resolveSegmentsBidi (
-    segments: ISegment[],
+    segments: IRtlSegment[],
     linesRtl: boolean[],
     lineWidths: number[],
     maxWidth: number,
@@ -180,7 +185,7 @@ export function resolveSegmentsBidi (
         }
 
         const levels = resolveBidiLevels(units, isRtl);
-        const replacement: ISegment[] = [];
+        const replacement: IRtlSegment[] = [];
         let changed = false;
         for (let s = 0; s < lineSegments.length; s++) {
             const segment = lineSegments[s];
@@ -285,7 +290,7 @@ export function resolveSegmentsBidi (
 
 // The place of every segment in its line, from the left: the segments are ordered by their bidi levels, the ones of
 // an odd level from the right of the line (UAX #9, rule L2).
-export function getSegmentVisualX (segments: ISegment[]): number[] {
+export function getSegmentVisualX (segments: IRtlSegment[]): number[] {
     const visualX = new Array<number>(segments.length).fill(0);
     for (let start = 0; start < segments.length;) {
         const lineCount = segments[start].lineCount;
