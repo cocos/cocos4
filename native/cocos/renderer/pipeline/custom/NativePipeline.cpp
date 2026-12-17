@@ -823,6 +823,7 @@ void NativePipeline::updateRenderWindow(
                 sc.renderWindow = nullptr;
                 sc.swapchain = renderWindow->getSwapchain();
                 sc.generation = newSwapchain->getGeneration();
+                sc.texture = RenderSwapchain::getColorTexture(newSwapchain);
             } else {
                 CC_EXPECTS(renderWindow->getFramebuffer());
                 CC_EXPECTS(renderWindow->getFramebuffer()->getColorTextures().size() == 1);
@@ -835,6 +836,7 @@ void NativePipeline::updateRenderWindow(
                 sc.renderWindow = renderWindow;
                 sc.swapchain = nullptr;
                 sc.generation = 0xFFFFFFFF;
+                sc.texture = texture;
             }
         },
         [](const auto & /*res*/) {});
