@@ -29,6 +29,9 @@
 #include "audio/android/AudioDecoderOgg.h"
 #include "audio/android/AudioDecoderSLES.h"
 #include "audio/android/AudioDecoderWav.h"
+#if CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    #include "audio/openharmony/AudioDecoderAac.h"
+#endif
 #include "base/memory/Memory.h"
 #include "platform/FileUtils.h"
 
@@ -56,8 +59,13 @@ AudioDecoder *AudioDecoderProvider::createAudioDecoder(SLEngineItf engineItf, co
             delete decoder;
             decoder = nullptr;
         }
+#if CC_PLATFORM == CC_PLATFORM_OPENHARMONY
+    } else if (extension == ".aac") {
+        decoder = ccnew AudioDecoderAac(fdGetterCallback);
+        decoder->init(url, sampleRate);
+#endif
     } else {
-        auto slesDecoder = ccnew AudioDecoderSLES();
+        auto *slesDecoder = ccnew AudioDecoderSLES();
         if (slesDecoder->init(engineItf, url, bufferSizeInFrames, sampleRate, fdGetterCallback)) {
             decoder = slesDecoder;
         } else {

@@ -31,10 +31,17 @@ import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function
 import { ParticleSystemRendererBase } from './renderer/particle-system-renderer-base';
 import { Mesh } from '../3d';
 import { ParticleSystem } from './particle-system';
-import { Mode } from './animator/curve-range';
+import { director } from '../game/director';
+import type { PhysicsSystem } from '../physics/framework/physics-system';
+import { NoiseModule } from './animator/noise-module';
 
 const _nodeMat = new Mat4();
 const _nodeParentInv = new Mat4();
+const _inverse = new Mat4();
+const _start = new Vec3();
+const _worldPosition = new Vec3();
+const _extent = new Vec3();
+const _edge = new Vec3();
 const _nodeRol = new Quat();
 const _nodeScale = new Vec3();
 
@@ -44,6 +51,7 @@ const _animModule = [
     '_velocityOvertimeModule',
     '_forceOvertimeModule',
     '_forceFieldModule',
+    '_noiseModule',
     '_limitVelocityOvertimeModule',
     '_rotationOvertimeModule',
     '_textureAnimationModule',
@@ -103,7 +111,7 @@ export class ParticleCuller {
         this._updateList.clear();
         this._animateList.clear();
         _animModule.forEach((val: string): void => {
-            if (val === '_forceFieldModule' && this._particleSystem.renderer.useGPU) return;
+            if ((val === '_forceFieldModule' || val === '_noiseModule') && this._particleSystem.renderer.useGPU) return;
             const pm = this._particleSystem[val] as IParticleModule;
             if (pm && pm.enable) {
                 if (pm.needUpdate) {
@@ -186,11 +194,12 @@ export class ParticleCuller {
             particle.startLifetime = ps.startLifetime.evaluate(loopDelta, rand)! + dt;
             particle.remainingLifetime = particle.startLifetime;
 
+            particle.randomSeed = randomRangeInt(0, 233280);
             particleLst.push(particle);
         }
     }
 
-    private _updateParticles (dt: number, particleLst: Particle[]): void {
+    private _updateParticles (step: number, particleLst: Particle[], clampLifetime = false): void {
         const ps = this._particleSystem;
         ps.getParticleWorldMatrix(_nodeMat);
 
@@ -205,20 +214,17 @@ export class ParticleCuller {
             break;
         }
 
-        this._updateList.forEach((value: IParticleModule, key: string): void => {
-            // TODO(cjh): Bug here? _updateList is a Map, the old code uses `this._updateList['some_key'] = some_value;`
-            // to do the assignment which forEach will not take care of it.
-            // In order not to change the behavior in this PR ( https://github.com/cocos/cocos-engine/pull/17289 )
-            // We commented the update the particle module temporarily.
-            // value.update(ps.simulationSpace, _node_mat);
-        });
-
-        // Match the CPU renderer without changing the legacy update behavior of other modules.
-        const forceField = ps._forceFieldModule;
-        if (!ps.renderer.useGPU && forceField?.enable) {
-            forceField.update(ps.simulationSpace, _nodeMat);
+        const cpu = !ps.renderer.useGPU;
+        if (cpu) this._updateList.forEach((module) => module.update(ps.simulationSpace, _nodeMat));
+        const collision = ps.collisionModule;
+        const local = ps.simulationSpace !== ParticleSpace.World;
+        const collide = cpu && step > 0 && collision.enable && (collision.usePlane || collision.useColliders)
+            && (!local || Mat4.determinant(_nodeMat) !== 0);
+        if (collide) {
+            collision.prepare();
+            if (local) Mat4.invert(_inverse, _nodeMat);
         }
-
+        const physics = collide && collision.useColliders ? director.getSystem('PHYSICS') as PhysicsSystem | undefined : undefined;
         if (ps.simulationSpace === ParticleSpace.Local) {
             const r: Quat = ps.node.getRotation();
             Mat4.fromQuat(this._localMat, r);
@@ -232,11 +238,12 @@ export class ParticleCuller {
 
         for (let i = 0; i < particleLst.length; ++i) {
             const p: Particle = particleLst[i];
+            const dt = clampLifetime ? Math.min(step, p.remainingLifetime) : step;
             p.remainingLifetime -= dt;
             Vec3.set(p.animatedVelocity, 0, 0, 0);
 
             // apply gravity when both the mode is not Constant and the value is not 0.
-            const useGravity = (ps.gravityModifier.mode !== Mode.Constant || ps.gravityModifier.constant !== 0);
+            const useGravity = !ps.gravityModifier.isZero();
             if (useGravity) {
                 const rand = isCurveTwoValues(ps.gravityModifier) ? pseudoRandom(p.randomSeed) : 0;
                 if (ps.simulationSpace === ParticleSpace.Local) {
@@ -261,51 +268,57 @@ export class ParticleCuller {
                 }
             }
 
+            p.velocityMultiplier = 1;
             Vec3.copy(p.ultimateVelocity, p.velocity);
+            if (collide) _start.set(p.position);
 
             this._runAnimateList.forEach((value: IParticleModule): void => {
-                value.animate(p, dt);
+                if (cpu && dt === 0 && value.name !== 'sizeModule') return;
+                if (value instanceof NoiseModule) {
+                    value.animate(p, dt, ps.time + (p.startLifetime - p.remainingLifetime));
+                } else {
+                    value.animate(p, dt);
+                }
             });
 
-            Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt); // apply velocity.
+            if (collide) {
+                collision.move(p, dt, local ? _nodeMat : null, _inverse, physics, _start, this._includePosition);
+            } else {
+                Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
+            }
+            _worldPosition.set(p.position);
+            if (local) Vec3.transformMat4(_worldPosition, _worldPosition, _nodeMat);
+            this._includePosition(p, _worldPosition);
         }
     }
 
-    private _calculateBounding (isInit: boolean): void {
-        const size: Vec3 = new Vec3();
-        const position: Vec3 = new Vec3();
-        const subPos: Vec3 = new Vec3();
-        const addPos: Vec3 = new Vec3();
+    private _meshExtent = 1;
 
-        const meshSize: Vec3 = new Vec3(1.0, 1.0, 1.0);
+    private readonly _includePosition = (p: Particle, position: Vec3): void => {
+        Vec3.multiply(_extent, _nodeScale, p.size);
+        _extent.set(Math.abs(_extent.x), Math.abs(_extent.y), Math.abs(_extent.z));
+        _extent.multiplyScalar(this._meshExtent);
+        Vec3.min(this.minPos, this.minPos, Vec3.subtract(_edge, position, _extent));
+        Vec3.max(this.maxPos, this.maxPos, Vec3.add(_edge, position, _extent));
+    };
+
+    private _resetBounds (): void {
+        this.minPos.set(Infinity, Infinity, Infinity);
+        this.maxPos.set(-Infinity, -Infinity, -Infinity);
+        this._meshExtent = 1;
         if (this._processor.getInfo()!.renderMode === ParticleRenderMode.Mesh) {
             const mesh: Mesh | null = this._processor.getInfo().mesh;
             if (mesh && mesh.struct.minPosition && mesh.struct.maxPosition) {
                 const meshAABB: geometry.AABB = new geometry.AABB();
                 geometry.AABB.fromPoints(meshAABB, mesh.struct.minPosition, mesh.struct.maxPosition);
                 const meshMax = Math.max(meshAABB.halfExtents.x, meshAABB.halfExtents.y, meshAABB.halfExtents.z);
-                meshSize.set(meshMax, meshMax, meshMax);
+                this._meshExtent = meshMax;
             }
         }
 
-        const worldMat = this._particleSystem.getParticleWorldMatrix(_nodeMat);
-        for (let i = 0; i < this._particlesAll.length; ++i) {
-            const p: Particle = this._particlesAll[i];
-            Vec3.multiply(size, _nodeScale, p.size);
-            Vec3.multiply(size, size, meshSize);
-            position.set(p.position);
-            if (this._particleSystem.simulationSpace !== ParticleSpace.World) {
-                Vec3.transformMat4(position, position, worldMat);
-            }
-            if (isInit && i === 0) {
-                Vec3.subtract(this.minPos, position, size);
-                Vec3.add(this.maxPos, position, size);
-            } else {
-                Vec3.subtract(subPos, position, size);
-                Vec3.add(addPos, position, size);
-                Vec3.min(this.minPos, this.minPos, subPos);
-                Vec3.max(this.maxPos, this.maxPos, addPos);
-            }
+        if (!this._particlesAll.length) {
+            this.minPos.set(this._node.worldPosition);
+            this.maxPos.set(this.minPos);
         }
     }
 
@@ -315,23 +328,20 @@ export class ParticleCuller {
         this._initModuleList();
         this._emit(this._particleSystem.capacity, 0, this._particlesAll);
         const rand = isCurveTwoValues(this._particleSystem.startLifetime) ? pseudoRandom(randomRangeInt(0, bits.INT_MAX)) : 0;
+        this._resetBounds();
         this._updateParticles(0, this._particlesAll);
-        this._calculateBounding(true);
-        if (!this._particleSystem.renderer.useGPU && this._particleSystem._forceFieldModule?.enable) {
+        const ps = this._particleSystem;
+        if (!ps.renderer.useGPU && (ps.collisionModule.enable || this._runAnimateList.length || !ps.gravityModifier.isZero())) {
             // Spatial forces depend on the path, not just the emitter position. Sample the
             // whole lifetime, including intermediate extrema and each particle's own lifetime.
             let alive = this._particlesAll.filter((p): boolean => p.remainingLifetime > 0 && Number.isFinite(p.remainingLifetime));
             while (alive.length > 0) {
-                const dt = alive.reduce((step, p): number => Math.min(step, p.remainingLifetime), 1 / 60);
-                this._updateParticles(dt, alive);
-                this._calculateBounding(false);
+                this._updateParticles(1 / 60, alive, true);
                 alive = alive.filter((p): boolean => p.remainingLifetime > 0);
             }
         } else {
             this._updateParticles(this._particleSystem.startLifetime.evaluate(0, rand), this._particlesAll);
-            this._calculateBounding(false);
         }
-        const ps = this._particleSystem;
         const field = ps._forceFieldModule;
         if (ancestors.size && field?.enable && !ps.renderer.useGPU) {
             // The parent may trigger this system anywhere in its envelope.

@@ -73,7 +73,7 @@
         if(IS_RANGED_DIRECTIONAL_LIGHT(cc_lightPos[i].w)) {
           distAtt = GetOutOfRange(worldPos, cc_lightPos[i].xyz, cc_lightDir[i].xyz, cc_lightSizeRangeAngle[i].xyz, cc_lightBoundingSizeVS[i].xyz);
         } else {
-          distAtt = CCSurfacesLightingCalculateDistanceAttenuation(lightingData, cc_lightSizeRangeAngle[i], cc_lightPos[i].w);
+          distAtt = CCSurfacesLightingCalculateDistanceAttenuation(lightingData, cc_lightSizeRangeAngle[i], cc_lightBoundingSizeVS[i].xyz, cc_lightPos[i].w);
         }
 
         float angleAtt = 1.0;

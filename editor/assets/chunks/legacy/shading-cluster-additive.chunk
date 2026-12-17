@@ -123,7 +123,8 @@ vec4 CCClusterShadingAdditive (StandardSurface s, vec4 shadowPos) {
     float illum = PI * (litRadiusSqr / max(litRadiusSqr , distSqr));
     float attRadiusSqrInv = 1.0 / max(light.cc_lightSizeRangeAngle.y, 0.01);
     attRadiusSqrInv *= attRadiusSqrInv;
-    float att = GetDistAtt(distSqr, attRadiusSqrInv);
+    float edgeAttenuation = lerp(1.0, 1.0 / PI, light.cc_lightBoundingSizeVS.x);
+    float att = GetDistAtt(distSqr, attRadiusSqrInv) * edgeAttenuation;
     vec3 lspec = specular * CalcSpecular(s.roughness, SNH, SH, N);
 
     if (IS_SPOT_LIGHT(light.cc_lightPos.w)) {

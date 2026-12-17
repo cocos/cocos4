@@ -1,4 +1,4 @@
-import { geometry, gfx, Material, renderer, Vec3 } from '../../exports/base';
+import { geometry, gfx, Layers, Material, renderer, Vec3 } from '../../exports/base';
 import type { BasicPipeline, PipelineBuilder } from '../../cocos/rendering/custom/pipeline';
 import { SceneFlags } from '../../cocos/rendering/custom/types';
 import {
@@ -59,12 +59,13 @@ function checkFrame ({ msaa = true, initialWidth = 1, initialClear = clear, numL
     const attach = (name: string): void => expect(resources).toContain(name);
     const inputs: string[] = [];
     const lights: unknown[] = [];
+    const setCopyRect = jest.fn();
     let opaqueDraws = 0;
     const pass = (layout: string): object => ({
         addRenderTarget: attach,
         addDepthStencil: attach,
         setViewport: jest.fn(),
-        setVec4: jest.fn(),
+        setVec4: layout === 'cc-tone-mapping' ? setCopyRect : jest.fn(),
         resolveRenderTarget: jest.fn(),
         resolveDepthStencil: jest.fn(),
         addTexture (name: string, slot: string): void {
@@ -113,6 +114,9 @@ function checkFrame ({ msaa = true, initialWidth = 1, initialClear = clear, numL
     expect(view.enableSSR).toBe(true);
     expect(view.enableMSAA).toBe(msaa);
     expect(opaqueDraws).toBe(1);
+    // The single-sample path copies opaque color before SSR. Both paths also copy to the window.
+    expect(setCopyRect).toHaveBeenCalledTimes(msaa ? 1 : 2);
+    expect(setCopyRect).toHaveBeenCalledWith('uvRect', view.uvRect);
     expect(lights).toEqual(spotLights);
     expect(inputs.sort()).toEqual(['cc-ssr/ssrSceneColor', 'cc-ssr/ssrSceneDepth']);
 }
@@ -131,6 +135,7 @@ describe('Builtin forward SSR', () => {
         const window = { renderWindowId: 7, width: 480, height: 320 } as renderer.RenderWindow;
         const targets = new Map<string, number[]>();
         const ppl = {
+            shadingScale: 1,
             device: {
                 gfxAPI: gfx.API.WEBGL2,
                 capabilities: {},
@@ -155,7 +160,10 @@ describe('Builtin forward SSR', () => {
             settings.enableShadingScale = true;
             settings.shadingScale = scale;
             settings.msaa.sampleCount = samples;
-            const camera = { window, pipelineSettings: settings, viewport: new gfx.Rect(0, 0, 1, 1) } as unknown as renderer.scene.Camera;
+            const camera = {
+                window, pipelineSettings: settings, viewport: new gfx.Rect(0, 0, 1, 1),
+                visibility: Layers.Enum.DEFAULT, clearFlag: clear,
+            } as unknown as renderer.scene.Camera;
             builder.windowResize!(ppl, window, camera, window.width, window.height);
         }
         expect([...targets.values()]).toEqual([[480, 320, 4], [240, 160, 4], [240, 160, 2]]);

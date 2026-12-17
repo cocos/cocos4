@@ -105,7 +105,11 @@ jest.mock('../cocos/core/platform/debug', () => {
             result[logMethodName] = jest.fn((...args: unknown[]) => {
                 if (feed(logMethodName, ...args)) {
                     // TODO: this is an old behaviour to shut some warns
-                    if (logMethodName !== 'warnID') {
+                    if (logMethodName === 'warn') {
+                        console.warn(...args);
+                    } else if (logMethodName === 'error') {
+                        console.error(...args);
+                    } else if (logMethodName !== 'warnID') {
                         log.call(result, ...args);
                     }
                 }

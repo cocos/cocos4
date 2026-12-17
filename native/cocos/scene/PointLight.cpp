@@ -36,6 +36,7 @@ PointLight::PointLight() {
 
 void PointLight::initialize() {
     Light::initialize();
+    _artisticSoftEdge = 1.F;
 
     _range = 1.0F;
     setLuminance(1700 / Light::nt2lm(1.0F));

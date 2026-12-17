@@ -35,6 +35,17 @@ export class Particle {
     public velocity: Vec3;
     public animatedVelocity: Vec3;
     public ultimateVelocity: Vec3;
+    public velocityMultiplier = 1;
+
+    /** Persist only the change to effective velocity, expressed in base-velocity units. */
+    public setEffectiveVelocity (value: Vec3): void {
+        if (this.velocityMultiplier !== 0) {
+            this.velocity.x += (value.x - this.ultimateVelocity.x) / this.velocityMultiplier;
+            this.velocity.y += (value.y - this.ultimateVelocity.y) / this.velocityMultiplier;
+            this.velocity.z += (value.z - this.ultimateVelocity.z) / this.velocityMultiplier;
+        }
+        this.ultimateVelocity.set(value);
+    }
     public angularVelocity: Vec3;
     public axisOfRotation: Vec3;
     public rotation: Vec3;
