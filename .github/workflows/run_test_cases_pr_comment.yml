@@ -201,8 +201,11 @@ jobs:
                 'Focus on new failures. Recurrence does not establish a cause. Distinguish infrastructure and missing data from test failures. ' +
                 'Give at most 3 tentative code locations and next verification steps in Chinese, each under 200 characters. ' +
                 'If unsupported, state the cause is unknown. Return only a JSON array of plain strings without markup or links.\n';
-              const hints = ask(prompt, { changes, evidence });
-              if (Array.isArray(hints) && hints.length && hints.length <= 3 && hints.every(h => typeof h === 'string')) {
+              const hints = ask(prompt, { changes, evidence }, items => {
+                if (!items.length || items.length > 3) return 'invalid-hint-count';
+                if (!items.every(h => typeof h === 'string')) return 'invalid-hint-type';
+              });
+              if (hints) {
                 lines.push('', '**Copilot hypotheses · verify before acting**', '');
                 for (const hint of hints) lines.push('    ' + hint.slice(0, 300).replace(/[\p{C}\s]+/gu, ' ').replace(/[@<>]/g, ' '));
               } else lines.push('', 'Copilot unavailable. The verified results above are unchanged.');
@@ -215,23 +218,61 @@ jobs:
             await core.summary.addRaw(body).write();
 
             // No checkout, tools, repository instructions or shell interpolation for model input.
-            function ask(prompt, input) {
-              const { execFileSync } = require('node:child_process');
-              const cwd = require('node:fs').mkdtempSync(process.env.RUNNER_TEMP + '/cctest-ai-');
-              const env = { PATH: process.env.PATH, HOME: cwd, CI: 'true', COPILOT_HOME: cwd + '/config' };
+            function ask(prompt, input, validate) {
+              // Log fixed categories only. Errors, subprocess output and prompts can contain sensitive data.
+              let stage = 'setup';
+              const failed = reason => {
+                core.warning('CCTest Copilot stage=' + stage + ' status=failed reason=' + reason);
+                return null;
+              };
+              let text = '';
               try {
+                const { execFileSync } = require('node:child_process');
+                const cwd = require('node:fs').mkdtempSync(process.env.RUNNER_TEMP + '/cctest-ai-');
+                const env = { PATH: process.env.PATH, HOME: cwd, CI: 'true', COPILOT_HOME: cwd + '/config' };
+                stage = 'install';
                 execFileSync('npm', ['install', '--prefix', cwd, '--no-fund', '--no-audit', '@github/copilot@1.0.125'],
-                  { cwd, env, timeout: 90000, stdio: 'ignore' });
-                const text = execFileSync(cwd + '/node_modules/.bin/copilot', [
+                  { cwd, env, timeout: 90000, stdio: ['ignore', 'ignore', 'pipe'] });
+                core.info('CCTest Copilot stage=install status=ok');
+                stage = 'cli';
+                text = execFileSync(cwd + '/node_modules/.bin/copilot', [
                   '-s', '--stream=off', '--no-color', '--no-auto-update', '--no-custom-instructions',
                   '--no-ask-user', '--available-tools=ask_user', '--excluded-tools=ask_user',
                   '--disable-builtin-mcps', '--disable-mcp-server=computer-use', '--sync-session=off',
                   '--no-experimental', '--deny-tool=read,write,shell,url,memory',
                 ], { cwd, env: { ...env, GITHUB_TOKEN: process.env.GITHUB_TOKEN },
                   input: prompt + JSON.stringify(input).replaceAll('@', '\\u0040'),
-                  encoding: 'utf8', timeout: 150000, maxBuffer: 65536, stdio: ['pipe', 'pipe', 'ignore'] });
-                return JSON.parse(text);
-              } catch { return null; }
+                  encoding: 'utf8', timeout: 150000, maxBuffer: 65536, stdio: 'pipe' });
+                core.info('CCTest Copilot stage=cli status=ok');
+                stage = 'json';
+                if (!text.trim()) return failed('empty-output');
+                const items = JSON.parse(text);
+                core.info('CCTest Copilot stage=json status=ok');
+                stage = 'validate';
+                if (!Array.isArray(items)) return failed('expected-array');
+                const reason = validate(items);
+                if (reason) return failed(reason);
+                core.info('CCTest Copilot stage=validate status=ok count=' + items.length);
+                return items;
+              } catch (e) {
+                if (stage === 'json') return failed(text.trimStart().startsWith('```') ? 'markdown-fence' : 'invalid-json');
+                const output = String(e.stderr || '') + '\n' + String(e.stdout || '');
+                const category = [
+                  [/\b(?:E404|ETARGET)\b/i, 'package-version'],
+                  [/\bEINTEGRITY\b/i, 'package-integrity'],
+                  [/no platform package|cannot find module/i, 'missing-package'],
+                  [/unknown option|invalid (?:argument|option)|unrecognized (?:argument|option)/i, 'cli-options'],
+                  [/\b429\b|rate limit/i, 'rate-limit'],
+                  [/\b402\b|quota|insufficient credits|payment required/i, 'quota'],
+                  [/\b401\b|bad credentials|unauthenticated|unauthorized|no authentication|not logged in|authentication (?:failed|required)/i, 'authentication'],
+                  [/disabled by policy|organization policy|not enabled for (?:this|your) organization/i, 'policy'],
+                  [/\b403\b|forbidden|not authorized|access denied|permission denied|not permitted/i, 'access-denied'],
+                  [/no (?:available )?models|model not (?:found|available|supported)|failed to list models/i, 'model-unavailable'],
+                  [/ENOTFOUND|ECONNRESET|EAI_AGAIN|ETIMEDOUT|fetch failed/i, 'network'],
+                ].find(([pattern]) => pattern.test(output));
+                const reason = ['ENOENT', 'EACCES', 'ETIMEDOUT', 'ENOBUFS'].includes(e.code) ? e.code : category?.[1] || 'unknown';
+                return failed(reason + (Number.isInteger(e.status) ? ' exit=' + e.status : ''));
+              }
             }
 
   post-smart-comment:
