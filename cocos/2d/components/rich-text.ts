@@ -30,11 +30,19 @@ import { EventTouch } from '../../input/types';
 import { assert, warnID, Color, Vec2, CCObjectFlags, cclegacy, js, Size } from '../../core';
 import { HtmlTextParser, IHtmlTextParserResultObj, IHtmlTextParserStack } from '../utils/html-text-parser';
 import { Node } from '../../scene-graph';
-import { CacheMode, HorizontalTextAlignment, Label, VerticalTextAlignment } from './label';
+import {
+    CacheMode,
+    HorizontalTextAlignment,
+    Label,
+    TextDirection,
+    VerticalTextAlignment,
+} from './label';
 import { Sprite } from './sprite';
 import { UITransform } from '../framework';
 import { Component } from '../../scene-graph/component';
 import { NodeEventType } from '../../scene-graph/node-event';
+import type { ILineDirectionState, IRichTextBidiHost, ISegment } from './rich-text-rtl';
+import { getSegmentVisualX, resolveLineDirection, resolveSegmentsBidi } from './rich-text-rtl';
 import {
     BASELINE_RATIO,
     fragmentText,
@@ -43,6 +51,7 @@ import {
     getEnglishWordPartAtFirst,
     getEnglishWordPartAtLast,
     getSymbolAt,
+    getSymbolLength,
 } from '../utils/text-utils';
 
 const _htmlTextParser = new HtmlTextParser();
@@ -70,6 +79,8 @@ const labelPool = new js.Pool((seg: ISegment) => {
     return true;
 }, 20);
 
+let nextStyleRunId = 0;
+
 const imagePool = new js.Pool((seg: ISegment) => {
     if (DEV) {
         assert(!seg.node.parent, 'Recycling node\'s parent should be null!');
@@ -87,6 +98,10 @@ function createSegment (type: string): ISegment {
         imageOffset: '',
         clickParam: '',
         clickHandler: '',
+        bidiLevel: 0,
+        styleRunId: nextStyleRunId++,
+        paddingLeft: 0,
+        paddingRight: 0,
         type,
     };
 }
@@ -127,18 +142,13 @@ function getSegmentByPool (type: string, content: string | SpriteFrame): ISegmen
     seg.imageOffset = '';
     seg.clickParam = '';
     seg.clickHandler = '';
+    seg.bidiLevel = 0;
+    seg.styleRunId = nextStyleRunId++;
+    seg.paddingLeft = 0;
+    seg.paddingRight = 0;
+    seg.advanceWidth = undefined;
+    seg.visualOffsetX = undefined;
     return seg as ISegment | null;
-}
-
-interface ISegment {
-    node: Node;
-    comp: Label | Sprite | null;
-    lineCount: number;
-    styleIndex: number;
-    imageOffset: string;
-    clickParam: string;
-    clickHandler: string;
-    type: string,
 }
 
 /**
@@ -154,7 +164,7 @@ interface ISegment {
 @executionOrder(110)
 @menu('2D/RichText')
 @executeInEditMode
-export class RichText extends Component {
+export class RichText extends Component implements IRichTextBidiHost {
     /**
      * @en
      * Content string of RichText.
@@ -215,6 +225,28 @@ export class RichText extends Component {
         }
 
         this._verticalAlign = value;
+        this._layoutDirty = true;
+        this._updateRichTextStatus();
+    }
+
+    /**
+     * @en
+     * Writing direction of the text. In `AUTO` mode, the direction of each line is determined by its first strong character.
+     *
+     * @zh
+     * 文本的书写方向。`AUTO` 模式下，按每行的首个强字符判断方向。
+     */
+    @type(TextDirection)
+    get direction (): TextDirection {
+        return this._direction;
+    }
+
+    set direction (value) {
+        if (this._direction === value) {
+            return;
+        }
+
+        this._direction = value;
         this._layoutDirty = true;
         this._updateRichTextStatus();
     }
@@ -462,6 +494,12 @@ export class RichText extends Component {
      * @zh 文本垂直对齐类型。
      */
     public static VerticalAlign = VerticalTextAlignment;
+    /**
+     * @en Enum for text direction.
+     *
+     * @zh 文本书写方向类型。
+     */
+    public static Direction = TextDirection;
 
     @serializable
     protected _lineHeight = 40;
@@ -472,6 +510,8 @@ export class RichText extends Component {
     protected _horizontalAlign = HorizontalTextAlignment.LEFT;
     @serializable
     protected _verticalAlign = VerticalTextAlignment.TOP;
+    @serializable
+    protected _direction = TextDirection.AUTO;
     @serializable
     protected _fontSize = 40;
     @serializable
@@ -497,11 +537,21 @@ export class RichText extends Component {
     protected _segments: ISegment[] = [];
     protected _labelSegmentsCache: ISegment[] = [];
     protected _linesWidth: number[] = [];
+    protected _linesRtl: boolean[] = [];
+    // The direction of the line being laid out; AUTO until it is set or the first strong character of the line is found
+    protected _currentLineDirection: TextDirection = TextDirection.AUTO;
+    // The isolates left open by the segments of the line scanned for its direction
+    protected _currentLineDirectionState: ILineDirectionState = { isolateLevel: 0 };
     protected _lineCount = 1;
     protected _labelWidth = 0;
     protected _labelHeight = 0;
     protected _layoutDirty = true;
     protected _lineOffsetX = 0;
+    // Whether a line of the paragraph being laid out was made by wrapping its text
+    protected _paragraphHasSoftWrap = false;
+    // Whether a line ended at a space that wrapping dropped, until the next content or line break says where the
+    // next line starts
+    protected _lineBreakPending = false;
     protected declare _updateRichTextStatus: () => void;
     protected _labelChildrenNum = 0; // only ISegment
 
@@ -740,7 +790,7 @@ export class RichText extends Component {
             const width = this._calculateSize(_tempSize, styleIndex, s).x;
             return width;
         };
-        if (string) {
+        if (string !== undefined) {
             return func(string);
         } else {
             return func;
@@ -822,7 +872,12 @@ export class RichText extends Component {
         this._segments.length = 0;
         this._labelSegmentsCache.length = 0;
         this._linesWidth.length = 0;
+        this._linesRtl.length = 0;
+        this._currentLineDirection = this._direction;
+        this._currentLineDirectionState.isolateLevel = 0;
         this._lineOffsetX = 0;
+        this._paragraphHasSoftWrap = false;
+        this._lineBreakPending = false;
         this._lineCount = 1;
         this._labelWidth = 0;
         this._labelHeight = 0;
@@ -859,24 +914,52 @@ export class RichText extends Component {
 
         labelSegment.styleIndex = styleIndex;
         labelSegment.lineCount = this._lineCount;
+        // Use the paragraph direction for measurement until we know the bidi levels of the complete line.
+        if (this._currentLineDirection === TextDirection.AUTO) {
+            const direction = resolveLineDirection(this._currentLineDirection, stringToken, this._currentLineDirectionState);
+            if (direction !== TextDirection.AUTO) {
+                this._currentLineDirection = direction;
+                this._updateLineSegmentsDirection();
+            }
+        }
+        (labelSegment.comp as Label).direction = this._currentLineDirection === TextDirection.AUTO
+            ? this._direction : this._currentLineDirection;
         labelSegment.node._getUITransformComp()!.setAnchorPoint(0, 0);
         labelSegment.node.layer = this.node.layer;
         this.node.insertChild(labelSegment.node, this._labelChildrenNum++);
         this._applyTextAttribute(labelSegment);
+        this._updateSegmentPadding(labelSegment);
         this._segments.push(labelSegment);
 
         return labelSegment;
     }
 
     protected _updateRichTextWithMaxWidth (labelString: string, labelWidth: number, styleIndex: number): void {
+        if (this._lineBreakPending) {
+            labelString = labelString.replace(/^\s+/, '');
+            if (labelString === '') {
+                return;
+            }
+            labelWidth = this._measureText(styleIndex, labelString) as number;
+            this._lineBreakPending = false;
+            this._updateLineInfo(true);
+        }
         let fragmentWidth = labelWidth;
         let labelSegment: ISegment;
 
         if (this._lineOffsetX > 0 && fragmentWidth + this._lineOffsetX > this._maxWidth) {
             // concat previous line
+            const lineOffsetStart = this._lineOffsetX;
             let checkStartIndex = 0;
             while (this._lineOffsetX <= this._maxWidth) {
                 const checkEndIndex = this._getFirstWordLen(labelString, checkStartIndex, labelString.length);
+                if (checkEndIndex === 0) {
+                    // The words were all accepted one by one, but the whole label does not fit: it starts the next
+                    // line, as if it had not been packed by words.
+                    this._lineOffsetX = lineOffsetStart;
+                    this._updateLineInfo(true);
+                    break;
+                }
                 const checkString = labelString.substr(checkStartIndex, checkEndIndex);
                 const checkStringWidth = this._measureText(styleIndex, checkString) as number;
 
@@ -888,9 +971,19 @@ export class RichText extends Component {
                         const remainingString = labelString.substr(0, checkStartIndex);
                         this._addLabelSegment(remainingString, styleIndex);
                         labelString = labelString.substr(checkStartIndex, labelString.length);
-                        fragmentWidth = this._measureText(styleIndex, labelString) as number;
                     }
-                    this._updateLineInfo();
+                    // A soft wrap takes the spaces at the end of the line and at the start of the next one out of the
+                    // layout, as the Canvas mode does. The spaces a line keeps are the ones between its words.
+                    this._trimLineEnd();
+                    labelString = labelString.replace(/^\s+/, '');
+                    if (labelString === '') {
+                        // Only spaces were left: they are dropped, and the line ends only if content follows.
+                        fragmentWidth = 0;
+                        this._lineBreakPending = true;
+                    } else {
+                        fragmentWidth = this._measureText(styleIndex, labelString) as number;
+                        this._updateLineInfo(true);
+                    }
                     break;
                 }
             }
@@ -908,12 +1001,43 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
                 const labelSize = labelSegment.node._getUITransformComp()!.contentSize;
                 this._lineOffsetX += labelSize.width;
                 if (fragments.length > 1 && k < fragments.length - 1) {
-                    this._updateLineInfo();
+                    this._updateLineInfo(true);
                 }
             }
-        } else {
+        } else if (labelString !== '') {
             this._lineOffsetX += fragmentWidth;
             this._addLabelSegment(labelString, styleIndex);
+        }
+    }
+
+    // Removes the spaces at the end of the line being laid out: the spaces that wrapping leaves at the end of a
+    // line take no room. The text of the segment is changed, so that the segments of the line say what they draw.
+    protected _trimLineEnd (): void {
+        for (let i = this._segments.length - 1; i >= 0; i--) {
+            const segment = this._segments[i];
+            if (segment.lineCount !== this._lineCount) {
+                break;
+            }
+            if (segment.type !== RichTextChildName) {
+                break;
+            }
+            const label = segment.comp as Label;
+            if (!label) {
+                break;
+            }
+            const text = label.string;
+            const trimmed = text.replace(/\s+$/, '');
+            if (trimmed === text) {
+                break;
+            }
+            const node = segment.node._getUITransformComp()!;
+            const oldWidth = node.width;
+            label.string = trimmed;
+            this._applyTextAttribute(segment);
+            this._lineOffsetX -= oldWidth - node.width;
+            if (trimmed !== '') {
+                break;
+            }
         }
     }
 
@@ -921,10 +1045,53 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
         return stringToken.length - 1 === stringToken.lastIndexOf('\n');
     }
 
-    protected _updateLineInfo (): void {
+    // Records the room the style of a label segment takes on either side of its text, for the pieces of one segment
+    // split by the bidi resolution to share it.
+    protected _updateSegmentPadding (segment: ISegment): void {
+        const label = segment.comp as Label;
+        if (!label) {
+            segment.paddingLeft = 0;
+            segment.paddingRight = 0;
+            return;
+        }
+        const outline = label.enableOutline && label.outlineWidth > 0 ? label.outlineWidth : 0;
+        // The letter atlas of the CHAR cache mode takes no italic slant into its size; the Canvas mode does.
+        const italic = label.cacheMode !== CacheMode.CHAR && label.isItalic
+            ? label.fontSize * Math.tan(12 * 0.0174532925) : 0;
+        segment.paddingLeft = outline;
+        segment.paddingRight = outline + italic;
+    }
+
+    // Applies the direction of the line being laid out to the segments of this line added so far.
+    protected _updateLineSegmentsDirection (): void {
+        const direction = this._currentLineDirection === TextDirection.RTL ? TextDirection.RTL : TextDirection.LTR;
+        for (let i = this._segments.length - 1; i >= 0; i--) {
+            const segment = this._segments[i];
+            if (segment.lineCount !== this._lineCount) {
+                break;
+            }
+            if (segment.type === RichTextChildName) {
+                (segment.comp as Label).direction = direction;
+            }
+        }
+    }
+
+    protected _updateLineInfo (softWrap = false): void {
+        if (softWrap) {
+            this._paragraphHasSoftWrap = true;
+        } else {
+            if (this._paragraphHasSoftWrap) {
+                this._trimLineEnd();
+            }
+            this._paragraphHasSoftWrap = false;
+            this._lineBreakPending = false;
+        }
         this._linesWidth.push(this._lineOffsetX);
+        this._linesRtl.push(this._currentLineDirection === TextDirection.RTL);
         this._lineOffsetX = 0;
         this._lineCount++;
+        this._currentLineDirection = this._direction;
+        this._currentLineDirectionState.isolateLevel = 0;
     }
 
     protected _needsUpdateTextLayout (newTextArray: IHtmlTextParserResultObj[]): boolean {
@@ -1027,8 +1194,12 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
             }
 
             if (this._maxWidth > 0) {
+                if (this._lineBreakPending) {
+                    this._lineBreakPending = false;
+                    this._updateLineInfo(true);
+                }
                 if (this._lineOffsetX + spriteWidth > this._maxWidth) {
-                    this._updateLineInfo();
+                    this._updateLineInfo(true);
                 }
                 this._lineOffsetX += spriteWidth;
             } else {
@@ -1142,9 +1313,24 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
             }
         }
         if (!lastEmptyLine) {
+            if (this._paragraphHasSoftWrap) {
+                this._trimLineEnd();
+            }
             this._linesWidth.push(this._lineOffsetX);
+            this._linesRtl.push(this._currentLineDirection === TextDirection.RTL);
         }
+        this._lineBreakPending = false;
 
+        // Every label segment is one bidi run: a segment whose text spans several levels is split into one label
+        // segment for each run, so that the segments of the line can be put in the order they are read in.
+        this._labelWidth = resolveSegmentsBidi(
+            this._segments,
+            this._linesRtl,
+            this._linesWidth,
+            this._maxWidth,
+            this._labelWidth,
+            this,
+        );
         if (this._maxWidth > 0) {
             this._labelWidth = this._maxWidth;
         }
@@ -1158,39 +1344,77 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     protected _getFirstWordLen (text: string, startIndex: number, textLen: number): number {
-        let character = getSymbolAt(text, startIndex);
+        if (startIndex >= textLen) {
+            return 0;
+        }
+        // `startIndex` and `textLen` are UTF-16 offsets, while the symbols are looked up by their ordinal.
+        let symbolIndex = getSymbolLength(text.slice(0, startIndex));
+        let character = getSymbolAt(text, symbolIndex);
         if (isUnicodeCJK(character) || isUnicodeSpace(character)) {
-            return 1;
+            return character.length;
         }
 
-        let len = 1;
-        for (let index = startIndex + 1; index < textLen; ++index) {
-            character = getSymbolAt(text, index);
+        let end = startIndex + character.length;
+        symbolIndex++;
+        for (let index = end; index < textLen;) {
+            character = getSymbolAt(text, symbolIndex);
+            if (character === '') {
+                break;
+            }
             if (isUnicodeSpace(character) || isUnicodeCJK(character)) {
                 break;
             }
 
-            len++;
+            index += character.length;
+            end = index;
+            symbolIndex++;
         }
 
-        return len;
+        return end - startIndex;
+    }
+
+    // Gives the text of the segment to the bidi resolution, and applies the style again to it
+    public _bidiSetLabelText (segment: ISegment, text: string, level: number): void {
+        const label = segment.comp as Label;
+        label.direction = level % 2 ? TextDirection.RTL : TextDirection.LTR;
+        if (label.string !== text) {
+            label.string = text;
+        }
+        this._applyTextAttribute(segment);
+    }
+
+    // Adds a segment next to `segment` for a piece of its text the bidi resolution split off: it has the style,
+    // the line and the direction of the segment it comes from
+    public _bidiSplitLabelSegment (segment: ISegment, text: string, level: number): ISegment {
+        const pieceSegment = this._createFontLabel(text);
+        const label = pieceSegment.comp as Label;
+        pieceSegment.styleIndex = segment.styleIndex;
+        pieceSegment.lineCount = segment.lineCount;
+        pieceSegment.styleRunId = segment.styleRunId;
+        label.direction = level % 2 ? TextDirection.RTL : TextDirection.LTR;
+        label.verticalAlign = this._verticalAlign;
+        pieceSegment.node._getUITransformComp()!.setAnchorPoint(0, 0);
+        pieceSegment.node.layer = this.node.layer;
+        this.node.insertChild(pieceSegment.node, this._labelChildrenNum++);
+        this._applyTextAttribute(pieceSegment);
+        this._updateSegmentPadding(pieceSegment);
+
+        return pieceSegment;
     }
 
     protected _updateRichTextPosition (): void {
-        let nextTokenX = 0;
-        let nextLineIndex = 1;
+        const segments = this._segments;
         const totalLineCount = this._lineCount;
         const trans = this.node._getUITransformComp()!;
         const anchorX = trans.anchorX;
         const anchorY = trans.anchorY;
-        for (let i = 0; i < this._segments.length; ++i) {
-            const segment = this._segments[i];
-            const lineCount = segment.lineCount;
-            if (lineCount > nextLineIndex) {
-                nextTokenX = 0;
-                nextLineIndex = lineCount;
-            }
+        // The place of every segment in its line, from the left: the segments are ordered by their bidi levels, the
+        // ones of an odd level from the right of the line (UAX #9, rule L2).
+        const visualX = getSegmentVisualX(segments);
 
+        for (let i = 0; i < segments.length; ++i) {
+            const segment = segments[i];
+            const lineCount = segment.lineCount;
             let lineOffsetX = this._labelWidth * (this._horizontalAlign * 0.5 - anchorX);
             switch (this._horizontalAlign) {
             case HorizontalTextAlignment.LEFT:
@@ -1206,17 +1430,13 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
             }
 
             const segmentNode = segment.node;
-
+            const tokenX = visualX[i];
             const pos = segmentNode.position;
             segmentNode.setPosition(
-                nextTokenX + lineOffsetX,
+                tokenX + lineOffsetX,
                 this._lineHeight * (totalLineCount - lineCount) - this._labelHeight * anchorY,
                 pos.z,
             );
-
-            if (lineCount === nextLineIndex) {
-                nextTokenX += segmentNode._getUITransformComp()!.width;
-            }
 
             const sprite = segmentNode.getComponent(Sprite);
             if (sprite) {

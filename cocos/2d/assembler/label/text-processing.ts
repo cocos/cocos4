@@ -27,17 +27,35 @@ import { WrapMode } from '../../../asset/assets/asset-enum';
 import { cclegacy, Color, Rect, Vec2 } from '../../../core';
 import { logID, warnID } from '../../../core/platform';
 import { SpriteFrame } from '../../assets';
-import { FontLetterDefinition } from '../../assets/bitmap-font';
+import { FontAtlas, FontLetterDefinition } from '../../assets/bitmap-font';
 import { HorizontalTextAlignment, Overflow, VerticalTextAlignment } from '../../components/label';
-import { CanvasPool, ISharedLabelData, shareLabelInfo } from './font-utils';
+import { CanvasPool, getLetterKey, ISharedLabelData, shareLabelInfo } from './font-utils';
 import { TextOutputLayoutData, TextOutputRenderData } from './text-output-data';
 import { TextStyle } from './text-style';
 import { TextLayout } from './text-layout';
 import {
+    isExplicitDirectionCode,
+    analyzeLayoutText,
+    adjustCutToken,
+    createRtlLayoutState,
+    endsPastLine,
+    enterLine,
+    getLineAlign,
+    getPlatformText,
+    getUnitTile,
+    getUnitsDrawnFromEnd,
+    ILineUnit,
+    IRtlLayoutState,
+    ITextUnits,
+    orderLine,
+    resolveParagraphDirection,
+    setLineDirection,
+    splitTextUnits,
+} from './text-layout-rtl';
+import {
     BASELINE_RATIO,
     fragmentText,
     getBaselineOffset,
-    getSymbolAt,
     getSymbolCodeAt,
     getSymbolLength,
     isUnicodeCJK,
@@ -56,6 +74,11 @@ const MAX_SIZE = 2048;
 const _BASELINE_OFFSET = getBaselineOffset();
 const _invisibleAlpha = (1 / 255).toFixed(3);
 const MAX_CALCULATION_NUM = 3;
+
+// LRM, RLM or ALM: a strong character that only gives the direction of a line, and takes no room.
+function isStrongDirectionMark (codePoint: number): boolean {
+    return codePoint === 0x200E || codePoint === 0x200F || codePoint === 0x061C;
+}
 
 export interface IRenderData {
     x: number;
@@ -131,7 +154,6 @@ export class TextProcessing {
             shareLabelInfo.fontScale = this._fontScale;
             this._setupBMFontOverflowMetrics(layout, outputLayoutData);
             this._updateFontScale(style);
-            this._computeHorizontalKerningForText(style, layout, inputString);
             this._alignText(style, layout, outputLayoutData, inputString);
         }
         if (out) {
@@ -173,6 +195,9 @@ export class TextProcessing {
 
     private _lettersInfo: LetterInfo[] = [];
     private _tmpRect = new Rect();
+    // the state of the layout of the text that needs the right-to-left rules; a text that needs none of them, or
+    // a build in which the feature is left out, leaves it inactive and allocates nothing for it
+    private readonly _rtl: IRtlLayoutState = createRtlLayoutState();
 
     private _maxFontSize = 100;
     private _fontScale = 1;
@@ -209,6 +234,10 @@ export class TextProcessing {
         const _fontDesc = this._getFontDesc(style.actualFontSize, style.fontFamily, style.isBold, style.isItalic);
         this._context.font = style.fontDesc = _fontDesc;
 
+        // Directions of the paragraphs; wrapping replaces them with one entry per wrapped line, each one keeping the
+        // direction of its paragraph
+        outputLayoutData.lineIsRtl = paragraphedStrings.map((paragraph) => resolveParagraphDirection(this._context!, paragraph, layout.direction));
+
         const { canvasSize, nodeContentSize, canvasPadding, contentSizeExtend } = outputLayoutData;
         const fontScale = this._fontScale;
 
@@ -217,7 +246,7 @@ export class TextProcessing {
             let canvasSizeX = 0;
             let canvasSizeY = 0;
             for (let i = 0; i < paragraphedStrings.length; ++i) {
-                const paraLength = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
+                const paraLength = this._measureLine(paragraphedStrings[i], outputLayoutData.lineIsRtl[i], _fontDesc);
                 canvasSizeX = canvasSizeX > paraLength ? canvasSizeX : paraLength;
             }
             canvasSizeY = (_splitStrings.length + BASELINE_RATIO) * this._getLineHeight(layout.lineHeight, style.actualFontSize, style.fontSize);
@@ -281,7 +310,7 @@ export class TextProcessing {
         if (!this._context) return;
         let _fontDesc = this._getFontDesc(style.actualFontSize, style.fontFamily, style.isBold, style.isItalic);
         this._context.font = _fontDesc;
-        const paragraphLength = this._calculateParagraphLength(paragraphedStrings, this._context, _fontDesc);
+        const paragraphLength = this._calculateParagraphLength(paragraphedStrings, outputLayoutData.lineIsRtl, _fontDesc);
 
         let i = 0;
         let totalHeight = 0;
@@ -319,6 +348,7 @@ export class TextProcessing {
 
                 totalHeight = 0;
                 for (i = 0; i < paragraphedStrings.length; ++i) {
+                    setLineDirection(this._context, outputLayoutData.lineIsRtl[i]);
                     const allWidth = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
                     textFragment = fragmentText(
                         paragraphedStrings[i],
@@ -367,10 +397,12 @@ export class TextProcessing {
         if (!layout.wrapping || !this._context) return;
 
         let _splitStrings: string[] = [];
+        let _lineIsRtl: boolean[] = [];
         const canvasWidthNoMargin = outputLayoutData.nodeContentSize.width * this._fontScale;
         const _fontDesc = this._getFontDesc(style.actualFontSize, style.fontFamily, style.isBold, style.isItalic);
         this._context.font = _fontDesc;
         for (let i = 0; i < paragraphedStrings.length; ++i) {
+            const isRtl = resolveParagraphDirection(this._context, paragraphedStrings[i], layout.direction);
             const allWidth = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
             const textFragment = fragmentText(
                 paragraphedStrings[i],
@@ -379,8 +411,10 @@ export class TextProcessing {
                 this._measureText(this._context, _fontDesc),
             );
             _splitStrings = _splitStrings.concat(textFragment);
+            _lineIsRtl = _lineIsRtl.concat(textFragment.map(() => isRtl));
         }
         outputLayoutData.parsedString = _splitStrings;
+        outputLayoutData.lineIsRtl = _lineIsRtl;
         style.fontDesc = _fontDesc;
     }
 
@@ -388,8 +422,15 @@ export class TextProcessing {
         return (str: string): number => safeMeasureText(ctx, str, fontDesc);
     }
 
-    private _calculateParagraphLength (paragraphedStrings: string[], ctx: CanvasRenderingContext2D, fontDesc: string): number[] {
-        return paragraphedStrings.map((para) => safeMeasureText(ctx, para, fontDesc));
+    // The width of a line of the text, measured in the direction the line reads in
+    private _measureLine (text: string, isRtl: boolean, fontDesc: string): number {
+        setLineDirection(this._context!, isRtl);
+
+        return safeMeasureText(this._context!, text, fontDesc);
+    }
+
+    private _calculateParagraphLength (paragraphedStrings: string[], lineIsRtl: boolean[], fontDesc: string): number[] {
+        return paragraphedStrings.map((para, i) => this._measureLine(para, lineIsRtl[i], fontDesc));
     }
 
     private _updatePaddingRect (style: TextStyle, outputLayoutData: TextOutputLayoutData): void {
@@ -479,6 +520,18 @@ export class TextProcessing {
         outputLayoutData.startPosition.set(labelX + canvasPadding.x, firstLinelabelY + canvasPadding.y);
     }
 
+    // The x position a line is anchored at.
+    private _getLineAnchorX (align: number, outputLayoutData: TextOutputLayoutData): number {
+        const { canvasSize, canvasPadding } = outputLayoutData;
+        if (align === HorizontalTextAlignment.RIGHT as number) {
+            return canvasSize.width - canvasPadding.width + canvasPadding.x;
+        } else if (align === HorizontalTextAlignment.CENTER as number) {
+            return (canvasSize.width - canvasPadding.width) / 2 + canvasPadding.x;
+        }
+
+        return canvasPadding.x;
+    }
+
     private _updateTexture (
         style: TextStyle,
         layout: TextLayout,
@@ -508,30 +561,35 @@ export class TextProcessing {
             context.fillRect(0, 0, canvas.width, canvas.height);
         }
         context.fillStyle = `rgb(${style.color.r}, ${style.color.g}, ${style.color.b})`;
-        const { startPosition } = outputLayoutData;
+        const { startPosition, parsedString, lineIsRtl } = outputLayoutData;
         // Use the value that has been amplified by fontScale
         const tempPos = new Vec2(startPosition.x, startPosition.y);
-        const drawTextPosX = tempPos.x;
+        let drawTextPosX = 0;
         let drawTextPosY = 0;
         // draw shadow and underline
         this._drawTextEffect(tempPos, lineHeight, style, layout, outputLayoutData);
-        const { parsedString } = outputLayoutData;
         // draw text and outline
         for (let i = 0; i < parsedString.length; ++i) {
             drawTextPosY = tempPos.y + i * lineHeight;
+            setLineDirection(context, lineIsRtl[i]);
+            const lineAlign = getLineAlign(context, i, style, layout, outputLayoutData);
+            // The alignment has to follow the anchor, as a right-to-left line may be anchored at the right edge
+            context.textAlign = Alignment[lineAlign] as CanvasTextAlign;
+            drawTextPosX = this._getLineAnchorX(lineAlign, outputLayoutData);
+            const text = getPlatformText(context, parsedString[i], lineIsRtl[i]);
             //draw shadow
             if (style.hasShadow) {
                 this._setupShadow(style);
-                context.fillText(parsedString[i], drawTextPosX, drawTextPosY);
+                context.fillText(text, drawTextPosX, drawTextPosY);
             }
             //draw outline
             if (style.isOutlined) {
                 this._setupOutline(style);
-                context.strokeText(parsedString[i], drawTextPosX, drawTextPosY);
+                context.strokeText(text, drawTextPosX, drawTextPosY);
             }
             //draw text
             if (!style.hasShadow || style.isOutlined) {
-                context.fillText(parsedString[i], drawTextPosX, drawTextPosY);
+                context.fillText(text, drawTextPosX, drawTextPosY);
             }
         }
 
@@ -603,37 +661,42 @@ export class TextProcessing {
 
         // draw shadow and (outline or text)
         for (let i = 0; i < parsedString.length; ++i) {
-            drawTextPosX = startPosition.x;
+            // The direction decides the order of the runs of the line, for example of a trailing '!'
+            setLineDirection(context, outputLayoutData.lineIsRtl[i]);
+            const lineAlign = getLineAlign(context, i, style, layout, outputLayoutData);
+            drawTextPosX = this._getLineAnchorX(lineAlign, outputLayoutData);
             drawTextPosY = startPosition.y + i * lineHeight;
+            const text = getPlatformText(context, parsedString[i], outputLayoutData.lineIsRtl[i]);
             // multiple lines need to be drawn outline and fill text
             if (isMultiple) {
+                context.textAlign = Alignment[lineAlign] as CanvasTextAlign;
                 //draw shadow
                 if (style.hasShadow) {
                     this._setupShadow(style);
-                    context.fillText(parsedString[i], drawTextPosX, drawTextPosY);
+                    context.fillText(text, drawTextPosX, drawTextPosY);
                 }
                 // draw outline
                 if (style.isOutlined) {
                     this._setupOutline(style);
-                    context.strokeText(parsedString[i], drawTextPosX, drawTextPosY);
+                    context.strokeText(text, drawTextPosX, drawTextPosY);
                 }
 
                 //draw text
                 if (!style.hasShadow || style.isOutlined) {
-                    context.fillText(parsedString[i], drawTextPosX, drawTextPosY);
+                    context.fillText(text, drawTextPosX, drawTextPosY);
                 }
             }
 
             // draw underline
             if (style.isUnderline) {
-                const _drawUnderlineWidth = measureText(parsedString[i]);
+                const _drawUnderlineWidth = measureText(text);
                 const _drawUnderlinePos = new Vec2();
-                if (layout.horizontalAlign === HorizontalTextAlignment.RIGHT as number) {
-                    _drawUnderlinePos.x = startPosition.x - _drawUnderlineWidth;
-                } else if (layout.horizontalAlign === HorizontalTextAlignment.CENTER as number) {
-                    _drawUnderlinePos.x = startPosition.x - (_drawUnderlineWidth / 2);
+                if (lineAlign === HorizontalTextAlignment.RIGHT as number) {
+                    _drawUnderlinePos.x = drawTextPosX - _drawUnderlineWidth;
+                } else if (lineAlign === HorizontalTextAlignment.CENTER as number) {
+                    _drawUnderlinePos.x = drawTextPosX - (_drawUnderlineWidth / 2);
                 } else {
-                    _drawUnderlinePos.x = startPosition.x;
+                    _drawUnderlinePos.x = drawTextPosX;
                 }
                 _drawUnderlinePos.y = drawTextPosY + style.actualFontSize / 8;
                 context.fillRect(_drawUnderlinePos.x, _drawUnderlinePos.y, _drawUnderlineWidth, style.underlineHeight * this._fontScale);
@@ -730,31 +793,6 @@ export class TextProcessing {
         style.bmfontScale = style.actualFontSize / (style.originFontSize * this._fontScale);
     }
 
-    private _computeHorizontalKerningForText (style: TextStyle, layout: TextLayout, inputString: string): void {
-        const string = inputString;
-        const stringLen = string.length;
-        if (!style.fntConfig) return; // for char
-
-        const kerningDict = style.fntConfig.kerningDict;
-        const horizontalKerning = layout.horizontalKerning;
-
-        if (!kerningDict || kerningDict.length === 0) {
-            return;
-        }
-
-        let prev = -1;
-        for (let i = 0; i < stringLen; ++i) {
-            const key = string.charCodeAt(i);
-            const kerningAmount = kerningDict[(prev << 16) | (key & 0xffff)] || 0;
-            if (i < stringLen - 1) {
-                horizontalKerning[i] = kerningAmount;
-            } else {
-                horizontalKerning[i] = 0;
-            }
-            prev = key;
-        }
-    }
-
     private _alignText (style: TextStyle, layout: TextLayout, outputLayoutData: TextOutputLayoutData, inputString: string): void {
         this._multilineTextWrap(style, layout, outputLayoutData, inputString, this._getFirstWordLen);
 
@@ -767,26 +805,32 @@ export class TextProcessing {
                 this._shrinkLabelToContentSize(style, layout, outputLayoutData, inputString, this._isHorizontalClamp);
             }
         }
-        this._parsedString(outputLayoutData, inputString);
+        this._parsedString(outputLayoutData, inputString, layout.numberOfLines);
     }
 
-    private _parsedString (outputLayoutData: TextOutputLayoutData, inputString: string): void {
-        let _splitStrings: string[] = [];
+    // The text of every line, the letters of the line in the order they are read in. A line that holds no letter
+    // is kept as an empty line, as the canvas mode keeps it.
+    private _parsedString (outputLayoutData: TextOutputLayoutData, inputString: string, numberOfLines: number): void {
+        const lines: string[] = [];
         let textFragment = '';
+        let line = 0;
         const length = getSymbolLength(inputString);
-        for (let i = 0, line = 0, l = length; i < l; ++i) {
+        for (let i = 0; i < length; ++i) {
             const letterInfo = this._lettersInfo[i];
             if (!letterInfo.valid) { continue; }
-            if (line === letterInfo.line) {
-                textFragment += letterInfo.char;
-            } else {
-                _splitStrings = _splitStrings.concat(textFragment);
-                line = letterInfo.line;
+            while (line < letterInfo.line) {
+                lines.push(textFragment);
                 textFragment = '';
+                line++;
             }
+            textFragment += letterInfo.char;
         }
-        _splitStrings = _splitStrings.concat(textFragment);
-        outputLayoutData.parsedString = _splitStrings;
+        // the lines after the last letter hold no letter
+        while (lines.length < numberOfLines) {
+            lines.push(textFragment);
+            textFragment = '';
+        }
+        outputLayoutData.parsedString = lines;
     }
 
     private _multilineTextWrap (
@@ -794,18 +838,45 @@ export class TextProcessing {
         layout: TextLayout,
         outputLayoutData: TextOutputLayoutData,
         inputString: string,
-        nextTokenFunc: (arg0: TextStyle, arg1: TextLayout, arg2: string, arg3: number, arg4: number) => number,
+        nextTokenFunc: (arg0: TextStyle, arg1: TextLayout, arg2: ITextUnits, arg3: number, previousTile: number) => number,
     ): boolean {
         layout.linesWidth.length = 0;
 
         const _string = inputString;
-        const textLen = _string.length;
+        const state = this._rtl;
+        const units = splitTextUnits(_string, style, layout);
+        const isCharMode = style.fntConfig == null;
+        const fontAtlas = shareLabelInfo.fontAtlas!;
+        // The kerning of a bitmap font is given for the tiles that are drawn, so it is looked up as the units are
+        // placed: the one before on the line and the one being placed.
+        const kerningDict = isCharMode ? null : style.fntConfig!.kerningDict;
+        // the character of the tile of the last unit placed on the line being laid out
+        let previousTile = -1;
+        const lineIsRtl = outputLayoutData.lineIsRtl;
+        lineIsRtl.length = 0;
+        let paragraphsDirection: boolean[] = [];
+        if (state) {
+            const analysis = analyzeLayoutText(_string, style, layout);
+            paragraphsDirection = analysis.paragraphsDirection;
+            state.needsBidi = analysis.needsBidi;
+            state.needsShaping = analysis.needsShaping;
+            state.active = analysis.needsBidi || analysis.needsShaping;
+            state.runFirst = -1;
+            state.tokenEndsLine = false;
+            state.lineStart = 0;
+            state.drawnFromEnd = (isCharMode || !analysis.needsBidi)
+                ? [] : getUnitsDrawnFromEnd(units, paragraphsDirection);
+            state.lineRtl = paragraphsDirection[0] === true;
+        }
+        let paragraphIndex = 0;
 
         let lineIndex = 0;
         let nextTokenX = 0;
         let nextTokenY = 0;
         let longestLine = 0;
         let letterRight = 0;
+        // the right edge of the last letter of the line that is not a space
+        let inkRight = 0;
 
         let highestY = 0;
         let lowestY = 0;
@@ -813,35 +884,109 @@ export class TextProcessing {
 
         const _lineSpacing = 0; // use less?
 
-        for (let index = 0; index < textLen;) {
-            let character = getSymbolAt(_string, index);
-            if (character === '\n') {
-                layout.linesWidth.push(letterRight);
+        // the units of the line being laid out, in logical order, until the line is complete
+        const lineUnits: ILineUnit[] = [];
+
+        // Ends the line being laid out: a line that reads right to left, or holds a run that does, gets its units
+        // in reading order from the right. `hangingEnd` for a line that wrapping made: the spaces at its end take
+        // no room, as the canvas mode leaves them out. The ones before a line break of the text, or at the end of
+        // the text, are kept.
+        const closeLine = (hangingEnd: boolean): number => {
+            const isRtl = paragraphsDirection[paragraphIndex] === true;
+            lineIsRtl[lineIndex] = isRtl;
+            if (state && state.needsBidi) {
+                letterRight = orderLine(lineUnits, isRtl, letterRight, style, layout, hangingEnd, this._lettersInfo);
+                lineUnits.length = 0;
+            }
+            if (longestLine < letterRight) {
+                longestLine = letterRight;
+            }
+
+            return letterRight;
+        };
+
+        const starts = units.starts;
+        const lengths = units.lengths;
+        const glyphs = units.glyphs;
+        for (let unitIndex = 0; unitIndex < units.texts.length;) {
+            const unitText = units.texts[unitIndex];
+            const index = starts ? starts[unitIndex] : unitIndex;
+            if (unitText === '\n') {
+                layout.linesWidth.push(closeLine(false));
                 letterRight = 0;
+                inkRight = 0;
                 lineIndex++;
+                paragraphIndex++;
                 nextTokenX = 0;
+                previousTile = -1;
+                if (state) {
+                    state.runFirst = -1;
+                    state.lineStart = unitIndex + 1;
+                    state.lineRtl = paragraphsDirection[paragraphIndex] === true;
+                }
                 nextTokenY -= layout.lineHeight * this._getFontScale(style, layout) + _lineSpacing;
-                this._recordPlaceholderInfo(index, character);
-                index++;
+                this._recordPlaceholderInfo(index, unitText);
+                unitIndex++;
                 continue;
             }
 
-            const tokenLen = nextTokenFunc(style, layout, _string, index, textLen);
+            const tokenLen = nextTokenFunc.call(this, style, layout, units, unitIndex, previousTile);
+            // A word cut short ends the line: the letter after the cut does not fit as the last one of the line, in
+            // the form that makes it. The letters after the cut would fit on the line in the forms they take inside
+            // a word, which would leave the line ending in a letter in its final form with a letter after it.
+            const endsLine = state && state.tokenEndsLine;
+            if (state) {
+                state.tokenEndsLine = false;
+            }
             let tokenHighestY = highestY;
             let tokenLowestY = lowestY;
             let tokenRight = letterRight;
             let nextLetterX = nextTokenX;
+            const tokenInkRight = inkRight;
             let newLine = false;
             const letterPosition = new Vec2();
+            const lineUnitCount = lineUnits.length;
 
             for (let tmp = 0; tmp < tokenLen; ++tmp) {
-                const letterIndex = index + tmp;
-                character = getSymbolAt(_string, letterIndex);
+                const letterIndex = starts ? starts[unitIndex + tmp] : unitIndex + tmp;
+                const character = units.texts[unitIndex + tmp];
+                const letterLength = lengths ? lengths[unitIndex + tmp] : 1;
+                if (state && state.active) {
+                    enterLine(state, unitIndex + tmp);
+                }
+                if (letterLength > 1) {
+                    // the unit stands for these symbols as well
+                    for (let i = 1; i < letterLength; i++) {
+                        this._recordPlaceholderInfo(letterIndex + i, '');
+                    }
+                }
+
+                if (state && state.needsBidi && isExplicitDirectionCode(character.charCodeAt(0))) {
+                    this._recordPlaceholderInfo(letterIndex, character);
+                    lineUnits.push({ letterIndex: -1, text: character, shift: 0, advance: 0, width: 0, kerning: 0 });
+                    continue;
+                }
+                if (isStrongDirectionMark(character.charCodeAt(0))) {
+                    this._recordPlaceholderInfo(letterIndex, character);
+                    if (state && state.needsBidi) {
+                        lineUnits.push({ letterIndex: -1, text: character, shift: 0, advance: 0, width: 0, kerning: 0 });
+                    }
+                    continue;
+                }
                 if (character === '\r') {
                     this._recordPlaceholderInfo(letterIndex, character);
                     continue;
                 }
-                letterDef = shareLabelInfo.fontAtlas!.getLetterDefinitionForChar(character, shareLabelInfo);
+
+                // In a bitmap font a letter is drawn with the tile of its form, which the token was measured with
+                const glyph = (glyphs ? glyphs[unitIndex + tmp] : undefined) ?? character;
+                if (glyph === '') {
+                    // a letter of a ligature: it is drawn by the tile of the letter that starts it
+                    this._recordPlaceholderInfo(letterIndex, character);
+                    continue;
+                }
+
+                letterDef = fontAtlas.getLetterDefinitionForChar(glyph, shareLabelInfo);
                 if (!letterDef) {
                     this._recordPlaceholderInfo(letterIndex, character);
                     if (style.fntConfig != null) {
@@ -852,34 +997,72 @@ export class TextProcessing {
                     continue;
                 }
 
+                // the kerning of a bitmap font is given for the characters of its tiles
+                const tile = glyph.codePointAt(0)!;
+                let kerning = 0;
+                if (kerningDict && previousTile >= 0) {
+                    kerning = (kerningDict[((previousTile & 0xffff) << 16) | (tile & 0xffff)] || 0) * style.bmfontScale;
+                    nextLetterX += kerning;
+                }
+
                 const letterX = nextLetterX + letterDef.offsetX * style.bmfontScale - shareLabelInfo.margin;
 
                 if (layout.wrapping
-                    && layout.maxLineWidth > 0
                     && nextTokenX > 0
-                    && letterX + letterDef.w * style.bmfontScale > layout.maxLineWidth
-                    && !isUnicodeSpace(character)) {
-                    layout.linesWidth.push(letterRight);
+                    && endsPastLine(state, units, unitIndex + tmp, nextLetterX, letterDef, style, layout)) {
+                    // the unit does not fit: the token starts the next line. The letters of the token that were
+                    // laid on this line are not part of it, so the line ends where it did before the token
+                    if (state) {
+                        lineUnits.length = lineUnitCount;
+                    }
+                    letterRight = tokenInkRight;
+                    layout.linesWidth.push(closeLine(true));
                     letterRight = 0;
+                    inkRight = 0;
                     lineIndex++;
                     nextTokenX = 0;
+                    previousTile = -1;
+                    if (state) {
+                        state.runFirst = -1;
+                        state.lineStart = unitIndex;
+                        state.lineRtl = paragraphsDirection[paragraphIndex] === true;
+                    }
+                    // the token is laid out again from its first letter, which takes its form from the line start
                     nextTokenY -= (layout.lineHeight * this._getFontScale(style, layout) + _lineSpacing);
                     newLine = true;
                     break;
-                } else {
-                    letterPosition.x = letterX;
                 }
 
+                letterPosition.x = letterX;
                 letterPosition.y = nextTokenY - letterDef.offsetY * style.bmfontScale;
-                this._recordLetterInfo(letterPosition, character, letterIndex, lineIndex);
+                // the text the unit stands for, in the order it is read in: with the letters right after it that
+                // are drawn by the tile of a ligature, so that the text of the line stays as it was written
+                let text = character;
+                for (let next = unitIndex + tmp + 1;
+                    next < unitIndex + tokenLen && glyphs !== null && glyphs[next] === '';
+                    next++) {
+                    text += units.texts[next];
+                }
+                this._recordLetterInfo(letterPosition, text, glyph, letterIndex, lineIndex);
 
-                if (letterIndex + 1 < layout.horizontalKerning.length && letterIndex < textLen - 1) {
-                    nextLetterX += layout.horizontalKerning[letterIndex + 1] * style.bmfontScale;
+                if (state && state.needsBidi) {
+                    lineUnits.push({
+                        letterIndex,
+                        text: character,
+                        shift: letterDef.offsetX * style.bmfontScale - shareLabelInfo.margin,
+                        advance: letterDef.xAdvance * style.bmfontScale + layout.spacingX,
+                        width: letterDef.w * style.bmfontScale,
+                        kerning,
+                    });
                 }
 
                 nextLetterX += letterDef.xAdvance * style.bmfontScale + layout.spacingX;
+                previousTile = tile;
 
                 tokenRight = letterPosition.x + letterDef.w * style.bmfontScale;
+                if (!isUnicodeSpace(character)) {
+                    inkRight = tokenRight;
+                }
 
                 if (tokenHighestY < letterPosition.y) {
                     tokenHighestY = letterPosition.y;
@@ -905,10 +1088,34 @@ export class TextProcessing {
                 longestLine = letterRight;
             }
 
-            index += tokenLen;
+            unitIndex += tokenLen;
+
+            if (state && endsLine) {
+                layout.linesWidth.push(closeLine(true));
+                letterRight = 0;
+                inkRight = 0;
+                lineIndex++;
+                nextTokenX = 0;
+                previousTile = -1;
+                state.runFirst = -1;
+                state.lineStart = unitIndex;
+                state.lineRtl = paragraphsDirection[paragraphIndex] === true;
+                nextTokenY -= (layout.lineHeight * this._getFontScale(style, layout) + _lineSpacing);
+            }
         } // end of for loop
 
-        layout.linesWidth.push(letterRight);
+        layout.linesWidth.push(closeLine(false));
+
+        // A line that is reordered is measured by the glyphs where they are drawn, not by the positions they were
+        // given before they were reordered.
+        if (state && state.needsBidi) {
+            longestLine = 0;
+            for (const width of layout.linesWidth) {
+                if (longestLine < width) {
+                    longestLine = width;
+                }
+            }
+        }
 
         layout.numberOfLines = lineIndex + 1;
         layout.textDesiredHeight = layout.numberOfLines * layout.lineHeight * this._getFontScale(style, layout);
@@ -941,9 +1148,9 @@ export class TextProcessing {
 
     private _recordPlaceholderInfo (letterIndex: number, char: string): void {
         const lettersInfo = this._lettersInfo;
-        if (letterIndex >= lettersInfo.length) {
-            const tmpInfo = new LetterInfo();
-            lettersInfo.push(tmpInfo);
+        // the letters before this one may not have been laid out yet: a word is one letter for several symbols
+        while (lettersInfo.length <= letterIndex) {
+            lettersInfo.push(new LetterInfo());
         }
 
         lettersInfo[letterIndex].char = char;
@@ -951,61 +1158,160 @@ export class TextProcessing {
         lettersInfo[letterIndex].valid = false;
     }
 
-    private _recordLetterInfo (letterPosition: Vec2, character: string, letterIndex: number, lineIndex: number): void {
+    // `text` is what the letter stands for, in the order it is read in, and `glyph` the character of the tile it
+    // is drawn with
+    private _recordLetterInfo (letterPosition: Vec2, text: string, glyph: string, letterIndex: number, lineIndex: number): void {
         const lettersInfo = this._lettersInfo;
-        if (letterIndex >= lettersInfo.length) {
-            const tmpInfo = new LetterInfo();
-            lettersInfo.push(tmpInfo);
+        // the letters before this one may not have been laid out yet: a word is one letter for several symbols
+        while (lettersInfo.length <= letterIndex) {
+            lettersInfo.push(new LetterInfo());
         }
 
-        const char = getSymbolCodeAt(character, 0);
-        const key = `${char}${shareLabelInfo.hash}`;
+        const key = getLetterKey(glyph, shareLabelInfo);
 
         lettersInfo[letterIndex].line = lineIndex;
-        lettersInfo[letterIndex].char = character;
+        lettersInfo[letterIndex].char = text;
         lettersInfo[letterIndex].hash = key;
         lettersInfo[letterIndex].valid = shareLabelInfo.fontAtlas!.getLetter(key).valid;
         lettersInfo[letterIndex].x = letterPosition.x;
         lettersInfo[letterIndex].y = letterPosition.y;
     }
 
-    private _getFirstWordLen (style: TextStyle, layout: TextLayout, text: string, startIndex: number, textLen: number): number {
-        let character = getSymbolAt(text, startIndex);
+    // The units of the token that starts at `unitIndex`: a character that is laid out on its own, or the letters
+    // up to the next one of them. A word that is wider than the line is cut where the next letter no longer fits.
+    // For a bitmap font the tile each letter of the token is drawn with is chosen on the way: a letter of the
+    // Arabic block takes its form from the letters next to it on the line, and a letter that ends a line made
+    // by wrapping, where a word is cut, its final form.
+    private _getFirstWordLen (style: TextStyle, layout: TextLayout, units: ITextUnits, unitIndex: number, priorTile: number): number {
+        const state = this._rtl;
+        let character = units.texts[unitIndex];
         if (isUnicodeCJK(character)
             || character === '\n'
-            || isUnicodeSpace(character)) {
+            || isUnicodeSpace(character)
+            || isStrongDirectionMark(character.charCodeAt(0))) {
             return 1;
         }
 
-        const fontAtlas = shareLabelInfo.fontAtlas!;
+        const fontAtlas = shareLabelInfo.fontAtlas as FontAtlas;
+        const isBitmapFont = style.fntConfig != null;
+        const kerningDict = isBitmapFont ? style.fntConfig!.kerningDict : null;
+        const kerningBefore = (previousTile: number, glyph: string): number => {
+            if (!kerningDict || previousTile < 0 || glyph === '') {
+                return 0;
+            }
+
+            const tile = glyph.codePointAt(0)!;
+            return (kerningDict[((previousTile & 0xffff) << 16) | (tile & 0xffff)] || 0) * style.bmfontScale;
+        };
+        const tileOf = (index: number, isLast: boolean): FontLetterDefinition | null => (state && isBitmapFont
+            ? getUnitTile(state, units, index, state.lineStart, isLast, fontAtlas)
+            : fontAtlas.getLetterDefinitionForChar(units.texts[index], shareLabelInfo));
+        const tooWide = (index: number, pen: number, letterDef: FontLetterDefinition): boolean => endsPastLine(state, units, index, pen, letterDef, style, layout);
+
         let len = 1;
-        let letterDef = fontAtlas.getLetterDefinitionForChar(character, shareLabelInfo);
+        let letterDef = tileOf(unitIndex, false);
         if (!letterDef) {
             return len;
         }
-        let nextLetterX = letterDef.xAdvance * style.bmfontScale + layout.spacingX;
-        let letterX = 0;
-        for (let index = startIndex + 1; index < textLen; ++index) {
-            character = getSymbolAt(text, index);
+        // the kerning of a bitmap font is given between the tiles next to each other on the line, the one before
+        // the token among them, and is included in the pen the letters are measured at
+        let previousTile = isBitmapFont ? priorTile : -1;
+        const glyphs = units.glyphs;
+        let glyph = (glyphs ? glyphs[unitIndex] : undefined) ?? character;
+        let nextLetterX = kerningBefore(previousTile, glyph)
+            + letterDef.xAdvance * style.bmfontScale + layout.spacingX;
+        if (isBitmapFont && glyph !== '') {
+            previousTile = glyph.codePointAt(0)!;
+        }
+        // the first unit of the run of units drawn from the end each letter of the token is in
+        if (state && state.active) {
+            state.tokenPens.length = 0;
+            state.tokenRuns.length = 0;
+        }
+        // The letters are measured as they are placed: a letter of a run that is drawn from the end is in the run
+        // the letters placed before the token on the line end with. The state of the line is left as the
+        // placement of the letters keeps it.
+        if (state) {
+            state.tokenEndsLine = false;
+        }
+        const runPlaced = state ? state.runFirst : -1;
+        if (state && state.active) {
+            enterLine(state, unitIndex);
+        }
+        // whether the token ends where a letter no longer fits in the line
+        let cut = false;
+        for (let index = unitIndex + 1; index < units.texts.length; ++index) {
+            character = units.texts[index];
+            if (isStrongDirectionMark(character.charCodeAt(0))) {
+                // A direction mark is invisible and takes no room, but it does not end the word around it.
+                if (state && state.active) {
+                    enterLine(state, index);
+                }
+                len++;
+                if (state && state.active) {
+                    state.tokenPens.push(nextLetterX);
+                    state.tokenRuns.push(state.runFirst);
+                }
+                continue;
+            }
 
-            letterDef = fontAtlas.getLetterDefinitionForChar(character, shareLabelInfo);
+            letterDef = tileOf(index, false);
+            if (state && state.active) {
+                enterLine(state, index);
+            }
             if (!letterDef) {
+                if (isBitmapFont && glyphs !== null && glyphs[index] === '') {
+                    // a letter of a ligature: it is drawn by the tile that was measured with the letter before it,
+                    // at the place of that letter
+                    len++;
+                    if (state && state.active) {
+                        state.tokenPens.push(nextLetterX);
+                        state.tokenRuns.push(state.runFirst);
+                    }
+                    continue;
+                }
+
                 break;
             }
-            letterX = nextLetterX + letterDef.offsetX * style.bmfontScale;
 
-            if (letterX + letterDef.w * style.bmfontScale > layout.maxLineWidth
-                && !isUnicodeSpace(character)
-                && layout.maxLineWidth > 0) {
-                return len;
+            glyph = (glyphs ? glyphs[index] : undefined) ?? character;
+            // where the pen is when the letter is drawn, and the run it is in, for the form it takes where it ends
+            // the line
+            const pen = nextLetterX + kerningBefore(previousTile, glyph);
+            if (state && state.active) {
+                state.tokenPens.push(pen);
+                state.tokenRuns.push(state.runFirst);
             }
-            nextLetterX += letterDef.xAdvance * style.bmfontScale + layout.spacingX;
+
+            if (tooWide(index, pen, letterDef)) {
+                cut = true;
+                break;
+            }
+
+            nextLetterX = pen + letterDef.xAdvance * style.bmfontScale + layout.spacingX;
+            if (isBitmapFont && glyph !== '') {
+                previousTile = glyph.codePointAt(0)!;
+            }
             if (character === '\n'
                 || isUnicodeSpace(character)
                 || isUnicodeCJK(character)) {
                 break;
             }
             len++;
+        }
+
+        // Where a word is cut and the text wraps, the line ends with the last letter that fits as the last one of
+        // the line, in the form that makes it: the letter that did not fit inside the word may fit there, as its
+        // form may be narrower, and a letter that fitted inside the word may not, as its form may be wider. The
+        // letters after it start the next line with the marks on them, where they take their forms inside a word.
+        // A text that does not wrap is cut where the line ends all the same, but the letters after the cut go on
+        // on the same line: the cut is no line end.
+        if (state && isBitmapFont && cut && layout.wrapping) {
+            state.runFirst = runPlaced;
+            len = adjustCutToken(state, units, unitIndex, len, style, layout, fontAtlas);
+        }
+        if (state) {
+            state.runFirst = runPlaced;
         }
 
         return len;
@@ -1019,7 +1325,9 @@ export class TextProcessing {
         switch (layout.horizontalAlign) {
         case HorizontalTextAlignment.LEFT:
             for (let i = 0; i < layout.numberOfLines; ++i) {
-                layout.linesOffsetX.push(0);
+                // a right-to-left line that is wider than the node keeps its beginning, as it is read from the right
+                const isTooWide = outputLayoutData.lineIsRtl[i] && layout.linesWidth[i] > nodeContentSize.width;
+                layout.linesOffsetX.push(isTooWide ? nodeContentSize.width - layout.linesWidth[i] : 0);
             }
             break;
         case HorizontalTextAlignment.CENTER:
@@ -1051,8 +1359,23 @@ export class TextProcessing {
         }
     }
 
+    // How much of the line height of the style a line takes in SHRINK: a line follows the size its letters were
+    // shrunk to. A letter in the letter atlas is drawn at the size of the style times the scale of the view, and the
+    // scale of the view is shared out again here: without it a line is taken for shorter than it is by as much as
+    // the view is scaled. A letter of a bitmap font is drawn from a tile of the size of its font, not of the style:
+    // what its line follows is how far the size of the style was shrunk, not the size of the tiles. It used to
+    // follow the size of the tiles, which laid the lines of a label shown smaller than its font that close together
+    // that the text never was too tall for its node, and so never shrank. The size the letters are at is taken
+    // from the scale of the tiles, which is what a size tried while shrinking changes.
     private _getFontScale (style: TextStyle, layout: TextLayout): number {
-        return layout.overFlow === (Overflow.SHRINK as number) ? style.bmfontScale : 1;
+        if (layout.overFlow !== (Overflow.SHRINK as number)) {
+            return 1;
+        }
+        if (style.fntConfig != null) {
+            return style.fontSize > 0 ? style.bmfontScale * style.originFontSize * this._fontScale / style.fontSize : 0;
+        }
+
+        return style.bmfontScale * this._fontScale;
     }
 
     private _isVerticalClamp (
@@ -1082,8 +1405,10 @@ export class TextProcessing {
         for (let ctr = 0, l = _length; ctr < l; ++ctr) {
             const letterInfo = process._lettersInfo[ctr];
             if (letterInfo.valid) {
-                const letterDef = shareLabelInfo.fontAtlas!.getLetterDefinitionForChar(letterInfo.char, shareLabelInfo);
-                if (!letterDef) {
+                // the letter is drawn with the tile its key names, which may not be the one of its text: a bracket
+                // of a run that reads right to left is drawn mirrored
+                const letterDef = shareLabelInfo.fontAtlas!.getLetter(letterInfo.hash);
+                if (!letterDef || !letterDef.valid) {
                     continue;
                 }
 
@@ -1215,8 +1540,8 @@ export class TextProcessing {
             if (layout.textHeightTemp > 0) {
                 if (py > layout.tailoredTopY) {
                     const clipTop = py - layout.tailoredTopY;
-                    tmpRect.y += clipTop;
-                    tmpRect.height -= clipTop;
+                    tmpRect.y += clipTop / style.bmfontScale;
+                    tmpRect.height -= clipTop / style.bmfontScale;
                     py -= clipTop;
                 }
 
@@ -1226,19 +1551,23 @@ export class TextProcessing {
             }
 
             const lineIndex = letterInfo.line;
-            const px = letterInfo.x + letterDef.w / 2 * style.bmfontScale + layout.linesOffsetX[lineIndex];
-
-            if (layout.textWidthTemp > 0) {
-                if (this._isHorizontalClamped(layout, outputLayoutData, px, lineIndex)) {
-                    if (layout.overFlow === Overflow.CLAMP as number) {
-                        tmpRect.width = 0;
-                    }
+            let letterPositionX = letterInfo.x + layout.linesOffsetX[lineIndex];
+            if (layout.textWidthTemp > 0 && layout.overFlow === Overflow.CLAMP as number) {
+                // Intersect in node space, then convert the visible interval back to atlas pixels.
+                // Do this before _determineRect applies trimming and rotation.
+                const scale = style.bmfontScale;
+                const left = Math.max(letterPositionX, 0);
+                const right = Math.min(letterPositionX + letterDef.w * scale, nodeContentSize.width);
+                if (right <= left || scale <= 0) {
+                    continue;
                 }
+                tmpRect.x += (left - letterPositionX) / scale;
+                tmpRect.width = (right - left) / scale;
+                letterPositionX = left;
             }
 
             if (tmpRect.height > 0 && tmpRect.width > 0) {
                 const isRotated = this._determineRect(style);
-                const letterPositionX = letterInfo.x + layout.linesOffsetX[letterInfo.line];
                 const offset = outputRenderData.quadCount;
                 outputRenderData.quadCount += 4; // Hard Code
                 this.updateQuatCount(outputRenderData);
@@ -1246,18 +1575,6 @@ export class TextProcessing {
             }
         }
         return ret;
-    }
-
-    private _isHorizontalClamped (layout: TextLayout, outputLayoutData: TextOutputLayoutData, px: number, lineIndex: number): boolean {
-        const { nodeContentSize } = outputLayoutData;
-        const wordWidth = layout.linesWidth[lineIndex];
-        const letterOverClamp = (px > nodeContentSize.width || px < 0);
-
-        if (!layout.wrapping) {
-            return letterOverClamp;
-        } else {
-            return (wordWidth > nodeContentSize.width && letterOverClamp);
-        }
     }
 
     private _determineRect (style: TextStyle): boolean {

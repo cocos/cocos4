@@ -60,6 +60,7 @@ export class BmfontUtils {
         style.originFontSize = _fntConfig ? _fntConfig.fontSize : comp.fontSize;
         layout.horizontalAlign = comp.horizontalAlign;
         layout.verticalAlign = comp.verticalAlign;
+        layout.direction = comp.direction;
         layout.spacingX = comp.spacingX;
         const overflow = comp.overflow;
         layout.overFlow = overflow;
