@@ -433,3 +433,96 @@ describe('a context that does not take the direction it is set to', () => {
         expect(drawnSegments()).toEqual(['مرحبا', ' Cocos']);
     });
 });
+
+// The context of a native platform whose canvas takes the direction it is told: the adapter keeps `direction` as a
+// property of its own, and the engine tells the native canvas behind the context directly. The native canvas takes the
+// direction through a property that is only written and tells the direction in effect when it is asked.
+class NativeContext2DTakingDirection extends Context2D {
+    public direction = 'ltr';
+    // the directions the native canvas was told when a text was measured and when one was drawn
+    public readonly measuredIn: string[] = [];
+    public readonly drawnIn: string[] = [];
+    public _nativeObj = {
+        // the direction the native canvas was told last
+        effective: 'inherit',
+        set direction (direction: string) {
+            this.effective = direction;
+        },
+        getTextDirection (): string {
+            return this.effective;
+        },
+    };
+
+    public measureText (text: string): { width: number } {
+        this.measuredIn.push(this._nativeObj.effective);
+
+        return super.measureText(text);
+    }
+
+    public fillText (text: string, x: number): void {
+        this.drawnIn.push(this._nativeObj.effective);
+        super.fillText(text, x);
+    }
+}
+
+// The context of a native platform whose canvas takes no direction, whatever it is told, as the canvas of Linux does
+class NativeContext2DTakingNoDirection extends Context2D {
+    public direction = 'ltr';
+    public _nativeObj = {
+        set direction (_direction: string) {
+            // the canvas lays a text out from its first strong character
+        },
+        getTextDirection (): string {
+            return 'inherit';
+        },
+    };
+}
+
+describe('the context of a native platform', () => {
+    // The canvases the labels share hold contexts of the class that was current when they were made
+    beforeEach(() => {
+        CanvasPool.getInstance().pool.length = 0;
+        contextClass = NativeContext2DTakingDirection;
+    });
+
+    afterEach(() => {
+        CanvasPool.getInstance().pool.length = 0;
+        contextClass = FakeContext2D;
+    });
+
+    const nativeContext = (label: Label): NativeContext2DTakingDirection => context(label) as unknown as NativeContext2DTakingDirection;
+
+    test('a line is laid out by the canvas in the direction it is told, so it is given without a mark', () => {
+        const label = createLabel('Cocos Creator كثيرا جدا', 500, (setup) => { setup.direction = TextDirection.RTL; });
+
+        expect(drawnText(label)).toEqual([{ text: 'Cocos Creator كثيرا جدا', x: 0, textAlign: 'left', direction: 'rtl' }]);
+        expect(nativeContext(label)._nativeObj.effective).toBe('rtl');
+    });
+
+    test('every paragraph is measured and every line is drawn with the direction of its own', () => {
+        // Texts that no other test measures: a width is measured once and kept
+        const label = createLabel('Good day\nمساء الخير', 500);
+        const { measuredIn, drawnIn } = nativeContext(label);
+
+        expect(measuredIn.slice(0, 2)).toEqual(['ltr', 'rtl']);
+        expect(drawnIn).toEqual(['ltr', 'rtl']);
+        expect(drawnText(label).map((line) => line.direction)).toEqual(['ltr', 'rtl']);
+    });
+
+    test('a canvas that takes no direction keeps the mark at the start of the line', () => {
+        contextClass = NativeContext2DTakingNoDirection;
+
+        expect(drawnText(createLabel('Cocos Creator كثيرا جدا', 500, (setup) => { setup.direction = TextDirection.RTL; })))
+            .toEqual([{ text: `${RTL_MARK}Cocos Creator كثيرا جدا`, x: 0, textAlign: 'left', direction: 'rtl' }]);
+    });
+
+    test('a canvas is given back from the pool reading left to right', () => {
+        const label = createLabel('مرحبا!', 500, (setup) => { setup.direction = TextDirection.RTL; });
+        const pool = CanvasPool.getInstance();
+        pool.put(label.assemblerData!);
+
+        const reused = pool.get();
+        expect((reused.context as unknown as NativeContext2DTakingDirection)._nativeObj.effective).toBe('ltr');
+        expect(reused.context!.direction).toBe('ltr');
+    });
+});

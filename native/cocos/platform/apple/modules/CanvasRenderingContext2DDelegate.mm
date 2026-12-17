@@ -32,11 +32,11 @@
 #include "cocos/bindings/manual/jsb_platform.h"
 
 #import <Foundation/Foundation.h>
+#import <CoreText/CoreText.h>
 
 #if CC_PLATFORM == CC_PLATFORM_MACOS
     #import <Cocoa/Cocoa.h>
 #else
-    #import <CoreText/CoreText.h>
     #import <UIKit/UIKit.h>
 
     #define NSBezierPath UIBezierPath
@@ -73,6 +73,8 @@
 
     cc::ICanvasRenderingContext2D::TextAlign _textAlign;
     cc::ICanvasRenderingContext2D::TextBaseline _textBaseLine;
+    // the direction the lines of a text read in: natural takes the first strong character
+    NSWritingDirection _writingDirection;
     ccstd::array<float, 4> _fillStyle;
     ccstd::array<float, 4> _strokeStyle;
     NSColor *_shadowColor;
@@ -86,6 +88,7 @@
 @property (nonatomic, strong) NSString *fontName;
 @property (nonatomic, assign) cc::ICanvasRenderingContext2D::TextAlign textAlign;
 @property (nonatomic, assign) cc::ICanvasRenderingContext2D::TextBaseline textBaseLine;
+@property (nonatomic, assign) NSWritingDirection writingDirection;
 @property (nonatomic, assign) float lineWidth;
 @property (nonatomic, assign) float shadowBlur;
 @property (nonatomic, assign) float shadowOffsetX;
@@ -100,6 +103,7 @@
 @synthesize fontName = _fontName;
 @synthesize textAlign = _textAlign;
 @synthesize textBaseLine = _textBaseLine;
+@synthesize writingDirection = _writingDirection;
 @synthesize lineWidth = _lineWidth;
 
 - (id)init {
@@ -107,6 +111,7 @@
         _lineWidth = 0;
         _textAlign = cc::ICanvasRenderingContext2D::TextAlign::LEFT;
         _textBaseLine = cc::ICanvasRenderingContext2D::TextBaseline::BOTTOM;
+        _writingDirection = NSWritingDirectionNatural;
         _width = _height = 0;
         _shadowBlur = _shadowOffsetX = _shadowOffsetY = 0;
         _shadowColor = nil;
@@ -215,16 +220,18 @@
 
 #endif
 
-- (void)updateFontWithName:(NSString *)fontName fontSize:(CGFloat)fontSize bold:(bool)bold italic:(bool)italic {
-    _fontSize = fontSize;
-    _bold = bold;
-    _italic = italic;
-
-    self.fontName = fontName;
-    self.font = [self _createSystemFont];
-
+// The paragraph style of a text: its lines are not broken, and they read in the direction that was set.
+- (NSMutableParagraphStyle *)paragraphStyleOfText {
     NSMutableParagraphStyle *paragraphStyle = [[[NSMutableParagraphStyle alloc] init] autorelease];
     paragraphStyle.lineBreakMode = NSLineBreakByTruncatingTail;
+    paragraphStyle.baseWritingDirection = _writingDirection;
+    return paragraphStyle;
+}
+
+// The attributes a text is laid out with. The colors are those of a text that has not been drawn yet; the drawing methods
+// put the colors of the context in their place.
+- (void)updateTextAttributes {
+    NSMutableParagraphStyle *paragraphStyle = [self paragraphStyleOfText];
     [paragraphStyle setAlignment:NSTextAlignmentCenter];
 
     // color
@@ -246,7 +253,24 @@
                                                         _font, NSFontAttributeName,
                                                         paragraphStyle, NSParagraphStyleAttributeName, nil];
     }
-    
+}
+
+// The direction a text reads in is part of the attributes it is laid out with, so they are made anew for it. A text
+// measured before it is drawn is laid out with the direction that was set last.
+- (void)setWritingDirection:(NSWritingDirection)writingDirection {
+    _writingDirection = writingDirection;
+    [self updateTextAttributes];
+}
+
+- (void)updateFontWithName:(NSString *)fontName fontSize:(CGFloat)fontSize bold:(bool)bold italic:(bool)italic {
+    _fontSize = fontSize;
+    _bold = bold;
+    _italic = italic;
+
+    self.fontName = fontName;
+    self.font = [self _createSystemFont];
+
+    [self updateTextAttributes];
 }
 
 - (void)recreateBufferWithWidth:(NSInteger)width height:(NSInteger)height {
@@ -295,6 +319,40 @@
 #endif
 }
 
+// the characters the text drawing of the system ends a line on
+static NSCharacterSet *lineBreakCharacterSet(void) {
+    static NSCharacterSet *set = nil;
+    if (set == nil) {
+        set = [[NSCharacterSet characterSetWithCharactersInString:@"\n\f\r\u0085\u2028\u2029"] retain];
+    }
+    return set;
+}
+
+// The width the text advances over, and the width of the box -drawAtPoint: draws. They are both 0 for a text that does
+// not end with whitespace or that holds a line break: they only differ for a single line that ends with whitespace and
+// reads right to left. The system lays such a line out without that whitespace, which lies at the side the line ends on.
+// A canvas context measures a line with every character of its text, so measureText reports the advance, and the text is
+// drawn past the whitespace. The engine measures and draws one line at a time. Of a text of several lines the system
+// measures every line but the last with the whitespace it ends with; such a text is left as the system lays it out.
+- (void)lineWidthsOfText:(NSString *)text advance:(CGFloat *)advance drawn:(CGFloat *)drawn {
+    *advance = 0.0f;
+    *drawn = 0.0f;
+    if (text.length == 0 || [text rangeOfCharacterFromSet:lineBreakCharacterSet()].location != NSNotFound
+        || [[NSCharacterSet whitespaceCharacterSet] characterIsMember:[text characterAtIndex:text.length - 1]] == NO) {
+        return;
+    }
+
+    NSAttributedString *stringWithAttributes = [[[NSAttributedString alloc] initWithString:text
+                                                                                attributes:_tokenAttributesDict] autorelease];
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)stringWithAttributes);
+    if (line != nullptr) {
+        *advance = static_cast<CGFloat>(CTLineGetTypographicBounds(line, nullptr, nullptr, nullptr));
+        CFRelease(line);
+    }
+
+    *drawn = [stringWithAttributes boundingRectWithSize:CGSizeMake(CGFLOAT_MAX, CGFLOAT_MAX) options:0 context:nil].size.width;
+}
+
 - (NSSize)measureText:(NSString *)text {
     NSAttributedString *stringWithAttributes = [[[NSAttributedString alloc] initWithString:text
                                                                                 attributes:_tokenAttributesDict] autorelease];
@@ -305,7 +363,21 @@
 
     NSSize dim = [stringWithAttributes boundingRectWithSize:textRect options:(NSStringDrawingOptions)(NSStringDrawingUsesLineFragmentOrigin)context:nil].size;
 
-    dim.width = ceilf(dim.width);
+    if (_writingDirection == NSWritingDirectionRightToLeft) {
+        // the whitespace a line that reads right to left ends with is part of its width (see lineWidthsOfText:advance:drawn:)
+        CGFloat advance = 0.0f;
+        CGFloat drawn = 0.0f;
+        [self lineWidthsOfText:text advance:&advance drawn:&drawn];
+        if (advance > dim.width) {
+            dim.width = advance;
+        }
+
+        // The width is left as the system gives it, as a browser does: a text that is measured piece by piece (every
+        // word and every space of a line) would come out longer than the whole line by the sum of the roundings.
+    } else {
+        // Other texts keep the integer width they had before the rtl-text work.
+        dim.width = ceilf(dim.width);
+    }
     dim.height = ceilf(dim.height);
 
     return dim;
@@ -320,6 +392,16 @@
         point.x -= textSize.width / 2.0f;
     } else if (_textAlign == cc::ICanvasRenderingContext2D::TextAlign::RIGHT) {
         point.x -= textSize.width;
+    }
+
+    // Only explicit RTL reserves the trailing whitespace in measureText:.
+    if (_writingDirection == NSWritingDirectionRightToLeft) {
+        CGFloat advance = 0.0f;
+        CGFloat drawn = 0.0f;
+        [self lineWidthsOfText:text advance:&advance drawn:&drawn];
+        if (advance > drawn) {
+            point.x += advance - drawn;
+        }
     }
 
 #if CC_PLATFORM == CC_PLATFORM_MACOS
@@ -363,8 +445,7 @@
 
     NSPoint drawPoint = [self convertDrawPoint:NSMakePoint(x, y) text:text];
 
-    NSMutableParagraphStyle *paragraphStyle = [[[NSMutableParagraphStyle alloc] init] autorelease];
-    paragraphStyle.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSMutableParagraphStyle *paragraphStyle = [self paragraphStyleOfText];
 
     [_tokenAttributesDict removeObjectForKey:NSStrokeColorAttributeName];
 
@@ -404,8 +485,7 @@
 
     NSPoint drawPoint = [self convertDrawPoint:NSMakePoint(x, y) text:text];
 
-    NSMutableParagraphStyle *paragraphStyle = [[[NSMutableParagraphStyle alloc] init] autorelease];
-    paragraphStyle.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSMutableParagraphStyle *paragraphStyle = [self paragraphStyleOfText];
 
     [_tokenAttributesDict removeObjectForKey:NSForegroundColorAttributeName];
 
@@ -662,6 +742,27 @@ void CanvasRenderingContext2DDelegate::setTextAlign(TextAlign align) {
 
 void CanvasRenderingContext2DDelegate::setTextBaseline(TextBaseline baseline) {
     _impl.textBaseLine = baseline;
+}
+
+void CanvasRenderingContext2DDelegate::setTextDirection(TextDirection direction) {
+    NSWritingDirection writingDirection = NSWritingDirectionNatural;
+    if (direction == TextDirection::RTL) {
+        writingDirection = NSWritingDirectionRightToLeft;
+    } else if (direction == TextDirection::LTR) {
+        writingDirection = NSWritingDirectionLeftToRight;
+    }
+    _impl.writingDirection = writingDirection;
+}
+
+CanvasRenderingContext2DDelegate::TextDirection CanvasRenderingContext2DDelegate::getTextDirection() const {
+    switch (_impl.writingDirection) {
+        case NSWritingDirectionRightToLeft:
+            return TextDirection::RTL;
+        case NSWritingDirectionLeftToRight:
+            return TextDirection::LTR;
+        default:
+            return TextDirection::INHERIT;
+    }
 }
 
 void CanvasRenderingContext2DDelegate::setFillStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
