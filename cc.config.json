@@ -362,7 +362,7 @@
             "overrides": {}
         },
         {
-            "test": "['BUILD', 'PREVIEW'].includes(context.mode) && ((f) => { if (f.USE_BOX2D_V3 && !f.USE_LEGACY_PHYSICS_2D && !f.HTML5) throw new Error('Box2D v3 is Web-only. Select a supported 2D physics backend for this platform.'); })(context.buildTimeConstants)",
+            "test": "['BUILD', 'PREVIEW'].includes(context.mode) && ((f) => { if (f.USE_BOX2D_V3 && !f.USE_LEGACY_PHYSICS_2D && !(f.HTML5 || f.ANDROID || f.MAC || f.WINDOWS || f.LINUX || f.OHOS || f.WECHAT || f.BYTEDANCE)) throw new Error('Box2D v3 is not supported on ' + context.platform + '. Select a supported 2D physics backend.'); })(context.buildTimeConstants)",
             "isVirtualModule": false,
             "overrides": {}
         },

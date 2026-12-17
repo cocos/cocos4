@@ -24,7 +24,9 @@
 
 // eslint-disable-next-line @typescript-eslint/triple-slash-reference -- The WASM URL is declared in an ambient module.
 /// <reference path="./box2d-v3-wasm.d.ts" />
-import { instantiateWasm, ensureWasmModuleReady } from 'pal/wasm';
+import { instantiateWasm, ensureWasmModuleReady, fetchUrl } from 'pal/wasm';
+import { MINIGAME, NATIVE, WASM_SUBPACKAGE, WECHAT } from 'internal:constants';
+import { sys } from '../../core';
 import { Game, game } from '../../game';
 import { selector } from '../framework';
 import { setBox2D3Api } from './api';
@@ -43,7 +45,34 @@ import {
     Box2D3WheelJoint,
 } from './joints';
 
+// The mini-game adapter exposes the path-based API used by pal/wasm.
+declare const CCWebAssembly: { instantiate?: unknown } | undefined;
+
 let initialization: Promise<void> | undefined;
+
+function getWasmUrl (): Promise<string> {
+    const url = import('external:emscripten/box2d-v3/box2d-v3.wasm').then((module) => module.default);
+    return WECHAT && WASM_SUBPACKAGE ? url.catch(findWeChatWasmAsset) : url;
+}
+
+async function findWeChatWasmAsset (error: unknown): Promise<string> {
+    // WeChat can acknowledge both subpackages without running chunks/game.js.
+    // Only subpackaged assets have stable names in ccbuild. Probe the actual package
+    // before falling back, and let PAL resolve the loading path exactly once.
+    const { fsUtils } = globalThis as typeof globalThis & {
+        fsUtils?: { exists (path: string, callback: (exists: boolean) => void): void };
+    };
+    if (typeof fsUtils?.exists !== 'function') throw error;
+    const exists = async (asset: string): Promise<boolean> => {
+        const path = await fetchUrl(asset);
+        return new Promise<boolean>((resolve) => { fsUtils.exists(path, resolve); });
+    };
+    const raw = 'assets/box2d-v3.wasm';
+    const compressed = `${raw}.br`;
+    if (await exists(raw)) return raw;
+    if (await exists(compressed)) return compressed;
+    throw error;
+}
 
 /**
  * @en Preload the Box2D v3 WASM module. It also loads automatically at startup in v3 builds.
@@ -51,14 +80,21 @@ let initialization: Promise<void> | undefined;
  */
 export function waitForBox2D3 (): Promise<void> {
     if (!initialization) {
-        initialization = ensureWasmModuleReady().then(async () => {
-            const wasm = await import('external:emscripten/box2d-v3/box2d-v3.wasm');
-            if (!wasm.default) {
+        initialization = Promise.resolve().then(async () => {
+            // Check the actual host too. Some runtimes advertise WASM even if the adapter is missing.
+            if ((MINIGAME && (typeof CCWebAssembly === 'undefined' || typeof CCWebAssembly?.instantiate !== 'function'))
+                || (NATIVE && (typeof WebAssembly === 'undefined' || typeof WebAssembly.instantiate !== 'function'))
+                || ((MINIGAME || NATIVE) && !sys.hasFeature(sys.Feature.WASM))) {
+                throw new Error('Box2D v3 requires WebAssembly support from the current runtime and its platform adapter.');
+            }
+            await ensureWasmModuleReady();
+            const url = await getWasmUrl();
+            if (!url) {
                 throw new Error('Box2D v3 requires a build that includes the WASM asset.');
             }
             let api: Box2D3Api;
             const imports = createBox2D3Imports(() => api.memory);
-            const result = await instantiateWasm(wasm.default, imports);
+            const result = await instantiateWasm(url, imports);
             api = result.instance.exports as Box2D3Api;
             api._initialize?.();
             setBox2D3Api(api);

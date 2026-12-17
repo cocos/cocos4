@@ -11,13 +11,13 @@ module.exports = {
         {
             enabled: ({ features, nativeCodeBundleMode }) =>
                 features.includes('physics-2d-box2d-wasm') && nativeCodeBundleMode !== 'asmjs',
-            files: [/^assets\/box2d\.release\.wasm-[^/]+\.wasm$/],
+            files: [/^assets\/box2d\.release\.wasm(?:-[^/]+)?\.wasm(?:\.br)?$/],
         },
         {
             // Full feature enumeration builds the legacy package. Only a single selection opts in to v3.
-            enabled: ({ platform, features }) =>
-                platform === 'HTML5' && features.includes(v3) && !legacy.some((name) => features.includes(name)),
-            files: [/^assets\/box2d-v3-[^/]+\.wasm$/],
+            enabled: ({ features }) => features.includes(v3) && !legacy.some((name) => features.includes(name)),
+            // Subpackages keep the original file name. Brotli adds a .br suffix.
+            files: [/^assets\/box2d-v3(?:-[^/]+)?\.wasm(?:\.br)?$/],
             // Shared framework code can leak into legacy builds without the backend binary.
             markers: [
                 'loadWasmModuleBox2DV3', 'b2v3_worldCreate', 'contactTuning', 'cc.CapsuleCollider2D', 'ECapsuleDirection2D',
@@ -35,5 +35,10 @@ module.exports = {
         features: ['physics-2d-box2d', v3],
         nativeCodeBundleMode: 'wasm',
         error: /Select Box2D v3 alone/,
+    }, {
+        platform: 'IOS',
+        features: [v3],
+        nativeCodeBundleMode: 'wasm',
+        error: /Box2D v3 is not supported on IOS/,
     }],
 };

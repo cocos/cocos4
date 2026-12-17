@@ -1039,7 +1039,7 @@ module.exports = link(mixin({
         },
         physics_2d_box2d_v3: {
             label: "Box2D 3.2.0 (WASM, Experimental)",
-            description: "Select this HTML5 backend instead of Box2D v2. Requires WebAssembly. Review solver settings, joints and contact callbacks when migrating from v2.",
+            description: "Requires WebAssembly on Web, Android, macOS, Windows, Linux, OHOS, WeChat Mini Games or ByteDance Mini Games. Choose v2 or v3 at build time. Review solver settings, joints and contact callbacks when migrating from v2.",
         },
         physics_2d_box2d_jsb: {
             label: "Box2D 2.4.0 (Native JSB)",

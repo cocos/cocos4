@@ -3,6 +3,12 @@ import { StatsQuery } from '@cocos/ccbuild';
 
 const engine = resolve(__dirname, '../..');
 const v3 = 'physics-2d-box2d-v3';
+const supported: StatsQuery.ConstantManager.PlatformType[] = [
+    'HTML5', 'ANDROID', 'MAC', 'WINDOWS', 'LINUX', 'OHOS', 'WECHAT', 'BYTEDANCE',
+];
+const unsupported: StatsQuery.ConstantManager.PlatformType[] = [
+    'IOS', 'OPEN_HARMONY', 'WECHAT_MINI_PROGRAM', 'ALIPAY', 'TAOBAO_MINIGAME', 'OPPO', 'VIVO',
+];
 const legacy = ['physics-2d-builtin', 'physics-2d-box2d', 'physics-2d-box2d-wasm', 'physics-2d-box2d-jsb'];
 const stripped = [
     ['exports/physics-2d-box2d-v3.ts', 'cocos/physics-2d/box2d-v3/disabled.ts'],
@@ -37,11 +43,12 @@ function expectV3 (mapping: Record<string, string>, enabled: boolean): void {
     }
 }
 
-test('Creator keeps v2 JS as the only default and offers v3 as a separate Web option', () => {
+test('Creator keeps v2 JS as the only default and offers v3 only on supported WASM targets', () => {
     const config = require('../../editor/engine-features/render-config.json');
     const { options } = config.features['physics-2d'];
     expect(Object.keys(options).filter((key) => options[key].default)).toEqual(['physics-2d-box2d']);
-    expect(options[v3].envCondition).toBe('$HTML5');
+    expect(options[v3].envCondition.split(' || ')).toEqual(supported.map((platform) => '$' + platform));
+    expect(options[v3].fallback).toBeUndefined();
 });
 
 test.each(legacy)('rejects explicit %s + v3 selections in either order', (backend) => {
@@ -52,12 +59,22 @@ test.each(legacy)('rejects explicit %s + v3 selections in either order', (backen
     }
 });
 
-test('only an explicit Web v3 selection includes the backend and its optional framework code', () => {
-    expectV3(overrides('HTML5', [v3]), true);
-    expectV3(overrides('HTML5', [v3], 'PREVIEW'), true);
-    expect(() => overrides('HTML5', [v3], 'BUILD', true)).toThrow(/requires WebAssembly/);
-    expect(() => overrides('WECHAT', [v3])).toThrow(/Web-only/);
-    expect(() => overrides('ANDROID', [v3])).toThrow(/Web-only/);
+test.each(supported)('%s can build and preview v3 without including any v2 modules', (platform) => {
+    expect(query.getUnitsOfFeatures([v3])).toEqual([v3, 'physics-2d-framework']);
+    expectV3(overrides(platform, [v3]), true);
+    expectV3(overrides(platform, [v3], 'PREVIEW'), true);
+    expect(() => overrides(platform, [v3], 'BUILD', true)).toThrow(/requires WebAssembly/);
+    expect(() => overrides(platform, [v3, 'physics-2d-box2d-jsb'])).toThrow(/alone/);
+    expectV3(overrides(platform, query.getFeatures()), false);
+});
+
+test.each(unsupported)('%s refuses v3 without a silent fallback to v2', (platform) => {
+    expect(() => overrides(platform, [v3])).toThrow(/Box2D v3 is not supported/);
+    expect(() => overrides(platform, [v3], 'PREVIEW')).toThrow(/Box2D v3 is not supported/);
+    expectV3(overrides(platform, ['physics-2d-box2d']), false);
+});
+
+test('legacy selections strip the backend and its optional framework code', () => {
     for (const backend of legacy) {
         expectV3(overrides('HTML5', [backend]), false);
         expectV3(overrides('HTML5', [backend], 'PREVIEW'), false);

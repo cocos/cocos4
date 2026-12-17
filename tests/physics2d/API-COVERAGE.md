@@ -2,9 +2,23 @@
 
 本表以 [physics-2d-framework 的公开导出](../../cocos/physics-2d/framework/index.ts)为准。JS、WASM 和 v3 分别对应 `box2d`、`box2d-wasm` 和 `box2d-v3`。Jest 以引擎组件和场景入口创建测试对象，使用实际 JS 求解器及两份 WASM 二进制。表中分别记录运行效果、接口回读和待测边界。
 
-在 Creator 的「功能裁剪 → 2D 物理系统」中单选后端，默认仍为 Box2D v2 JS。Box2D v3.2.0 仅支持 Web，需启用 WASM。切换版本需要重新构建。要对比同一场景，请分别构建两份产物。编辑器保留组件元数据，游戏构建和预览按选择裁剪。只有选择 v3 时才保留 v3 加载器、WASM、`CapsuleCollider2D`、`ECapsuleDirection2D` 和关节断裂功能。跨版本脚本应先检查对应的 `supports…` 能力，胶囊组件只用于 v3 资源。
+在 Creator 的「功能裁剪 → 2D 物理系统」中单选后端，默认仍为 Box2D v2 JS。切换版本需要重新构建。要对比同一场景，请分别构建两份产物。编辑器保留组件元数据，游戏构建和预览按选择裁剪。只有选择 v3 时才保留 v3 加载器、WASM、`CapsuleCollider2D`、`ECapsuleDirection2D` 和关节断裂功能。跨版本脚本应先检查对应的 `supports…` 能力，胶囊组件只用于 v3 资源。
 
 直接使用 ccbuild 时，v3 与单个旧后端混选会报错。全功能扫描同时包含 Builtin、v2 JS 和 v2 WASM，沿用旧后端并裁掉 v3。源码测试可以在同一进程中比较多个后端。[构建选择测试](box2d-v3-build.test.ts) · [构建产物规则](../package-checks/box2d.cjs)
+
+### Box2D 3.2.0 平台验证
+
+选择 v3 时将 `nativeCodeBundleMode` 设为 `wasm` 或 `both`。v3 只提供 WASM，`both` 不提供 v3 的 asm.js 回退。小游戏构建请关闭使用全功能引擎缓存的「分离引擎」选项，可单独开启「WASM 分包」。启动时由 [v3 加载器](../../cocos/physics-2d/box2d-v3/instantiate.ts) 等待分包就绪并加载 external 中的预编译文件。宿主缺少所需接口时初始化失败，不会自动切换到 v2。
+
+| 目标 | 验证内容与边界 |
+| --- | --- |
+| Web | 单后端压缩包运行组件和查询测试。 |
+| Android、macOS | 原生 V8 通过 [原生 PAL](../../pal/wasm/wasm-native.js) 实例化 WASM。Android ARM64 模拟器和 macOS ARM64 原生程序均在关闭 v2 JSB 后完成 `game.init()` 和两组场景测试。Android 真机待验。 |
+| Windows、Linux、OHOS | 已验证 ccbuild 输出及裁剪。原生应用运行待验。此处的 `OHOS` 与 `OPEN_HARMONY` 是两个不同的构建目标。 |
+| 微信小游戏 | 开发者工具中使用真实 `WXWebAssembly`，主包、普通分包和 Brotli 分包各运行 180 步。游客模式测试入口补充了全局对象别名，使用空渲染后端。若分包已就绪但 URL 模块未注册，仅在微信分包里检查实际的 `.wasm` 和 `.wasm.br` 文件。[分包回归测试](box2d-v3-wechat.test.ts) |
+| 抖音小游戏 | 普通包和 Brotli 分包使用 Cocos 适配器及模拟宿主验证。真实开发者工具和设备运行待验。[加载器回归测试](box2d-v3-loader.test.ts) |
+
+iOS 和 OpenHarmony 原生 V8 当前启用 [`--jitless`](../../native/cocos/bindings/jswrapper/v8/ScriptEngine.cpp)，[原生平台能力表](../../pal/system-info/native/system-info.js) 也关闭了 WASM。上述两个原生目标及未接入的小游戏平台不开放 v3。小游戏通过 [小游戏 PAL](../../pal/wasm/wasm-minigame.js) 调用宿主提供的接口，需要独立验证各设备端。这里的运行结果不覆盖 Creator 完整导出和小游戏真机。
 
 执行方式如下。
 
