@@ -579,10 +579,9 @@ jobs:
       selection: ${{ steps.select.outputs.selection }}
     steps:
       - name: Set up Copilot runtime
-        if: >-
-          github.event_name == 'issue_comment' && vars.CCTEST_COPILOT_ENABLED == 'true' &&
-          vars.CCTEST_WINDOWS_SMOKE_PLANS != '' && vars.CCTEST_WINDOWS_SMOKE_PLANS != '[]'
+        if: github.event_name == 'issue_comment' && vars.CCTEST_COPILOT_ENABLED == 'true'
         id: node
+        timeout-minutes: 1
         continue-on-error: true
         uses: actions/setup-node@v4
         with:
@@ -595,6 +594,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PLANS: ${{ vars.CCTEST_WINDOWS_SMOKE_PLANS }}
           USE_AI: ${{ steps.node.outcome == 'success' }}
+          AI_SETUP_FAILED: ${{ steps.node.outcome == 'failure' }}
         with:
           script: |
             const publish = (result, recovered) => {
@@ -991,26 +991,32 @@ jobs:
               core.info('Running both PR-TEST groups for the selected PR revision (' + reason + ').');
               return save(reason);
             };
-            let plans;
+            // Plan availability controls dispatch, not whether Copilot can recommend scripts.
+            const useAI = process.env.USE_AI === 'true' && pr.user.login !== 'dependabot[bot]';
+            if (process.env.AI_SETUP_FAILED === 'true') {
+              result.aiStatus = 'fallback';
+              core.warning('CCTest Copilot stage=setup status=failed reason=node-runtime');
+            }
+            let plans = [], fullReason;
             try {
               const ids = JSON.parse(process.env.PLANS?.trim() || '[]');
               if (!Array.isArray(ids) || ids.length > 12 || !ids.every(id => typeof id === 'string' &&
                   /^[\w-]{1,64}$/.test(id) && !['PR-TEST', 'PR-TEST-DEFERRED'].includes(id))) throw Error();
               plans = [...new Set(ids)];
+              if (!plans.length) fullReason = 'no_plans';
             } catch {
               core.warning('Expected CCTEST_WINDOWS_SMOKE_PLANS to be a JSON array of at most 12 smoke plan IDs.');
-              return runFull('invalid_plans');
+              fullReason = 'invalid_plans';
             }
-            if (!plans.length) return runFull('no_plans');
-
-            const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 }).catch(() => null);
-            if (!files) return runFull('files');
+            const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100,
+              request: { timeout: 12000, signal: AbortSignal.timeout(30000) } }).catch(() => null);
+            if (!files?.length) return runFull('files');
             if (files.length !== pr.changed_files || files.some(f => f.status === 'renamed' && !f.previous_filename)) {
               result.gaps.push('incomplete file list');
             }
             const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean))
               .filter(p => !/^(docs\/|[^/]*\.md$)/i.test(p));
-            if (!paths.length) return runFull(result.gaps.length ? 'files' : 'docs');
+            if (!paths.length) fullReason ??= result.gaps.length ? 'files' : 'docs';
             // Match both sides of renames. Keep known matches when other files require the full suite.
             const rules = [
               [/render[-_]?texture|read[-_]?pixels/i, 'render-texture-sample rt-read-pixels'],
@@ -1054,16 +1060,19 @@ jobs:
               return p;
             };
             const graphics = required.size || paths.some(p => /\/(3d|animation|scene-graph|pipeline|mesh)\//i.test(p));
-            if (!graphics) return runFull('unmapped');
+            if (!graphics) fullReason ??= 'unmapped';
+            // Apply the same mandatory Windows coverage checks with AI on, off or unavailable.
+            if (!graphics && !useAI) return runFull(fullReason);
             const catalog = await config('PR-TEST').catch(() => null);
             if (!catalog) return runFull('catalog');
             const byName = new Map(catalog.testScripts.map(s => [s.scriptName, s]));
             result.rules = [...required].filter(s => byName.has(s));
             if (required.size !== result.rules.length) result.gaps.push('required scripts missing from PR-TEST');
-            if (pr.user.login !== 'dependabot[bot]' && process.env.USE_AI === 'true') {
+            if (useAI) {
               // Copilot can add known scripts, not remove required ones or select a plan ID.
               const input = {
-                changes: files.slice(0, 100).map(f => [f.filename, f.previous_filename, f.patch?.slice(0, 550)]),
+                changes: files.slice(0, 100).map(f => [f.filename.slice(0, 300), f.previous_filename?.slice(0, 300),
+                  typeof f.patch === 'string' ? f.patch.slice(0, 550) : undefined]),
                 catalog: catalog.testScripts.map(s => [s.scriptName, ...s.classNames]),
                 modules: rules.map(([path, names]) => [path.source, names]),
                 mandatory: result.rules,
@@ -1084,6 +1093,7 @@ jobs:
               }
             }
             result.selected = [...result.rules, ...result.ai];
+            if (fullReason) return runFull(fullReason);
             if (!result.rules.length || result.gaps.length) return runFull('gaps');
             const candidates = await Promise.all(plans.map(async id => {
               const p = await config(id).catch(() => null);
@@ -1120,12 +1130,14 @@ jobs:
               };
               let text = '';
               try {
+                const payload = prompt + JSON.stringify(input).replaceAll('@', '\\u0040');
+                if (Buffer.byteLength(payload) > 192 * 1024) return failed('input-too-large');
                 const { execFileSync } = require('node:child_process');
                 const cwd = require('node:fs').mkdtempSync(process.env.RUNNER_TEMP + '/cctest-ai-');
                 const env = { PATH: process.env.PATH, HOME: cwd, CI: 'true', COPILOT_HOME: cwd + '/config' };
                 stage = 'install';
                 execFileSync('npm', ['install', '--prefix', cwd, '--no-fund', '--no-audit', '@github/copilot@1.0.125'],
-                  { cwd, env, timeout: 90000, stdio: ['ignore', 'ignore', 'pipe'] });
+                  { cwd, env, timeout: 45000, killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'pipe'] });
                 core.info('CCTest Copilot stage=install status=ok');
                 stage = 'cli';
                 text = execFileSync(cwd + '/node_modules/.bin/copilot', [
@@ -1134,8 +1146,7 @@ jobs:
                   '--disable-builtin-mcps', '--disable-mcp-server=computer-use', '--sync-session=off',
                   '--no-experimental', '--deny-tool=read,write,shell,url,memory',
                 ], { cwd, env: { ...env, GITHUB_TOKEN: process.env.GITHUB_TOKEN },
-                  input: prompt + JSON.stringify(input).replaceAll('@', '\\u0040'),
-                  encoding: 'utf8', timeout: 150000, maxBuffer: 65536, stdio: 'pipe' });
+                  input: payload, encoding: 'utf8', timeout: 90000, killSignal: 'SIGKILL', maxBuffer: 65536, stdio: 'pipe' });
                 core.info('CCTest Copilot stage=cli status=ok');
                 stage = 'json';
                 if (!text.trim()) return failed('empty-output');
