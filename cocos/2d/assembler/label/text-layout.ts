@@ -45,7 +45,6 @@ export class TextLayout {
     public textHeightTemp = 0;
     public textDimensions = new Size();
 
-    public horizontalKerning: number[] = [];
     public numberOfLines = 1;
 
     public linesOffsetX: number[] = []; // layout
@@ -69,7 +68,6 @@ export class TextLayout {
         this.textWidthTemp = 0;
         this.textHeightTemp = 0;
         this.textDimensions.set();
-        this.horizontalKerning.length = 0;
         this.numberOfLines = 1;
         this.linesOffsetX.length = 0;
         this.letterOffsetY = 0;
