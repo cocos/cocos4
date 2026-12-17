@@ -627,13 +627,33 @@ jobs:
               return JSON.parse(json);
             }
 
+            // The scheduler can outlive the step. Its dispatch marker survives a missing result upload.
+            async function dispatchId(run, key, job, step) {
+              if (!job?.id || !step?.number) return;
+              try {
+                const { data } = await github.request('GET /repos/{owner}/{repo}/actions/jobs/{job_id}/steps/{step_number}/logs', {
+                  ...repo, job_id: job.id, step_number: step.number, request: { timeout: 15000 },
+                });
+                const prefix = 'CCTEST_DISPATCH ' + run.id + ' 1 ' + key + ' ';
+                const ids = new Set();
+                for (const line of Buffer.from(data).toString('utf8').split(/\r?\n/)) {
+                  const message = line.replace(/^\d{4}-\d\d-\d\dT\S+Z\s+/, '');
+                  if (message.startsWith(prefix)) ids.add(message.slice(prefix.length));
+                }
+                if (ids.size === 1) return [...ids][0];
+              } catch {
+                core.warning('Could not read the ' + key + ' dispatch log for run ' + run.id);
+              }
+            }
+
             // Aggregate both scheduled runs. A check without tests must not replace a real report.
             async function inspect(runs, date, current = false) {
               const state = { complete: {}, busy: {}, partial: {}, slot: 0 };
               for (const run of runs.filter(r => localDay(r.created_at) === date)) {
                 const params = { ...repo, run_id: run.id, per_page: 100 };
                 const active = current && run.status !== 'completed';
-                const jobs = active ? (await actions.listJobsForWorkflowRun(params)).data.jobs : [];
+                // Match the first attempt's artifacts, even if a later re-run skipped the scheduler.
+                const jobs = current ? (await actions.listJobsForWorkflowRun({ ...params, filter: 'all' })).data.jobs : [];
                 const { data } = await actions.listWorkflowRunArtifacts(params);
                 const artifact = key => data.artifacts.find(a => a.name === 'cctest-' + key + '-1');
                 const s = await load(artifact('selection'), 'selection.json');
@@ -644,26 +664,36 @@ jobs:
                   state.slot = Math.max(state.slot, s.slot ?? 3);
                 }
                 for (const [key, os, platforms] of hosts) {
-                  const job = jobs.find(j => j.name === 'CCTest-Nightly-' + os);
+                  const job = jobs.find(j => j.name === 'CCTest-Nightly-' + os && (j.run_attempt ?? 1) === 1);
                   if (active && !s && !job && run.run_number > context.runNumber) continue;
                   if (active && (job ? job.status !== 'completed' : (!s || s.targets.includes(key)))) state.busy[key] = run.id;
-                  if (!s || !artifact(os)) continue;
                   let result;
                   try {
-                    result = await load(artifact(os), 'cctest-result.json');
+                    if (s) result = await load(artifact(os), 'cctest-result.json');
                   } catch {
-                    if (current) state.busy[key] = run.id;
                     core.warning(os + ' result could not be read for run ' + run.id);
-                    continue;
                   }
                   if (!result?.nightly || result.day !== date || result.ref !== ref || result.runner !== key ||
                       result.mode !== 'full' || result.plan !== 'PR-TEST' || result.head !== state.selection.head ||
-                      result.testSha !== state.selection.testSha) continue;
-                  const entry = { run: run.id, result };
-                  if (['PASS','FAIL'].includes(result.status) && uuid.test(result.job) &&
+                      result.testSha !== state.selection.testSha) result = undefined;
+                  if (['PASS','FAIL'].includes(result?.status) && uuid.test(result.job) &&
                       result.incomplete?.length === 0 && result.rows?.length === platforms.length &&
-                      platforms.every(p => result.rows.some(row => row.platform === p))) state.complete[key] = entry;
-                  else state.partial[key] = entry;
+                      platforms.every(p => result.rows.some(row => row.platform === p))) {
+                    state.complete[key] = { run: run.id, result };
+                    continue;
+                  }
+                  if (!current || state.busy[key] || state.complete[key] || (s && !s.targets.includes(key))) continue;
+                  const step = job?.steps?.find(t => t.name === 'Run test cases');
+                  if (job?.conclusion === 'skipped' || step?.conclusion === 'skipped') continue;
+                  // A completed Actions job alone is not evidence that the remote devices stopped.
+                  const pending = result?.pending || result?.job || await dispatchId(run, key, job, step);
+                  if (!s || !uuid.test(pending) || (result?.job && result.job !== pending) ||
+                      (state.partial[key] && state.partial[key].pending !== pending)) {
+                    state.busy[key] = run.id;
+                    core.warning(os + ' dispatch could not be confirmed for run ' + run.id + '. Deferring retry.');
+                  } else {
+                    state.partial[key] = { run: run.id, pending };
+                  }
                 }
               }
               return state;
@@ -723,7 +753,7 @@ jobs:
               const errors = [];
               for (const [key, os] of hosts) {
                 const done = today.complete[key];
-                const pending = today.partial[key]?.result.pending;
+                const pending = today.partial[key]?.pending;
                 let busy = today.busy[key];
                 if (!done && !busy && !expired && !duplicate && uuid.test(pending)) {
                   // A GitHub timeout may leave a device running a scheduler job.
@@ -731,7 +761,8 @@ jobs:
                     const res = await fetch('https://cctest.cocos.org/autotest/common/private/job/getStatusById?id=' + pending,
                       { signal: AbortSignal.timeout(10000), redirect: 'error' });
                     const { data, code } = await res.json();
-                    if (!res.ok || code !== 200 || data?.id !== pending || !['PASS','FAIL'].includes(data.status)) busy = today.partial[key].run;
+                    if (!res.ok || code !== 200 || data?.id !== pending || data.planId !== 'PR-TEST' ||
+                        data.editorVersion !== ref || !['PASS','FAIL'].includes(data.status)) busy = today.partial[key].run;
                   } catch {
                     busy = today.partial[key].run;
                     core.warning(os + ' CCTest status unknown. Deferring this runner only.');
@@ -923,6 +954,9 @@ jobs:
             const candidates = await Promise.all(plans.map(async id => {
               const p = await config(id).catch(() => null);
               if (!p || p.platformId !== catalog.platformId || p.testScripts.length >= byName.size) return;
+              const { buildJsonPath, needScreenshot, tag } = p;
+              if (![buildJsonPath, needScreenshot].every(v => typeof v === 'string' && v.trim()) ||
+                  typeof tag !== 'string') return;
               for (const s of p.testScripts) {
                 const expected = byName.get(s.scriptName);
                 if (!expected || expected.classNames[0] !== s.classNames[0] || expected.difference !== s.difference) return;
@@ -930,13 +964,14 @@ jobs:
               const names = p.testScripts.map(s => s.scriptName);
               if (result.selected.every(s => names.includes(s))) {
                 const expected = p.testScripts.map(s => [s.scriptName, s.classNames[0], s.difference]);
-                return { id, index: String(p.platformIndex), platformId: p.platformId, expected };
+                return { id, index: String(p.platformIndex), platformId: p.platformId, expected,
+                  settings: { buildJsonPath, needScreenshot, tag } };
               }
             }));
             const best = candidates.filter(Boolean).sort((a,b) => a.expected.length - b.expected.length || a.id.localeCompare(b.id))[0];
             if (!best) return save('no_plan');
             Object.assign(result, { mode: 'smoke', targets: ['windows'], plan: best.id, suggested: best.id,
-              index: best.index, platformId: best.platformId, expected: best.expected });
+              index: best.index, platformId: best.platformId, expected: best.expected, settings: best.settings });
             // Use a recent complete Windows run when no reviewed baseline was supplied.
             if (pr.base.ref === ref) {
               try {
@@ -1090,6 +1125,11 @@ jobs:
               const id = line.match(/\.{5}jobId:\s*([a-f0-9-]{36})\s*$/i)?.[1];
               if (id && !ids.has(id)) {
                 ids.add(id);
+                if (cutoff) {
+                  // exec may have forwarded a partial stdout line before this callback.
+                  core.info(['\nCCTEST_DISPATCH', process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT,
+                    windows ? 'windows' : 'macos', id].join(' '));
+                }
                 core.setOutput('pending_id', ids.size === 1 ? id : '');
               }
               if (line.includes("type: 'platformEnd'")) block = line;
@@ -1220,6 +1260,9 @@ jobs:
                 for (const index of indexes) {
                   try {
                     const { p, byName, fail, skip, pass, expected } = await details(current, index);
+                    // Compare the frozen plan to the selected plan, even without a historical baseline.
+                    if (s.mode === 'smoke' && (!s.settings || ['buildJsonPath', 'needScreenshot', 'tag']
+                        .some(key => s.settings[key] !== expected[key]))) throw Error('Smoke build or screenshot settings changed after selection');
                     if (s.mode === 'smoke' && (p.platformName !== 'windows' || p.platformId !== s.platformId || s.expected.length !== byName.size ||
                         !s.expected.every(([name, cls, diff]) => byName.get(name)?.classNames === cls &&
                           expected.testScripts.find(t => t.scriptName === name)?.difference === diff))) throw Error('Smoke plan changed after selection');
