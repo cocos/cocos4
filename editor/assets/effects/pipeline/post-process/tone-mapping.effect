@@ -19,12 +19,21 @@ CCEffect %{
       depthStencilState:
         depthTest: false
         depthWrite: false
+    - vert: vs-copy
+      frag: fs-copy-clamped
+      pass: cc-tone-mapping
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
 }%
 
 CCProgram copy-ubo %{
 #pragma rate CopyRect pass
 uniform CopyRect {
   vec4 uvRect;
+  vec4 uvClamp;
 };
 }%
 
@@ -83,5 +92,22 @@ CCProgram fs-copy %{
 
   void main () {
     fragColor = texture(inputTexture, v_uv);
+  }
+}%
+
+CCProgram fs-copy-clamped %{
+  precision highp float;
+  #include <copy-ubo>
+
+  in vec2 v_uv;
+
+  #pragma rate inputTexture pass
+  uniform sampler2D inputTexture;
+
+  layout(location = 0) out vec4 fragColor;
+
+  void main () {
+    // Clamp to the first and last texel centers of the source viewport.
+    fragColor = texture(inputTexture, clamp(v_uv, uvClamp.xy, uvClamp.zw));
   }
 }%

@@ -38,7 +38,9 @@ import {
 } from './builtin-pipeline-pass';
 
 import {
+    addCopyToScreenPass,
     CameraConfigs,
+    isFullViewport,
     getPingPongRenderTarget,
     PipelineConfigs,
     PipelineContext,
@@ -66,26 +68,6 @@ function supportsFilterSelection(material: Material): boolean {
 
 export interface DofPassConfigs {
     enableDof: boolean;
-}
-
-const dofTargets = new WeakMap<renderer.RenderWindow, {
-    pipeline: rendering.BasicPipeline;
-    name: string;
-    width: number;
-    height: number;
-    format: gfx.Format;
-}>();
-
-function ensureDofTarget(ppl: rendering.BasicPipeline, window: renderer.RenderWindow, configs: Readonly<CameraConfigs>): string {
-    const { width, height, radianceFormat } = configs;
-    const target = dofTargets.get(window);
-    if (target?.pipeline === ppl && target.width === width && target.height === height && target.format === radianceFormat) {
-        return target.name;
-    }
-    const name = `DofRadiance${window.renderWindowId}`;
-    ppl.addRenderTarget(name, radianceFormat, width, height);
-    dofTargets.set(window, { pipeline: ppl, name, width, height, format: radianceFormat });
-    return name;
 }
 
 @ccclass('BuiltinDepthOfFieldPass')
@@ -263,15 +245,6 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
             ++cameraConfigs.remainingPasses;
         }
     }
-    windowResize(
-        ppl: rendering.BasicPipeline,
-        pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: Readonly<CameraConfigs & DofPassConfigs>,
-        window: renderer.RenderWindow): void {
-        if (cameraConfigs.enableDof && this._material && !this._usesDiskFilter(this._material)) {
-            ensureDofTarget(ppl, window, cameraConfigs);
-        }
-    }
     setup(
         ppl: rendering.BasicPipeline,
         pplConfigs: Readonly<PipelineConfigs>,
@@ -285,28 +258,17 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         --cameraConfigs.remainingPasses;
 
         assert(!!this._material);
-        if (cameraConfigs.remainingPasses === 0) {
-            return this._addDepthOfFieldPasses(ppl, pplConfigs,
-                cameraConfigs, this._material,
-                camera, cameraConfigs.width, cameraConfigs.height,
-                context.colorName,
-                context.depthStencilName,
-                cameraConfigs.colorName);
-        } else {
-            const prefix = cameraConfigs.enableShadingScale
-                ? `ScaledRadiance`
-                : `Radiance`;
-            const outputRadianceName = getPingPongRenderTarget(
-                context.colorName, prefix, cameraConfigs.renderWindowId);
-            const inputRadianceName = context.colorName;
-            context.colorName = outputRadianceName;
-            return this._addDepthOfFieldPasses(ppl, pplConfigs,
-                cameraConfigs, this._material,
-                camera, cameraConfigs.width, cameraConfigs.height,
-                inputRadianceName,
-                context.depthStencilName,
-                outputRadianceName);
-        }
+        const last = cameraConfigs.remainingPasses === 0;
+        const copy = last && (cameraConfigs.enableShadingScale || !isFullViewport(cameraConfigs));
+        const prefix = cameraConfigs.enableShadingScale ? 'ScaledRadiance' : 'Radiance';
+        const input = context.colorName;
+        const output = last && !copy
+            ? cameraConfigs.colorName
+            : getPingPongRenderTarget(input, prefix, cameraConfigs.renderTargetId);
+        const pass = this._addDepthOfFieldPasses(ppl, pplConfigs, cameraConfigs, this._material,
+            camera, cameraConfigs.width, cameraConfigs.height, input, context.depthStencilName, output);
+        if (!last) context.colorName = output;
+        return copy ? addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, output) : pass;
     }
     private _usesDiskFilter(material: Material): boolean {
         return material.passes.length === 1 || (this._dofFilter === DofFilter.Disk && supportsFilterSelection(material));
@@ -344,7 +306,12 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         }
 
         // DOF can be enabled or switched to Gaussian without a window resize.
-        const tempRadiance = ensureDofTarget(ppl, camera.window!, cameraConfigs);
+        const { targets } = cameraConfigs;
+        if (!targets.dof) {
+            targets.dof = `DofRadiance${cameraConfigs.renderTargetId}`;
+            ppl.addRenderTarget(targets.dof, cameraConfigs.radianceFormat, width, height);
+        }
+        const tempRadiance = targets.dof;
 
         if (hasGaussianPasses) {
             this._cocTexSize.y = 0;
