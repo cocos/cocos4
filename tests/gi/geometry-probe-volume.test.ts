@@ -30,7 +30,7 @@ jest.mock('../../cocos/gi/light-probe/neural-scene', () => ({
     } as NeuralSceneCapture),
 }));
 jest.mock('../../cocos/rendering/pipeline-scene-data-utils', () => ({
-    getPipelineSceneData: (): { isHDR: boolean } => ({ isHDR: false }),
+    getPipelineSceneData: jest.fn(() => ({ isHDR: false })),
 }));
 
 const workerFactory = openProbeWorker as jest.MockedFunction<typeof openProbeWorker>;
@@ -156,6 +156,55 @@ test('publishes live geometry SH and only reevaluates when the lamp pose changes
     expect(worker.postMessage).toHaveBeenCalledTimes(3);
     expect(scene.globals.lightProbeInfo.findNeuralProbeField(new Vec3())).toBeNull();
     expect(volume.runtimeProbeData?.hasRuntimeCoefficients).toBe(false);
+});
+
+test('late HDR lamp recalibrates both tints atomically without rebuilding the old transport', async () => {
+    const { getPipelineSceneData } = jest.requireMock('../../cocos/rendering/pipeline-scene-data-utils');
+    getPipelineSceneData.mockReturnValue({ isHDR: true });
+    try {
+        const { scene, volume, lamp } = fixture();
+        const node = new Node('Strong');
+        scene.addChild(node);
+        Object.defineProperty(node, 'scene', { value: scene });
+        const strong = node.addComponent(PointLight);
+        Object.defineProperty(strong, 'enabledInHierarchy', { get: () => strong.enabled });
+        strong.enabled = false;
+        lamp.range = strong.range = 15;
+        lamp.luminousFlux = 150000;
+        strong.luminousFlux = 1500000;
+        volume.lights = [lamp, strong];
+        volume.automaticProbeExposure = true;
+        volume.experimentalProgressiveBounces = false;
+        controller = new GeometryProbeController(volume);
+        await expect(controller.refresh()).resolves.toBe(true);
+        const field = volume.runtimeProbeData!;
+        const read = (): number => {
+            const data: Vec3[] = [];
+            expect(field.getVisibleRuntimeSHCoefficients({ indices: [0], weights: [1] }, data)).toBe(true);
+            return data[0].x;
+        };
+        const before = read();
+        const revision = field.revision;
+        strong.enabled = true;
+        controller.update();
+        // The asynchronous result for the new light is still pending.
+        expect(field.revision).toBe(revision);
+        expect(read()).toBe(before);
+        await settleUpdate();
+        expect(worker.postMessage.mock.lastCall![0].poses).toHaveLength(1);
+        const both = read();
+        expect(both).toBeGreaterThan(before);
+        expect(both).toBeLessThan(before * 1.2);
+        strong.enabled = false;
+        controller.update();
+        expect(both / read()).toBeCloseTo(11, 4);
+        volume.lights = [lamp];
+        controller.update();
+        expect(read()).toBeCloseTo(before, 5);
+        expect(worker.postMessage).toHaveBeenCalledTimes(3);
+    } finally {
+        getPipelineSceneData.mockReturnValue({ isHDR: false });
+    }
 });
 
 test('changing only a spot emitter radius refreshes its response without rebuilding static paths', async () => {

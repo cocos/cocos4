@@ -360,7 +360,9 @@ export class ProbeLocalReceivers {
         if (this.receivers.size <= budget && !limitSparse) return Array.from(this.receivers, (box) => ({ box, weight: 1 }));
         const positions = lights.filter(({ kind }) => kind !== 'directional').map(({ input }) => new Vec3(input[0], input[1], input[2]));
         if (!positions.length) positions.push(this.center);
-        const previous = new Set(this.prepared);
+        // A new set of emitters starts with an unbiased ranking. Keep the
+        // prepared paths for reuse if the same receivers win again.
+        const previous = this.boxCount ? new Set(this.prepared) : undefined;
         const ranked = Array.from(this.receivers, (box): ReceiverPriority => {
             const { min, max } = box;
             const distance = Math.min(...positions.map((position) => (min && max ? Math.hypot(
@@ -374,7 +376,7 @@ export class ProbeLocalReceivers {
                 ? Math.sqrt((this.minimumPlanarArea || 1) / box.area) : 1;
             // Hold a small margin around the previous set while a light moves.
             const priority = distance * areaScale;
-            return { box, priority: previous.has(box) ? priority * 0.9 : priority, unbiasedPriority: priority };
+            return { box, priority: previous?.has(box) ? priority * 0.9 : priority, unbiasedPriority: priority };
         }).sort((a, b) => a.priority - b.priority || a.box.id - b.box.id);
         if (this.planar === 'coarse') {
             return ranked.slice(0, budget).map(({ box }) => ({ box, weight: 1 })).sort((a, b) => a.box.id - b.box.id);
@@ -413,10 +415,12 @@ export class ProbeLocalReceivers {
                 return { box, weight: linear * linear * (3 - 2 * linear) };
             }).sort((a, b) => a.box.id - b.box.id);
         }
-        const boundary = ranked[budget].priority;
+        // Hysteresis can keep a path in the budget, but must never boost its lighting.
+        let boundary = Infinity;
+        for (let i = budget; i < ranked.length; ++i) boundary = Math.min(boundary, ranked[i].unbiasedPriority);
         const fadeLength = Math.max(1, boundary * 0.25);
-        return ranked.slice(0, budget).map(({ box, priority }) => {
-            const linear = Math.min(1, (boundary - priority) / fadeLength);
+        return ranked.slice(0, budget).map(({ box, unbiasedPriority }) => {
+            const linear = Math.max(0, Math.min(1, (boundary - unbiasedPriority) / fadeLength));
             return { box, weight: linear * linear * (3 - 2 * linear) };
         }).sort((a, b) => a.box.id - b.box.id);
     }

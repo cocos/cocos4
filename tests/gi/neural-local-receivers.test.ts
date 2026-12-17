@@ -66,6 +66,41 @@ test('packs independent box SH, bounds the solve, and reuses paths when the ligh
     }
 });
 
+test('box falloff and selection do not depend on which lamp first prepared the paths', async () => {
+    jest.useFakeTimers();
+    const setup = jest.fn(async () => {});
+    const evaluate = jest.fn(async (lights: LocalReceiverLight[], count: number) => lights.map(() => new Float32Array(count).fill(1)));
+    const receivers = new ProbeLocalReceivers({ prepareReceivers: setup, evaluateReceivers: evaluate }, new Vec3(), jest.fn());
+    try {
+        const boxes = Array.from({ length: 21 }, (_, i) => receivers.register(boxAt(i * 3))!);
+        const weights = (): number[] => boxes.map((box) => box.result?.weight ?? 0);
+        const solve = async (lights: LocalReceiverLight[]): Promise<void> => {
+            receivers.setLights(lights);
+            await advance(120);
+            await advance(250);
+        };
+        const a = lightAt(0, 'a');
+        const b = lightAt(0, 'b');
+        await solve([a, b]);
+        const expected = weights();
+        expect(expected[19]).toBeGreaterThan(0);
+        expect(expected[19]).toBeLessThan(1);
+        await solve([a]);
+        await solve([a, b]);
+        expect(weights()).toEqual(expected);
+        expect(setup).toHaveBeenCalledTimes(1);
+        await solve([a, { ...b, tint: [1, 1, 1] }]);
+        expect(weights()).toEqual(expected);
+        // A previous solve at the opposite end favored box 20 over box 19.
+        await solve([lightAt(60, 'b')]);
+        await solve([b, a]);
+        expect(weights()).toEqual(expected);
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
 test('only one solve is in flight and turning the light off invalidates its late result', async () => {
     jest.useFakeTimers();
     const first = deferredResult();

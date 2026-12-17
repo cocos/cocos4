@@ -201,14 +201,14 @@ function emission (light: ProbeLight): number {
 }
 
 /**
- * Use the brightest initially emitting lamp of each type as the reference
- * power. Dividing by each lamp's own flux would cancel authored differences.
- * Freeze that reference for this field, including across switches and fades.
- * Range and cone compensation remain specific to each lamp.
+ * Sample nominal power on the first valid emission of each lamp. Switching a
+ * calibrated lamp off stops its contribution, but must not amplify its peers.
+ * Removing it from the volume releases its reference. Dimmer changes only
+ * affect the tint, so authored power ratios survive fades and switches.
  */
 export class ProbeExposure {
-    private readonly references = new Map<ProbeLight['type'], number>();
-    private readonly scales = new WeakMap<ProbeLight, number>();
+    private readonly references: number[] = [];
+    private readonly lamps = new WeakMap<ProbeLight, { power: number; reference: number; scale: number }>();
 
     constructor (
         private readonly scene: Scene | null,
@@ -216,26 +216,33 @@ export class ProbeExposure {
         private readonly diffuseReflectance?: number,
     ) {}
 
-    public scale (light: ProbeLight, sources?: readonly ProbeLight[]): number {
-        if (!light.enabledInHierarchy || light.baked) return 1;
-        const cached = this.scales.get(light);
-        if (cached !== undefined) return cached;
-        const power = emission(light);
-        if (!power) return 1;
-        let reference = this.references.get(light.type);
-        if (reference === undefined) {
-            reference = power;
-            if (sources) {
-                for (const other of sources) {
-                    if (other.type === light.type) reference = Math.max(reference, emission(other));
-                }
+    /** Complete the reduction before any solver reads a tint for this batch. */
+    public sync (lights: readonly ProbeLight[]): void {
+        this.references.fill(0);
+        for (const light of lights) {
+            if (light.baked) continue;
+            let lamp = this.lamps.get(light);
+            if (!lamp) {
+                const power = emission(light);
+                if (!power) continue;
+                lamp = { power, reference: 0, scale: 1 };
+                this.lamps.set(light, lamp);
             }
-            this.references.set(light.type, reference);
+            const type = light.type;
+            this.references[type] = Math.max(this.references[type] || 0, lamp.power);
         }
-        const scale = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance, reference);
-        if (scale === undefined) return 1;
-        this.scales.set(light, scale);
-        return scale;
+    }
+
+    public scale (light: ProbeLight): number {
+        if (!light.enabledInHierarchy || light.baked) return 1;
+        const lamp = this.lamps.get(light);
+        const reference = this.references[light.type];
+        if (!lamp || !reference) return 1;
+        if (lamp.reference !== reference) {
+            lamp.scale = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance, reference) ?? 1;
+            lamp.reference = reference;
+        }
+        return lamp.scale;
     }
 }
 

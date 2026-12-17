@@ -477,8 +477,9 @@ export class GeometryProbeController {
             field.exposure = paired?.automaticProbeExposure !== false
                 ? new ProbeExposure(scene, field.input.bounds, field.diffuseReflectance) : null;
         }
+        field.exposure?.sync(lights);
         for (const light of lights) {
-            const gain = this.volume.indirectIntensity * (field.exposure?.scale(light, lights) ?? 1);
+            const gain = this.volume.indirectIntensity * (field.exposure?.scale(light) ?? 1);
             const intensity = gain * this.volume.getLightIndirectScale(light);
             const sampled = sampleLight(light, field.input.bounds, intensity, true, true);
             if (!sampled) continue;
@@ -700,6 +701,9 @@ export class GeometryProbeController {
             const publisher = previous?.publisher ?? newPublisher;
             if (!publisher || !current() || field.client.backend !== 'webgpu-resident') return false;
             this.syncLights(field);
+            // Do not reweight a stale resident batch after another lamp joined.
+            if (field.exposure && (field.lights.size !== batch.length
+                || batch.some(([light, sample]) => field.lights.get(light) !== sample))) return true;
             for (const [index, [light, sample]] of batch.entries()) {
                 if (field.lights.get(light) === sample) sample.residentPose = poses[index];
             }
@@ -739,6 +743,14 @@ export class GeometryProbeController {
 
     private publish (field: GeometryField): void {
         if (!field.dirty) return;
+        // Keep the last complete field until the new lamp's first bounce.
+        // An explicitly empty light list still clears the field immediately.
+        if (field.exposure && field.data.hasRuntimeCoefficients) {
+            const resident = field.client.backend === 'webgpu-resident';
+            for (const sample of field.lights.values()) {
+                if (resident ? !sample.residentPose : !sample.result) return;
+            }
+        }
         field.dirty = false;
         if (field.resident && field.client.backend === 'webgpu-resident') {
             try {
