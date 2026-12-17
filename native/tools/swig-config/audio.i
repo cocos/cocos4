@@ -33,8 +33,6 @@
 //  1. 'Ignore Section' should be placed before attribute definition and %import/%include
 //  2. namespace is needed
 //
-%ignore cc::AudioEngine::getPCMBufferAsync;
-%ignore cc::AudioEngine::getPCMOutputSampleRate;
 %ignore cc::AudioEngine::getPCMHeader;
 %ignore cc::AudioEngine::getOriginalPCMBuffer;
 %ignore cc::AudioEngine::getPCMBufferByFormat;

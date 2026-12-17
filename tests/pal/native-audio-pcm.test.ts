@@ -1,55 +1,52 @@
 import { AudioSource } from '../../cocos/audio/audio-source';
+import { Node } from '../../cocos/scene-graph';
+import { AudioPCMDataView } from '../../pal/audio/type';
 import { mockEnv } from '../utils/mock-cc-env';
 
-test('native PCM queries wait for the worker and read the output rate without decoding', async () => {
-    const env = mockEnv('JSB', true);
-    const original = globalThis.jsb;
-    let finish: (buffer?: ArrayBuffer) => void;
-    const getPCMBufferAsync = jest.fn((_path, _channel, done) => { finish = done; });
-    const getPCMOutputSampleRate = jest.fn(() => 48000);
-    const source = Object.assign(new AudioSource(), {
-        _player: {
-            src: 'clip.aac',
-            getPCMData: () => { throw new Error('Synchronous PCM read'); },
-            get sampleRate () { throw new Error('Synchronous header read'); },
-        },
-    }) as AudioSource;
-    try {
-        Object.assign(globalThis, { jsb: { AudioEngine: { getPCMBufferAsync, getPCMOutputSampleRate } } });
-        expect(await source.getSampleRate()).toBe(48000);
-        expect(getPCMBufferAsync).not.toHaveBeenCalled();
+test.each(['clip.aac', 'clip.mp3', 'clip.m4a', 'clip.ogg', 'clip.wav'])(
+    'native PCM and sample rate are read synchronously from the loaded player for %s',
+    async (src) => {
+        const env = mockEnv('JSB', true);
+        const original = globalThis.jsb;
+        // A project can still run against a native binary that exposes the old async bindings.
+        const getPCMBufferAsync = jest.fn();
+        const getPCMOutputSampleRate = jest.fn(() => 48000);
+        const view = new AudioPCMDataView(new Int16Array([32767]), 1 / 32767);
+        const getPCMData = jest.fn(() => view);
+        const getRate = jest.fn(() => 44100);
+        const player = { src, getPCMData, get sampleRate () { return getRate(); } };
+        const source = Object.assign(new AudioSource(), { _player: player }) as AudioSource;
+        try {
+            Object.assign(globalThis, { jsb: { AudioEngine: { getPCMBufferAsync, getPCMOutputSampleRate } } });
+            const pcm = source.getPCMData(1);
+            const rate = source.getSampleRate();
+            expect(getPCMData).toHaveBeenCalledWith(1);
+            expect(getRate).toHaveBeenCalledTimes(1);
+            expect(getPCMBufferAsync).not.toHaveBeenCalled();
+            expect(getPCMOutputSampleRate).not.toHaveBeenCalled();
+            await expect(pcm).resolves.toBe(view);
+            await expect(rate).resolves.toBe(44100);
+        } finally {
+            env.restore();
+            Object.assign(globalThis, { jsb: original });
+        }
+    },
+);
 
-        let settled = false;
-        const pcm = source.getPCMData(1).then((view) => { settled = true; return view; });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(settled).toBe(false);
-        expect(getPCMBufferAsync).toHaveBeenCalledWith('clip.aac', 1, expect.any(Function));
-        finish!(new Int16Array([32767, 0]).buffer);
-        const view = await pcm;
-        expect(view?.length).toBe(2);
-        expect(view?.getData(0)).toBe(1);
-
-        const failed = source.getPCMData(0);
-        finish!();
-        expect(await failed).toBeUndefined();
-    } finally {
-        env.restore();
-        Object.assign(globalThis, { jsb: original });
-    }
-});
-
-test.each([false, true])('uses the existing player when the async native binding is unavailable (JSB=%s)', async (isNative) => {
-    const env = mockEnv('JSB', isNative);
-    const original = globalThis.jsb;
+test('queries before loading read the player as soon as the audio source is loaded', async () => {
+    const node = new Node();
+    const source = node.addComponent(AudioSource);
     const getPCMData = jest.fn(() => undefined);
-    const source = Object.assign(new AudioSource(), { _player: { getPCMData, sampleRate: 44100 } }) as AudioSource;
     try {
-        Object.assign(globalThis, { jsb: { AudioEngine: {} } });
-        expect(await source.getSampleRate()).toBe(44100);
-        expect(await source.getPCMData(0)).toBeUndefined();
+        const pcm = source.getPCMData(0);
+        const rate = source.getSampleRate();
+        Object.assign(source, { _player: { src: 'clip.aac', getPCMData, sampleRate: 44100 } });
+        node.emit('audiosource-loaded');
         expect(getPCMData).toHaveBeenCalledWith(0);
+        await expect(pcm).resolves.toBeUndefined();
+        await expect(rate).resolves.toBe(44100);
     } finally {
-        env.restore();
-        Object.assign(globalThis, { jsb: original });
+        Object.assign(source, { _player: null });
+        node._destroyImmediate();
     }
 });
