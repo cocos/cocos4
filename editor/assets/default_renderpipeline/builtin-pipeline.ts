@@ -146,6 +146,8 @@ export class CameraConfigs {
     // Window
     isMainGameWindow = false;
     renderWindowId = 0;
+    // Cameras sharing a window can require different offscreen attachments.
+    offscreenId: number | string = 0;
     // Camera
     colorName = '';
     depthStencilName = '';
@@ -205,7 +207,7 @@ function addCopyToScreenPass(
     return pass;
 }
 
-export function getPingPongRenderTarget(prevName: string, prefix: string, id: number): string {
+export function getPingPongRenderTarget(prevName: string, prefix: string, id: number | string): string {
     if (prevName.startsWith(prefix)) {
         return `${prefix}${1 - Number(prevName.charAt(prefix.length))}_${id}`;
     } else {
@@ -310,6 +312,21 @@ class ForwardLighting {
             );
         }
     }
+    private _addSpotlightShadowPass(
+        ppl: rendering.BasicPipeline,
+        camera: renderer.scene.Camera,
+        light: renderer.scene.SpotLight,
+        index: number,
+    ): void {
+        const size = ppl.pipelineSceneData.shadows.size;
+        const shadowPass = ppl.addRenderPass(size.x, size.y, 'default');
+        shadowPass.name = `SpotLightShadowPass${index}`;
+        shadowPass.addRenderTarget(`SpotShadowMap${index}`, LoadOp.CLEAR, StoreOp.STORE, new Color(1, 1, 1, 1));
+        shadowPass.addDepthStencil(`SpotShadowDepth${index}`, LoadOp.CLEAR, StoreOp.DISCARD);
+        shadowPass.addQueue(rendering.QueueHint.NONE, 'shadow-caster')
+            .addScene(camera, rendering.SceneFlags.OPAQUE | rendering.SceneFlags.MASK | rendering.SceneFlags.SHADOW_CASTER)
+            .useLightFrustum(light);
+    }
     public addSpotlightShadowPasses(
         ppl: rendering.BasicPipeline,
         camera: renderer.scene.Camera,
@@ -317,14 +334,7 @@ class ForwardLighting {
     ): void {
         let i = 0;
         for (const light of this.shadowEnabledSpotLights) {
-            const shadowMapSize = ppl.pipelineSceneData.shadows.size;
-            const shadowPass = ppl.addRenderPass(shadowMapSize.x, shadowMapSize.y, 'default');
-            shadowPass.name = `SpotLightShadowPass${i}`;
-            shadowPass.addRenderTarget(`SpotShadowMap${i}`, LoadOp.CLEAR, StoreOp.STORE, new Color(1, 1, 1, 1));
-            shadowPass.addDepthStencil(`SpotShadowDepth${i}`, LoadOp.CLEAR, StoreOp.DISCARD);
-            shadowPass.addQueue(rendering.QueueHint.NONE, 'shadow-caster')
-                .addScene(camera, rendering.SceneFlags.OPAQUE | rendering.SceneFlags.MASK | rendering.SceneFlags.SHADOW_CASTER)
-                .useLightFrustum(light);
+            this._addSpotlightShadowPass(ppl, camera, light, i);
             ++i;
             if (i >= maxNumShadowMaps) {
                 break;
@@ -347,6 +357,33 @@ class ForwardLighting {
                 break;
             }
         }
+    }
+
+    public addRemainingSpotlights(
+        ppl: rendering.BasicPipeline,
+        camera: renderer.scene.Camera,
+        pass: rendering.BasicMultisampleRenderPassBuilder,
+        firstLight: number,
+        samples: gfx.SampleCount,
+        viewport: gfx.Viewport,
+        colorName: string,
+        depthStencilName: string,
+    ): rendering.BasicMultisampleRenderPassBuilder {
+        // Each pass can bind only one spot shadow map. Reuse its slot after
+        // the preceding light has been accumulated, keeping the main shadow map intact.
+        for (let i = firstLight; i < this.shadowEnabledSpotLights.length; ++i) {
+            const light = this.shadowEnabledSpotLights[i];
+            this._addSpotlightShadowPass(ppl, camera, light, 0);
+            pass = ppl.addMultisampleRenderPass(viewport.width, viewport.height, samples, 0, 'default');
+            pass.name = 'SpotlightWithShadowMap';
+            pass.setViewport(viewport);
+            pass.addRenderTarget(colorName, LoadOp.LOAD, StoreOp.STORE);
+            pass.addDepthStencil(depthStencilName, LoadOp.LOAD, StoreOp.STORE);
+            pass.addTexture('SpotShadowMap0', 'cc_spotShadowMap');
+            pass.addQueue(rendering.QueueHint.BLEND, 'forward-add')
+                .addScene(camera, rendering.SceneFlags.BLEND, light);
+        }
+        return pass;
     }
 
     // Notice: ForwardLighting cannot handle a lot of lights.
@@ -477,11 +514,12 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // or partial cameras whose color/depth belongs to another viewport.
         const viewport = camera.viewport;
         const ssr = cameraConfigs.settings.ssr;
-        cameraConfigs.enableSSR = !!ssr?.enabled && ssr.intensity > 0
+        const ssrPass = ssr?.enabled && ssr.intensity > 0 ? rendering.getPassID('cc-ssr') : rendering.INVALID_ID;
+        cameraConfigs.enableSSR = ssrPass !== rendering.INVALID_ID
             && pipelineConfigs.supportDepthSample
             && viewport.x === 0 && viewport.y === 0 && viewport.width === 1 && viewport.height === 1
             && forwardNeedClearColor(camera) && !!(camera.clearFlag & ClearFlagBit.DEPTH)
-            && rendering.getPhaseID(rendering.getPassID('default'), 'ssr-receiver') !== rendering.INVALID_ID;
+            && rendering.getPhaseID(ssrPass, 'ssr-receiver') !== rendering.INVALID_ID;
 
         const msaa = cameraConfigs.settings.msaa;
         // WebGL1 uses single-sample targets, so enabling MSAA in the inspector must not disable SSR.
@@ -521,17 +559,21 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
             ? Math.max(Math.floor(nativeHeight * cameraConfigs.shadingScale), 1)
             : nativeHeight;
 
-        // MsaaRadiance
-        if (cameraConfigs.enableMSAA) {
-            ppl.addTexture(`MsaaRadiance${id}`, TextureType.TEX2D, cameraConfigs.radianceFormat, width, height, 1, 1, 1,
+        // Viewport, clear flags and depth consumers can change without a resize.
+        // Register both MSAA paths up front. Unused targets are not allocated.
+        const prepareSSRMSAA = settings.ssr?.enabled && settings.msaa.enabled
+            && !pplConfigs.isWebGL1 && pplConfigs.supportDepthSample;
+        if (cameraConfigs.enableMSAA || prepareSSRMSAA) {
+            const target = cameraConfigs.offscreenId;
+            ppl.addTexture(`MsaaRadiance${target}`, TextureType.TEX2D, cameraConfigs.radianceFormat, width, height, 1, 1, 1,
                 settings.msaa.sampleCount, ResourceFlags.COLOR_ATTACHMENT, ResourceResidency.MEMORYLESS);
-            ppl.addTexture(`MsaaDepthStencil${id}`, TextureType.TEX2D, Format.DEPTH_STENCIL, width, height, 1, 1, 1,
+            ppl.addTexture(`MsaaDepthStencil${target}`, TextureType.TEX2D, Format.DEPTH_STENCIL, width, height, 1, 1, 1,
                 settings.msaa.sampleCount, ResourceFlags.DEPTH_STENCIL_ATTACHMENT, ResourceResidency.MEMORYLESS);
-            if (cameraConfigs.enableSSR) {
+            if (prepareSSRMSAA) {
                 // Only SSR needs to reload the original MSAA samples after resolving opaque color and depth.
-                ppl.addTexture(`SsrMsaaRadiance${id}`, TextureType.TEX2D, cameraConfigs.radianceFormat, width, height, 1, 1, 1,
+                ppl.addTexture(`SsrMsaaRadiance${target}`, TextureType.TEX2D, cameraConfigs.radianceFormat, width, height, 1, 1, 1,
                     settings.msaa.sampleCount, ResourceFlags.COLOR_ATTACHMENT, ResourceResidency.MANAGED);
-                ppl.addTexture(`SsrMsaaDepthStencil${id}`, TextureType.TEX2D, Format.DEPTH_STENCIL, width, height, 1, 1, 1,
+                ppl.addTexture(`SsrMsaaDepthStencil${target}`, TextureType.TEX2D, Format.DEPTH_STENCIL, width, height, 1, 1, 1,
                     settings.msaa.sampleCount, ResourceFlags.DEPTH_STENCIL_ATTACHMENT, ResourceResidency.MANAGED);
             }
         }
@@ -551,7 +593,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         );
 
         // Spot-light shadow maps
-        if (cameraConfigs.enableSingleForwardPass) {
+        if (cameraConfigs.enableSingleForwardPass || prepareSSRMSAA) {
             const count = pplConfigs.mobileMaxSpotLightShadowMaps;
             for (let i = 0; i !== count; ++i) {
                 ppl.addRenderTarget(
@@ -606,11 +648,12 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         this._tryAddReflectionProbePasses(ppl, cameraConfigs, id, mainLight, camera.scene, camera);
 
         const radiancePrefix = cameraConfigs.enableShadingScale ? 'ScaledRadiance' : 'Radiance';
+        const target = cameraConfigs.offscreenId;
         if (cameraConfigs.remainingPasses > 0 || cameraConfigs.enableShadingScale || cameraConfigs.enableSSR) {
-            context.colorName = `${radiancePrefix}0_${id}`;
+            context.colorName = `${radiancePrefix}0_${target}`;
             context.depthStencilName = cameraConfigs.enableShadingScale
-                ? `ScaledSceneDepth_${id}`
-                : `SceneDepth_${id}`;
+                ? `ScaledSceneDepth_${target}`
+                : `SceneDepth_${target}`;
         } else {
             context.colorName = cameraConfigs.colorName;
             context.depthStencilName = cameraConfigs.depthStencilName;
@@ -618,7 +661,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
 
         // Both radiance targets and the sampleable scene depth are already
         // registered on resize. Keep target 0 as input to downstream effects.
-        const ssrOpaqueColor = cameraConfigs.enableSSR ? `${radiancePrefix}1_${id}` : '';
+        const ssrOpaqueColor = cameraConfigs.enableSSR ? `${radiancePrefix}1_${target}` : '';
         const pass = this._addForwardRadiancePasses(
             ppl, pplConfigs, cameraConfigs, id, camera,
             cameraConfigs.width, cameraConfigs.height, mainLight,
@@ -869,25 +912,27 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
 
         if (ssrOpaqueColor) {
             if (enableMSAA) {
-                // Keep per-sample depth testing for transparent geometry close to opaque surfaces.
-                const msaaColor = `SsrMsaaRadiance${id}`;
-                const composite = ppl.addMultisampleRenderPass(width, height, cameraConfigs.settings.msaa.sampleCount, 0, 'default');
-                composite.name = 'MsaaSSRAndTransparency';
-                composite.setViewport(this._viewport);
-                composite.addRenderTarget(msaaColor, LoadOp.LOAD, StoreOp.DISCARD);
-                composite.addDepthStencil(`SsrMsaaDepthStencil${id}`, LoadOp.LOAD, StoreOp.DISCARD);
-                composite.resolveRenderTarget(msaaColor, colorName);
-                this._addSSRReceiver(ppl, composite, camera, cameraConfigs.settings.ssr, ssrOpaqueColor, depthStencilName, true);
-                pass = composite;
+                const msaaColor = `SsrMsaaRadiance${cameraConfigs.offscreenId}`;
+                const samples = cameraConfigs.settings.msaa.sampleCount;
+                const receiver = ppl.addMultisampleRenderPass(width, height, samples, 0, 'cc-ssr');
+                receiver.addRenderTarget(msaaColor, LoadOp.LOAD, StoreOp.STORE);
+                this._addSSRReceiver(ppl, receiver, camera, cameraConfigs.settings.ssr, ssrOpaqueColor, depthStencilName, true);
+
+                // Transparent geometry uses the default layout and the original per-sample depth.
+                const transparent = ppl.addMultisampleRenderPass(width, height, samples, 0, 'default');
+                transparent.addRenderTarget(msaaColor, LoadOp.LOAD, StoreOp.DISCARD);
+                transparent.addDepthStencil(`SsrMsaaDepthStencil${cameraConfigs.offscreenId}`, LoadOp.LOAD, StoreOp.DISCARD);
+                transparent.resolveRenderTarget(msaaColor, colorName);
+                pass = transparent;
             } else {
                 this._addScreenSpaceReflections(ppl, cameraConfigs, camera, ssrOpaqueColor, depthStencilName, colorName);
                 // The single-sample depth can only be attached after the receiver has finished sampling it.
                 pass = ppl.addRenderPass(width, height, 'default');
-                pass.name = 'ForwardTransparentAfterSSR';
-                pass.setViewport(this._viewport);
                 pass.addRenderTarget(colorName, LoadOp.LOAD, StoreOp.STORE);
                 pass.addDepthStencil(depthStencilName, LoadOp.LOAD, depthStencilStoreOp);
             }
+            pass.name = 'ForwardTransparentAfterSSR';
+            pass.setViewport(this._viewport);
             if (cameraConfigs.enableMainLightShadowMap) {
                 pass.addTexture(`ShadowMap${id}`, 'cc_shadowMap');
             }
@@ -925,9 +970,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         copy.addTexture(opaqueColor, 'inputTexture');
         copy.addQueue(rendering.QueueHint.OPAQUE).addFullscreenQuad(copyAndTonemapMaterial, 1);
 
-        const receiver = ppl.addRenderPass(width, height, 'default');
-        receiver.name = 'ScreenSpaceReflections';
-        receiver.setViewport(this._viewport);
+        const receiver = ppl.addRenderPass(width, height, 'cc-ssr');
         receiver.addRenderTarget(outputColor, LoadOp.LOAD, StoreOp.STORE);
         this._addSSRReceiver(ppl, receiver, camera, cameraConfigs.settings.ssr, opaqueColor, sceneDepth, false);
     }
@@ -940,6 +983,8 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         sceneDepth: string,
         multisampled: boolean,
     ): void {
+        receiver.name = 'ScreenSpaceReflections';
+        receiver.setViewport(this._viewport);
         receiver.addTexture(opaqueColor, 'ssrSceneColor');
         receiver.addTexture(sceneDepth, 'ssrSceneDepth');
         const caps = ppl.device.capabilities;
@@ -971,19 +1016,26 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // ----------------------------------------------------------------
         // Forward Lighting (Main Directional Light)
         // ----------------------------------------------------------------
-        let pass: rendering.BasicRenderPassBuilder;
         if (enableMSAA) {
             const prefix = cameraConfigs.enableSSR ? 'SsrMsaa' : 'Msaa';
-            const msaaRadianceName = `${prefix}Radiance${id}`;
-            const msaaDepthStencilName = `${prefix}DepthStencil${id}`;
+            const msaaRadianceName = `${prefix}Radiance${cameraConfigs.offscreenId}`;
+            const msaaDepthStencilName = `${prefix}DepthStencil${cameraConfigs.offscreenId}`;
             const sampleCount = cameraConfigs.settings.msaa.sampleCount;
 
-            const msPass = ppl.addMultisampleRenderPass(width, height, sampleCount, 0, 'default');
+            let msPass = ppl.addMultisampleRenderPass(width, height, sampleCount, 0, 'default');
             msPass.name = 'MsaaForwardPass';
 
             this._buildForwardMainLightPass(msPass, cameraConfigs, id, camera,
                 msaaRadianceName, msaaDepthStencilName, depthStencilStoreOp, mainLight);
 
+            this.forwardLighting.addLightQueues(msPass, camera, pplConfigs.mobileMaxSpotLightShadowMaps);
+            if (cameraConfigs.enableSSR && !pplConfigs.isMobile) {
+                // Offscreen MSAA must preserve desktop forward lighting. Resolve
+                // once after the last additive pass so SSR sees all the lights.
+                msPass = this.forwardLighting.addRemainingSpotlights(ppl, camera, msPass,
+                    pplConfigs.mobileMaxSpotLightShadowMaps, sampleCount, this._viewport,
+                    msaaRadianceName, msaaDepthStencilName);
+            }
             msPass.resolveRenderTarget(msaaRadianceName, colorName);
             if (cameraConfigs.enableSSR) {
                 // SSR reads the resolved opaque pass without redrawing the scene.
@@ -991,22 +1043,14 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                     gfx.ResolveMode.SAMPLE_ZERO, gfx.ResolveMode.SAMPLE_ZERO);
             }
 
-            pass = msPass;
-        } else {
-            pass = ppl.addRenderPass(width, height, 'default');
-            pass.name = 'ForwardPass';
-
-            this._buildForwardMainLightPass(pass, cameraConfigs, id, camera,
-                colorName, depthStencilName, depthStencilStoreOp, mainLight);
+            return msPass;
         }
-        assert(pass !== undefined);
 
-        // Forward Lighting (Additive Lights)
-        this.forwardLighting.addLightQueues(
-            pass,
-            camera,
-            pplConfigs.mobileMaxSpotLightShadowMaps,
-        );
+        const pass = ppl.addRenderPass(width, height, 'default');
+        pass.name = 'ForwardPass';
+        this._buildForwardMainLightPass(pass, cameraConfigs, id, camera,
+            colorName, depthStencilName, depthStencilStoreOp, mainLight);
+        this.forwardLighting.addLightQueues(pass, camera, pplConfigs.mobileMaxSpotLightShadowMaps);
 
         return pass;
     }
@@ -1172,7 +1216,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         }
 
         const { width, height, settings: { bloom } } = cameraConfigs;
-        const id = window.renderWindowId;
+        const id = cameraConfigs.offscreenId;
         const format = cameraConfigs.radianceFormat;
 
         if (bloom.type === BloomType.KawaseDualFilter) {
@@ -1185,11 +1229,13 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
             }
         } else if (bloom.type === BloomType.MipmapFilter) {
             const iterations = bloom.iterations;
+            const down: RenderTextureDesc[] = [];
+            const up: RenderTextureDesc[] = [];
             for (let i = 0; i !== iterations + 1; ++i) {
                 // DownSample
                 if (i < iterations) {
                     const scale = Math.pow(0.5, i + 2);
-                    this._bloomDownSampleTexDescs[i] = this.createTexture(
+                    down[i] = this.createTexture(
                         ppl,
                         `DownSampleColor${id}${i}`,
                         downSize(width, scale),
@@ -1199,7 +1245,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
                 // UpSample
                 if (i < iterations - 1) {
                     const scale = Math.pow(0.5, iterations - i - 1);
-                    this._bloomUpSampleTexDescs[i] = this.createTexture(
+                    up[i] = this.createTexture(
                         ppl,
                         `UpSampleColor${id}${i}`,
                         downSize(width, scale),
@@ -1207,9 +1253,9 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
                         format);
                 }
             }
-            this._originalColorDesc = this.createTexture(ppl, `OriginalColor${id}`, width, height, format);
-            this._prefilterTexDesc = this.createTexture(ppl, `PrefilterColor${id}`,
+            const prefilter = this.createTexture(ppl, `PrefilterColor${id}`,
                 downSize(width, 0.5), downSize(height, 0.5), format);
+            this._mipmapTargets.set(id, { prefilter, down, up });
         }
     }
     private createTexture(
@@ -1236,7 +1282,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         assert(cameraConfigs.remainingPasses >= 0);
 
         const bloom = cameraConfigs.settings.bloom;
-        const id = camera.window.renderWindowId;
+        const id = cameraConfigs.offscreenId;
 
         switch (bloom.type) {
             case BloomType.KawaseDualFilter: {
@@ -1275,7 +1321,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         cameraConfigs: CameraConfigs & Readonly<BloomPassConfigs>,
         settings: PipelineSettings,
         bloomMaterial: Material,
-        id: number,
+        id: number | string,
         width: number,
         height: number,
         radianceName: string,
@@ -1388,7 +1434,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         cameraConfigs: CameraConfigs & Readonly<BloomPassConfigs>,
         settings: PipelineSettings,
         bloomMaterial: Material,
-        id: number,
+        id: number | string,
         width: number,
         height: number,
         radianceName: string,
@@ -1398,7 +1444,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         this._bloomParams.x = 0; // unused
         this._bloomParams.z = settings.bloom.threshold;
         this._bloomParams.w = settings.bloom.intensity;
-        const prefilterInfo = this._prefilterTexDesc;
+        const { prefilter: prefilterInfo, down: downSampleInfos, up: upSampleInfos } = this._mipmapTargets.get(id)!;
 
         // Prefilter pass
         let currSamplePass = this._addPass(
@@ -1413,7 +1459,6 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         currSamplePass.addTexture(radianceName, 'mainTexture');
         currSamplePass.setVec4('bloomParams', this._bloomParams);
 
-        const downSampleInfos = this._bloomDownSampleTexDescs;
         // Downsample passes
         for (let i = 0; i < downSampleInfos.length; ++i) {
             const currInfo = downSampleInfos[i];
@@ -1434,7 +1479,6 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
             currSamplePass.setVec4('bloomParams', this._bloomTexSize);
         }
         const lastIndex = downSampleInfos.length - 1;
-        const upSampleInfos = this._bloomUpSampleTexDescs;
         // Upsample passes
         for (let i = 0; i < upSampleInfos.length; i++) {
             const currInfo = upSampleInfos[i];
@@ -1484,11 +1528,12 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
     private readonly _bloomHeights: Array<number> = [];
     private readonly _bloomTexNames: Array<string> = [];
 
-    // Mipmap Bloom
-    private readonly _bloomUpSampleTexDescs: Array<RenderTextureDesc> = [];
-    private readonly _bloomDownSampleTexDescs: Array<RenderTextureDesc> = [];
-    private _prefilterTexDesc: RenderTextureDesc = { name: '', width: 0, height: 0 };
-    private _originalColorDesc: RenderTextureDesc = { name: '', width: 0, height: 0 };
+    // A later camera's resize must not replace the first camera's mip chain.
+    private readonly _mipmapTargets = new Map<number | string, {
+        prefilter: RenderTextureDesc;
+        down: RenderTextureDesc[];
+        up: RenderTextureDesc[];
+    }>();
 }
 
 export interface ToneMappingPassConfigs {
@@ -1552,7 +1597,7 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
                 cameraConfigs.width, cameraConfigs.height,
                 context.colorName, cameraConfigs.colorName);
         } else {
-            const id = cameraConfigs.renderWindowId;
+            const id = cameraConfigs.offscreenId;
             const ldrColorPrefix = cameraConfigs.enableShadingScale
                 ? `ScaledLdrColor`
                 : `LdrColor`;
@@ -1651,7 +1696,7 @@ export class BuiltinFXAAPassBuilder implements rendering.PipelinePassBuilder {
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
 
-        const id = cameraConfigs.renderWindowId;
+        const id = cameraConfigs.offscreenId;
         const ldrColorPrefix = cameraConfigs.enableShadingScale
             ? `ScaledLdrColor`
             : `LdrColor`;
@@ -1867,6 +1912,8 @@ if (rendering) {
         private readonly _viewport = new Viewport();
         private readonly _configs = new PipelineConfigs();
         private readonly _cameraConfigs = new CameraConfigs();
+        private readonly _attachmentGroups = new Map<number, string[]>();
+        private readonly _offscreenIds = new WeakMap<renderer.scene.Camera, number | string>();
         // Materials
         private readonly _copyAndTonemapMaterial = new Material();
 
@@ -1940,6 +1987,7 @@ if (rendering) {
             // Window
             cameraConfigs.isMainGameWindow = isMainGameWindow;
             cameraConfigs.renderWindowId = window.renderWindowId;
+            cameraConfigs.offscreenId = this._offscreenIds.get(camera) ?? cameraConfigs.renderWindowId;
 
             // Camera
             cameraConfigs.colorName = window.colorName;
@@ -2013,15 +2061,29 @@ if (rendering) {
 
             this._setupCameraConfigs(ppl, camera, this._configs, this._cameraConfigs);
 
-            // Render Window (UI)
-            const id = window.renderWindowId;
-
+            const windowId = window.renderWindowId;
             ppl.addRenderWindow(this._cameraConfigs.colorName,
                 Format.RGBA8, nativeWidth, nativeHeight, window,
                 this._cameraConfigs.depthStencilName);
 
-            const width = this._cameraConfigs.width;
-            const height = this._cameraConfigs.height;
+            // Resize events for a window are dispatched together before setup.
+            // Share compatible targets and reuse the same slots across resizes
+            // instead of permanently adding a graph entry for every resolution.
+            const { width, height, radianceFormat, settings: { msaa, bloom } } = this._cameraConfigs;
+            const mipCount = bloom.enabled && bloom.type === BloomType.MipmapFilter ? bloom.iterations : 0;
+            const signature = `${width}x${height}_${radianceFormat}_${msaa.enabled ? msaa.sampleCount : 1}_${mipCount}`;
+            let groups = this._attachmentGroups.get(windowId);
+            if (!groups) {
+                groups = [];
+                this._attachmentGroups.set(windowId, groups);
+            }
+            let slot = groups.indexOf(signature);
+            if (slot < 0) {
+                slot = groups.push(signature) - 1;
+            }
+            const id = slot === 0 ? windowId : `${windowId}_${slot}`;
+            this._cameraConfigs.offscreenId = id;
+            this._offscreenIds.set(camera, id);
 
             if (this._cameraConfigs.enableShadingScale) {
                 ppl.addDepthStencil(`ScaledSceneDepth_${id}`, Format.DEPTH_STENCIL, width, height);
@@ -2036,8 +2098,8 @@ if (rendering) {
                 ppl.addRenderTarget(`LdrColor0_${id}`, Format.RGBA8, width, height);
                 ppl.addRenderTarget(`LdrColor1_${id}`, Format.RGBA8, width, height);
             }
-            ppl.addRenderTarget(`UiColor0_${id}`, Format.RGBA8, nativeWidth, nativeHeight);
-            ppl.addRenderTarget(`UiColor1_${id}`, Format.RGBA8, nativeWidth, nativeHeight);
+            ppl.addRenderTarget(`UiColor0_${windowId}`, Format.RGBA8, nativeWidth, nativeHeight);
+            ppl.addRenderTarget(`UiColor1_${windowId}`, Format.RGBA8, nativeWidth, nativeHeight);
 
             for (const builder of this._passBuilders) {
                 if (builder.windowResize) {
@@ -2046,6 +2108,7 @@ if (rendering) {
             }
         }
         setup(cameras: renderer.scene.Camera[], ppl: rendering.BasicPipeline): void {
+            this._attachmentGroups.clear();
             // TODO(zhouzhenglong): Make default effect asset loading earlier and remove _initMaterials
             if (this._initMaterials(ppl)) {
                 return;

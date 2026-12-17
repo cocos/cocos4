@@ -1665,18 +1665,42 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
         resetPassMGState();
         if (DEBUG) {
             if (!this._compiler) {
-                this._compiler = new Compiler(this, this._renderGraph, this._resourceGraph, this._lg);
+                this._compiler = new Compiler(this._renderGraph, this._resourceGraph, this._lg);
             }
             this._compiler.compile(this._renderGraph);
         }
+        // Track live resources after culling, also in builds without the debug compiler.
+        // Resolve targets and sampled textures need not appear as raster attachments.
+        const used = this._resourceUses;
+        used.clear();
         this._renderGraph.x.forEach((vert, v) => {
-            if (vert.t !== RenderGraphValue.RasterPass) {
+            if (vert.t === RenderGraphValue.Copy) {
+                for (const upload of (vert.j as CopyPass).uploadPairs) {
+                    used.add(upload.target);
+                }
+                return;
+            }
+            if (vert.t !== RenderGraphValue.RasterPass && vert.t !== RenderGraphValue.Compute) {
                 return;
             }
             if (DEBUG && !this._renderGraph!.getValid(v)) {
                 return;
             }
-            genHashValue(vert.j as RasterPass);
+            for (const name of (vert.j as RasterPass | ComputePass).computeViews.keys()) {
+                used.add(name);
+            }
+            if (vert.t === RenderGraphValue.RasterPass) {
+                const pass = vert.j as RasterPass;
+                for (const name of pass.rasterViews.keys()) {
+                    used.add(name);
+                }
+                for (const subpass of pass.subpassGraph._subpasses) {
+                    for (const pair of subpass.resolvePairs) {
+                        used.add(pair.target);
+                    }
+                }
+                genHashValue(pass);
+            }
         });
     }
 
@@ -1790,7 +1814,7 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
         return this._lg;
     }
 
-    get resourceUses (): string[] {
+    get resourceUses (): ReadonlySet<string> {
         return this._resourceUses;
     }
 
@@ -1836,7 +1860,7 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
     private _lightingMode = LightingMode.DEFAULT;
     private _profiler: Model | null = null;
     private _cameras: Camera[] = [];
-    private _resourceUses: string[] = [];
+    private readonly _resourceUses = new Set<string>();
 
     private readonly _resourceGraph: ResourceGraph = new ResourceGraph();
     private _renderGraph: RenderGraph | null = null;

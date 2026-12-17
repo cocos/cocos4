@@ -145,17 +145,11 @@ import { LightResource, SceneCulling } from './scene-culling';
 import { Pass, RenderScene } from '../../render-scene';
 import { WebProgramLibrary } from './web-program-library';
 import { recordCommand, RenderQueue as RenderExeQueue } from './web-pipeline-types';
+import type { WebPipeline } from './web-pipeline';
 import { SpotLight, SphereLight } from '../../render-scene/scene';
 
 class ResourceVisitor implements ResourceGraphVisitor {
-    name: string;
-    constructor (resName = '') {
-        this.name = resName;
-        if (context) {
-            const ppl = context.pipeline as any;
-            ppl.resourceUses.push(resName);
-        }
-    }
+    name = '';
     set resName (value: string) {
         this.name = value;
     }
@@ -1684,8 +1678,7 @@ export class Executor {
     }
 
     private _removeDeviceResource (): void {
-        const pipeline: any = context.pipeline;
-        const resourceUses = pipeline.resourceUses;
+        const resourceUses = (context.pipeline as WebPipeline).resourceUses;
         const deletes: string[] = [];
         const deviceTexs = context.deviceTextures;
         for (const [name, dTex] of deviceTexs) {
@@ -1700,7 +1693,7 @@ export class Executor {
                     continue;
                 }
             }
-            if (!resourceUses.includes(name)) {
+            if (!resourceUses.has(name)) {
                 switch (trait.residency) {
                 case ResourceResidency.MANAGED:
                     deletes.push(name);
@@ -1719,7 +1712,7 @@ export class Executor {
         for (const [name, dBuff] of deviceBuffs) {
             const resId = context.resourceGraph.vertex(name);
             const trait = context.resourceGraph.getTraits(resId);
-            if (!resourceUses.includes(name)) {
+            if (!resourceUses.has(name)) {
                 switch (trait.residency) {
                 case ResourceResidency.MANAGED:
                     deletesBuff.push(name);
@@ -1732,7 +1725,6 @@ export class Executor {
             deviceBuffs.get(name)!.release();
             deviceBuffs.delete(name);
         }
-        resourceUses.length = 0;
     }
 
     execute (rg: RenderGraph): void {

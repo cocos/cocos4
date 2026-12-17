@@ -246,7 +246,9 @@ void CCMTLCommandBuffer::beginRenderPass(RenderPass *renderPass, Framebuffer *fb
                     mtlRenderPassDescriptor.colorAttachments[color].resolveLevel = 0;
                     mtlRenderPassDescriptor.colorAttachments[color].resolveSlice = 0;
                     mtlRenderPassDescriptor.colorAttachments[color].resolveDepthPlane = 0;
-                    mtlRenderPassDescriptor.colorAttachments[color].storeAction = MTLStoreActionMultisampleResolve;
+                    // A later pass can LOAD the original samples after the resolved color
+                    // has been sampled by SSR. Resolve alone leaves those samples undefined.
+                    mtlRenderPassDescriptor.colorAttachments[color].storeAction = mu::toMTLMSAAStoreAction(colorAttachments[color].storeOp);
                 } else {
                     mtlRenderPassDescriptor.colorAttachments[color].storeAction = mu::isFramebufferFetchSupported() ? mu::toMTLStoreAction(colorAttachments[color].storeOp) : MTLStoreActionStore;
                 }

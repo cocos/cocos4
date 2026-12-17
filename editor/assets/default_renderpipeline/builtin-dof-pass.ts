@@ -213,7 +213,7 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         pplConfigs: Readonly<PipelineConfigs>,
         cameraConfigs: Readonly<CameraConfigs & DofPassConfigs>,
         window: renderer.RenderWindow): void {
-        const id = window.renderWindowId;
+        const id = cameraConfigs.offscreenId;
         if (cameraConfigs.enableDof) {
             ppl.addRenderTarget(`DofRadiance${id}`,
                 cameraConfigs.radianceFormat,
@@ -246,7 +246,7 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
                 ? `ScaledRadiance`
                 : `Radiance`;
             const outputRadianceName = getPingPongRenderTarget(
-                context.colorName, prefix, cameraConfigs.renderWindowId);
+                context.colorName, prefix, cameraConfigs.offscreenId);
             const inputRadianceName = context.colorName;
             context.colorName = outputRadianceName;
             return this._addDepthOfFieldPasses(ppl, pplConfigs,
@@ -281,7 +281,7 @@ export class BuiltinDepthOfFieldPass extends BuiltinPipelinePassBuilder
         this._cocTexSize.z = width;
         this._cocTexSize.w = height;
 
-        const id = cameraConfigs.renderWindowId;
+        const id = cameraConfigs.offscreenId;
         const tempRadiance = `DofRadiance${id}`;
 
         // Blur Pass

@@ -164,7 +164,11 @@ export class BuiltinPipelineSettings extends Component {
         type: CCBoolean,
     })
     set shadingScaleEnable(value: boolean) {
+        if (this._settings.enableShadingScale === value) {
+            return;
+        }
         this._settings.enableShadingScale = value;
+        rendering?.forceResizeAllWindows();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -181,7 +185,13 @@ export class BuiltinPipelineSettings extends Component {
         slide: true,
     })
     set shadingScale(value: number) {
+        if (this._settings.shadingScale === value) {
+            return;
+        }
         this._settings.shadingScale = value;
+        if (this._settings.enableShadingScale) {
+            rendering?.forceResizeAllWindows();
+        }
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -242,13 +252,7 @@ export class BuiltinPipelineSettings extends Component {
         slide: true,
     })
     set ssrIntensity(value: number) {
-        const ssr = this._ssr;
-        const previous = ssr.intensity;
-        ssr.intensity = clamp01(value);
-        // Zero intensity skips SSR, so its MSAA targets may not be registered yet.
-        if (previous === 0 && ssr.intensity > 0) {
-            this._resizeForMultisampleReflections();
-        }
+        this._ssr.intensity = clamp01(value);
     }
     get ssrIntensity(): number {
         return this._ssr.intensity;
