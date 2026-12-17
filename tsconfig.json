@@ -59,6 +59,7 @@
   "include": [
       "exports/**/*.ts",
       "cocos/physics-2d/box2d-v3/disabled.ts",
+      "cocos/physics-2d/box2d-v3/loader.jsb.ts",
       "cocos/physics-2d/framework/box2d-v3-support-disabled.ts",
       "cocos/physics-2d/framework/components/colliders/capsule-collider-2d-disabled.ts",
       "cocos/physics-2d/framework/components/joints/joint-2d-base-disabled.ts",

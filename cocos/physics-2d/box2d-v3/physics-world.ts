@@ -33,6 +33,8 @@ import type { Collider2D, IPhysics2DHitEvent, RaycastResult2D, RigidBody2D, Shap
 import type { IPhysics2DWorldManifold } from '../spec/i-physics-contact';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
 import { getBox2D3Api, WorldProperty } from './api';
+import type { Box2D3Buffer, Box2D3Scratch } from './api';
+import { createScratch } from './loader';
 import { Box2D3Contact } from './contact';
 import type { Box2D3ContactMaterial } from './contact';
 import type { Box2D3Joint } from './joints';
@@ -83,7 +85,7 @@ export class Box2D3World implements IPhysicsWorld {
     readonly api = getBox2D3Api();
     readonly bodies = new Set<Box2D3RigidBody>();
     readonly staticShapes = new Set<Box2D3Shape>();
-    readonly scratch: number;
+    private readonly _scratch: Box2D3Scratch;
     readonly supportsJointBreakEvents = true;
 
     private _worldId: number;
@@ -103,13 +105,16 @@ export class Box2D3World implements IPhysicsWorld {
         if (!this._worldId) {
             throw new Error('Box2D v3 failed to allocate a physics world.');
         }
-        this.scratch = this.api.b2v3_alloc(SCRATCH_WORDS * Float32Array.BYTES_PER_ELEMENT);
-        if (!this.scratch) {
+        const scratch = createScratch(this.api, SCRATCH_WORDS * Float32Array.BYTES_PER_ELEMENT);
+        if (!scratch) {
             this.api.b2v3_worldDestroy(this._worldId);
-            throw new Error('Box2D v3 failed to allocate temporary WASM storage.');
+            throw new Error('Box2D v3 failed to allocate temporary storage.');
         }
+        this._scratch = scratch;
         this._refreshViews();
     }
+
+    get scratch (): Box2D3Buffer { return this._scratch.address; }
 
     get impl (): number { return this._worldId; }
 
@@ -122,10 +127,10 @@ export class Box2D3World implements IPhysicsWorld {
     }
 
     private _refreshViews (): void {
-        const buffer = this.api.memory.buffer;
+        const { buffer, byteOffset } = this._scratch;
         if (!this._floats || this._floats.buffer !== buffer) {
-            this._floats = new Float32Array(buffer, this.scratch, SCRATCH_WORDS);
-            this._uints = new Uint32Array(buffer, this.scratch, SCRATCH_WORDS);
+            this._floats = new Float32Array(buffer, byteOffset, SCRATCH_WORDS);
+            this._uints = new Uint32Array(buffer, byteOffset, SCRATCH_WORDS);
         }
     }
 
@@ -153,7 +158,7 @@ export class Box2D3World implements IPhysicsWorld {
         for (const body of this.bodies) body.detach();
         for (const shape of this.staticShapes) shape.detach();
         this.api.b2v3_worldDestroy(this._worldId);
-        this.api.b2v3_free(this.scratch);
+        this._scratch.release?.();
         this._worldId = 0;
         this._groundBody = 0;
         this.bodies.clear();

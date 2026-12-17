@@ -362,12 +362,12 @@
             "overrides": {}
         },
         {
-            "test": "['BUILD', 'PREVIEW'].includes(context.mode) && ((f) => { if (f.USE_BOX2D_V3 && !f.USE_LEGACY_PHYSICS_2D && !(f.HTML5 || f.ANDROID || f.MAC || f.WINDOWS || f.LINUX || f.OHOS || f.WECHAT || f.BYTEDANCE)) throw new Error('Box2D v3 is not supported on ' + context.platform + '. Select a supported 2D physics backend.'); })(context.buildTimeConstants)",
+            "test": "['BUILD', 'PREVIEW'].includes(context.mode) && ((f) => { if (f.USE_BOX2D_V3 && !f.USE_LEGACY_PHYSICS_2D && !(f.HTML5 || f.NATIVE || f.WECHAT || f.BYTEDANCE)) throw new Error('Box2D v3 is not supported on ' + context.platform + '. Select a supported 2D physics backend.'); })(context.buildTimeConstants)",
             "isVirtualModule": false,
             "overrides": {}
         },
         {
-            "test": "['BUILD', 'PREVIEW'].includes(context.mode) && ((f) => { if (f.USE_BOX2D_V3 && !f.USE_LEGACY_PHYSICS_2D && f.NATIVE_CODE_BUNDLE_MODE === 0) throw new Error('Box2D v3 requires WebAssembly. Set the native code bundle mode to wasm or both.'); })(context.buildTimeConstants)",
+            "test": "['BUILD', 'PREVIEW'].includes(context.mode) && ((f) => { if (f.USE_BOX2D_V3 && !f.USE_LEGACY_PHYSICS_2D && !f.NATIVE && f.NATIVE_CODE_BUNDLE_MODE === 0) throw new Error('Box2D v3 requires WebAssembly. Set the native code bundle mode to wasm or both.'); })(context.buildTimeConstants)",
             "isVirtualModule": false,
             "overrides": {}
         },
@@ -392,6 +392,7 @@
             "test": "context.buildTimeConstants.NATIVE",
             "isVirtualModule": false,
             "overrides": {
+                "cocos/physics-2d/box2d-v3/loader.ts": "cocos/physics-2d/box2d-v3/loader.jsb.ts",
                 "cocos/rendering/index.ts": "cocos/rendering/index.jsb.ts",
                 "cocos/rendering/render-pipeline.ts": "cocos/rendering/render-pipeline.jsb.ts",
                 "cocos/rendering/render-stage.ts": "cocos/rendering/render-stage.jsb.ts",

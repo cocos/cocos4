@@ -137,25 +137,21 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
         const api = world.api;
         const params = this.getParameters();
         const bodyBId = bodyB?.impl ?? world.groundBody;
-        const pointer = api.b2v3_alloc(params.length * Float32Array.BYTES_PER_ELEMENT);
-        try {
-            new Float32Array(api.memory.buffer, pointer, params.length).set(params);
-            this._id = api.b2v3_jointCreate(
-                this._kind,
-                bodyA.impl,
-                bodyBId,
-                joint.anchor.x / PTM,
-                joint.anchor.y / PTM,
-                joint.connectedAnchor.x / PTM,
-                joint.connectedAnchor.y / PTM,
-                this.frameAngleA,
-                this.frameAngleB,
-                Number(joint.collideConnected),
-                pointer,
-            );
-        } finally {
-            api.b2v3_free(pointer);
-        }
+        // The C bridge consumes all parameters synchronously (at most six floats).
+        world.floats.set(params);
+        this._id = api.b2v3_jointCreate(
+            this._kind,
+            bodyA.impl,
+            bodyBId,
+            joint.anchor.x / PTM,
+            joint.anchor.y / PTM,
+            joint.connectedAnchor.x / PTM,
+            joint.connectedAnchor.y / PTM,
+            this.frameAngleA,
+            this.frameAngleB,
+            Number(joint.collideConnected),
+            world.scratch,
+        );
         if (!this._id) {
             return;
         }

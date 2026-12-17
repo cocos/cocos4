@@ -1038,8 +1038,8 @@ module.exports = link(mixin({
             description: "The existing Box2D v2 backend from the pinned Cocos engine external libraries.",
         },
         physics_2d_box2d_v3: {
-            label: "Box2D 3.2.0 (WASM, Experimental)",
-            description: "Requires WebAssembly on Web, Android, macOS, Windows, Linux, OHOS, WeChat Mini Games or ByteDance Mini Games. Choose v2 or v3 at build time. Review solver settings, joints and contact callbacks when migrating from v2.",
+            label: "Box2D 3.2.0 (Experimental)",
+            description: "Native builds compile Box2D v3 and use JSB. Web, WeChat Mini Games and ByteDance Mini Games require WebAssembly. Choose v2 or v3 at build time. Review solver settings, joints and contact callbacks when migrating from v2.",
         },
         physics_2d_box2d_jsb: {
             label: "Box2D 2.4.0 (Native JSB)",

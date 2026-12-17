@@ -2,23 +2,39 @@
 
 本表以 [physics-2d-framework 的公开导出](../../cocos/physics-2d/framework/index.ts)为准。JS、WASM 和 v3 分别对应 `box2d`、`box2d-wasm` 和 `box2d-v3`。Jest 以引擎组件和场景入口创建测试对象，使用实际 JS 求解器及两份 WASM 二进制。表中分别记录运行效果、接口回读和待测边界。
 
-在 Creator 的「功能裁剪 → 2D 物理系统」中单选后端，默认仍为 Box2D v2 JS。切换版本需要重新构建。要对比同一场景，请分别构建两份产物。编辑器保留组件元数据，游戏构建和预览按选择裁剪。只有选择 v3 时才保留 v3 加载器、WASM、`CapsuleCollider2D`、`ECapsuleDirection2D` 和关节断裂功能。跨版本脚本应先检查对应的 `supports…` 能力，胶囊组件只用于 v3 资源。
+在 Creator 的「功能裁剪 → 2D 物理系统」中单选后端，默认仍为 Box2D v2 JS。切换版本需要重新构建。要对比同一场景，请分别构建两份产物。编辑器保留组件元数据，游戏构建和预览按选择裁剪。只有选择 v3 时才保留对应平台的 v3 后端、`CapsuleCollider2D`、`ECapsuleDirection2D` 和关节断裂功能。跨版本脚本应先检查对应的 `supports…` 能力，胶囊组件只用于 v3 资源。
 
 直接使用 ccbuild 时，v3 与单个旧后端混选会报错。全功能扫描同时包含 Builtin、v2 JS 和 v2 WASM，沿用旧后端并裁掉 v3。源码测试可以在同一进程中比较多个后端。[构建选择测试](box2d-v3-build.test.ts) · [构建产物规则](../package-checks/box2d.cjs)
 
 ### Box2D 3.2.0 平台验证
 
-选择 v3 时将 `nativeCodeBundleMode` 设为 `wasm` 或 `both`。v3 只提供 WASM，`both` 不提供 v3 的 asm.js 回退。小游戏构建请关闭使用全功能引擎缓存的「分离引擎」选项，可单独开启「WASM 分包」。启动时由 [v3 加载器](../../cocos/physics-2d/box2d-v3/instantiate.ts) 等待分包就绪并加载 external 中的预编译文件。宿主缺少所需接口时初始化失败，不会自动切换到 v2。
+#### 原生 JSB
+
+在「功能裁剪 → 2D 物理系统」中单选 Box2D 3.2.0，重新生成并编译原生工程。构建器根据 [模块配置](../../editor/engine-features/render-config.json) 写入 `USE_BOX2D_V3=ON` 和 `USE_BOX2D_JSB=OFF`。后者是 v2 的开关。手动配置 CMake 时也应保持互斥。两个开关同时开启会在配置阶段报错。
+
+[原生 CMake](../../native/cocos/bindings/manual/box2d-v3/CMakeLists.txt) 从 `cocos-engine-external@v4.0.0-11` 的 `sources/box2d-v3/src` 编译 C17 源码。若缓存过早期同名 tag，请刷新至 [856d4cbf](https://github.com/cocos/cocos-engine-external/commit/856d4cbf7c711fbca8a2a7e8743eda776798a3c3)。早期的两个快照都缺少关节溢出求解器的断裂事件修复，原生 v3 配置时会识别旧版 `joint.c` 并提示刷新。
+
+[原生桥](../../native/cocos/bindings/manual/box2d-v3/native-bridge.c) 复用同一仓库 `emscripten/box2d-v3/native/bridge.c` 中的接触、查询和关节逻辑。原生编译时仅将导出标记定义为空，不调用 Emscripten。链接后由 [JSB 注册](../../native/cocos/bindings/manual/jsb_box2d_v3.cpp) 向 JS 暴露 `b2v3jsb`。
+
+[原生加载器](../../cocos/physics-2d/box2d-v3/loader.jsb.ts) 在构建时替换 WASM 加载器。已有脚本仍可等待 `loadWasmModuleBox2DV3()`，在原生平台它只检查并取得 JSB 接口，不读取 WASM。此路径与 `nativeCodeBundleMode` 无关，保留了 iOS 和 OpenHarmony 原有的 `--jitless` 配置。缺少原生绑定时会明确报错，不会切换版本。
+
+世界、刚体、形状和关节使用带世代号的整数句柄。每个物理世界用一个 64 字节的 `ArrayBuffer` 传递顶点、关节参数和查询结果，C 只在调用期间借用缓冲区。JSB 不向脚本开放指针分配和释放函数。正常销毁时由世界回收物理对象，脚本虚拟机退出前再清理仍存活的世界。[JSB 加载与缓冲区测试](box2d-v3-jsb.test.ts) · [原生生命周期测试](../../native/tests/unit-test/src/box2d_v3_test.cpp)
+
+#### Web 和小游戏
+
+Web、微信小游戏和抖音小游戏仍使用 [WASM 加载器](../../cocos/physics-2d/box2d-v3/loader.ts)。将 `nativeCodeBundleMode` 设为 `wasm` 或 `both`。两个模式都需要 WebAssembly。小游戏请关闭使用全功能引擎缓存的「分离引擎」选项，可单独开启「WASM 分包」。宿主缺少所需接口时会拒绝初始化。
 
 | 目标 | 验证内容与边界 |
 | --- | --- |
+| macOS | ARM64 原生应用在禁用 WebAssembly 的环境运行两组组件场景，并直接调用 47 个 JSB 入口。 |
+| iOS | iPhoneOS ARM64 未签名应用编译和链接通过。iOS 26.5 ARM64 模拟器通过两组场景共 56 项断言、47 个 JSB 入口、绑定缺失重试和 3 次脚本虚拟机重启。iPhone 真机待验。 |
+| Android | Android 11 ARM64 模拟器在禁用 WebAssembly 后通过两组场景共 52 项断言、47 个 JSB 入口和绑定缺失重试。ARMv7 验证 C 库编译与链接。真机待验。 |
+| Windows、Linux、OHOS、OpenHarmony | 已检查 ccbuild 输出及裁剪。另以 clang-cl 和 MinGW 交叉编译 Windows x64 物理库。正式 MSVC 和这些目标上的完整应用运行待验。 |
 | Web | 单后端压缩包运行组件和查询测试。 |
-| Android、macOS | 原生 V8 通过 [原生 PAL](../../pal/wasm/wasm-native.js) 实例化 WASM。Android ARM64 模拟器和 macOS ARM64 原生程序均在关闭 v2 JSB 后完成 `game.init()` 和两组场景测试。Android 真机待验。 |
-| Windows、Linux、OHOS | 已验证 ccbuild 输出及裁剪。原生应用运行待验。此处的 `OHOS` 与 `OPEN_HARMONY` 是两个不同的构建目标。 |
-| 微信小游戏 | 开发者工具中使用真实 `WXWebAssembly`，主包、普通分包和 Brotli 分包各运行 180 步。游客模式测试入口补充了全局对象别名，使用空渲染后端。若分包已就绪但 URL 模块未注册，仅在微信分包里检查实际的 `.wasm` 和 `.wasm.br` 文件。[分包回归测试](box2d-v3-wechat.test.ts) |
+| 微信小游戏 | 此前在开发者工具中使用真实 `WXWebAssembly`，主包、普通分包和 Brotli 分包各运行 180 步。游客模式测试入口补充了全局对象别名，使用空渲染后端。[分包回归测试](box2d-v3-wechat.test.ts) |
 | 抖音小游戏 | 普通包和 Brotli 分包使用 Cocos 适配器及模拟宿主验证。真实开发者工具和设备运行待验。[加载器回归测试](box2d-v3-loader.test.ts) |
 
-iOS 和 OpenHarmony 原生 V8 当前启用 [`--jitless`](../../native/cocos/bindings/jswrapper/v8/ScriptEngine.cpp)，[原生平台能力表](../../pal/system-info/native/system-info.js) 也关闭了 WASM。上述两个原生目标及未接入的小游戏平台不开放 v3。小游戏通过 [小游戏 PAL](../../pal/wasm/wasm-minigame.js) 调用宿主提供的接口，需要独立验证各设备端。这里的运行结果不覆盖 Creator 完整导出和小游戏真机。
+这轮验证通过 ccbuild 和引擎原生模板生成测试应用，未覆盖 Creator 完整导出、手机真机或商店签名。使用原生单元测试工程时启用 `USE_BOX2D_V3`，可用 `--gtest_filter=Box2DV3.*` 验证清理和关节断裂。
 
 执行方式如下。
 

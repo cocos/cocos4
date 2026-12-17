@@ -1016,8 +1016,8 @@ module.exports = link(mixin({
             description: "Cocos 引擎固定版本外部依赖提供的 Box2D v2 后端。",
         },
         physics_2d_box2d_v3: {
-            label: "Box2D 3.2.0（WASM，实验性）",
-            description: "需要支持 WebAssembly 的运行环境。支持 Web、Android、macOS、Windows、Linux、OHOS、微信小游戏和抖音小游戏。与 Box2D v2 互斥，构建后不能切换版本。迁移时请检查求解设置、关节和接触回调。",
+            label: "Box2D 3.2.0（实验性）",
+            description: "原生平台通过 JSB 调用随应用编译的 Box2D v3。Web、微信小游戏和抖音小游戏需要 WebAssembly。与 Box2D v2 互斥，切换版本需要重新构建。迁移时请检查求解设置、关节和接触回调。",
         },
         physics_2d_box2d_jsb: {
             label: "Box2D 2.4.0（原生 JSB）",

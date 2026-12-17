@@ -3,11 +3,12 @@ import { StatsQuery } from '@cocos/ccbuild';
 
 const engine = resolve(__dirname, '../..');
 const v3 = 'physics-2d-box2d-v3';
-const supported: StatsQuery.ConstantManager.PlatformType[] = [
-    'HTML5', 'ANDROID', 'MAC', 'WINDOWS', 'LINUX', 'OHOS', 'WECHAT', 'BYTEDANCE',
+const native: StatsQuery.ConstantManager.PlatformType[] = [
+    'ANDROID', 'IOS', 'MAC', 'WINDOWS', 'LINUX', 'OHOS', 'OPEN_HARMONY',
 ];
+const wasm: StatsQuery.ConstantManager.PlatformType[] = ['HTML5', 'WECHAT', 'BYTEDANCE'];
 const unsupported: StatsQuery.ConstantManager.PlatformType[] = [
-    'IOS', 'OPEN_HARMONY', 'WECHAT_MINI_PROGRAM', 'ALIPAY', 'TAOBAO_MINIGAME', 'OPPO', 'VIVO',
+    'WECHAT_MINI_PROGRAM', 'ALIPAY', 'TAOBAO_MINIGAME', 'OPPO', 'VIVO',
 ];
 const legacy = ['physics-2d-builtin', 'physics-2d-box2d', 'physics-2d-box2d-wasm', 'physics-2d-box2d-jsb'];
 const stripped = [
@@ -43,11 +44,14 @@ function expectV3 (mapping: Record<string, string>, enabled: boolean): void {
     }
 }
 
-test('Creator keeps v2 JS as the only default and offers v3 only on supported WASM targets', () => {
+test('Creator keeps v2 JS as the only default and enables the v3 native library only for v3', () => {
     const config = require('../../editor/engine-features/render-config.json');
     const { options } = config.features['physics-2d'];
     expect(Object.keys(options).filter((key) => options[key].default)).toEqual(['physics-2d-box2d']);
-    expect(options[v3].envCondition.split(' || ')).toEqual(supported.map((platform) => '$' + platform));
+    expect(options[v3].envCondition.split(' || ')).toEqual(['$HTML5', '$NATIVE', '$WECHAT', '$BYTEDANCE']);
+    expect(options[v3].cmakeConfig).toBe('USE_BOX2D_V3');
+    expect(options['physics-2d-box2d-jsb'].cmakeConfig).toBe('USE_BOX2D_JSB');
+    expect(query.getUnitsOfFeatures([v3])).toEqual([v3, 'physics-2d-framework']);
     expect(options[v3].fallback).toBeUndefined();
 });
 
@@ -59,11 +63,20 @@ test.each(legacy)('rejects explicit %s + v3 selections in either order', (backen
     }
 });
 
-test.each(supported)('%s can build and preview v3 without including any v2 modules', (platform) => {
-    expect(query.getUnitsOfFeatures([v3])).toEqual([v3, 'physics-2d-framework']);
-    expectV3(overrides(platform, [v3]), true);
-    expectV3(overrides(platform, [v3], 'PREVIEW'), true);
-    expect(() => overrides(platform, [v3], 'BUILD', true)).toThrow(/requires WebAssembly/);
+test.each([...native, ...wasm])('%s selects the correct v3 loader in builds and previews', (platform) => {
+    const loader = resolve(engine, 'cocos/physics-2d/box2d-v3/loader.ts');
+    const jsb = resolve(engine, 'cocos/physics-2d/box2d-v3/loader.jsb.ts');
+    for (const mode of ['BUILD', 'PREVIEW'] as const) {
+        const mapping = overrides(platform, [v3], mode);
+        expectV3(mapping, true);
+        if (native.includes(platform)) {
+            expect(mapping[loader]).toBe(jsb);
+            expect(overrides(platform, [v3], mode, true)[loader]).toBe(jsb);
+        } else {
+            expect(mapping[loader]).toBeUndefined();
+            expect(() => overrides(platform, [v3], mode, true)).toThrow(/requires WebAssembly/);
+        }
+    }
     expect(() => overrides(platform, [v3, 'physics-2d-box2d-jsb'])).toThrow(/alone/);
     expectV3(overrides(platform, query.getFeatures()), false);
 });
