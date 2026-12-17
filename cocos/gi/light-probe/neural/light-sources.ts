@@ -29,7 +29,7 @@ import { SphereLight } from '../../../3d/lights/sphere-light-component';
 import { SpotLight } from '../../../3d/lights/spot-light-component';
 import { clamp01, Quat, toRadian, Vec3 } from '../../../core';
 import { srgbToLinear } from '../../../core/math/color';
-import { Camera } from '../../../render-scene/scene/camera';
+import { Camera, CameraUsage } from '../../../render-scene/scene/camera';
 import { ColorTemperatureToRGB, nt2lm } from '../../../render-scene/scene/light';
 import { getPipelineSceneData } from '../../../rendering/pipeline-scene-data-utils';
 import type { Scene } from '../../../scene-graph/scene';
@@ -190,12 +190,80 @@ export function probeSpotAperture (cosOuter: number, radius: number, range: numb
     return gain > 0 && Number.isFinite(radiusSquared) && Number.isFinite(normalization) ? { radiusSquared, normalization } : undefined;
 }
 
+const legacyIndirectScale = 0.08;
+
+/**
+ * Reference exposure for a newly authored volume. Estimate the illuminance of a
+ * diffuse enclosure, not the brightness of this frame. Moving the light, putting
+ * it behind a wall or changing its power must never open the meter again.
+ *
+ * A local light spreads its flux over the volume shell, limited to a sphere
+ * half its range in radius. A distant light already specifies illuminance.
+ * Meter a neutral diffuse bounce and receiver at 18% gray. This is a bounded
+ * display compensation, not extra transport or an estimate of shadow visibility.
+ */
+export function meterProbeExposure (
+    scene: Scene | null,
+    lights: readonly ProbeLight[],
+    bounds: ProbeBounds,
+    diffuseReflectance?: number,
+): number | undefined {
+    if (!scene || !getPipelineSceneData().isHDR) return 1;
+    const { min, max } = bounds;
+    const x = max[0] - min[0];
+    const y = max[1] - min[1];
+    const z = max[2] - min[2];
+    const area = 2 * (x * y + x * z + y * z);
+    if (!(area > 0) || !Number.isFinite(area)) return 1;
+    // Meter the authored light set, including switchable lamps. Sampling still
+    // skips disabled lights. Otherwise a spotlight enabled after a dim point
+    // light inherits the point light's gain for the lifetime of the field.
+    let lux = 0;
+    let hasActiveLight = false;
+    for (const light of lights) {
+        if (light.baked) continue;
+        const contribution = light instanceof DirectionalLight ? light.illuminance
+            : light.range > 0 ? light.luminousFlux / Math.min(area, Math.PI * light.range * light.range) : 0;
+        if (!(contribution > 0) || !Number.isFinite(contribution)) continue;
+        lux += contribution;
+        if (light.enabledInHierarchy) hasActiveLight = true;
+    }
+    // Do not lock in the exposure before the first contributing lamp is ready.
+    if (!hasActiveLight) return undefined;
+    // One SH field is shared by all cameras. Protect the brightest game view;
+    // the shader still applies each camera's own exposure exactly once.
+    let exposure = Camera.standardExposureValue;
+    const cameras = scene.renderScene?.cameras;
+    if (cameras) {
+        for (const camera of cameras) {
+            const game = camera.cameraUsage === CameraUsage.GAME || camera.cameraUsage === CameraUsage.GAME_VIEW;
+            if (camera.enabled && game && Number.isFinite(camera.exposure)) {
+                exposure = Math.max(exposure, camera.exposure);
+            }
+        }
+    }
+    const gray = 0.18;
+    // Reserve highlight headroom on reflective surfaces. In a diffuse enclosure
+    // the default three bounces and the receiver give rho² * (1 + rho + rho²).
+    // Keep this metering reference fixed when the bounce budget changes, so
+    // extra transport still adds light. Dark and unmeasured scenes use gray.
+    const rho = typeof diffuseReflectance === 'number' && Number.isFinite(diffuseReflectance)
+        ? clamp01(diffuseReflectance) : 0;
+    const response = Math.max(gray * gray, rho * rho * (1 + rho + rho * rho));
+    const reflected = lux * exposure * response / Math.PI;
+    // Bound the lift to 14 stops after removing the historical 0.08 artistic
+    // attenuation. A smooth knee avoids a flat response to dim authored lights.
+    const maxLift = 2 ** 14;
+    const lift = gray / Math.hypot(reflected, gray / maxLift);
+    return Math.max(1, lift / legacyIndirectScale);
+}
+
 /** Returns the light tint in the exposure convention expected by the probe shader. */
 export function getProbeLightTint (source: ProbeLight, indirectIntensity: number, matchSceneExposure = false): ProbePoint | null {
     if (!(indirectIntensity > 0) || !Number.isFinite(indirectIntensity)) return null;
     let gain = source instanceof DirectionalLight
-        ? source.illuminance * 0.08 * indirectIntensity
-        : source.luminousFlux * (0.08 / (4 * Math.PI)) * indirectIntensity;
+        ? source.illuminance * legacyIndirectScale * indirectIntensity
+        : source.luminousFlux * (legacyIndirectScale / (4 * Math.PI)) * indirectIntensity;
     if (source instanceof SpotLight) {
         // The LDR luminousFlux getter returns luminance. Convert to the same units as HDR.
         if (!(source.size > 0) || !Number.isFinite(source.size)) return null;

@@ -40,6 +40,8 @@ export interface ProbeBounds {
 }
 
 export interface ProbeSceneSnapshot {
+    /** Surface-area weighted diffuse reflectance. Optional for pre-metering assets. */
+    diffuseReflectance?: number;
     positions: Float32Array;
     albedos: Float32Array;
     twoSided: Uint8Array;
@@ -118,7 +120,7 @@ export interface ProbeModel {
         previousHeldoutDiffuseRelativeL2?: number | null;
         previousHeldoutDiffuseRmse?: number | null;
     };
-    geometry: { triangles: number; patches: number };
+    geometry: { triangles: number; patches: number; diffuseReflectance?: number };
     validation: { position: number[]; expected: Float32Array }[];
     metrics: {
         heldoutRelativeL2: number | null;

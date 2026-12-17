@@ -5,16 +5,20 @@ const rangeFields = ['boundsCenter', 'boundsSize'];
 const rangeLimits = ['minPosition', 'maxPosition'];
 const lightingFields = ['indirectIntensity', 'geometryGuidedIndirect'];
 const sections = {
-    training: ['modelAsset', 'trainingQuality', 'maxTrainingPoses', 'trainingLightPath', 'editorAutoRetrain', 'autoRetrainOnEdit', 'autoTrain'],
+    training: ['modelAsset', 'trainingQuality', 'maxTrainingPoses', 'editorAutoRetrain', 'autoRetrainOnEdit', 'autoTrain'],
     probes: ['showProbePositions', 'probeCount', 'layoutPositions', 'geometryQuality', 'dynamicIndirectLighting',
              'modelProbeOcclusion', 'surfaceLightingQuality', 'geometryPointShadows'],
-    sources: ['sourceRoot', 'lights', 'light', 'lightIndirectScales', 'matchSceneExposure', 'priority',
+    sources: ['sourceRoot', 'lights', 'light', 'lightIndirectScales',
               'useProbeBoundsForLight', 'minLightPosition', 'maxLightPosition'],
-    advanced: ['maximumBounces', 'editorPreview', 'showProbeDiagnostics', 'diagnosticReceiver', 'useSurfaceCache', 'bakeSurfaceCacheOnSave',
+    advanced: ['maximumBounces', 'priority', 'trainingLightPath', 'editorPreview', 'showProbeDiagnostics', 'diagnosticReceiver', 'useSurfaceCache', 'bakeSurfaceCacheOnSave',
                'surfaceCacheAsset', 'receiverVisibilityCacheAsset', 'probeVisibilityAsset', 'experimentalProgressiveBounces', 'workerScriptPath'],
 };
 const keys = Object.keys(sections);
-const handled = new Set(['uuid', 'enabled', '__scriptAsset', ...rangeFields, ...rangeLimits, ...lightingFields, ...Object.values(sections).flat()]);
+// Exposure is managed by the engine. Older property dumps can still mark the legacy switch visible.
+const handled = new Set([
+    'uuid', 'enabled', '__scriptAsset', 'matchSceneExposure', 'automaticProbeExposure',
+    ...rangeFields, ...rangeLimits, ...lightingFields, ...Object.values(sections).flat(),
+]);
 
 exports.template = `
 <ui-label class="probe-experimental" value="i18n:ENGINE.components.neuralProbeVolume.experimental"></ui-label>

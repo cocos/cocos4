@@ -26,6 +26,7 @@ import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import type { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
 import { Vec3, warn } from '../../../core';
+import { getPipelineSceneData } from '../../../rendering/pipeline-scene-data-utils';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
 import type { NeuralSceneCapture } from '../neural-scene';
 import type { LightProbesData } from '../light-probe';
@@ -41,7 +42,7 @@ import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './geometry-gui
 import type { ProbeGeometryStatistics } from './geometry-guide-client';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
-import { lightKind, ProbeLightSources, sampleLight } from './light-sources';
+import { lightKind, meterProbeExposure, ProbeLightSources, sampleLight } from './light-sources';
 import type { ProbeLight, ProbeLightSample } from './light-sources';
 import { accumulateProbeLighting, NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from './local-receivers';
 import type { LocalReceiverLight } from './local-receivers';
@@ -103,6 +104,7 @@ export interface NeuralProbeRuntimeState {
 }
 
 export interface NeuralProbeController {
+    readonly exposureScale: number;
     readonly state: Readonly<NeuralProbeRuntimeState>;
     getSourceLights(): readonly Light[];
     getContributingLights(): readonly Light[];
@@ -147,6 +149,8 @@ interface LoadedProbeModels {
 }
 
 interface ActiveField {
+    exposureScale?: number;
+    diffuseReflectance?: number;
     data: LightProbesData | null;
     models: Map<ProbeLightKind, ActiveModel>;
     samples: Map<ProbeLight, LightSample>;
@@ -319,7 +323,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         if (now < dynamic.nextUpdate) return;
         dynamic.nextUpdate = now + dynamicUpdateIntervalMs;
         const { bounce, combined } = dynamic;
-        const indices = bounce.update(root, lights, volume.indirectIntensity, lightIndirectScale, volume.matchSceneExposure);
+        const gain = volume.indirectIntensity * (field.exposureScale ?? 1);
+        const indices = bounce.update(root, lights, gain, lightIndirectScale, volume.matchSceneExposure);
         change({ dynamicIndirect: { ...bounce.stats } });
         if (!indices.length || field.dirty) return;
         if (!field.hasBaseLight && !bounce.stats.activeProbes) {
@@ -345,13 +350,19 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     function syncSamples (field: ActiveField, lights: ProbeLight[]): void {
+        if (!volume.automaticProbeExposure || !volume.matchSceneExposure || !getPipelineSceneData().isHDR) {
+            field.exposureScale = undefined;
+        } else if (field.exposureScale === undefined && lights.length) {
+            field.exposureScale = meterProbeExposure(volume.node.scene, lights, volume.getProbePlacement(), field.diffuseReflectance);
+        }
+        const gain = volume.indirectIntensity * (field.exposureScale ?? 1);
         const remaining = new Set(field.samples.keys());
         let lightsChanged = false;
         for (const light of lights) {
             const item = field.models.get(lightKind(light));
             if (!item) continue;
             remaining.delete(light);
-            const intensity = volume.indirectIntensity * lightIndirectScale(light);
+            const intensity = gain * lightIndirectScale(light);
             // Local transport evaluates the actual source-to-surface distance. Like
             // geometry, it can illuminate the volume from outside the training box.
             const useRange = !!field.geometryGuide || item.model.format === localTransportFormat;
@@ -986,7 +997,11 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             change({ refinement });
             if (currentModels && !installedRefinement) return null;
         }
-        const ordered = kinds.map((kind): ProbeModel => ({ ...artifacts.get(kind)!, sourceKey: keys.get(kind) }));
+        const ordered = kinds.map((kind): ProbeModel => {
+            const artifact = artifacts.get(kind)!;
+            const geometry = { ...artifact.geometry, diffuseReflectance: snapshot.diffuseReflectance };
+            return { ...artifact, geometry, sourceKey: keys.get(kind) };
+        });
         return { ordered, cacheWrites, source: missing.length ? 'trained' : 'cache' };
     }
 
@@ -1231,6 +1246,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             }
             const next: ActiveField = {
                 data: null,
+                diffuseReflectance: model.geometry.diffuseReflectance,
                 models,
                 samples: new Map(),
                 coefficients: new Float32Array(model.layers[3]),
@@ -1253,7 +1269,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 let dynamicIndirect: Readonly<DynamicProbeBounceStats> | undefined;
                 if (volume.dynamicIndirectLighting && root) {
                     const bounce = createDynamicProbeBounce(positions);
-                    bounce.update(root, lights, volume.indirectIntensity, lightIndirectScale, volume.matchSceneExposure);
+                    const gain = volume.indirectIntensity * (next.exposureScale ?? 1);
+                    bounce.update(root, lights, gain, lightIndirectScale, volume.matchSceneExposure);
                     next.dynamic = { bounce, combined: next.coefficients.slice(), nextUpdate: 0 };
                     dynamicIndirect = { ...bounce.stats };
                 }
@@ -1519,6 +1536,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     return {
+        get exposureScale (): number { return active?.exposureScale ?? 1; },
         get state (): Readonly<NeuralProbeRuntimeState> { return state; },
         getSourceLights: sources,
         getContributingLights (): readonly Light[] {

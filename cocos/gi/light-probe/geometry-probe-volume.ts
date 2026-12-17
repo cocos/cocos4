@@ -23,10 +23,11 @@
 */
 
 import { EDITOR_NOT_IN_PREVIEW, NODEJS } from 'internal:constants';
-import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type } from 'cc.decorator';
+import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
 import { BufferAsset } from '../../asset/assets/buffer-asset';
-import { CCFloat, CCInteger, Color, Enum, Vec3, cclegacy, geometry, warn } from '../../core';
+import { CCFloat, CCInteger, Color, Enum, Vec3, cclegacy, deserializeTag, geometry, warn } from '../../core';
+import type { SerializationInput } from '../../core';
 import { Director, director } from '../../game/director';
 import { CameraUsage } from '../../render-scene/scene/camera';
 import { Component } from '../../scene-graph/component';
@@ -150,6 +151,16 @@ export class GeometryProbeVolume extends Component {
     @tooltip('i18n:ENGINE.components.probeVolume.intensityTip')
     public indirectIntensity = 1;
 
+    /** @engineInternal Retain the former units for existing scenes and prefabs. */
+    @serializable
+    public automaticProbeExposure = true;
+
+    /** @internal */
+    public [deserializeTag] (input: SerializationInput): void {
+        input.readThis();
+        this.automaticProbeExposure = input.readProperty('automaticProbeExposure') === true;
+    }
+
     @serializable
     @editable
     @type(Node)
@@ -185,6 +196,7 @@ export class GeometryProbeVolume extends Component {
     private _useSurfaceCache = true;
 
     @editable
+    @visible(function showUseSurfaceCache (this: GeometryProbeVolume) { return !!this.surfaceCacheAsset; })
     @displayName('i18n:ENGINE.components.probeVolume.useSurfaceCache')
     @tooltip('i18n:ENGINE.components.probeVolume.useSurfaceCacheTip')
     public get useSurfaceCache (): boolean { return this._useSurfaceCache; }

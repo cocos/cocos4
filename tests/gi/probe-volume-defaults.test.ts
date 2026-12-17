@@ -24,6 +24,7 @@ test('new probes match HDR exposure while old scene and prefab data preserve the
         const volume = node.getComponent(NeuralProbeVolume)!;
         const expected = setting ?? false;
         expect(volume.matchSceneExposure).toBe(expected);
+        expect(volume.automaticProbeExposure).toBe(false);
         expect(volume.indirectIntensity).toBe(7.5);
         const copy = instantiate(node);
         expect(copy.getComponent(NeuralProbeVolume)!.matchSceneExposure).toBe(expected);
@@ -32,6 +33,28 @@ test('new probes match HDR exposure while old scene and prefab data preserve the
         expect(copy.getComponent(NeuralProbeVolume)!.matchSceneExposure).toBe(expected);
         copy.destroy();
         node.destroy();
+    }
+});
+
+test('the exposure convention survives prefab instantiation for both solvers', () => {
+    for (const type of ['cc.GeometryProbeVolume', 'cc.NeuralProbeVolume']) {
+        for (const automatic of [true, false, undefined]) {
+            const node = deserialize([
+                { __type__: 'cc.Node', _components: [{ __id__: 1 }] },
+                {
+                    __type__: type, node: { __id__: 0 }, matchSceneExposure: true,
+                    ...(automatic === undefined ? {} : { automaticProbeExposure: automatic }),
+                },
+            ], undefined, undefined) as Node;
+            const copy = instantiate(node);
+            for (const target of [node, copy]) {
+                const volume = target.getComponent(type) as GeometryProbeVolume | NeuralProbeVolume;
+                expect(volume.automaticProbeExposure).toBe(automatic === true);
+                expect(volume.indirectIntensity).toBe(1);
+            }
+            copy.destroy();
+            node.destroy();
+        }
     }
 });
 
@@ -53,6 +76,8 @@ test('common probe bounds preserve saved endpoints, ignore invalid edits and kee
             volume.boundsCenter = new Vec3(1, Infinity, 3);
             expect(volume.minPosition).toBe(minPosition);
             expect(volume.maxPosition).toBe(maxPosition);
+            expect(volume.automaticProbeExposure).toBe(true);
+            expect(volume.indirectIntensity).toBe(1);
             expect(minPosition).toEqual(new Vec3(-1, -1, -1));
             expect(maxPosition).toEqual(new Vec3(3, 5, 7));
         }

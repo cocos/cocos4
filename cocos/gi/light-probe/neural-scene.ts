@@ -345,6 +345,8 @@ export async function captureNeuralScene (
         degenerateTriangles: 0,
     };
     const pieces: SurfacePiece[] = [];
+    let areaSum = 0;
+    let reflectedArea = 0;
     const vertex = new Vec3();
     const textures = new Map<Texture2D, TextureAverage | null>();
     const materialCache = new Map<Material | null, SurfaceMaterial | null>();
@@ -426,6 +428,7 @@ export async function captureNeuralScene (
             const triangles = new Float32Array(triangleCount * 9);
             const reverse = (determinant < 0) !== (material.cullMode === CullMode.FRONT);
             let next = 0;
+            let surfaceArea = 0;
             for (let first = 0; first < triangleCount * 3; first += 3) {
                 if (first % (captureBatchTriangles * 3) === 0 && performance.now() >= sliceDeadline) await yieldSlice();
                 let valid = true;
@@ -452,13 +455,19 @@ export async function captureNeuralScene (
                 const bx = triangles[next + 6] - triangles[next];
                 const by = triangles[next + 7] - triangles[next + 1];
                 const bz = triangles[next + 8] - triangles[next + 2];
-                if (!valid || Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx) <= 1e-12) {
+                // Reuse the degeneracy test. Twice the area is sufficient for a weighted mean.
+                const area = valid ? Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx) : 0;
+                if (area <= 1e-12) {
                     ++diagnostics.degenerateTriangles;
                     continue;
                 }
+                surfaceArea += area;
                 next += 9;
             }
             if (!next) continue;
+            const [r, g, b] = material.albedo;
+            areaSum += surfaceArea;
+            reflectedArea += surfaceArea * (0.2126 * r + 0.7152 * g + 0.0722 * b);
             ++diagnostics.sourceSubMeshes;
             diagnostics.sourceTriangles += next / 9;
             pieces.push({ positions: triangles.subarray(0, next), material });
@@ -481,6 +490,7 @@ export async function captureNeuralScene (
         }
     }
     checkInterrupted();
-    return { snapshot: { positions, albedos, twoSided, lightDomain }, diagnostics };
+    const diffuseReflectance = !options?.occlusionOnly && areaSum > 0 ? reflectedArea / areaSum : undefined;
+    return { snapshot: { positions, albedos, twoSided, lightDomain, diffuseReflectance }, diagnostics };
 }
 /* eslint-enable no-await-in-loop */

@@ -31,6 +31,7 @@ import { BufferAsset } from '../../asset/assets/buffer-asset';
 import JsonAsset from '../../asset/assets/json-asset';
 import { CCFloat, CCInteger, Color, Enum, Vec3, cclegacy, deserializeTag, geometry, warn } from '../../core';
 import type { SerializationInput } from '../../core';
+import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
 import { Director, director } from '../../game/director';
 import { CameraUsage } from '../../render-scene/scene/camera';
 import { Component } from '../../scene-graph/component';
@@ -172,6 +173,9 @@ export class NeuralProbeVolume extends Component {
     @editable
     @type(CCInteger)
     @range([0, maxNeuralProbeTrainingPoses, 1])
+    @visible(function showMaxTrainingPoses (this: NeuralProbeVolume) {
+        return this.maxTrainingPoses > 0 || this.trainingQuality === NeuralProbeTrainingQuality.Detailed;
+    })
     @displayName('i18n:ENGINE.components.probeVolume.maxTrainingPoses')
     @tooltip('i18n:ENGINE.components.probeVolume.maxTrainingPosesTip')
     public maxTrainingPoses = 0;
@@ -210,7 +214,9 @@ export class NeuralProbeVolume extends Component {
 
     /** Returns the same exposed light tint used by the probe field for custom lighting paths. */
     public getLightIndirectTint (light: Light, intensity = this.indirectIntensity): ProbePoint | null {
-        return isProbeLight(light) ? getProbeLightTint(light, intensity * this.getLightIndirectScale(light), this.matchSceneExposure) : null;
+        const scale = this.automaticProbeExposure && this.matchSceneExposure && getPipelineSceneData().isHDR
+            ? (this._controller?.exposureScale ?? 1) : 1;
+        return isProbeLight(light) ? getProbeLightTint(light, intensity * scale * this.getLightIndirectScale(light), this.matchSceneExposure) : null;
     }
 
     @serializable
@@ -252,11 +258,12 @@ export class NeuralProbeVolume extends Component {
     @tooltip('i18n:ENGINE.components.probeVolume.intensityTip')
     public indirectIntensity = 1;
 
-    /** Pre-exposes neural probe lighting using the same HDR convention as the existing probe shader. */
+    /** @engineInternal Persist the light units independently of the trained model. */
     @serializable
-    @editable
-    @displayName('i18n:ENGINE.components.probeVolume.matchSceneExposure')
-    @tooltip('i18n:ENGINE.components.probeVolume.matchSceneExposureTip')
+    public automaticProbeExposure = true;
+
+    /** @deprecated Kept for previously authored HDR light scales. */
+    @serializable
     public matchSceneExposure = true;
 
     /**
@@ -266,6 +273,7 @@ export class NeuralProbeVolume extends Component {
      */
     public [deserializeTag] (input: SerializationInput): void {
         input.readThis();
+        this.automaticProbeExposure = input.readProperty('automaticProbeExposure') === true;
         if (input.readProperty('matchSceneExposure') === undefined) this.matchSceneExposure = false;
     }
 
@@ -304,6 +312,7 @@ export class NeuralProbeVolume extends Component {
     private _useSurfaceCache = true;
 
     @editable
+    @visible(function showUseSurfaceCache (this: NeuralProbeVolume) { return !!this.surfaceCacheAsset; })
     @displayName('i18n:ENGINE.components.probeVolume.useSurfaceCache')
     @tooltip('i18n:ENGINE.components.probeVolume.useSurfaceCacheTip')
     public get useSurfaceCache (): boolean { return this._useSurfaceCache; }
@@ -383,6 +392,7 @@ export class NeuralProbeVolume extends Component {
 
     @serializable
     @editable
+    @visible(function showAutoTrain (this: NeuralProbeVolume) { return !this.modelAsset; })
     @displayName('i18n:ENGINE.components.probeVolume.autoTrain')
     @tooltip('i18n:ENGINE.components.probeVolume.autoTrainTip')
     public autoTrain = true;
@@ -390,6 +400,7 @@ export class NeuralProbeVolume extends Component {
     /** Automatically replace outdated saved models in a local Creator browser preview. */
     @serializable
     @editable
+    @visible(function showAutoRetrainOnEdit (this: NeuralProbeVolume) { return !!this.modelAsset; })
     @displayName('i18n:ENGINE.components.probeVolume.autoRetrainOnEdit')
     @tooltip('i18n:ENGINE.components.probeVolume.autoRetrainOnEditTip')
     public autoRetrainOnEdit = false;
@@ -434,6 +445,7 @@ export class NeuralProbeVolume extends Component {
     private _editorAutoRetrain = false;
 
     @editable
+    @visible(function showEditorAutoRetrain (this: NeuralProbeVolume) { return !!this.modelAsset; })
     @displayName('i18n:ENGINE.components.probeVolume.editorAutoRetrain')
     @tooltip('i18n:ENGINE.components.probeVolume.editorAutoRetrainTip')
     public set editorAutoRetrain (value: boolean) {

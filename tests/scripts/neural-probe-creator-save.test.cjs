@@ -488,6 +488,7 @@ test('probe inspector keeps only bounds, intensity and neural mode on the first 
             const type = geometry ? 'cc.GeometryProbeVolume' : 'cc.NeuralProbeVolume';
             const fields = ['minPosition', 'maxPosition', 'boundsCenter', 'boundsSize', 'showProbePositions', 'lights',
                 'editorPreview', 'probeCount', 'surfaceCacheAsset', 'indirectIntensity', 'futureOption',
+                'matchSceneExposure', 'automaticProbeExposure', 'priority',
                 ...(geometry ? ['layoutPositions', 'geometryQuality'] : ['geometryGuidedIndirect', 'modelAsset', 'modelProbeOcclusion'])];
             const value = Object.fromEntries(fields.map((key) => [key, { visible: true }]));
             panel.update.call({ $ }, { type, value });
@@ -498,7 +499,7 @@ test('probe inspector keeps only bounds, intensity and neural mode on the first 
             assert.deepEqual($.probes.keys, ['showProbePositions', 'probeCount',
                 ...(geometry ? ['layoutPositions', 'geometryQuality'] : ['modelProbeOcclusion'])]);
             assert.deepEqual($.sources.keys, ['lights']);
-            assert.deepEqual($.advanced.keys, ['editorPreview', 'surfaceCacheAsset', 'futureOption']);
+            assert.deepEqual($.advanced.keys, ['priority', 'editorPreview', 'surfaceCacheAsset', 'futureOption']);
             if (!geometry) {
                 value.modelProbeOcclusion.visible = false;
                 value.surfaceLightingQuality = value.geometryPointShadows = { visible: true };

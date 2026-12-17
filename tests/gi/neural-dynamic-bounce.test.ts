@@ -8,11 +8,12 @@ import { director } from '../../cocos/game/director';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { createDynamicProbeBounce } from '../../cocos/gi/light-probe/neural/dynamic-bounce';
-import { sampleLight } from '../../cocos/gi/light-probe/neural/light-sources';
+import { meterProbeExposure, sampleLight } from '../../cocos/gi/light-probe/neural/light-sources';
+import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
 import { SH } from '../../cocos/gi/light-probe/sh';
 import { sphere } from '../../cocos/primitive';
-import { Camera } from '../../cocos/render-scene/scene/camera';
+import { Camera, CameraUsage } from '../../cocos/render-scene/scene/camera';
 import { getPipelineSceneData } from '../../cocos/rendering/pipeline-scene-data-utils';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
@@ -176,6 +177,84 @@ test('probe input follows the authored lamp while its direct contribution is hid
         expect(bounce.update(scene, [point], 1, (light) => volume.getLightIndirectScale(light))).toEqual([0]);
         expect(bounce.coefficients.every((value) => value === 0)).toBe(true);
     } finally {
+        cleanup();
+    }
+});
+
+test('automatic HDR metering follows material and camera, never the light pose or visibility', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const previousHDR = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const point = lamp.addComponent(PointLight);
+        point.luminousFlux = 100000;
+        point.range = 60;
+        const bounds: ProbeBounds = { min: [-20, -6, -6], max: [20, 6, 6] };
+        const read = (rho?: number): number | undefined => meterProbeExposure(scene, [point], bounds, rho);
+        const initial = read()!;
+        expect(initial).toBeGreaterThan(1);
+        expect(read(0)).toBe(initial);
+        expect(read(0.75)!).toBeLessThan(initial);
+        // A white enclosure preserves energy on each of the three reference bounces.
+        const bright = read(1)!;
+        const surface = 2 * (40 * 12 + 40 * 12 + 12 * 12);
+        const singleBounce = 0.18 * Math.PI / (point.luminousFlux / surface * Camera.standardExposureValue * 0.08);
+        expect(bright).toBeLessThanOrEqual(singleBounce / 3);
+        expect(bright).toBeGreaterThan(singleBounce * 0.32);
+        expect(read(NaN)).toBe(initial);
+        lamp.setPosition(19, -4, 3);
+        point.visibility = 0;
+        expect(read()).toBe(initial);
+        const camera = { enabled: true, cameraUsage: CameraUsage.GAME, exposure: Camera.standardExposureValue * 32 };
+        const target = { renderScene: { cameras: [camera] } } as unknown as Scene;
+        expect(meterProbeExposure(target, [point], bounds)!).toBeLessThan(initial);
+        point.luminousFlux = 0;
+        expect(read()).toBeUndefined();
+        point.luminousFlux = 1e-10;
+        expect(read()!).toBeLessThanOrEqual(2 ** 14 / 0.08);
+        point.enabled = false;
+        expect(read()).toBeUndefined();
+        pipeline.isHDR = false;
+        expect(read()).toBe(1);
+    } finally {
+        pipeline.isHDR = previousHDR;
+        cleanup();
+    }
+});
+
+test('a switchable spotlight has the same exposure budget regardless of which light starts first', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const previousHDR = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const point = lamp.addComponent(PointLight);
+        const torch = new Node('Switchable spotlight');
+        scene.addChild(torch);
+        const spot = torch.addComponent(SpotLight);
+        point.luminousFlux = 100000;
+        point.range = 15;
+        spot.luminousFlux = 3000000;
+        spot.range = 20;
+        const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
+        const read = (): number | undefined => meterProbeExposure(scene, [point, spot], bounds);
+        spot.enabled = false;
+        const pointFirst = read()!;
+        expect(pointFirst).toBeGreaterThan(1);
+        expect(pointFirst).toBeLessThan(meterProbeExposure(scene, [point], bounds)!);
+        expect(sampleLight(spot, bounds, pointFirst, true, true)).toBeNull();
+        point.enabled = false;
+        expect(read()).toBeUndefined();
+        spot.enabled = true;
+        expect(read()).toBe(pointFirst);
+        expect(meterProbeExposure(scene, [spot, point], bounds)).toBeCloseTo(pointFirst);
+        point.enabled = true;
+        expect(read()).toBe(pointFirst);
+        spot.baked = true;
+        expect(read()).toBe(meterProbeExposure(scene, [point], bounds));
+    } finally {
+        pipeline.isHDR = previousHDR;
         cleanup();
     }
 });

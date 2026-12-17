@@ -100,6 +100,7 @@ test.each([false, true])('sliced capture matches decoded positions with unaligne
         expect(diagnostics.sourceTriangles).toBe(triangleCount);
         expect(diagnostics.degenerateTriangles).toBe(0);
         expect(snapshot.positions).toEqual(expected);
+        expect(snapshot.diffuseReflectance).toBeCloseTo(0.125 * 0.2126 + 0.5 * 0.7152 + 0.03125 * 0.0722);
         expect(snapshot.albedos).toEqual(Float32Array.from({ length: triangleCount * 3 }, (_, i) => [0.125, 0.5, 0.03125][i % 3]));
         expect(snapshot.twoSided).toEqual(new Uint8Array(triangleCount).fill(unaligned ? 1 : 0));
         expect(snapshot.lightDomain).toEqual(lightDomain);
@@ -202,6 +203,7 @@ test('receiver occlusion captures an opaque custom effect while preserving the t
 
         const occlusion = await captureNeuralScene(root, lightDomain, () => false, { occlusionOnly: true });
         expect(occlusion.diagnostics.sourceTriangles).toBe(1);
+        expect(occlusion.snapshot.diffuseReflectance).toBeUndefined();
         expect(occlusion.snapshot.albedos).toEqual(new Float32Array(3));
 
         pass.defines.USE_ALPHA_TEST = true;
