@@ -551,7 +551,7 @@ jobs:
 
   # Nightly, manual and @cocos-robot cctest only. The four original jobs above remain independent.
   # CCTEST_WINDOWS_SMOKE_PLANS=["PLAN-A","PLAN-B"] lists published Windows plans.
-  # Unset or [] requests both PR-TEST groups directly on an authorized PR comment.
+  # An authorized comment requests both PR-TEST groups unless a compatible smoke plan covers the change.
   # CCTEST_COPILOT_ENABLED=true opts in to recommendations and failure triage.
   # CCTEST_BASELINE_JOBS={"v4.0.0":{"windows":"<uuid>"}} sets a reviewed reference for smart tests.
   Select-CCTest-Plan:
@@ -951,12 +951,12 @@ jobs:
             }
             const result = {
               pr: pr.number, headRepoId: pr.head.repo.id, head: pr.head.sha, base: pr.base.sha, ref: pr.base.ref,
-              mode: 'observe', targets: [], plan: '', aiStatus: 'off',
+              aiStatus: 'off',
               rules: [], ai: [], selected: [], gaps: [], suggested: '',
             };
             const save = async reason => {
               // Prefer the latest complete nightly result for each requested group.
-              if (result.targets.length && result.ref === ref) {
+              if (result.ref === ref) {
                 try {
                   const runs = await scheduledRuns();
                   const days = [...new Set(runs.map(r => localDay(r.created_at)))].slice(-2).reverse();
@@ -980,11 +980,17 @@ jobs:
               const list = items => items.join(', ') || '—';
               core.summary.addHeading('CCTest · ' + result.mode)
                 .addList(['Rule matches · ' + list(result.rules), 'Copilot (' + result.aiStatus + ') · ' + list(result.ai),
-                  'Coverage gaps · ' + list(result.gaps), 'Scheduled plan · ' + (result.plan || 'none, no tests run (' + reason + ')')]);
+                  'Coverage gaps · ' + list(result.gaps), 'Scheduled plan · ' + result.plan + ' (' + reason + ')']);
               await core.summary.write();
             };
-            // Only a missing or explicitly empty list opts into full testing. A broken or
-            // non-matching configuration must not silently expand a Windows run to six platforms.
+            // After authorization, an inconclusive selection must not leave the PR untested.
+            // Pin the same test project for both groups and recheck the PR in save().
+            const runFull = async reason => {
+              Object.assign(result, { mode: 'full', targets: ['windows', 'macos'], plan: 'PR-TEST',
+                index: '1,3,5', testSha: await testRevision(pr.base.ref) });
+              core.info('Running both PR-TEST groups for the selected PR revision (' + reason + ').');
+              return save(reason);
+            };
             let plans;
             try {
               const ids = JSON.parse(process.env.PLANS?.trim() || '[]');
@@ -993,24 +999,19 @@ jobs:
               plans = [...new Set(ids)];
             } catch {
               core.warning('Expected CCTEST_WINDOWS_SMOKE_PLANS to be a JSON array of at most 12 smoke plan IDs.');
-              return save('invalid_plans');
+              return runFull('invalid_plans');
             }
-            if (!plans.length) {
-              Object.assign(result, { mode: 'full', targets: ['windows', 'macos'], plan: 'PR-TEST',
-                index: '1,3,5', testSha: await testRevision(pr.base.ref) });
-              core.info('No smoke plans configured. Running both PR-TEST groups for the selected PR revision.');
-              return save('no_plans');
-            }
+            if (!plans.length) return runFull('no_plans');
 
             const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 }).catch(() => null);
-            if (!files) return save('files');
+            if (!files) return runFull('files');
             if (files.length !== pr.changed_files || files.some(f => f.status === 'renamed' && !f.previous_filename)) {
               result.gaps.push('incomplete file list');
             }
             const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean))
               .filter(p => !/^(docs\/|[^/]*\.md$)/i.test(p));
-            if (!paths.length) return save(result.gaps.length ? 'files' : 'docs');
-            // Match both sides of renames. Unknown files limit automation, never discard known matches.
+            if (!paths.length) return runFull(result.gaps.length ? 'files' : 'docs');
+            // Match both sides of renames. Keep known matches when other files require the full suite.
             const rules = [
               [/render[-_]?texture|read[-_]?pixels/i, 'render-texture-sample rt-read-pixels'],
               [/^(?!.*\/(?:ui|2d)\/).*(?:shadow|csm[-_]?layers)/i, 'shadowMap shadowCulling'],
@@ -1053,9 +1054,9 @@ jobs:
               return p;
             };
             const graphics = required.size || paths.some(p => /\/(3d|animation|scene-graph|pipeline|mesh)\//i.test(p));
-            if (!graphics) return save('unmapped');
+            if (!graphics) return runFull('unmapped');
             const catalog = await config('PR-TEST').catch(() => null);
-            if (!catalog) return save('catalog');
+            if (!catalog) return runFull('catalog');
             const byName = new Map(catalog.testScripts.map(s => [s.scriptName, s]));
             result.rules = [...required].filter(s => byName.has(s));
             if (required.size !== result.rules.length) result.gaps.push('required scripts missing from PR-TEST');
@@ -1083,7 +1084,7 @@ jobs:
               }
             }
             result.selected = [...result.rules, ...result.ai];
-            if (!result.rules.length || result.gaps.length) return save('gaps');
+            if (!result.rules.length || result.gaps.length) return runFull('gaps');
             const candidates = await Promise.all(plans.map(async id => {
               const p = await config(id).catch(() => null);
               if (!p || p.platformId !== catalog.platformId || p.testScripts.length >= byName.size) return;
@@ -1104,7 +1105,7 @@ jobs:
               }
             }));
             const best = candidates.filter(Boolean).sort((a,b) => a.expected.length - b.expected.length || a.id.localeCompare(b.id))[0];
-            if (!best) return save('no_plan');
+            if (!best) return runFull('no_plan');
             Object.assign(result, { mode: 'smoke', targets: ['windows'], plan: best.id, suggested: best.id,
               index: best.index, platformId: best.platformId, expected: best.expected, settings: best.settings });
             await save('smoke');
@@ -1436,8 +1437,10 @@ jobs:
                     if (s.mode === 'smoke' && (p.platformName !== 'windows' || p.platformId !== s.platformId || s.expected.length !== byName.size ||
                         !s.expected.every(([name, cls, diff]) => byName.get(name)?.classNames === cls &&
                           expected.testScripts.find(t => t.scriptName === name)?.difference === diff))) throw Error('Smoke plan changed after selection');
+                    // The recommendation catalog is Windows-only. Other platforms have their own frozen script lists.
+                    const recommended = p.platformName === 'windows' ? s.selected : [];
                     const row = { platform: p.platformName, pass, fail, skip, recurring: [], added: [], recovered: [],
-                      uncovered: s.selected.filter(name => !['PASS','FAIL'].includes(byName.get(name)?.status)) };
+                      uncovered: recommended.filter(name => !['PASS','FAIL'].includes(byName.get(name)?.status)) };
                     row.errors = fail.slice(0, 30).map(name => {
                       const { imgErrorNum, logErrorNum } = byName.get(name);
                       return { name, imgErrorNum, logErrorNum };

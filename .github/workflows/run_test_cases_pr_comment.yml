@@ -140,8 +140,18 @@ jobs:
             let s = read('selection', 'selection', run.run_attempt);
             for (let n = run.run_attempt - 1; results.size && !s && n >= 1; --n) s = read('selection', 'selection', n);
             const full = s?.mode === 'full';
+            const reason = new Map([
+              ['no_plans', 'No Windows smoke plans configured.'],
+              ['invalid_plans', 'Invalid CCTEST_WINDOWS_SMOKE_PLANS configuration.'],
+              ['files', 'Could not verify the full list of changed files.'],
+              ['docs', 'No runtime changes detected.'],
+              ['unmapped', 'No applicable rules matched this change.'],
+              ['catalog', 'The PR-TEST catalog was unavailable for selection.'],
+              ['gaps', 'The available rules do not cover all changes.'],
+              ['no_plan', 'No compatible Windows smoke plan covers all recommendations.'],
+            ]).get(s?.reason);
             if (!s || s.pr !== number || s.nightly || !['smoke', 'observe', 'full'].includes(s.mode) ||
-                (full && (s.plan !== 'PR-TEST' || s.reason !== 'no_plans' || !/^[a-f0-9]{40}$/.test(s.testSha) ||
+                (full && (s.plan !== 'PR-TEST' || !reason || !/^[a-f0-9]{40}$/.test(s.testSha) ||
                   !Array.isArray(s.targets) || s.targets.length !== 2 || !['windows','macos'].every(k => s.targets.includes(k)))) ||
                 (s.mode === 'smoke' && (typeof s.plan !== 'string' || !/^[\w-]{1,64}$/.test(s.plan))) ||
                 !/^[a-f0-9]{40}$/.test(s.head) || !/^[a-f0-9]{40}$/.test(s.base)) return;
@@ -167,30 +177,22 @@ jobs:
               '### CCTest · ' + s.head.slice(0, 10),
               '[GitHub Actions](' + run.html_url + '/attempts/' + run.run_attempt + ')',
             ];
-            if (!full) lines.push('', '**Rule recommendations** ' + (list(s.rules) || '—'));
+            if (!full || s.rules?.length) lines.push('', '**Rule recommendations** ' + (list(s.rules) || '—'));
             if (s.aiStatus === 'ok') lines.push('- Copilot additions · ' + (list(s.ai) || '—'));
-            if (s.aiStatus === 'fallback') lines.push('- Copilot unavailable. Using rule recommendations.');
+            if (s.aiStatus === 'fallback') lines.push('- Copilot unavailable. Keeping rule recommendations.');
             const evidence = [];
             if (s.mode === 'observe') {
-              const reason = new Map([
-                ['docs', 'No runtime changes detected.'],
-                ['files', 'Could not verify the full list of changed files.'],
-                ['catalog', 'The PR-TEST catalog was unavailable.'],
-                ['unmapped', 'No applicable rules matched this change.'],
-                ['gaps', 'The available rules do not cover all changes.'],
-                ['invalid_plans', 'Check the CCTEST_WINDOWS_SMOKE_PLANS configuration.'],
-                ['no_plan', 'No configured Windows plan covers these recommendations.'],
-                ['unavailable', 'The Windows plan was unavailable.'],
-                ['fork', 'This earlier run only supported recommendations for forks.'],
-              ]).get(s.reason);
-              lines.push('', '**Recommendation only. No tests ran.** ' + (reason || 'No eligible smoke plan.'));
+              // Older runs can still finish with a recommendation-only selection.
+              const legacy = s.reason === 'fork' ? 'This earlier run only supported recommendations for forks.' :
+                s.reason === 'unavailable' ? 'The Windows plan was unavailable.' : 'No eligible smoke plan.';
+              lines.push('', '**Recommendation only. No tests ran.** ' + (reason || legacy));
               if (s.reason !== 'docs') lines.push('Request the existing full suite if needed.');
             } else {
               const hosts = full
                 ? [['Windows', ['windows','android','wechatgame']], ['macOS', ['web-mobile','ios','mac']]]
                 : [['Windows', ['windows']]];
               const summary = lines.length;
-              if (full) lines.push('', 'No Windows smoke plans configured. Requested the full PR-TEST suite.');
+              if (full) lines.push('', reason + ' Requested the full PR-TEST suite.');
               const statuses = hosts.map(([os, platforms]) => {
                 lines.push('', '#### ' + os + ' · `' + s.plan + '`');
                 const r = results.get(os);
