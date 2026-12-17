@@ -97,6 +97,7 @@ export class EditBoxImpl extends EditBoxImplBase {
     private _textLabelFontSize: number | null = null;
     private _textLabelFontColor = null;
     private _textLabelAlign = null;
+    private _textLabelDirection: number | null = null;
     private _placeholderLabelFont = null;
     private _placeholderLabelFontSize: number | null = null;
     private _placeholderLabelFontColor = null;
@@ -530,7 +531,8 @@ export class EditBoxImpl extends EditBoxImplBase {
         if (this._textLabelFont === font
             && this._textLabelFontSize === fontSize
             && this._textLabelFontColor === textLabel.fontColor
-            && this._textLabelAlign === textLabel.horizontalAlign) {
+            && this._textLabelAlign === textLabel.horizontalAlign
+            && this._textLabelDirection === textLabel.direction) {
             return;
         }
 
@@ -538,6 +540,7 @@ export class EditBoxImpl extends EditBoxImplBase {
         this._textLabelFontSize = fontSize;
         this._textLabelFontColor = textLabel.fontColor;
         this._textLabelAlign = textLabel.horizontalAlign;
+        this._textLabelDirection = textLabel.direction;
 
         if (!this._edTxt) {
             return;
@@ -547,6 +550,15 @@ export class EditBoxImpl extends EditBoxImplBase {
         elem.style.fontSize = `${fontSize}px`;
         elem.style.color = textLabel.color.toCSS();
         elem.style.fontFamily = font;
+
+        // 'auto' lets the browser read the direction from the text itself, including what is typed while editing
+        if (textLabel.direction === Label.Direction.LTR) {
+            elem.dir = 'ltr';
+        } else if (textLabel.direction === Label.Direction.RTL) {
+            elem.dir = 'rtl';
+        } else {
+            elem.dir = 'auto';
+        }
 
         switch (textLabel.horizontalAlign) {
         case Label.HorizontalAlign.LEFT:

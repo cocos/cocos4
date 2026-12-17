@@ -101,6 +101,34 @@ export enum VerticalTextAlignment {
 ccenum(VerticalTextAlignment);
 
 /**
+ * @en Enum for text direction.
+ *
+ * @zh 文本书写方向类型。
+ */
+export enum TextDirection {
+    /**
+     * @en Determine the direction of each paragraph from its first strong character. A paragraph without one is left-to-right.
+     *
+     * @zh 按每个段落的首个强字符判断书写方向，没有强字符的段落按从左到右处理。
+     */
+    AUTO = 0,
+    /**
+     * @en Left-to-right.
+     *
+     * @zh 从左到右。
+     */
+    LTR = 1,
+    /**
+     * @en Right-to-left.
+     *
+     * @zh 从右到左。
+     */
+    RTL = 2,
+}
+
+ccenum(TextDirection);
+
+/**
  * @en Enum for Overflow.
  *
  * @zh 文本溢出行为类型。
@@ -202,6 +230,12 @@ export class Label extends UIRenderer {
      * @zh 文本图集缓存类型。
      */
     public static CacheMode = CacheMode;
+    /**
+     * @en Enum for text direction.
+     *
+     * @zh 文本书写方向类型。
+     */
+    public static Direction = TextDirection;
     /**
      * @deprecated since v3.7.0, this is an engine private interface that will be removed in the future.
      */
@@ -723,6 +757,27 @@ export class Label extends UIRenderer {
     }
 
     /**
+     * @en
+     * Writing direction of the text. In `AUTO` mode, the direction of each paragraph is determined by its first strong character.
+     *
+     * @zh
+     * 文本的书写方向。`AUTO` 模式下，按每个段落的首个强字符判断方向。
+     */
+    @type(TextDirection)
+    @displayOrder(26)
+    get direction (): TextDirection {
+        return this._direction;
+    }
+    set direction (value) {
+        if (this._direction === value) {
+            return;
+        }
+
+        this._direction = value;
+        this._markForUpdateRenderData();
+    }
+
+    /**
      * @deprecated since v3.7.0, this is an engine private interface that will be removed in the future.
      */
     get spriteFrame (): SpriteFrame | LetterRenderTexture | null {
@@ -796,6 +851,8 @@ export class Label extends UIRenderer {
     protected _horizontalAlign = HorizontalTextAlignment.CENTER;
     @serializable
     protected _verticalAlign = VerticalTextAlignment.CENTER;
+    @serializable
+    protected _direction = TextDirection.AUTO;
     @serializable
     protected _actualFontSize = 0;
     @serializable

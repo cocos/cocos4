@@ -29,6 +29,7 @@ export class TextLayout {
     // alignment
     public horizontalAlign = 0;// Enum  // both
     public verticalAlign = 0;// Enum // both
+    public direction = 0;// Enum // both
 
     public wrapping = true; // both
     public overFlow = 0;// Enum  // both
@@ -59,6 +60,7 @@ export class TextLayout {
     public reset (): void {
         this.horizontalAlign = 0;
         this.verticalAlign = 0;
+        this.direction = 0;
         this.wrapping = true;
         this.overFlow = 0;
         this.lineHeight = 10;
