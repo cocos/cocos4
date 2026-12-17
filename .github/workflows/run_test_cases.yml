@@ -1,7 +1,7 @@
 name: run test cases
 # Leave the legacy run name empty so GitHub uses its event-specific default.
 run-name: >-
-  ${{ github.event_name == 'schedule' && (github.event.schedule == '0 3 * * *' && 'CCTest nightly · 03:00' || 'CCTest retry check · 05:00') ||
+  ${{ github.event_name == 'schedule' && (github.event.schedule == '0 3 * * 1-5' && 'CCTest nightly · 03:00' || 'CCTest retry check · 05:00') ||
       github.event_name == 'workflow_dispatch' && 'CCTest manual · PR-TEST' ||
       (github.event.action == 'created' && github.event.issue.pull_request && github.event.comment.body == '@cocos-robot cctest' &&
        format('CCTest smart PR #{0}', github.event.issue.number)) || '' }}
@@ -9,9 +9,9 @@ run-name: >-
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 3 * * *'
+    - cron: '0 3 * * 1-5'
       timezone: Asia/Shanghai
-    - cron: '0 5 * * *'
+    - cron: '0 5 * * 1-5'
       timezone: Asia/Shanghai
   pull_request:
   issue_comment:
