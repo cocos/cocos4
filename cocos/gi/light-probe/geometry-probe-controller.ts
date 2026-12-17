@@ -37,7 +37,7 @@ import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './neural/geome
 import type { ProbeGeometryPose, ProbeGeometryStatistics } from './neural/geometry-guide-client';
 import type { ProbeGeometryBackendName, ProbeGeometryResidentResult } from './neural/geometry-gpu-contract';
 import { lightKind, ProbeExposure, ProbeLightSources, sampleLight } from './neural/light-sources';
-import type { ProbeLight } from './neural/light-sources';
+import type { ProbeLight, ProbeLightSample } from './neural/light-sources';
 import { accumulateProbeLighting, nominalProbeSpacing, ProbeLocalReceivers } from './neural/local-receivers';
 import { ProbeBounceBlend, ProbeBounceStage } from './neural/probe-bounce-stage';
 import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from './neural/probe-worker';
@@ -477,11 +477,13 @@ export class GeometryProbeController {
             field.exposure = paired?.automaticProbeExposure !== false
                 ? new ProbeExposure(scene, field.input.bounds, field.diffuseReflectance) : null;
         }
-        field.exposure?.sync(lights);
-        for (const light of lights) {
-            const gain = this.volume.indirectIntensity * (field.exposure?.scale(light) ?? 1);
-            const intensity = gain * this.volume.getLightIndirectScale(light);
-            const sampled = sampleLight(light, field.input.bounds, intensity, true, true);
+        const read = (light: ProbeLight, scale: number): ProbeLightSample | null => (
+            sampleLight(light, field.input.bounds, this.volume.indirectIntensity * scale, true, true)
+        );
+        const batch = field.exposure?.sync(lights, read, this.volume);
+        for (let i = 0; i < lights.length; ++i) {
+            const light = lights[i];
+            const sampled = batch ? batch[i] : read(light, this.volume.getLightIndirectScale(light));
             if (!sampled) continue;
             obsolete.delete(light);
             const pose = { input: sampled.input, kind: lightKind(light), range: sampled.range, aperture: sampled.aperture };

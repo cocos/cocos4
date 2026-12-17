@@ -197,7 +197,8 @@ test('late HDR lamp recalibrates both tints atomically without rebuilding the ol
         expect(both).toBeLessThan(before * 1.2);
         strong.enabled = false;
         controller.update();
-        expect(both / read()).toBeCloseTo(11, 4);
+        expect(read()).toBeCloseTo(before, 5);
+        // Deleting the disabled lamp must not change the result again.
         volume.lights = [lamp];
         controller.update();
         expect(read()).toBeCloseTo(before, 5);

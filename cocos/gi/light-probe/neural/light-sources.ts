@@ -194,21 +194,46 @@ const legacyIndirectScale = 0.08;
 
 function emission (light: ProbeLight): number {
     if (!light.enabledInHierarchy || light.baked) return 0;
-    if (!(light instanceof DirectionalLight) && !(light.range > 0)) return 0;
-    if (light instanceof SpotLight && !(light.size > 0)) return 0;
+    if (!(light instanceof DirectionalLight) && (!(light.range > 0) || !Number.isFinite(light.range))) return 0;
+    if (light instanceof SpotLight && (!(light.size > 0) || !Number.isFinite(light.size))) return 0;
+    const { r, g, b } = light.color;
+    if (!(r || g || b)) return 0;
     const power = light instanceof DirectionalLight ? light.illuminance : light.luminousFlux;
     return Number.isFinite(power) && power > 0 ? power : 0;
 }
 
-/**
- * Sample nominal power on the first valid emission of each lamp. Switching a
- * calibrated lamp off stops its contribution, but must not amplify its peers.
- * Removing it from the volume releases its reference. Dimmer changes only
- * affect the tint, so authored power ratios survive fades and switches.
- */
+export function isEmittingProbeLight (light: ProbeLight): boolean {
+    return emission(light) > 0;
+}
+
+function cameraExposure (scene: Scene | null): number {
+    // One SH field is shared by all cameras. Protect the brightest game view;
+    // the shader still applies each camera's own exposure exactly once.
+    let exposure = Camera.standardExposureValue;
+    const cameras = scene?.renderScene?.cameras;
+    if (cameras) {
+        for (const camera of cameras) {
+            const game = camera.cameraUsage === CameraUsage.GAME || camera.cameraUsage === CameraUsage.GAME_VIEW;
+            if (camera.enabled && game && Number.isFinite(camera.exposure)) {
+                exposure = Math.max(exposure, camera.exposure);
+            }
+        }
+    }
+    return exposure;
+}
+
+type ReadLight = (light: ProbeLight, scale: number) => ProbeLightSample | null;
+
+/** Meter only samples which can contribute to this field, before publishing any tint. */
 export class ProbeExposure {
     private readonly references: number[] = [];
-    private readonly lamps = new WeakMap<ProbeLight, { power: number; reference: number; scale: number }>();
+    private readonly weights: number[] = [];
+    private readonly samples: (ProbeLightSample | null)[] = [];
+    private revision = 0;
+    private readonly lamps = new WeakMap<ProbeLight, {
+        revision: number;
+        reference: number; exposure: number; range: number; angle: number; size: number; scale: number;
+    }>();
 
     constructor (
         private readonly scene: Scene | null,
@@ -216,33 +241,67 @@ export class ProbeExposure {
         private readonly diffuseReflectance?: number,
     ) {}
 
-    /** Complete the reduction before any solver reads a tint for this batch. */
-    public sync (lights: readonly ProbeLight[]): void {
-        this.references.fill(0);
-        for (const light of lights) {
-            if (light.baked) continue;
+    /** The returned array is scratch storage, valid only until the next sync. */
+    public sync (
+        lights: readonly ProbeLight[],
+        read: ReadLight,
+        volume: { getLightIndirectScale(light: ProbeLight): number },
+    ): readonly (ProbeLightSample | null)[] {
+        const { references, weights, samples } = this;
+        ++this.revision;
+        references.fill(0);
+        weights.fill(0);
+        samples.length = lights.length;
+        for (let i = 0; i < lights.length; ++i) {
+            const light = lights[i];
+            const scale = volume.getLightIndirectScale(light);
+            const sample = read(light, scale);
+            samples[i] = sample;
+            if (!sample) continue;
+            // Sum instead of taking the maximum: a second lamp fading through
+            // the first one's power must not produce a peak at the crossover.
+            // Normalize attenuation so a common dimmer remains a linear control.
+            const { type, color } = light;
+            const weight = Math.min(1, scale) * srgbToLinear(Math.max(color.r, color.g, color.b) / 255);
+            references[type] = (references[type] || 0) + emission(light) * weight;
+            weights[type] = Math.max(weights[type] || 0, weight);
+        }
+        const exposure = cameraExposure(this.scene);
+        for (let i = 0; i < lights.length; ++i) {
+            const sample = samples[i];
+            if (!sample) continue;
+            const light = lights[i];
+            const reference = references[light.type] / weights[light.type];
+            const range = light instanceof DirectionalLight ? 0 : light.range;
+            const angle = light instanceof SpotLight ? light.spotAngle : 0;
+            const size = light instanceof SpotLight ? light.size : 0;
             let lamp = this.lamps.get(light);
             if (!lamp) {
-                const power = emission(light);
-                if (!power) continue;
-                lamp = { power, reference: 0, scale: 1 };
+                lamp = { reference: 0, exposure: 0, range: 0, angle: 0, size: 0, scale: 1, revision: 0 };
                 this.lamps.set(light, lamp);
             }
-            const type = light.type;
-            this.references[type] = Math.max(this.references[type] || 0, lamp.power);
+            if (lamp.reference !== reference || lamp.exposure !== exposure
+                || lamp.range !== range || lamp.angle !== angle || lamp.size !== size) {
+                lamp.reference = reference;
+                lamp.exposure = exposure;
+                lamp.range = range;
+                lamp.angle = angle;
+                lamp.size = size;
+                lamp.scale = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance, reference, exposure) ?? 1;
+            }
+            lamp.revision = this.revision;
+            const { tint } = sample;
+            tint[0] *= lamp.scale;
+            tint[1] *= lamp.scale;
+            tint[2] *= lamp.scale;
         }
+        return samples;
     }
 
+    /** Dynamic and custom receivers must not resurrect a rejected sample at unit gain. */
     public scale (light: ProbeLight): number {
-        if (!light.enabledInHierarchy || light.baked) return 1;
         const lamp = this.lamps.get(light);
-        const reference = this.references[light.type];
-        if (!lamp || !reference) return 1;
-        if (lamp.reference !== reference) {
-            lamp.scale = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance, reference) ?? 1;
-            lamp.reference = reference;
-        }
-        return lamp.scale;
+        return lamp?.revision === this.revision ? lamp.scale : 0;
     }
 }
 
@@ -253,9 +312,10 @@ export function meterProbeExposure (
     bounds: ProbeBounds,
     diffuseReflectance?: number,
     reference = emission(light),
+    exposure = cameraExposure(scene),
 ): number | undefined {
     if (!scene || !getPipelineSceneData().isHDR) return 1;
-    if (!reference) return undefined;
+    if (!(reference > 0)) return undefined;
     const { min, max } = bounds;
     const x = max[0] - min[0];
     const y = max[1] - min[1];
@@ -276,18 +336,6 @@ export function meterProbeExposure (
         // Meter a gray patch with the same finite-aperture gain as its tint.
         // Only the reference floor uses it, not the whole enclosure.
         concentration = Math.max(1, gain);
-    }
-    // One SH field is shared by all cameras. Protect the brightest game view;
-    // the shader still applies each camera's own exposure exactly once.
-    let exposure = Camera.standardExposureValue;
-    const cameras = scene.renderScene?.cameras;
-    if (cameras) {
-        for (const camera of cameras) {
-            const game = camera.cameraUsage === CameraUsage.GAME || camera.cameraUsage === CameraUsage.GAME_VIEW;
-            if (camera.enabled && game && Number.isFinite(camera.exposure)) {
-                exposure = Math.max(exposure, camera.exposure);
-            }
-        }
     }
     const gray = 0.18;
     // Reserve highlight headroom on reflective surfaces. In a diffuse enclosure
@@ -361,7 +409,7 @@ export function sampleLight (
         range = source.range;
         outsideModel = !input.every((value, i) => value >= bounds.min[i] && value <= bounds.max[i]);
         // Geometry can evaluate lights outside the fitted domain without extrapolating the network.
-        if (!(range > 0) || (outsideModel && !geometryGuided)) return null;
+        if (!(range > 0) || !Number.isFinite(range) || (outsideModel && !geometryGuided)) return null;
         if (source instanceof SpotLight) {
             const forward = Vec3.transformQuat(direction, Vec3.FORWARD, source.node.worldRotation).normalize();
             const cosine = clamp01(Math.cos(toRadian(source.spotAngle * 0.5)));

@@ -10,6 +10,7 @@ import { Scene } from '../../cocos/scene-graph/scene';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
 import type { NeuralSceneCapture } from '../../cocos/gi/light-probe/neural-scene';
 import type { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
+import * as dynamicBounce from '../../cocos/gi/light-probe/neural/dynamic-bounce';
 import * as cache from '../../cocos/gi/light-probe/neural/cache';
 import { NeuralProbeSurfaceQuality, ProbeLocalReceivers } from '../../cocos/gi/light-probe/neural/local-receivers';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
@@ -703,6 +704,34 @@ test('only the final settled edit captures, clears a stale field and reuses a ma
     expect(state.state.model?.sourceKey).toBe(lastKey);
     expect(state.state.trainingRuns).toBe(0);
     expect(saveProbeModelsInCreator).toHaveBeenCalledTimes(1);
+});
+
+test('a lamp switched off while inference is pending also clears the previous dynamic bounce', async () => {
+    const { state, volume, apply, light, lightNode } = await fixture();
+    Object.defineProperty(light, 'enabledInHierarchy', { get: () => light.enabled });
+    jest.spyOn(light, 'luminousFlux', 'get').mockReturnValue(100);
+    const set = jest.fn();
+    apply.mockReturnValue({ setRuntimeCoefficients: set } as unknown as LightProbesData);
+    const bounce = dynamicBounce.createDynamicProbeBounce([[0, 0, 0]]);
+    jest.spyOn(dynamicBounce, 'createDynamicProbeBounce').mockReturnValue(bounce);
+    jest.spyOn(bounce, 'update').mockImplementation(() => {
+        bounce.stats.activeProbes = light.enabled ? 1 : 0;
+        bounce.coefficients[0] = light.enabled ? 3 : 0;
+        return [0];
+    });
+    volume.dynamicIndirectLighting = true;
+    await state.start();
+    expect(state.state.phase).toBe('ready');
+    state.update();
+    expect(set.mock.lastCall![0][0]).toBe(3);
+    set.mockClear();
+    lightNode.setPosition(0.1, 0, 0);
+    state.update();
+    light.enabled = false;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // No additional controller tick is needed to discard the stale reflected contribution.
+    expect(set).toHaveBeenLastCalledWith(null);
+    expect(bounce.stats.activeProbes).toBe(0);
 });
 
 test('a late hybrid first bounce skips queued spotlight poses, then restores full quality after settling', async () => {

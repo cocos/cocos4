@@ -42,7 +42,7 @@ import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './geometry-gui
 import type { ProbeGeometryStatistics } from './geometry-guide-client';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
-import { lightKind, ProbeExposure, ProbeLightSources, sampleLight } from './light-sources';
+import { isEmittingProbeLight, lightKind, ProbeExposure, ProbeLightSources, sampleLight } from './light-sources';
 import type { ProbeLight, ProbeLightSample } from './light-sources';
 import { accumulateProbeLighting, NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from './local-receivers';
 import type { LocalReceiverLight } from './local-receivers';
@@ -299,6 +299,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 if (sample.current && !sample.predicted && !field.models.get(lightKind(light))?.failed) return;
             }
         }
+        // An asynchronous inference may finish between ticks, after a lamp was switched off.
+        if (field.dynamic?.nextUpdate === 0) updateDynamicField(field, sources());
         field.dirty = false;
         field.data.setRuntimeCoefficients(calculateCoefficients(field));
         onScenePreviewUpdated?.();
@@ -358,29 +360,32 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         } else if (!field.exposure && lights.length) {
             field.exposure = new ProbeExposure(volume.node.scene, volume.getProbePlacement(), field.diffuseReflectance);
         }
-        field.exposure?.sync(lights);
-        const remaining = new Set(field.samples.keys());
-        let lightsChanged = false;
-        for (const light of lights) {
+        const read = (light: ProbeLight, scale: number): ProbeLightSample | null => {
             const item = field.models.get(lightKind(light));
-            if (!item) continue;
-            remaining.delete(light);
-            const intensity = volume.indirectIntensity * field.lightScale(light);
+            if (!item || (item.failed && !field.geometryGuide)) return null;
             // Local transport evaluates the actual source-to-surface distance. Like
             // geometry, it can illuminate the volume from outside the training box.
             const useRange = !!field.geometryGuide || item.model.format === localTransportFormat;
-            const next = sampleLight(light, item.model.lightDomain, intensity, useRange, volume.matchSceneExposure);
+            return sampleLight(light, item.model.lightDomain, volume.indirectIntensity * scale, useRange, volume.matchSceneExposure);
+        };
+        const sampled = field.exposure?.sync(lights, read, volume);
+        const remaining = new Set(field.samples.keys());
+        let membershipChanged = false;
+        for (let i = 0; i < lights.length; ++i) {
+            const light = lights[i];
+            remaining.delete(light);
+            const next = sampled ? sampled[i] : read(light, volume.getLightIndirectScale(light));
             const existing = field.samples.get(light);
             if (!existing) {
                 if (next) {
                     field.samples.set(light, { current: next, epoch: 0 });
-                    lightsChanged = true;
+                    membershipChanged = true;
                 }
                 continue;
             }
             if (!next) {
                 if (existing.current) {
-                    lightsChanged = true;
+                    membershipChanged = true;
                     existing.current = null;
                     existing.blend = undefined;
                     ++existing.epoch;
@@ -392,18 +397,20 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 existing.predicted = undefined;
             }
             const previous = existing.current;
+            if (!previous) membershipChanged = true;
             if (!previous || !same(previous.tint, next.tint)) {
                 field.dirty = true;
-                lightsChanged = true;
+                field.receiverLightsEnabled = undefined;
             } else if (field.receiverLightsEnabled && !samePose(previous, next)) {
-                lightsChanged = true;
+                field.receiverLightsEnabled = undefined;
             }
             existing.current = next;
         }
-        // Async bounce callbacks can see a new pose before the next tick.
-        if (lightsChanged || remaining.size) {
+        // Invalidate stale bounces on switches, while leaving ordinary movement
+        // and dimmer animation on the existing dynamic update budget.
+        if (membershipChanged || remaining.size) {
             field.receiverLightsEnabled = undefined;
-            if (field.exposure && field.dynamic) field.dynamic.nextUpdate = 0;
+            if (field.dynamic) field.dynamic.nextUpdate = 0;
         }
         for (const light of remaining) {
             field.samples.delete(light);
@@ -656,7 +663,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         if (!data || !pointShadow) return;
         const light = volume.geometryPointShadows
             ? lights.find((candidate): candidate is PointLight => candidate instanceof PointLight
-                && candidate.enabledInHierarchy && candidate.visibility !== 0 && !candidate.baked && candidate.range > 0) : undefined;
+                && candidate.visibility !== 0 && isEmittingProbeLight(candidate)) : undefined;
         data.runtimePointShadow = light ? pointShadow : null;
         if (!light) {
             pointShadow.setLight(null);

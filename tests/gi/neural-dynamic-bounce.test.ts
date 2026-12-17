@@ -9,6 +9,7 @@ import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/c
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { createDynamicProbeBounce } from '../../cocos/gi/light-probe/neural/dynamic-bounce';
 import { meterProbeExposure, ProbeExposure, sampleLight } from '../../cocos/gi/light-probe/neural/light-sources';
+import type { ProbeLight } from '../../cocos/gi/light-probe/neural/light-sources';
 import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
 import { SH } from '../../cocos/gi/light-probe/sh';
@@ -225,6 +226,13 @@ test('automatic HDR metering follows material and camera, never the light pose o
     }
 });
 
+function meter (field: ProbeExposure, lights: ProbeLight[], scales: number[] = []): ReturnType<ProbeExposure['sync']> {
+    const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
+    return field.sync(lights, (light, scale) => sampleLight(light, bounds, scale, true, true), {
+        getLightIndirectScale: (light) => scales[lights.indexOf(light)] ?? 1,
+    });
+}
+
 test('probe exposure keeps lamp types independent and never locks in an inactive or zero-output light', () => {
     const { scene, lamp, cleanup } = createFixture();
     const pipeline = getPipelineSceneData();
@@ -247,37 +255,39 @@ test('probe exposure keeps lamp types independent and never locks in an inactive
         const lamps = [point, spot, second];
         spot.enabled = false;
         second.luminousFlux = 0;
-        field.sync(lamps);
-        expect(field.scale(spot)).toBe(1);
-        expect(field.scale(second)).toBe(1);
+        meter(field, lamps);
+        expect(field.scale(spot)).toBe(0);
+        expect(field.scale(second)).toBe(0);
         const pointFirst = field.scale(point);
         expect(pointFirst).toBeGreaterThan(1);
         expect(pointFirst).toBe(meterProbeExposure(scene, point, bounds));
         spot.enabled = true;
-        field.sync(lamps);
+        meter(field, lamps);
         const spotSecond = field.scale(spot);
         expect(spotSecond).toBeLessThan(pointFirst);
         expect(spotSecond).toBeGreaterThan(1);
         expect(field.scale(point)).toBe(pointFirst);
         second.luminousFlux = point.luminousFlux * 4;
-        field.sync(lamps);
+        meter(field, lamps);
         const recalibrated = field.scale(point);
         expect(recalibrated).toBeLessThan(pointFirst);
         expect(field.scale(second)).toBe(recalibrated);
         const reversed = new ProbeExposure(scene, bounds);
-        reversed.sync(lamps.slice().reverse());
+        meter(reversed, lamps.slice().reverse());
         expect(reversed.scale(spot)).toBe(spotSecond);
         expect(reversed.scale(point)).toBe(recalibrated);
-        const original = sampleLight(point, bounds, recalibrated, true, true)!;
         point.enabled = false;
         expect(sampleLight(point, bounds, field.scale(point), true, true)).toBeNull();
         point.luminousFlux *= 0.5;
         point.enabled = true;
         spot.luminousFlux *= 10;
-        field.sync(lamps);
-        expect(field.scale(spot)).toBe(spotSecond);
-        expect(field.scale(point)).toBe(recalibrated);
-        expect(sampleLight(point, bounds, field.scale(point), true, true)!.tint[0]).toBeCloseTo(original.tint[0] / 2);
+        meter(field, lamps);
+        expect(field.scale(spot)).toBeLessThan(spotSecond);
+        const fresh = new ProbeExposure(scene, bounds);
+        meter(fresh, lamps);
+        expect(field.scale(spot)).toBe(fresh.scale(spot));
+        expect(field.scale(point)).toBe(fresh.scale(point));
+        expect(field.scale(second)).toBe(field.scale(point));
         spot.baked = true;
         expect(meterProbeExposure(scene, spot, bounds)).toBeUndefined();
         expect(sampleLight(spot, bounds, field.scale(spot), true, true)).toBeNull();
@@ -287,7 +297,7 @@ test('probe exposure keeps lamp types independent and never locks in an inactive
     }
 });
 
-test.each(['point', 'spot'])('%s lights retain their authored power ratio across discovery, switches and fades', (kind) => {
+test.each(['point', 'spot'])('%s lights use only the current field and preserve relative power within the batch', (kind) => {
     const { scene, cleanup } = createFixture();
     const pipeline = getPipelineSceneData();
     const previousHDR = pipeline.isHDR;
@@ -310,39 +320,109 @@ test.each(['point', 'spot'])('%s lights retain their authored power ratio across
         baked.baked = true;
         const lamps = [disabled, weak, baked, strong];
         const field = new ProbeExposure(scene, bounds);
-        field.sync(lamps);
+        meter(field, lamps);
         const tint = (lamp: PointLight | SpotLight): number => sampleLight(lamp, bounds, field.scale(lamp), true, true)!.tint[0];
         const dim = tint(weak);
         expect(tint(strong) / dim).toBeCloseTo(10, 5);
-        expect(field.scale(weak)).toBe(meterProbeExposure(scene, strong, bounds));
+        const weakOnly = meterProbeExposure(scene, weak, bounds)!;
+        expect(field.scale(weak)).toBeLessThan(weakOnly);
         const expected = field.scale(weak);
         for (const first of [weak, strong]) {
             const later = first === weak ? strong : weak;
             const sequential = new ProbeExposure(scene, bounds);
             later.enabled = false;
-            sequential.sync(lamps);
+            meter(sequential, lamps);
             expect(sequential.scale(first)).toBe(meterProbeExposure(scene, first, bounds));
             later.enabled = true;
-            sequential.sync([later, first]);
+            meter(sequential, [later, first]);
             // Reading the old light first must not observe its cached higher gain.
             expect(sequential.scale(first)).toBe(expected);
             expect(sequential.scale(later)).toBe(expected);
         }
         strong.enabled = false;
-        field.sync(lamps);
-        expect(tint(weak)).toBe(dim);
+        meter(field, lamps);
+        expect(field.scale(weak)).toBe(weakOnly);
+        expect(field.scale(strong)).toBe(0);
         strong.enabled = true;
         strong.luminousFlux *= 0.5;
-        field.sync(lamps);
-        expect(tint(strong) / dim).toBeCloseTo(5, 5);
-        expect(tint(weak)).toBe(dim);
-        // Detaching the strongest source releases its reference. Adding it
-        // back while faded retains its nominal power, not the current fade.
-        field.sync([weak]);
-        expect(field.scale(weak)).toBe(meterProbeExposure(scene, weak, bounds));
-        field.sync(lamps);
+        meter(field, lamps);
+        expect(tint(strong) / tint(weak)).toBeCloseTo(5, 5);
+        const half = field.scale(weak);
+        meter(field, [weak]);
+        expect(field.scale(weak)).toBe(weakOnly);
+        expect(field.scale(strong)).toBe(0);
+        meter(field, lamps);
+        expect(field.scale(weak)).toBe(half);
+        strong.luminousFlux *= 2;
+        meter(field, lamps);
         expect(field.scale(weak)).toBe(expected);
-        expect(tint(strong) / dim).toBeCloseTo(5, 5);
+        expect(tint(weak)).toBe(dim);
+        // The same attached light can disappear from the effective set in several ways.
+        meter(field, [weak, strong], [1, 0]);
+        expect(field.scale(weak)).toBe(weakOnly);
+        strong.color = new Color(0, 0, 0);
+        meter(field, lamps);
+        expect(field.scale(weak)).toBe(weakOnly);
+        strong.color = new Color(255, 255, 255);
+        strong.range = 0;
+        meter(field, lamps);
+        expect(field.scale(weak)).toBe(weakOnly);
+        strong.range = 15;
+        strong.baked = true;
+        meter(field, lamps);
+        expect(field.scale(weak)).toBe(weakOnly);
+        strong.baked = false;
+        let last = 0;
+        const values: number[] = [];
+        for (const fraction of [0, 0.01, 0.05, 0.1, 0.2, 0.5, 1]) {
+            strong.luminousFlux = weak.luminousFlux * 10 * fraction;
+            const samples = meter(field, [weak, strong]);
+            const total = samples[0]!.tint[0] + (samples[1]?.tint[0] ?? 0);
+            expect(total).toBeGreaterThanOrEqual(last - 1e-8);
+            last = total;
+            values.push(total);
+        }
+        for (const fraction of [1, 0.5, 0.2, 0.1, 0.05, 0.01, 0]) {
+            strong.luminousFlux = weak.luminousFlux * 10 * fraction;
+            const samples = meter(field, [strong, weak]);
+            expect(samples[1]!.tint[0] + (samples[0]?.tint[0] ?? 0)).toBeCloseTo(values.pop()!, 8);
+        }
+        expect(field.scale(weak)).toBe(weakOnly);
+        const single = meter(field, [weak])[0]!.tint[0];
+        expect(meter(field, [weak], [0.25])[0]!.tint[0]).toBeCloseTo(single * 0.25, 6);
+    } finally {
+        pipeline.isHDR = previousHDR;
+        cleanup();
+    }
+});
+
+test('a lamp rejected by the current model cannot affect the exposure or secondary receivers', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const previousHDR = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const weak = lamp.addComponent(PointLight);
+        const moving = new Node('Strong');
+        scene.addChild(moving);
+        const strong = moving.addComponent(PointLight);
+        weak.range = strong.range = 15;
+        weak.luminousFlux = 150000;
+        strong.luminousFlux = 1500000;
+        const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
+        const field = new ProbeExposure(scene, bounds);
+        const sample = (): number => field.sync([weak, strong],
+            (light, scale) => sampleLight(light, bounds, scale, false, true),
+            { getLightIndirectScale: () => 1 })[0]!.tint[0];
+        moving.setPosition(20, 1, 0);
+        const initial = sample();
+        expect(field.scale(strong)).toBe(0);
+        moving.setPosition(1, 1, 0);
+        expect(sample()).toBeLessThan(initial);
+        expect(field.scale(strong)).toBeGreaterThan(0);
+        moving.setPosition(20, 1, 0);
+        expect(sample()).toBe(initial);
+        expect(field.scale(strong)).toBe(0);
     } finally {
         pipeline.isHDR = previousHDR;
         cleanup();
@@ -362,20 +442,36 @@ test('a tighter spotlight gets more highlight headroom without rescaling other l
         spot.spotAngle = 80;
         const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
         const field = new ProbeExposure(scene, bounds);
-        field.sync([spot]);
+        meter(field, [spot]);
         const wide = field.scale(spot);
         const wideTint = sampleLight(spot, bounds, wide, true, true)!.tint[0];
         spot.spotAngle = 30;
         const zoomed = new ProbeExposure(scene, bounds);
-        zoomed.sync([spot]);
+        meter(zoomed, [spot]);
         const narrow = zoomed.scale(spot);
         expect(narrow).toBeLessThan(wide);
-        // A newly metered cone should not amplify the gray reference patch
-        // a second time. Runtime zoom on the original light remains linear.
         const narrowTint = sampleLight(spot, bounds, narrow, true, true)!.tint[0];
         expect(narrowTint / wideTint).toBeCloseTo(1, 2);
-        expect(sampleLight(spot, bounds, field.scale(spot), true, true)!.tint[0]).toBeGreaterThan(wideTint);
+        meter(field, [spot]);
+        expect(field.scale(spot)).toBe(narrow);
+        spot.spotAngle = 80;
+        meter(field, [spot]);
         expect(field.scale(spot)).toBe(wide);
+        spot.range = 8;
+        spot.size = 0.45;
+        meter(field, [spot]);
+        expect(field.scale(spot)).toBe(meterProbeExposure(scene, spot, bounds));
+        const camera = { enabled: true, cameraUsage: CameraUsage.GAME, exposure: Camera.standardExposureValue };
+        const target = { renderScene: { cameras: [camera] } } as unknown as Scene;
+        const exposure = new ProbeExposure(target, bounds);
+        meter(exposure, [spot]);
+        const original = exposure.scale(spot);
+        camera.exposure *= 8;
+        meter(exposure, [spot]);
+        expect(exposure.scale(spot)).toBeLessThan(original);
+        camera.enabled = false;
+        meter(exposure, [spot]);
+        expect(exposure.scale(spot)).toBe(original);
     } finally {
         pipeline.isHDR = previousHDR;
         cleanup();
@@ -421,6 +517,12 @@ test('scene exposure matching scales HDR probe tint and dynamic bounce while pre
         const expected = legacy!.tint.map((channel) => channel * Camera.standardExposureValue);
         expect(normalized).toEqual({ ...legacy, tint: expected });
         expect(volume.getLightIndirectTint(point)).toEqual(expected);
+        point.enabled = false;
+        expect(volume.getLightIndirectTint(point)).toBeNull();
+        point.enabled = true;
+        point.baked = true;
+        expect(volume.getLightIndirectTint(point)).toBeNull();
+        point.baked = false;
         expect(bounce.update(scene, [point], volume.indirectIntensity, lightScale, volume.matchSceneExposure)).toEqual([0]);
         expect(bounce.coefficients[0]).toBeGreaterThan(0);
         expect(bounce.coefficients[0] / legacyBounce[0]).toBeCloseTo(Camera.standardExposureValue, 10);
