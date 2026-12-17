@@ -1,0 +1,51 @@
+:root {
+    font-family: system-ui, sans-serif;
+    color-scheme: dark;
+    background: #151719;
+    color: #f3f0e8;
+    --muted: #b0b1ad;
+    --rule: #383b3c;
+    --accent: #e3ab6b;
+}
+body { margin: 0; }
+main { max-width: 1410px; margin: auto; padding: 25px; }
+header, .training-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+header { margin-bottom: 20px; }
+h1 { margin: 0; font-size: clamp(23px, 3vw, 38px); font-weight: 600; letter-spacing: -.04em; }
+header p, .note, footer { color: var(--muted); font-size: 13px; }
+header p { margin: 7px 0 0; }
+a { color: var(--accent); }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 254px; gap: 18px; align-items: start; }
+.viewport { position: relative; background: #221c17; border: 1px solid var(--rule); overflow: hidden; border-radius: 9px; aspect-ratio: 16 / 9; }
+#GameDiv, #Cocos3dGameContainer, #GameCanvas { width: 100%; height: 100%; }
+#GameCanvas { display: block; touch-action: none; cursor: grab; }
+#GameCanvas:active { cursor: grabbing; }
+#viewport-status { position: absolute; z-index: 1; bottom: 10px; left: 12px; right: 12px; width: fit-content; max-width: calc(100% - 50px); margin: 0; padding: 8px 11px; color: #fff2de; background: #1c1815df; border-radius: 5px; pointer-events: none; }
+aside { display: grid; gap: 10px; }
+fieldset { min-width: 0; margin: 0; padding: 7px 11px 9px; border: 1px solid var(--rule); border-radius: 7px; background: #1c1f21; }
+legend { padding: 0 6px; font-weight: 600; }
+label { display: grid; grid-template-columns: 78px minmax(0, 1fr); align-items: center; gap: 5px; min-height: 24px; font-size: 13px; }
+label.toggle { display: flex; }
+input[type=range], input[type=color], select { box-sizing: border-box; width: 100%; accent-color: var(--accent); }
+input[type=color] { height: 22px; }
+select, button { border: 1px solid var(--rule); background: #232628; color: #f3f0e8; border-radius: 5px; }
+button { padding: 7px 12px; cursor: pointer; }
+button:disabled { color: #8b8c8c; cursor: default; }
+.diagnostics { margin-top: 13px; border-top: 1px solid var(--rule); }
+h2 { font-size: 19px; }
+#status, #model-data, #inference-status { font-size: 14px; }
+#progress { width: 100%; accent-color: var(--accent); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; text-align: right; font-variant-numeric: tabular-nums; }
+th, td { padding: 7px 6px; border-bottom: 1px solid var(--rule); }
+th:first-child { text-align: left; }
+footer { margin-top: 18px; }
+@media (max-width: 740px) {
+    main { padding: 13px; }
+    .layout { grid-template-columns: 1fr; }
+    aside { grid-template-columns: repeat(auto-fit, minmax(156px, 1fr)); }
+}
+
+.volume-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; }
+input[type=number] { width: 100%; box-sizing: border-box; }
+#probe-details { margin: 12px 0; color: var(--muted); font-size: 13px; }
+#probe-map { display: block; width: min(100%, 600px); height: auto; margin: 9px 0; border: 1px solid var(--rule); border-radius: 6px; background: #191c1e; }

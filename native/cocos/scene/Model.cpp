@@ -70,6 +70,12 @@ const ccstd::string CC_DISABLE_DIRECTIONAL_LIGHT = "CC_DISABLE_DIRECTIONAL_LIGHT
 const ccstd::vector<cc::scene::IMacroPatch> STATIC_LIGHTMAP_PATHES{{"CC_USE_LIGHTMAP", 1}};
 const ccstd::vector<cc::scene::IMacroPatch> STATIONARY_LIGHTMAP_PATHES{{"CC_USE_LIGHTMAP", 2}};
 const ccstd::vector<cc::scene::IMacroPatch> HIGHP_LIGHTMAP_PATHES{{"CC_LIGHT_MAP_VERSION", 2}};
+
+const cc::gi::LightProbeInfo *getSceneLightProbeInfo(const cc::Node *node) {
+    const auto *scene = node ? node->getScene() : nullptr;
+    const auto *globals = scene ? scene->getSceneGlobals() : nullptr;
+    return globals ? globals->getLightProbeInfo() : nullptr;
+}
 } // namespace
 
 namespace cc {
@@ -104,6 +110,10 @@ void Model::destroy() {
 
     _worldBounds = nullptr;
     _modelBounds = nullptr;
+    _lastLightProbesData = nullptr;
+    _tetrahedronIndex = -1;
+    _allowNeuralProbe = false;
+    _useNeuralProbe = false;
     _inited = false;
     _localDataUpdated = true;
     _transform = nullptr;
@@ -402,6 +412,8 @@ void Model::updateSHBuffer() {
 }
 
 void Model::clearSHUBOs() {
+    _lastLightProbesData = nullptr;
+    _tetrahedronIndex = -1;
     if (_localSHData.empty()) {
         return;
     }
@@ -413,37 +425,78 @@ void Model::clearSHUBOs() {
     updateSHBuffer();
 }
 
+ccstd::string Model::getActiveNeuralProbeOwner() const {
+    const auto *info = getSceneLightProbeInfo(_node);
+    return _useNeuralProbe && _lastLightProbesData && info ? info->findNeuralProbeOwner(_lastLightProbesData) : ccstd::string{};
+}
+
 void Model::updateSHUBOs() {
-    if (!isLightProbeAvailable()) {
+    if ((!_useLightProbe && !_allowNeuralProbe && !_useNeuralProbe) || !_worldBounds) {
         return;
     }
 
-    const auto center = _worldBounds->getCenter();
+    const auto &center = _worldBounds->getCenter();
+    const auto *info = getSceneLightProbeInfo(_node);
+    auto *data = _allowNeuralProbe && !_isDynamicBatching && !_lightmap && info ? info->findNeuralProbeData(center) : nullptr;
+    const bool useNeural = data != nullptr;
+    if (useNeural != _useNeuralProbe) {
+        _useNeuralProbe = useNeural;
+        _lastLightProbesData = nullptr;
+        _tetrahedronIndex = -1;
+        if (!_useLightProbe) {
+            onMacroPatchesStateChanged();
+            for (index_t i = 0; i < _subModels.size(); ++i) {
+                updateAttributesAndBinding(i);
+                _subModels[i]->getDescriptorSet()->update();
+            }
+            if (!useNeural) clearSHUBOs();
+        }
+    }
+
+    if ((!useNeural && !_useLightProbe) || _localSHData.empty()) return;
+
+    float reduceRinging = info ? info->getReduceRinging() : 0.0F;
+    if (!useNeural) {
+        const auto *pipeline = Root::getInstance()->getPipeline();
+        const auto *baked = pipeline->getPipelineSceneData()->getLightProbes();
+        data = baked ? baked->getData() : nullptr;
+        if (baked) reduceRinging = baked->getReduceRinging();
+    }
+    if (!data || data->empty() || (!useNeural && !data->hasCoefficients())) {
+        if (_lastLightProbesData || _localSHData[pipeline::UBOSH::COUNT - 1] != 0.0F) clearSHUBOs();
+        return;
+    }
+
+    const bool sameData = data == _lastLightProbesData.get();
+    const bool sameTopology = sameData && data->getTopologyRevision() == _lastLightProbeTopologyRevision;
+    const bool sameCenter = useNeural ? center == _lastWorldBoundCenter : center.approxEquals(_lastWorldBoundCenter, math::EPSILON);
 #if !CC_EDITOR
-    if (center.approxEquals(_lastWorldBoundCenter, math::EPSILON)) {
+    if (sameTopology && sameCenter && _tetrahedronIndex >= 0 && data->getRevision() == _lastLightProbeRevision) {
         return;
     }
 #endif
 
+    Vec4 bakedWeights;
+    Vec4 &weights = useNeural ? _neuralProbeWeights : bakedWeights;
+    // Keep the interpolation weights for a stationary model when only the SH prediction changes.
+    if (!useNeural || !sameTopology || !sameCenter || _tetrahedronIndex < 0) {
+        _tetrahedronIndex = data->getInterpolationWeights(center, sameTopology ? _tetrahedronIndex : -1, weights);
+    }
     ccstd::vector<Vec3> coefficients;
-    Vec4 weights(0.0F, 0.0F, 0.0F, 0.0F);
-    const auto *pipeline = Root::getInstance()->getPipeline();
-    const auto *lightProbes = pipeline->getPipelineSceneData()->getLightProbes();
+    if (!data->getInterpolationSHCoefficients(_tetrahedronIndex, weights, coefficients)) {
+        clearSHUBOs();
+        return;
+    }
+
+    gi::SH::reduceRinging(coefficients, reduceRinging);
+    gi::SH::updateUBOData(_localSHData, pipeline::UBOSH::SH_LINEAR_CONST_R_OFFSET, coefficients);
+    _localSHData[pipeline::UBOSH::COUNT - 1] = useNeural ? 1.0F : 0.0F;
+    updateSHBuffer();
 
     _lastWorldBoundCenter.set(center);
-    _tetrahedronIndex = lightProbes->getData()->getInterpolationWeights(center, _tetrahedronIndex, weights);
-    const bool result = lightProbes->getData()->getInterpolationSHCoefficients(_tetrahedronIndex, weights, coefficients);
-    if (!result) {
-        return;
-    }
-
-    if (_localSHData.empty()) {
-        return;
-    }
-
-    gi::SH::reduceRinging(coefficients, lightProbes->getReduceRinging());
-    gi::SH::updateUBOData(_localSHData, pipeline::UBOSH::SH_LINEAR_CONST_R_OFFSET, coefficients);
-    updateSHBuffer();
+    _lastLightProbesData = data;
+    _lastLightProbeRevision = data->getRevision();
+    _lastLightProbeTopologyRevision = data->getTopologyRevision();
 }
 
 ccstd::vector<IMacroPatch> Model::getMacroPatches(index_t subModelIndex) {
@@ -463,7 +516,7 @@ ccstd::vector<IMacroPatch> Model::getMacroPatches(index_t subModelIndex) {
         }
     }
 
-    if (_useLightProbe) {
+    if (_useLightProbe || _useNeuralProbe) {
         for (const auto &patch : LIGHT_PROBE_PATCHES) {
             patches.push_back(patch);
         }
@@ -553,7 +606,7 @@ void Model::initLocalDescriptors(index_t /*subModelIndex*/) {
 
 void Model::initLocalSHDescriptors(index_t /*subModelIndex*/) {
 #if !CC_EDITOR
-    if (!_useLightProbe) {
+    if (!_useLightProbe && !_useNeuralProbe) {
         return;
     }
 #endif

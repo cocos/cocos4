@@ -24,6 +24,10 @@
 ****************************************************************************/
 
 #include "LightProbe.h"
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <limits>
 #include "PolynomialSolver.h"
 #include "core/Root.h"
 #include "core/scene-graph/Node.h"
@@ -35,6 +39,31 @@
 namespace cc {
 namespace gi {
 
+namespace {
+
+bool normalizeInteriorWeights(Vec4 &weights) {
+    constexpr float epsilon = static_cast<float>(mathutils::EPSILON);
+    const float values[] = {weights.x, weights.y, weights.z, weights.w};
+    if (!std::all_of(std::begin(values), std::end(values), [](float value) {
+            return value >= -epsilon && value <= 1.0F + epsilon;
+        })) {
+        return false;
+    }
+    weights.set(std::clamp(weights.x, 0.0F, 1.0F), std::clamp(weights.y, 0.0F, 1.0F),
+                std::clamp(weights.z, 0.0F, 1.0F), std::clamp(weights.w, 0.0F, 1.0F));
+    const float sum = weights.x + weights.y + weights.z + weights.w;
+    weights *= 1.0F / sum;
+    return true;
+}
+
+} // namespace
+
+void LightProbesData::onTopologyChanged() {
+    _runtimeCoefficients.clear();
+    ++_topologyRevision;
+    ++_revision;
+}
+
 void LightProbesData::updateProbes(ccstd::vector<Vec3> &points) {
     _probes.clear();
 
@@ -43,15 +72,42 @@ void LightProbesData::updateProbes(ccstd::vector<Vec3> &points) {
     for (auto i = 0; i < pointCount; i++) {
         _probes.emplace_back(points[i]);
     }
+    onTopologyChanged();
 }
 
 void LightProbesData::updateTetrahedrons() {
     Delaunay delaunay(_probes);
     _tetrahedrons = delaunay.build();
+    ++_topologyRevision;
+    ++_revision;
+}
+
+bool LightProbesData::setRuntimeCoefficients(const float *values, size_t count) {
+    const auto coefficientCount = _probes.size() * SH::getBasisCount();
+    if (empty() || !values || count != coefficientCount * 3 ||
+        !std::all_of(values, values + count, [](float value) { return std::isfinite(value); })) {
+        return false;
+    }
+
+    _runtimeCoefficients.resize(coefficientCount);
+    for (auto &coefficient : _runtimeCoefficients) {
+        coefficient.set(values[0], values[1], values[2]);
+        values += 3;
+    }
+    ++_revision;
+    return true;
+}
+
+void LightProbesData::clearRuntimeCoefficients() {
+    if (!_runtimeCoefficients.empty()) {
+        _runtimeCoefficients.clear();
+        ++_revision;
+    }
 }
 
 bool LightProbesData::getInterpolationSHCoefficients(int32_t tetIndex, const Vec4 &weights, ccstd::vector<Vec3> &coefficients) const {
-    if (!hasCoefficients()) {
+    const bool runtime = hasRuntimeCoefficients();
+    if (tetIndex < 0 || static_cast<size_t>(tetIndex) >= _tetrahedrons.size() || (!runtime && !hasCoefficients())) {
         return false;
     }
 
@@ -59,12 +115,15 @@ bool LightProbesData::getInterpolationSHCoefficients(int32_t tetIndex, const Vec
     coefficients.resize(length);
 
     const auto &tetrahedron = _tetrahedrons[tetIndex];
-    const auto &c0 = _probes[tetrahedron.vertex0].coefficients;
-    const auto &c1 = _probes[tetrahedron.vertex1].coefficients;
-    const auto &c2 = _probes[tetrahedron.vertex2].coefficients;
+    const auto getCoefficients = [this, runtime, length](int32_t index) {
+        return runtime ? _runtimeCoefficients.data() + index * length : _probes[index].coefficients.data();
+    };
+    const auto *c0 = getCoefficients(tetrahedron.vertex0);
+    const auto *c1 = getCoefficients(tetrahedron.vertex1);
+    const auto *c2 = getCoefficients(tetrahedron.vertex2);
 
     if (tetrahedron.vertex3 >= 0) {
-        const auto &c3 = _probes[tetrahedron.vertex3].coefficients;
+        const auto *c3 = getCoefficients(tetrahedron.vertex3);
 
         for (auto i = 0; i < length; i++) {
             coefficients[i] = c0[i] * weights.x + c1[i] * weights.y + c2[i] * weights.z + c3[i] * weights.w;
@@ -80,18 +139,23 @@ bool LightProbesData::getInterpolationSHCoefficients(int32_t tetIndex, const Vec
 
 int32_t LightProbesData::getInterpolationWeights(const Vec3 &position, int32_t tetIndex, Vec4 &weights) const {
     const auto tetrahedronCount = _tetrahedrons.size();
-    if (tetIndex < 0 || tetIndex >= tetrahedronCount) {
+    const bool runtime = hasRuntimeCoefficients();
+    if (tetIndex < 0 || static_cast<size_t>(tetIndex) >= tetrahedronCount) {
         tetIndex = 0;
     }
 
     int32_t lastIndex = -1;
     int32_t nextIndex = -1;
 
-    for (auto i = 0; i < tetrahedronCount; i++) {
+    for (size_t i = 0; i < tetrahedronCount; ++i) {
+        if (tetIndex < 0 || static_cast<size_t>(tetIndex) >= tetrahedronCount) break;
         const auto &tetrahedron = _tetrahedrons[tetIndex];
+        if (runtime && tetrahedron.vertex3 < 0) break;
         getBarycentricCoord(position, tetrahedron, weights);
-        if (weights.x >= 0.0F && weights.y >= 0.0F && weights.z >= 0.0F && weights.w >= 0.0F) {
-            break;
+        const bool inside = runtime ? normalizeInteriorWeights(weights)
+                                    : weights.x >= 0.0F && weights.y >= 0.0F && weights.z >= 0.0F && weights.w >= 0.0F;
+        if (inside) {
+            return tetIndex;
         }
 
         if (weights.x < weights.y && weights.x < weights.z && weights.x < weights.w) {
@@ -113,7 +177,55 @@ int32_t LightProbesData::getInterpolationWeights(const Vec3 &position, int32_t t
         tetIndex = nextIndex;
     }
 
-    return tetIndex;
+    if (!runtime) return tetIndex;
+
+    for (size_t i = 0; i < tetrahedronCount; ++i) {
+        const auto &tetrahedron = _tetrahedrons[i];
+        if (tetrahedron.vertex3 < 0) continue;
+        getTetrahedronBarycentricCoord(position, tetrahedron, weights);
+        if (normalizeInteriorWeights(weights)) return static_cast<int32_t>(i);
+    }
+
+    return getClosestHullWeights(position, weights);
+}
+
+int32_t LightProbesData::getClosestHullWeights(const Vec3 &position, Vec4 &weights) const {
+    int32_t closest = -1;
+    float distance = std::numeric_limits<float>::infinity();
+    for (size_t i = 0; i < _tetrahedrons.size(); ++i) {
+        const auto &cell = _tetrahedrons[i];
+        if (cell.vertex3 >= 0) continue;
+        const Vec3 points[] = {_probes[cell.vertex0].position, _probes[cell.vertex1].position, _probes[cell.vertex2].position};
+        const Vec3 planar = getTriangleBarycentricCoord(points[0], points[1], points[2], position);
+        // Learned probes clamp to the convex hull instead of using baked outer-cell extrapolation.
+        if (planar.x >= 0.0F && planar.y >= 0.0F && planar.z >= 0.0F && planar.lengthSquared() > 0.0F) {
+            const Vec3 projected = points[0] * planar.x + points[1] * planar.y + points[2] * planar.z;
+            const float candidate = position.distanceSquared(projected);
+            if (candidate < distance) {
+                closest = static_cast<int32_t>(i);
+                distance = candidate;
+                weights.set(planar.x, planar.y, planar.z, 0.0F);
+            }
+            continue;
+        }
+
+        for (size_t j = 0; j < 3; ++j) {
+            const size_t k = (j + 1) % 3;
+            const Vec3 edge = points[k] - points[j];
+            const float edgeLength = edge.lengthSquared();
+            const float t = edgeLength > 0.0F ? std::clamp(Vec3::dot(position - points[j], edge) / edgeLength, 0.0F, 1.0F) : 0.0F;
+            const float candidate = position.distanceSquared(points[j] + edge * t);
+            if (candidate < distance) {
+                closest = static_cast<int32_t>(i);
+                distance = candidate;
+                float barycentric[3] = {0.0F, 0.0F, 0.0F};
+                barycentric[j] = 1.0F - t;
+                barycentric[k] = t;
+                weights.set(barycentric[0], barycentric[1], barycentric[2], 0.0F);
+            }
+        }
+    }
+    return closest;
 }
 
 Vec3 LightProbesData::getTriangleBarycentricCoord(const Vec3 &p0, const Vec3 &p1, const Vec3 &p2, const Vec3 &position) {
@@ -205,6 +317,57 @@ void LightProbeInfo::activate(Scene *scene, LightProbes *resource) {
     _scene = scene;
     _resource = resource;
     _resource->initialize(this);
+}
+
+bool LightProbeInfo::setNeuralProbeFieldNative(const ccstd::string &owner, LightProbesData *data, const Vec3 &min, const Vec3 &max, int32_t priority) {
+    if (owner.empty() || !data || data == _data.get() || data->empty() ||
+        !std::isfinite(min.x) || !std::isfinite(min.y) || !std::isfinite(min.z) ||
+        !std::isfinite(max.x) || !std::isfinite(max.y) || !std::isfinite(max.z) ||
+        min.x >= max.x || min.y >= max.y || min.z >= max.z) {
+        return false;
+    }
+    const double volume = (static_cast<double>(max.x) - min.x) * (static_cast<double>(max.y) - min.y) * (static_cast<double>(max.z) - min.z);
+    const auto existing = std::find_if(_neuralProbeFields.begin(), _neuralProbeFields.end(), [&owner](const NeuralProbeField &field) {
+        return field.owner == owner;
+    });
+    const NeuralProbeField field{owner, data, min, max, volume, priority};
+    if (existing == _neuralProbeFields.end()) {
+        _neuralProbeFields.push_back(field);
+    } else {
+        *existing = field;
+    }
+    // Keep overlap resolution independent of registration order, matching the Web resolver.
+    std::sort(_neuralProbeFields.begin(), _neuralProbeFields.end(), [](const NeuralProbeField &a, const NeuralProbeField &b) {
+        if (a.priority != b.priority) return a.priority > b.priority;
+        if (a.volume != b.volume) return a.volume < b.volume;
+        return a.owner < b.owner;
+    });
+    return true;
+}
+
+void LightProbeInfo::clearNeuralProbeFieldNative(const ccstd::string &owner) {
+    const auto existing = std::find_if(_neuralProbeFields.begin(), _neuralProbeFields.end(), [&owner](const NeuralProbeField &field) {
+        return field.owner == owner;
+    });
+    if (existing != _neuralProbeFields.end()) _neuralProbeFields.erase(existing);
+}
+
+LightProbesData *LightProbeInfo::findNeuralProbeData(const Vec3 &position) const {
+    for (const auto &field : _neuralProbeFields) {
+        if (position.x >= field.min.x && position.y >= field.min.y && position.z >= field.min.z &&
+            position.x <= field.max.x && position.y <= field.max.y && position.z <= field.max.z &&
+            field.data->hasRuntimeCoefficients()) {
+            return field.data.get();
+        }
+    }
+    return nullptr;
+}
+
+ccstd::string LightProbeInfo::findNeuralProbeOwner(const LightProbesData *data) const {
+    const auto field = std::find_if(_neuralProbeFields.begin(), _neuralProbeFields.end(), [data](const NeuralProbeField &entry) {
+        return entry.data.get() == data;
+    });
+    return field == _neuralProbeFields.end() ? ccstd::string{} : field->owner;
 }
 
 void LightProbeInfo::onProbeBakeFinished() {

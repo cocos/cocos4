@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Neural Light · Cocos4</title>
+    <link rel="stylesheet" href="./style.css">
+    <script type="module" src="./main.mjs"></script>
+</head>
+<body>
+    <main class="page">
+        <header class="page-header">
+            <div>
+                <h1>Neural Light</h1>
+                <p class="subtitle">Cocos4 WebGPU 神经重光照</p>
+            </div>
+            <span class="backend" id="backend" role="status">启动中</span>
+        </header>
+        <div class="layout">
+            <section class="stage" aria-label="Cornell Box 光照预览">
+                <div class="viewport">
+                    <div class="game-frame" id="GameDiv">
+                        <div class="game-frame" id="Cocos3dGameContainer">
+                            <canvas id="GameCanvas" tabindex="0" aria-label="重光照预览。拖动球灯，或用方向键移动灯光。"></canvas>
+                        </div>
+                    </div>
+                    <span class="light-handle" id="light-handle" aria-hidden="true" hidden></span>
+                    <div class="startup" id="startup" role="status">正在加载引擎和模型</div>
+                </div>
+                <p class="stage-note">拖动球灯调整位置。使用方向键也可以移动。</p>
+            </section>
+            <aside class="sidebar">
+                <fieldset id="controls" disabled>
+                    <legend>球灯</legend>
+                    <div class="presets" aria-label="球灯预设">
+                        <button type="button" data-preset="left" class="preset" title="左侧球灯">左侧</button>
+                        <button type="button" data-preset="center" class="preset" title="中央球灯">中央</button>
+                        <button type="button" data-preset="right" class="preset" title="右侧球灯">右侧</button>
+                    </div>
+                    <label class="slider">
+                        <span>深度 <output id="depth-value" for="depth"></output></span>
+                        <input id="depth" type="range" min="-0.86" max="0.86" step="0.01">
+                    </label>
+                    <label class="slider">
+                        <span>半径 <output id="radius-value" for="radius"></output></span>
+                        <input id="radius" type="range" min="0.035" max="0.24" step="0.005">
+                    </label>
+                    <label class="slider">
+                        <span>亮度 <output id="intensity-value" for="intensity"></output></span>
+                        <input id="intensity" type="range" min="0.2" max="6" step="0.05">
+                    </label>
+                    <label class="color-picker" for="light-color">
+                        <span>颜色</span>
+                        <input id="light-color" type="color">
+                    </label>
+                    <div class="section-divider"></div>
+                    <div class="control-title" id="view-label">显示</div>
+                    <div class="view-selector" role="group" aria-labelledby="view-label">
+                        <button type="button" data-mode="0" aria-pressed="true">合成</button>
+                        <button type="button" data-mode="1" aria-pressed="false">直接光</button>
+                        <button type="button" data-mode="2" aria-pressed="false">神经间接光</button>
+                    </div>
+                    <button type="button" id="reset" class="reset">重置球灯</button>
+                </fieldset>
+                <dl class="metrics" aria-label="模型与推理状态">
+                    <div><dt>模型</dt><dd id="model-label">—</dd></div>
+                    <div><dt>GPU 推理次数</dt><dd id="dispatch-count">—</dd></div>
+                </dl>
+            </aside>
+        </div>
+        <pre id="verification" class="verification" hidden></pre>
+    </main>
+</body>
+</html>

@@ -146,7 +146,9 @@ vec3 CalculateEnvironmentDiffuse(in LightingIntermediateData lightingData, float
 
   // Probe
   #if CC_USE_LIGHT_PROBE
-    ambDiff.rgb += SHEvaluate(lightingData.N);
+    highp vec3 probeWorldPosition;
+    HIGHP_VALUE_FROM_STRUCT_DEFINED(probeWorldPosition, lightingData.worldPosition);
+    ambDiff.rgb += SHEvaluate(lightingData.N, probeWorldPosition);
   #endif
 
   return ambDiff.rgb;
@@ -236,5 +238,16 @@ vec3 CalculateEnvironmentSpecular(in LightingIntermediateData lightingData, floa
     lightIntensity = FSInput_reflectionProbeId < 0.0 ? lightIntensity : 1.0;
   #endif
 
-  return envSpec * lightIntensity;
+  envSpec *= lightIntensity;
+  #if CC_USE_LIGHT_PROBE && !USE_INSTANCING
+    vec3 reflection = normalize(reflect(-lightingData.V, lightingData.N));
+    highp vec3 probeWorldPosition;
+    HIGHP_VALUE_FROM_STRUCT_DEFINED(probeWorldPosition, lightingData.worldPosition);
+    vec3 probeSpecular = SHNeuralProbeRadiance(reflection, lightingData.specularParam, probeWorldPosition);
+    #if CC_USE_HDR
+      probeSpecular *= cc_exposure.w * cc_exposure.x;
+    #endif
+    envSpec += probeSpecular;
+  #endif
+  return envSpec;
 }

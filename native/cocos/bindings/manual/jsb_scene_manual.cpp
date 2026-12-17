@@ -25,9 +25,11 @@
 #include "jsb_scene_manual.h"
 #include "application/ApplicationManager.h"
 #include "bindings/auto/jsb_gfx_auto.h"
+#include "bindings/auto/jsb_gi_auto.h"
 #include "bindings/auto/jsb_scene_auto.h"
 #include "core/Root.h"
 #include "core/scene-graph/Node.h"
+#include "gi/light-probe/LightProbe.h"
 #include "scene/Model.h"
 
 #ifndef JSB_ALLOC
@@ -672,6 +674,36 @@ static bool js_scene_RenderScene_root_getter(se::State &s) { // NOLINT(readabili
 }
 SE_BIND_PROP_GET(js_scene_RenderScene_root_getter)
 
+static bool js_LightProbesData_setRuntimeCoefficients(se::State &s) { // NOLINT(readability-identifier-naming)
+    auto *probes = SE_THIS_OBJECT<cc::gi::LightProbesData>(s);
+    SE_PRECONDITION2(probes && s.args().size() == 1, false, "Invalid light probe coefficient update");
+    const auto &argument = s.args()[0];
+    if (argument.isNull()) {
+        probes->clearRuntimeCoefficients();
+        s.rval().setBoolean(true);
+        return true;
+    }
+
+    if (!argument.isObject() || !argument.toObject()->isTypedArray() || argument.toObject()->getTypedArrayType() != se::Object::TypedArrayType::FLOAT32) {
+        s.rval().setBoolean(false);
+        return true;
+    }
+
+    uint8_t *data = nullptr;
+    size_t length = 0;
+    if (!argument.toObject()->getTypedArrayData(&data, &length) || data == nullptr) {
+        s.rval().setBoolean(false);
+        return true;
+    }
+#if SCRIPT_ENGINE_TYPE != SCRIPT_ENGINE_NAPI
+    // The N-API wrapper returns an element count. The other wrappers report bytes.
+    length /= sizeof(float);
+#endif
+    s.rval().setBoolean(probes->setRuntimeCoefficients(reinterpret_cast<const float *>(data), length));
+    return true;
+}
+SE_BIND_FUNC(js_LightProbesData_setRuntimeCoefficients) // NOLINT(readability-identifier-naming)
+
 static bool js_Model_setInstancedAttribute(se::State &s) // NOLINT(readability-identifier-naming)
 {
     auto *cobj = SE_THIS_OBJECT<cc::scene::Model>(s);
@@ -885,6 +917,8 @@ bool register_all_scene_manual(se::Object *obj) // NOLINT(readability-identifier
     __jsb_cc_scene_Pass_proto->defineProperty("blocks", _SE(js_scene_Pass_blocks_getter), nullptr);
 
     __jsb_cc_scene_RenderScene_proto->defineProperty("root", _SE(js_scene_RenderScene_root_getter), nullptr);
+
+    __jsb_cc_gi_LightProbesData_proto->defineFunction("_setRuntimeCoefficients", _SE(js_LightProbesData_setRuntimeCoefficients));
 
     __jsb_cc_scene_Model_proto->defineFunction("_setInstancedAttribute", _SE(js_Model_setInstancedAttribute));
 

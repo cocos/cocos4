@@ -65,6 +65,9 @@ export interface IRaycastResult {
  * 3. 渲染元素：[[renderer.Model]]s 和 `DrawBatchs`
  */
 export class RenderScene {
+    /** @engineInternal Optional probe publication after receiver updates and before scene drawing. */
+    public static flushRuntimeProbeGPU: (() => void) | null = null;
+
     /**
      * @en The root manager of the renderer.
      * @zh 基础渲染管理器。
@@ -235,6 +238,7 @@ export class RenderScene {
                 model.updateUBOs(stamp);
             }
         }
+        RenderScene.flushRuntimeProbeGPU?.();
         this._lodStateCache.updateLodState();
     }
 
