@@ -33,6 +33,7 @@ import { CanvasPool, getLetterKey, ISharedLabelData, shareLabelInfo } from './fo
 import { TextOutputLayoutData, TextOutputRenderData } from './text-output-data';
 import { TextStyle } from './text-style';
 import { TextLayout } from './text-layout';
+import { RTL_ENABLED } from '../../utils/text-direction';
 import {
     isExplicitDirectionCode,
     analyzeLayoutText,
@@ -197,7 +198,7 @@ export class TextProcessing {
     private _tmpRect = new Rect();
     // the state of the layout of the text that needs the right-to-left rules; a text that needs none of them, or
     // a build in which the feature is left out, leaves it inactive and allocates nothing for it
-    private readonly _rtl: IRtlLayoutState = createRtlLayoutState();
+    private readonly _rtl: IRtlLayoutState | null = RTL_ENABLED ? createRtlLayoutState() : null;
 
     private _maxFontSize = 100;
     private _fontScale = 1;
@@ -843,7 +844,7 @@ export class TextProcessing {
         layout.linesWidth.length = 0;
 
         const _string = inputString;
-        const state = this._rtl;
+        const state = RTL_ENABLED ? this._rtl : null;
         const units = splitTextUnits(_string, style, layout);
         const isCharMode = style.fntConfig == null;
         const fontAtlas = shareLabelInfo.fontAtlas!;
@@ -892,7 +893,7 @@ export class TextProcessing {
         // no room, as the canvas mode leaves them out. The ones before a line break of the text, or at the end of
         // the text, are kept.
         const closeLine = (hangingEnd: boolean): number => {
-            const isRtl = paragraphsDirection[paragraphIndex] === true;
+            const isRtl = RTL_ENABLED && paragraphsDirection[paragraphIndex] === true;
             lineIsRtl[lineIndex] = isRtl;
             if (state && state.needsBidi) {
                 letterRight = orderLine(lineUnits, isRtl, letterRight, style, layout, hangingEnd, this._lettersInfo);
@@ -905,9 +906,9 @@ export class TextProcessing {
             return letterRight;
         };
 
-        const starts = units.starts;
-        const lengths = units.lengths;
-        const glyphs = units.glyphs;
+        const starts = RTL_ENABLED ? units.starts : null;
+        const lengths = RTL_ENABLED ? units.lengths : null;
+        const glyphs = RTL_ENABLED ? units.glyphs : null;
         for (let unitIndex = 0; unitIndex < units.texts.length;) {
             const unitText = units.texts[unitIndex];
             const index = starts ? starts[unitIndex] : unitIndex;
@@ -954,7 +955,7 @@ export class TextProcessing {
                 if (state && state.active) {
                     enterLine(state, unitIndex + tmp);
                 }
-                if (letterLength > 1) {
+                if (RTL_ENABLED && letterLength > 1) {
                     // the unit stands for these symbols as well
                     for (let i = 1; i < letterLength; i++) {
                         this._recordPlaceholderInfo(letterIndex + i, '');
@@ -980,7 +981,7 @@ export class TextProcessing {
 
                 // In a bitmap font a letter is drawn with the tile of its form, which the token was measured with
                 const glyph = (glyphs ? glyphs[unitIndex + tmp] : undefined) ?? character;
-                if (glyph === '') {
+                if (RTL_ENABLED && glyph === '') {
                     // a letter of a ligature: it is drawn by the tile of the letter that starts it
                     this._recordPlaceholderInfo(letterIndex, character);
                     continue;
@@ -1039,7 +1040,7 @@ export class TextProcessing {
                 // are drawn by the tile of a ligature, so that the text of the line stays as it was written
                 let text = character;
                 for (let next = unitIndex + tmp + 1;
-                    next < unitIndex + tokenLen && glyphs !== null && glyphs[next] === '';
+                    RTL_ENABLED && next < unitIndex + tokenLen && glyphs !== null && glyphs[next] === '';
                     next++) {
                     text += units.texts[next];
                 }
@@ -1183,7 +1184,7 @@ export class TextProcessing {
     // Arabic block takes its form from the letters next to it on the line, and a letter that ends a line made
     // by wrapping, where a word is cut, its final form.
     private _getFirstWordLen (style: TextStyle, layout: TextLayout, units: ITextUnits, unitIndex: number, priorTile: number): number {
-        const state = this._rtl;
+        const state = RTL_ENABLED ? this._rtl : null;
         let character = units.texts[unitIndex];
         if (isUnicodeCJK(character)
             || character === '\n'
@@ -1216,7 +1217,7 @@ export class TextProcessing {
         // the kerning of a bitmap font is given between the tiles next to each other on the line, the one before
         // the token among them, and is included in the pen the letters are measured at
         let previousTile = isBitmapFont ? priorTile : -1;
-        const glyphs = units.glyphs;
+        const glyphs = RTL_ENABLED ? units.glyphs : null;
         let glyph = (glyphs ? glyphs[unitIndex] : undefined) ?? character;
         let nextLetterX = kerningBefore(previousTile, glyph)
             + letterDef.xAdvance * style.bmfontScale + layout.spacingX;
@@ -1260,7 +1261,7 @@ export class TextProcessing {
                 enterLine(state, index);
             }
             if (!letterDef) {
-                if (isBitmapFont && glyphs !== null && glyphs[index] === '') {
+                if (RTL_ENABLED && isBitmapFont && glyphs !== null && glyphs[index] === '') {
                     // a letter of a ligature: it is drawn by the tile that was measured with the letter before it,
                     // at the place of that letter
                     len++;
@@ -1326,7 +1327,7 @@ export class TextProcessing {
         case HorizontalTextAlignment.LEFT:
             for (let i = 0; i < layout.numberOfLines; ++i) {
                 // a right-to-left line that is wider than the node keeps its beginning, as it is read from the right
-                const isTooWide = outputLayoutData.lineIsRtl[i] && layout.linesWidth[i] > nodeContentSize.width;
+                const isTooWide = RTL_ENABLED && outputLayoutData.lineIsRtl[i] && layout.linesWidth[i] > nodeContentSize.width;
                 layout.linesOffsetX.push(isTooWide ? nodeContentSize.width - layout.linesWidth[i] : 0);
             }
             break;

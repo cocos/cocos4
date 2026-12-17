@@ -1,3 +1,4 @@
+import { offAndOn } from "./rtl-feature-switch";
 import { HorizontalTextAlignment, TextDirection } from "../../cocos/2d/components";
 import { EditBoxImpl } from "../../cocos/ui/editbox/edit-box-impl";
 
@@ -21,7 +22,7 @@ test('the web input element follows the direction of the text label', () => {
     };
 
     // 'auto' lets the browser decide from the text that is being typed
-    expect(dir()).toBe('auto');
+    expect(offAndOn(dir)).toEqual(['', 'auto']);
 
     textLabel.direction = TextDirection.RTL;
     expect(dir()).toBe('rtl');

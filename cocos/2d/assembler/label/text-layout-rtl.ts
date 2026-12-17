@@ -32,13 +32,12 @@ import {
 } from '../../utils/text-characters';
 import { getBitmapGlyph } from '../../utils/text-joining';
 import { getMirroredUnit, getVisualOrder, hasRightToLeftUnit, resolveBidiLevels } from '../../utils/text-bidi';
+import { contextTakesDirection, setContextDirection } from '../../utils/text-direction';
 import {
-    contextTakesDirection,
     getSymbolAt,
     getSymbolLength,
     isUnicodeSpace,
     safeMeasureText,
-    setContextDirection,
 } from '../../utils/text-utils';
 import {
     fitsLetterAtlas,

@@ -27,6 +27,7 @@ import { RUNTIME_BASED } from 'internal:constants';
 import { minigame } from 'pal/minigame';
 import { js } from '../../core';
 import { forEach } from '../../asset/asset-manager/utilities';
+import { RTL_ENABLED } from './text-direction';
 import { getBidiClass, getCodePointAt, isContextualWordChar, isWordChar } from './text-characters';
 
 export const BASELINE_RATIO = 0.26;
@@ -243,54 +244,6 @@ export function safeMeasureText (ctx: CanvasRenderingContext2D, string: string, 
     measureCache.put(key, width);
 
     return width;
-}
-
-// The native canvas behind the context of a native platform, which the adapter of the platform keeps in `_nativeObj`.
-// A canvas that takes a direction has it as a property that is only written, and tells the direction in effect when it is
-// asked; the canvas of a platform that has no direction has neither. The context of a browser has no native canvas.
-interface INativeCanvas {
-    direction?: string;
-    getTextDirection?: () => string;
-}
-
-function nativeCanvasOf (context: CanvasRenderingContext2D): INativeCanvas | undefined {
-    return (context as unknown as { _nativeObj?: INativeCanvas })._nativeObj;
-}
-
-// Sets the direction the lines of a text read in on the context of a canvas.
-// A context that has the `direction` property itself, as the context of a browser does, is set it. The context of a
-// native platform is an object of the adapter around a native canvas, which is told the direction directly: the adapter
-// does not hand it over before a text is measured, if it hands it over at all.
-export function setContextDirection (context: CanvasRenderingContext2D, direction: 'ltr' | 'rtl'): void {
-    context.direction = direction;
-
-    const nativeCanvas = nativeCanvasOf(context);
-    if (nativeCanvas && typeof nativeCanvas.getTextDirection === 'function') {
-        nativeCanvas.direction = direction;
-    }
-}
-
-// Whether a canvas context lays a text out in the direction that `setContextDirection` set on it.
-// The context of a browser has the property on its prototype. A native canvas is asked for the direction in effect: the
-// canvas of a platform that takes no direction keeps the one it takes by itself and answers 'inherit'.
-export function contextTakesDirection (context: CanvasRenderingContext2D): boolean {
-    const nativeCanvas = nativeCanvasOf(context);
-    if (nativeCanvas && typeof nativeCanvas.getTextDirection === 'function') {
-        return nativeCanvas.getTextDirection() === context.direction;
-    }
-
-    try {
-        for (let prototype = Object.getPrototypeOf(context); prototype !== null; prototype = Object.getPrototypeOf(prototype)) {
-            if (Object.prototype.hasOwnProperty.call(prototype, 'direction')) {
-                return true;
-            }
-        }
-    } catch (e) {
-        // a context that cannot be looked at is left alone
-        return true;
-    }
-
-    return false;
 }
 
 const ZERO_WIDTH_JOINER = 0x200d;
@@ -721,7 +674,7 @@ export function fragmentText (stringToken: string, allWidth: number, maxWidth: n
             sLine = _safeSubstring(text, 1);
         }
 
-        if (sText.length < text.length
+        if (RTL_ENABLED && sText.length < text.length
             && (isContextualWordChar(getCodePointAt(sText, getLastCharStart(sText)))
                 || getBidiClass(getCodePointAt(text, sText.length)) === 'NSM')) {
             const end = fitJoinedPrefix(text, sText.length, maxWidth, measureText);
