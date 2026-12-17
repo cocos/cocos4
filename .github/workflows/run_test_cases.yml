@@ -1006,7 +1006,7 @@ jobs:
             const byName = new Map(catalog.testScripts.map(s => [s.scriptName, s]));
             result.rules = [...required].filter(s => byName.has(s));
             if (required.size !== result.rules.length) result.gaps.push('required scripts missing from PR-TEST');
-            if (local && pr.user.login !== 'dependabot[bot]' && process.env.USE_AI === 'true') {
+            if (pr.user.login !== 'dependabot[bot]' && process.env.USE_AI === 'true') {
               // Copilot can add known scripts, not remove required ones or select a plan ID.
               const input = {
                 changes: files.slice(0, 100).map(f => [f.filename, f.previous_filename, f.patch?.slice(0, 550)]),
@@ -1027,6 +1027,7 @@ jobs:
               }
             }
             result.selected = [...result.rules, ...result.ai];
+            // Forks can receive recommendations, but must stop before selecting a self-hosted smoke plan.
             if (!local) return save('fork');
             if (!result.rules.length || result.gaps.length) return save('gaps');
             let plans = [];
