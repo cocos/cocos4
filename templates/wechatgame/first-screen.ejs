@@ -88,7 +88,7 @@ let progressBarColor = [61 / 255, 197 / 255, 222 / 255, 1];
 let progressBackground = [100 / 255, 111 / 255, 118 / 255, 1];
 let afterTick = null;
 let backgroundFilp = 1.0; // set 0 to not flip
-let displayRatio = <%= displayRatio%>;
+const logoHeightRatio = 0.185 * <%= displayRatio %>;
 let bgColor = [<%= bgColor%>];
 let useCustomBg = <%= useCustomBg%>;
 let useLogo = <%= useLogo%>;
@@ -193,30 +193,30 @@ function initProgressVertexBuffer() {
 }
 
 function updateVertexBuffer() {
-    const heightRatio = 1.0 * 0.185 * displayRatio;
-    const widthRatio = image.width * (canvas.height * 0.185 / image.height) / canvas.width * displayRatio;
-    
+    const widthRatio = logoHeightRatio * canvas.height / canvas.width * (image.width / image.height);
+
     const vertices = new Float32Array([
-        widthRatio, -heightRatio, 1.0, 1.0,
-        widthRatio, heightRatio, 1.0, 0.0,
-        -widthRatio, -heightRatio, 0.0, 1.0,
-        -widthRatio, heightRatio, 0.0, 0.0,
+        widthRatio, -logoHeightRatio, 1.0, 1.0,
+        widthRatio, logoHeightRatio, 1.0, 0.0,
+        -widthRatio, -logoHeightRatio, 0.0, 1.0,
+        -widthRatio, logoHeightRatio, 0.0, 0.0,
     ]);
     gl.bindBuffer(gl.ARRAY_BUFFER, vertexBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
 }
 
 function updateSloganVertexBuffer() {
-    // the ratio value may be adjusted according to the image pixels
-    const widthRatio = slogan.width / canvas.width * 0.75;
-    const heightRatio = slogan.height / canvas.height * 0.75;
-    const logoHeightRatio = image.height / canvas.height * 1.35 * displayRatio;
-    const heightOffset = (5/12 + logoHeightRatio * 1/2 + heightRatio * 3/2)  * (-2) + 1; // 5/12 is ui design layout for logo
+    // Use a 16 px slogan and gap at the mobile reference width of 375 px.
+    const sloganHeight = Math.min(canvas.width, canvas.height) * (16 / 375);
+    const widthRatio = sloganHeight / canvas.width * (slogan.width / slogan.height);
+    const clipHeight = 2 * sloganHeight / canvas.height;
+    const top = -logoHeightRatio - clipHeight;
+    const bottom = top - clipHeight;
     const vertices = new Float32Array([
-        widthRatio, heightOffset - heightRatio, 1.0, 1.0,
-        widthRatio, heightOffset + heightRatio, 1.0, 0.0,
-        -widthRatio, heightOffset - heightRatio, 0.0, 1.0,
-        -widthRatio, heightOffset + heightRatio, 0.0, 0.0,
+        widthRatio, bottom, 1.0, 1.0,
+        widthRatio, top, 1.0, 0.0,
+        -widthRatio, bottom, 0.0, 1.0,
+        -widthRatio, top, 0.0, 0.0,
     ]);
     gl.bindBuffer(gl.ARRAY_BUFFER, sloganVertexBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
