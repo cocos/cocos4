@@ -47,6 +47,11 @@ export class WebGL2Buffer extends Buffer {
     private _gpuBuffer: IWebGL2GPUBuffer | null = null;
     private _lastFailedSize = 0;
 
+    public override get isAllocated (): boolean {
+        const buffer = this._gpuBuffer;
+        return !!buffer && (!buffer.glTarget || !!buffer.glBuffer);
+    }
+
     public initialize (info: Readonly<BufferInfo> | Readonly<BufferViewInfo>): void {
         if ('buffer' in info) { // buffer view
             this._isBufferView = true;

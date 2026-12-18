@@ -28,7 +28,7 @@ import { UBOGlobal, UBOShadow, UBOCamera, UBOCameraEnum, UNIFORM_SHADOWMAP_BINDI
     UBOShadowEnum,
     UBOGlobalEnum,
     UBOCSMEnum } from './define';
-import { Device, BufferInfo, BufferUsageBit, MemoryUsageBit, DescriptorSet } from '../gfx';
+import { Device, BufferInfo, BufferUsageBit, MemoryUsageBit, DescriptorSet, Rect } from '../gfx';
 import { Camera } from '../render-scene/scene/camera';
 import { Mat4, Vec3, Vec4, Color, toRadian, cclegacy } from '../core';
 import { PipelineRuntime } from './custom/pipeline';
@@ -38,7 +38,9 @@ import { DirectionalLight, SpotLight } from '../render-scene/scene';
 import { RenderWindow } from '../render-scene/core/render-window';
 import { DebugViewCompositeType } from './debug-view';
 import type { Root } from '../root';
+import type { RenderPipeline } from './render-pipeline';
 
+const _outputArea = new Rect();
 const _matShadowView = new Mat4();
 const _matShadowProj = new Mat4();
 const _matShadowViewProj = new Mat4();
@@ -449,7 +451,7 @@ export class PipelineUBO {
     protected _csmUBO = new Float32Array(UBOCSMEnum.COUNT);
     static _combineSignY = 0;
     protected declare _device: Device;
-    protected declare _pipeline: PipelineRuntime;
+    protected declare _pipeline: RenderPipeline;
 
     /**
      *|combinedSignY|clipSpaceSignY|screenSpaceSignY| Backends   |
@@ -470,7 +472,7 @@ export class PipelineUBO {
 
     public activate (device: Device, pipeline: PipelineRuntime): void {
         this._device = device;
-        this._pipeline = pipeline;
+        this._pipeline = pipeline as RenderPipeline;
         const ds = this._pipeline.descriptorSet;
         if (isEnableEffect()) {
             return;
@@ -524,11 +526,23 @@ export class PipelineUBO {
         globalDSManager.update();
     }
 
-    public updateCameraUBO (camera: Camera): void {
+    public updateCameraUBO (camera: Camera, finalPass = false): void {
         const globalDSManager = this._pipeline.globalDSManager;
         const ds = this._pipeline.descriptorSet;
         const cmdBuffer = this._pipeline.commandBuffers;
         PipelineUBO.updateCameraUBOView(this._pipeline, this._cameraUBO, camera);
+        // Lighting keeps the G-buffer viewport. The final pass uses the same integer edges as the draw.
+        if (this._pipeline.hasScaledCamera(camera.window) && (finalPass || this._pipeline.getMacroInt('CC_PIPELINE_TYPE') === 0)) {
+            const scaled = this._pipeline.getCameraScalePass(camera, _outputArea);
+            const cv = this._cameraUBO;
+            const scale = scaled?.scale ?? 1;
+            cv[UBOCameraEnum.SCREEN_SCALE_OFFSET] = cv[UBOCameraEnum.SCREEN_SCALE_OFFSET + 1] = scale;
+            cv[UBOCameraEnum.SCREEN_SCALE_OFFSET + 2] = cv[UBOCameraEnum.SCREEN_SCALE_OFFSET + 3] = 1 / scale;
+            cv[UBOCameraEnum.VIEW_PORT_OFFSET] = _outputArea.x;
+            cv[UBOCameraEnum.VIEW_PORT_OFFSET + 1] = _outputArea.y;
+            cv[UBOCameraEnum.VIEW_PORT_OFFSET + 2] = _outputArea.width;
+            cv[UBOCameraEnum.VIEW_PORT_OFFSET + 3] = _outputArea.height;
+        }
         cmdBuffer[0].updateBuffer(ds.getBuffer(UBOCamera.BINDING), this._cameraUBO);
 
         globalDSManager.bindBuffer(UBOCamera.BINDING, ds.getBuffer(UBOCamera.BINDING));
