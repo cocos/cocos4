@@ -62,6 +62,14 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     protected _aabbQueryCallback: PhysicsAABBQueryCallback;
     protected _raycastQueryCallback: PhysicsRayCastCallback;
 
+    // Explicit targets may be pending, disabled or destroyed, leaving no proxies to query.
+    // Once the last binding is cleared, queries follow the original Box2D path again.
+    public _attachedColliderCount = 0;
+
+    private get _emptyCompoundWorld (): boolean {
+        return this._attachedColliderCount > 0 && this._world.GetProxyCount() === 0;
+    }
+
     get impl (): b2.World {
         return this._world;
     }
@@ -183,7 +191,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     }
 
     raycast (p1: Vec2, p2: Vec2, type: ERaycast2DType, mask: number): RaycastResult2D[] {
-        if (p1.equals(p2)) {
+        if (p1.equals(p2) || this._emptyCompoundWorld) {
             return [];
         }
 
@@ -381,7 +389,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
 
         const callback = this._aabbQueryCallback;
         callback.init(tempVec2_1);
-        this._world.QueryAABB(callback, tempB2AABB);
+        if (!this._emptyCompoundWorld) this._world.QueryAABB(callback, tempB2AABB);
 
         const fixtures = callback.getFixtures();
         testResults.length = 0;
@@ -402,7 +410,7 @@ export class b2PhysicsWorld implements IPhysicsWorld {
 
         const callback = this._aabbQueryCallback;
         callback.init();
-        this._world.QueryAABB(callback, tempB2AABB);
+        if (!this._emptyCompoundWorld) this._world.QueryAABB(callback, tempB2AABB);
 
         const fixtures = callback.getFixtures();
         testResults.length = 0;

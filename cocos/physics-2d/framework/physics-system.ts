@@ -281,6 +281,8 @@ export class PhysicsSystem2D extends Eventify(System) {
     private readonly _gravity = new Vec2(0, -10 * PHYSICS_2D_PTM_RATIO);
 
     private _delayEvents: DelayEvent[] = [];
+    private _manualStep = false;
+    private _pendingAttachments?: DelayEvent[];
 
     get stepping (): boolean {
         return this._steping;
@@ -378,8 +380,10 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 
     // eslint-disable-next-line @typescript-eslint/ban-types
-    _callAfterStep (target: object, func: Function): void {
-        if (this._steping) {
+    _callAfterStep (target: object, func: Function, deferAttachment = false): void {
+        if (deferAttachment && this._manualStep && !this._steping) {
+            (this._pendingAttachments ??= []).push({ target, func });
+        } else if (this._steping) {
             this._delayEvents.push({
                 target,
                 func,
@@ -407,7 +411,22 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @param fixedTimeStep
      */
     step (fixedTimeStep: number): void {
-        this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
+        // Preserve the public stepping flag and callback timing for same-node colliders.
+        const nested = this._manualStep;
+        this._manualStep = true;
+        let pending: DelayEvent[] | undefined;
+        try {
+            this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
+        } finally {
+            this._manualStep = nested;
+            if (!nested) {
+                pending = this._pendingAttachments;
+                this._pendingAttachments = undefined;
+            }
+        }
+        if (pending) {
+            for (const event of pending) event.func.call(event.target);
+        }
     }
 
     /**
