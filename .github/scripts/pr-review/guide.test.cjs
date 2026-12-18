@@ -49,7 +49,7 @@ test('filter inventions, limit excerpts, and accept a partial Copilot explanatio
 test('bound model calls and stop on failure without dropping the remaining files', () => {
     const files = Array.from({ length: 130 }, (_, i) => ({ ...file, filename: 'cocos/a/' + i + '.ts' }));
     let calls = 0;
-    explain(files, () => { ++calls; return {}; });
+    explain(files, ({ patches }) => { ++calls; return { files: [{ id: patches[0].id, why: '调整管线' }] }; });
     assert.equal(calls, 5);
     const notes = explain(files, () => { throw Error('unavailable'); });
     const body = render({ ...pr, changed_files: files.length }, files, notes);

@@ -4,10 +4,19 @@ const { createHash } = require('node:crypto');
 const { plain } = require('./copilot.cjs');
 const { categories, category, questions, GENERATED } = require('./classify.cjs');
 const { MARKER, revision, reasons } = require('./scope.cjs');
-const { escape, repositoryURL } = require('./summary.cjs');
 
-// Leave room for the CI block, questions, links and headings, including escaped filenames.
-const TABLE_LIMIT = 47000;
+// Leave room for questions, links and headings, including escaped filenames.
+const TABLE_LIMIT = 51000;
+
+// Filenames, source symbols and model output are all untrusted Markdown.
+function escape (text) {
+    return text.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ')
+        .replace(/[\\@#&|<>\x60*_~\[\]()!.:]/g, c => '&#' + c.charCodeAt(0) + ';');
+}
+
+function repositoryURL (pr) {
+    return pr.html_url.replace(/\/pull\/\d+$/, '');
+}
 
 function group (path) {
     if (/^(tests?|native\/tests)\//.test(path)) return path.includes('/demo/') ? '示例' : '测试';
@@ -36,7 +45,7 @@ function describe (file) {
         if (names.size >= 3) break;
     }
     if (names.size) return action + '涉及 ' + [...names].join('、');
-    if (file.filename.startsWith('tests/')) return action + '测试或示例，执行结果见 CI';
+    if (file.filename.startsWith('tests/')) return action + '测试或示例，执行结果见 GitHub Checks';
     return action + '文件，详见差异';
 }
 
@@ -112,10 +121,9 @@ function render (pr, files, notes = {}, scope = {}) {
         byId.size && plain(notes.summary) && 'Copilot · ' + escape(notes.summary),
         '> ' + status,
         focus.length && '### 建议先看\n\n' + focus.slice(0, 3).map(q => '- ' + q).join('\n'),
-        scope.ci,
         shown < total && '**仅展示 ' + shown + ' / ' + total + ' 个文件，请同时查看完整差异。**',
         ...sections,
-        '[完整差异](' + all + ') · [CI 检查](' + pr.html_url + '/checks)',
+        '[完整差异](' + all + ') · [GitHub Checks](' + pr.html_url + '/checks)',
     ].filter(Boolean).join('\n\n');
 }
 

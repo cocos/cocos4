@@ -3,10 +3,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { explain } = require('./copilot.cjs');
-const { analyze, refresh, request, publish, snapshot } = require('./guide.cjs');
+const { analyze, request, publish, snapshot } = require('./guide.cjs');
 const { render } = require('./report.cjs');
 const { MARKER, previous, revision, scopeFor } = require('./scope.cjs');
-const { summary, replaceSummary } = require('./summary.cjs');
 
 const repo = { owner: 'cocos', repo: 'cocos4' };
 const base = { ref: 'v4', sha: 'b'.repeat(40), repo: { id: 1, full_name: 'cocos/cocos4' } };
@@ -40,10 +39,9 @@ function mock (existing = old) {
             return { data: comparison };
         } },
         issues: {
-            listComments: 'comments', getComment: async () => ({ data: existing }),
+            listComments: 'comments',
             updateComment: async request => writes.push(request),
         },
-        actions: { listWorkflowRunsForRepo: async () => ({ data: { workflow_runs: [run] } }) },
     };
     const paginate = (method, opts, map) => method === 'files' ? [...all] : map({ data: [existing] });
     return { rest, paginate, writes };
@@ -116,47 +114,6 @@ test('publish only applies optional explanations for the identical file range an
     assert.match(api.writes[1].body, /使用规则摘要/);
 });
 
-test('refresh preserves notes and range, ignores obsolete comments, duplicate events and lost reads', async () => {
-    const original = { ...old, body: render(pr, comparison.files, { files: [{ id: 0, why: '原说明' }] },
-        { since: prior.head.sha, ci: summary(pr, { runs: [] }, []) }) };
-    const api = mock(original);
-    await refresh(api, completed);
-    const [post] = api.writes;
-    assert.equal(post.comment_id, original.id);
-    assert.match(post.body, /失败 1/);
-    assert.match(post.body, /AI · 原说明/);
-    assert.equal(replaceSummary(post.body, summary(pr, { runs: [] }, [])), original.body);
-    for (const existing of [old, { ...old, body: post.body }, { ...original, user: { login: 'author' } }]) {
-        const other = mock(existing);
-        await refresh(other, completed);
-        assert.deepEqual(other.writes, []);
-    }
-    api.rest.issues.getComment = async () => ({ data: old });
-    await refresh(api, completed);
-    api.rest.issues.getComment = async () => ({ data: original });
-    api.rest.actions.listWorkflowRunsForRepo = async () => ({ data: { workflow_runs: [] } });
-    await refresh(api, completed);
-    api.rest.actions.listWorkflowRunsForRepo = async () => { throw Error('unavailable'); };
-    await refresh(api, completed);
-    assert.equal(api.writes.length, 1);
-});
-
-test('CI keeps skipped and unknown states separate and links only matching historical bot reports', () => {
-    const body = '@user, Please check the result of \x60run test cases\x60:\n- Test Platform: PR-Test\n'
-        + '- Task Result: FAIL\n- GitHub Action: https://github.com/cocos/cocos4/actions/runs/99\n'
-        + '| web-mobile | PASS | PASS | FAIL |  | draw-scene |';
-    const comments = [{ id: 10, user: bot, body }, { id: 11, user: { login: 'other' }, body },
-        { id: 12, user: bot, body: body.replace('cocos/cocos4', 'other/repo') }];
-    const runs = [run, { ...run, id: 9, conclusion: 'skipped', name: 'run test cases' },
-        { ...run, id: 10, conclusion: null, name: '@user [link](https://bad)' }];
-    const block = summary(pr, { runs, truncated: true }, comments);
-    assert.match(block, /不完整/);
-    assert.match(block, /失败 1 · 待核实 1 · 跳过 1/);
-    assert.match(block, /未确认提交.*web-mobile \/ draw-scene.*issuecomment-10/);
-    assert.doesNotMatch(block, /issuecomment-1[12]|@user|https:\/\/bad|通过/);
-    assert.match(summary(pr, { runs: [] }, []), /尚无可确认/);
-});
-
 const signal = { ...run, name: 'PR review request', path: '.github/workflows/pr-review-request.yml', conclusion: 'success' };
 const eventFor = workflow_run => ({ ...completed, payload: { ...completed.payload, workflow_run } });
 
@@ -187,12 +144,15 @@ test('disabled AI and a lost author association stop before reading any patch', 
     }
 });
 
-test('the notification never counts as a successful test or CI workflow', async () => {
+test('one native Checks link replaces the CI summary without reading Actions or CCTest results', async () => {
     const api = mock();
-    api.rest.actions.listWorkflowRunsForRepo = async () => ({ data: { workflow_runs: [signal] } });
+    let reads = 0;
+    Object.defineProperty(api.rest, 'actions', { get () { reads++; throw Error('unexpected Actions lookup'); } });
     const event = eventFor(signal);
     await publish(api, event, '', await request(api, event));
     const [{ body }] = api.writes;
-    assert.match(body, /尚无可确认的检查结果/);
-    assert.doesNotMatch(body, /PR review request|通过 1/);
+    assert.equal(reads, 0);
+    assert.equal(body.split(pr.html_url + '/checks').length, 2);
+    assert.doesNotMatch(body, /review-ci|actions\/runs|CCTest|当前提交的 PR 工作流/);
+    assert.equal(await request(api, completed), null);
 });

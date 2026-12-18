@@ -2,29 +2,14 @@ name: PR review guide
 
 # Only run trusted default-branch code. Never check out a contributor's head or merge ref.
 on:
-  # Only the permissionless request can publish. Other PR checks can refresh CI in place.
   workflow_run:
     types: [completed]
-    workflows:
-      - 'PR review request'
-      - '<Web> Check version'
-      - '<Web> Interface check'
-      - '<Web> npm test'
-      - '<Web> Quality'
-      - '<Native> build-native-ts'
-      - '<Native> Compile'
-      - '<Native> Linux'
-      - '<Native> Linter'
-      - '<Native> Run Unit Tests'
-      - '<Native> Simulator'
-      - '<Native> Template Validation'
-      - 'Generate API docs JSON'
-      - 'run test cases'
+    workflows: ['PR review request']
 
 permissions: {}
 
 concurrency:
-  group: pr-review-guide-${{ github.event.workflow_run.name == 'PR review request' && 'publish' || 'refresh' }}-${{ github.event.workflow_run.head_sha }}
+  group: pr-review-guide-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -59,6 +44,8 @@ jobs:
             const pr = await require('./.github/scripts/pr-review/guide.cjs').request(github, context)
             if (pr && (process.env.MODE === 'all' || (process.env.MODE === 'trusted' && pr.trusted))) {
               core.setOutput('revision', JSON.stringify(pr))
+            } else {
+              core.info('PR review Copilot stage=authorize status=skipped reason=' + (pr ? 'author-not-eligible' : 'no-current-pr'))
             }
       - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
         if: steps.authorize.outputs.revision != ''
@@ -70,8 +57,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         id: cli
-        working-directory: ${{ runner.temp }}
-        run: npm install --prefix ./review-cli --no-fund --no-audit --ignore-scripts @github/copilot@1.0.125
+        run: node .github/scripts/pr-review/copilot.cjs
       - name: Explain selected patches
         id: analysis
         if: steps.cli.outcome == 'success'
@@ -84,17 +70,21 @@ jobs:
         with:
           script: |
             const guide = require('./.github/scripts/pr-review/guide.cjs')
-            return guide.analyze(github, context, JSON.parse(process.env.REVISION), process.env.MODE)
+            try {
+              return await guide.analyze(github, context, JSON.parse(process.env.REVISION), process.env.MODE)
+            } catch {
+              core.warning('PR review Copilot stage=analysis status=failed reason=unexpected-error')
+              return {}
+            }
 
   publish:
     needs: explain
     if: >-
       !cancelled() && github.event.workflow_run.event == 'pull_request' &&
-      (github.event.workflow_run.name != 'PR review request' || github.event.workflow_run.conclusion == 'success')
+      github.event.workflow_run.name == 'PR review request' && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
-      actions: read
       contents: read
       pull-requests: write
     steps:
@@ -110,9 +100,5 @@ jobs:
         with:
           script: |
             const guide = require('./.github/scripts/pr-review/guide.cjs')
-            if (context.payload.workflow_run.name === 'PR review request') {
-              const pr = await guide.request(github, context)
-              if (pr) await guide.publish(github, context, process.env.REVIEW_NOTES, pr)
-            } else {
-              await guide.refresh(github, context)
-            }
+            const pr = await guide.request(github, context)
+            if (pr) await guide.publish(github, context, process.env.REVIEW_NOTES, pr)

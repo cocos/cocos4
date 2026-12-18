@@ -42,9 +42,10 @@ async function uniquePull (github, context, run) {
 }
 
 async function findPull (github, context) {
-    const { action, workflow_run, repository } = context.payload;
+    const { action, workflow_run, workflow, repository } = context.payload;
     const run = { repository, ...workflow_run };
     if (context.eventName !== 'workflow_run' || action !== 'completed' || run?.status !== 'completed'
+        || run.name !== REQUEST || (workflow?.path || run.path) !== REQUEST_PATH || run.conclusion !== 'success'
         || !isPullRun(run, context.repo) || repository?.full_name !== run.repository.full_name) return null;
     try {
         const pr = await uniquePull(github, context, run);
@@ -54,34 +55,4 @@ async function findPull (github, context) {
     }
 }
 
-async function checksFor (github, context, pr) {
-    const result = { runs: [] };
-    const latest = new Map();
-    try {
-        const { data } = await github.rest.actions.listWorkflowRunsForRepo({
-            ...context.repo, event: 'pull_request', head_sha: pr.head.sha, per_page: 100,
-        });
-        if (data.total_count > data.workflow_runs.length) result.truncated = true;
-        const runs = data.workflow_runs.filter(run => run.name !== REQUEST && run.path !== REQUEST_PATH
-            && isPullRun(run, context.repo) && matches(run, pr) && !predates(run, pr));
-        const unlinked = runs.find(run => !run.pull_requests.length);
-        if (unlinked && (await uniquePull(github, context, unlinked).catch(() => null))?.number !== pr.number) {
-            result.unavailable = true;
-        }
-        for (const run of runs) {
-            if (!run.pull_requests.length && result.unavailable) continue;
-            if (!Number.isSafeInteger(run.id) || !run.workflow_id || !run.name || !run.status) continue;
-            // A re-run keeps its id. updated_at could rank an older run above a new one.
-            const previous = latest.get(run.workflow_id);
-            if (!previous || previous.id < run.id) latest.set(run.workflow_id, run);
-        }
-        result.runs = [...latest.values()]
-            .map(({ name, id, status, conclusion }) => ({ name, id, status, conclusion }))
-            .sort((a, b) => a.name.localeCompare(b.name, 'en') || a.id - b.id);
-    } catch {
-        result.unavailable = true;
-    }
-    return result;
-}
-
-module.exports = { REQUEST, REQUEST_PATH, checksFor, findPull };
+module.exports = { findPull };
