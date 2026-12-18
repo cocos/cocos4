@@ -23,6 +23,7 @@
 */
 
 import { ccclass } from 'cc.decorator';
+import { isOmniLight } from './dual-paraboloid';
 import { Color, Rect, Framebuffer, DescriptorSet } from '../../gfx';
 import { IRenderStageInfo, RenderStage } from '../render-stage';
 import { ForwardStagePriority } from '../enum';
@@ -88,7 +89,7 @@ export class ShadowStage extends RenderStage {
     }
 
     public clearFramebuffer (camera: Camera): void {
-        if (!this._light || !this._shadowFrameBuffer || this._isShadowMapCleared) { return; }
+        if (!this._light || !this._shadowFrameBuffer) { return; }
 
         colors[0].w = camera.clearColor.w;
         const pipeline = this._pipeline as ForwardPipeline;
@@ -101,6 +102,11 @@ export class ShadowStage extends RenderStage {
         this._renderArea.y = vp.y * shadowMapSize.y;
         this._renderArea.width =  vp.width * shadowMapSize.x * shadingScale;
         this._renderArea.height = vp.height * shadowMapSize.y * shadingScale;
+        if (isOmniLight(this._light)) {
+            this._renderArea.x = this._renderArea.y = 0;
+            this._renderArea.width = this._shadowFrameBuffer.width;
+            this._renderArea.height = this._shadowFrameBuffer.height;
+        }
         const cmdBuff = pipeline.commandBuffers[0];
         const renderPass = this._shadowFrameBuffer.renderPass;
 
@@ -149,6 +155,14 @@ export class ShadowStage extends RenderStage {
                 this._renderArea.width = 0.5 * shadowMapSize.x;
                 this._renderArea.height = 0.5 * shadowMapSize.y;
             }
+            break;
+        }
+        case LightType.SPHERE:
+        case LightType.POINT: {
+            this._renderArea.x = level * shadowMapSize.x;
+            this._renderArea.y = 0;
+            this._renderArea.width = shadowMapSize.x;
+            this._renderArea.height = shadowMapSize.y;
             break;
         }
         case LightType.SPOT: {

@@ -424,6 +424,21 @@ const gfx::UniformSamplerTexture SPOTSHADOWMAP::LAYOUT = {
     gfx::Type::SAMPLER2D,
     1,
 };
+const ccstd::string OMNILIGHTSHADOWMAP::NAME = "cc_omniLightShadowMap";
+const gfx::DescriptorSetLayoutBinding OMNILIGHTSHADOWMAP::DESCRIPTOR = {
+    OMNILIGHTSHADOWMAP::BINDING,
+    gfx::DescriptorType::SAMPLER_TEXTURE,
+    1,
+    gfx::ShaderStageFlagBit::FRAGMENT,
+    {},
+};
+const gfx::UniformSamplerTexture OMNILIGHTSHADOWMAP::LAYOUT = {
+    globalSet,
+    OMNILIGHTSHADOWMAP::BINDING,
+    OMNILIGHTSHADOWMAP::NAME,
+    gfx::Type::SAMPLER2D,
+    1,
+};
 
 const ccstd::string DIFFUSEMAP::NAME = "cc_diffuseMap";
 const gfx::DescriptorSetLayoutBinding DIFFUSEMAP::DESCRIPTOR = {
