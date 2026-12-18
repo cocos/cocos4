@@ -307,7 +307,7 @@ export function fillRequiredToneMapping(value: ToneMapping): void {
 
 export interface PipelineSettings {
     readonly msaa: MSAA;
-    readonly ssr: SSR;
+    readonly ssr?: SSR;
     enableShadingScale: boolean; /* false */
     shadingScale: number; /* 0.5 */
     readonly bloom: Bloom;
@@ -318,7 +318,7 @@ export interface PipelineSettings {
     [name: string]: unknown;
 }
 
-export function makePipelineSettings(): PipelineSettings {
+export function makePipelineSettings(): Required<PipelineSettings> {
     return {
         msaa: makeMSAA(),
         ssr: makeSSR(),
@@ -332,14 +332,14 @@ export function makePipelineSettings(): PipelineSettings {
     };
 }
 
-export function fillRequiredPipelineSettings(value: PipelineSettings): void {
+export function fillRequiredPipelineSettings(value: PipelineSettings): asserts value is Required<PipelineSettings> {
     if (!value.msaa) {
         (value.msaa as MSAA) = makeMSAA();
     } else {
         fillRequiredMSAA(value.msaa);
     }
     if (!value.ssr) {
-        (value.ssr as SSR) = makeSSR();
+        Object.assign(value, { ssr: makeSSR() });
     } else {
         fillRequiredSSR(value.ssr);
     }

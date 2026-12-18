@@ -65,7 +65,6 @@ public:
     bool getPcmData(const ccstd::string &audioFilePath, PcmData &data);
     using PreloadCallback = std::function<void(bool, PcmData)>;
     void preloadEffect(const ccstd::string &audioFilePath, const PreloadCallback &callback);
-    void getPcmDataOnWorker(const ccstd::string &audioFilePath, const PreloadCallback &callback);
     void registerPcmData(const ccstd::string &audioFilePath, PcmData &data);
     float getDurationFromFile(const ccstd::string &filePath);
     void clearPcmCache(const ccstd::string &audioFilePath);
@@ -95,7 +94,7 @@ private:
 
     UrlAudioPlayer *createUrlAudioPlayer(const AudioFileInfo &info);
 
-    void preloadEffect(const AudioFileInfo &info, const PreloadCallback &callback, bool isPreloadInPlay2d, bool requirePcm = false);
+    void preloadEffect(const AudioFileInfo &info, const PreloadCallback &callback, bool isPreloadInPlay2d);
 
     AudioFileInfo getFileInfo(const ccstd::string &audioFilePath);
 

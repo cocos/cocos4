@@ -44,9 +44,13 @@ const ssrGroup = { id: 'SSR', name: 'Screen Space Reflections (SSR)', style: 'se
 @executeInEditMode
 export class BuiltinPipelineSettings extends Component {
     @property
-    private readonly _settings: PipelineSettings = makePipelineSettings();
+    private readonly _settings = makePipelineSettings();
 
-    getPipelineSettings(): PipelineSettings {
+    getPipelineSettings(): Required<PipelineSettings> {
+        // The inspector can read older scenes before the component is enabled.
+        if (this._settings.ssr?.quality === undefined) {
+            fillRequiredPipelineSettings(this._settings);
+        }
         return this._settings;
     }
 
@@ -56,7 +60,6 @@ export class BuiltinPipelineSettings extends Component {
         const cameraComponent = this.getComponent(Camera)!;
         const camera = cameraComponent.camera;
         camera.pipelineSettings = this._settings;
-        this._resizeForMultisampleReflections();
 
         if (EDITOR) {
             this._tryEnableEditorPreview();
@@ -110,14 +113,6 @@ export class BuiltinPipelineSettings extends Component {
         }
     }
 
-    private _resizeForMultisampleReflections(): void {
-        // Toggling either option can switch the camera from canvas AA to offscreen MSAA.
-        // Register the multisample attachments before building the next frame.
-        if (this._settings.ssr?.enabled && this._settings.msaa.enabled) {
-            rendering?.forceResizeAllWindows();
-        }
-    }
-
     // MSAA
     @property({
         group: { id: 'MSAA', name: 'Multisample Anti-Aliasing' },
@@ -127,11 +122,7 @@ export class BuiltinPipelineSettings extends Component {
         return this._settings.msaa.enabled;
     }
     set MsaaEnable(value: boolean) {
-        if (this._settings.msaa.enabled === value) {
-            return;
-        }
         this._settings.msaa.enabled = value;
-        this._resizeForMultisampleReflections();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -145,11 +136,7 @@ export class BuiltinPipelineSettings extends Component {
     set msaaSampleCount(value: number) {
         value = 2 ** Math.ceil(Math.log2(Math.max(value, 2)));
         value = Math.min(value, 4);
-        if (this._settings.msaa.sampleCount === value) {
-            return;
-        }
         this._settings.msaa.sampleCount = value;
-        this._resizeForMultisampleReflections();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -164,11 +151,7 @@ export class BuiltinPipelineSettings extends Component {
         type: CCBoolean,
     })
     set shadingScaleEnable(value: boolean) {
-        if (this._settings.enableShadingScale === value) {
-            return;
-        }
         this._settings.enableShadingScale = value;
-        rendering?.forceResizeAllWindows();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -185,13 +168,7 @@ export class BuiltinPipelineSettings extends Component {
         slide: true,
     })
     set shadingScale(value: number) {
-        if (this._settings.shadingScale === value) {
-            return;
-        }
         this._settings.shadingScale = value;
-        if (this._settings.enableShadingScale) {
-            rendering?.forceResizeAllWindows();
-        }
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
@@ -202,11 +179,7 @@ export class BuiltinPipelineSettings extends Component {
 
     // SSR
     private get _ssr(): SSR {
-        // The inspector can read older scenes before the component is enabled.
-        if (this._settings.ssr?.quality === undefined) {
-            fillRequiredPipelineSettings(this._settings);
-        }
-        return this._settings.ssr;
+        return this.getPipelineSettings().ssr;
     }
 
     @property({
@@ -221,7 +194,6 @@ export class BuiltinPipelineSettings extends Component {
             return;
         }
         ssr.enabled = value;
-        this._resizeForMultisampleReflections();
         if (EDITOR) {
             this._tryEnableEditorPreview();
         }
