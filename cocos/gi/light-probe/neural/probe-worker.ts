@@ -1,5 +1,5 @@
 import { JSB, MINIGAME, RUNTIME_BASED, WECHAT } from 'internal:constants';
-import { createWorker, getWorkerCapabilities } from '../../../misc/worker';
+import { createWebWorkerFromSource, createWorker, getWorkerCapabilities } from '../../../misc/worker';
 import type { IWorker } from '../../../misc/worker';
 import { neuralProbeWorkerSource } from './worker-source';
 
@@ -101,17 +101,5 @@ export function openProbeWorker (path = 'workers/neural-probe.js'): IWorker {
         return worker.connect();
     }
     if (MINIGAME || RUNTIME_BASED) return createWorker(path);
-    const url = URL.createObjectURL(new Blob([neuralProbeWorkerSource], { type: 'text/javascript' }));
-    let worker: Worker;
-    try {
-        worker = new Worker(url);
-    } finally {
-        URL.revokeObjectURL(url);
-    }
-    return {
-        postMessage: (message, transfer = []): void => worker.postMessage(message, transfer),
-        onMessage: (listener): void => { worker.onmessage = ({ data }): void => listener(data); },
-        onError: (listener): void => { worker.onerror = listener; },
-        terminate: (): void => worker.terminate(),
-    };
+    return createWebWorkerFromSource(neuralProbeWorkerSource);
 }

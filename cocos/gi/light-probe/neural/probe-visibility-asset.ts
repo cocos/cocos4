@@ -1,3 +1,4 @@
+import { createWebWorkerFromSource } from '../../../misc/worker';
 import type { Vec3 } from '../../../core';
 import { createProbeDepthVisibility } from './probe-visibility';
 import type { RuntimeProbeVisibility } from './probe-visibility';
@@ -18,7 +19,10 @@ export interface NeuralProbeVisibilityAssetData {
 type WorkerVisibility = Omit<NeuralProbeVisibilityAssetData, 'depths' | 'sourceKeys'> & { depths: Uint16Array };
 
 export function readProbeVisibility (
-    value: unknown, positions: readonly Readonly<Vec3>[], sourceKeys: readonly string[], minDistance: number,
+    value: unknown,
+    positions: readonly Readonly<Vec3>[],
+    sourceKeys: readonly string[],
+    minDistance: number,
 ): RuntimeProbeVisibility | null {
     if (!value || typeof value !== 'object') return null;
     const data = value as Partial<NeuralProbeVisibilityAssetData>;
@@ -31,32 +35,37 @@ export function readProbeVisibility (
         || !Array.isArray(data.sourceKeys) || !sourceKeys.length || !sourceKeys.every((key) => data.sourceKeys!.includes(key))) return null;
     if (!data.positions.every((point, i) => Array.isArray(point) && point.length === 3
         && point[0] === positions[i].x && point[1] === positions[i].y && point[2] === positions[i].z)) return null;
-    return createProbeDepthVisibility(positions, { resolution, maxDistance, depths: Uint16Array.from(depths) },
-        Math.max(0.002, maxDistance * 0.0002));
+    return createProbeDepthVisibility(
+        positions,
+        { resolution, maxDistance, depths: Uint16Array.from(depths) },
+        Math.max(0.002, maxDistance * 0.0002),
+    );
 }
 
 export async function bakeVisibilityInWorker (
-    snapshot: ProbeSceneSnapshot, positions: ProbePoint[], maxDistance: number, sourceKeys: readonly string[],
+    snapshot: ProbeSceneSnapshot,
+    positions: ProbePoint[],
+    maxDistance: number,
+    sourceKeys: readonly string[],
 ): Promise<NeuralProbeVisibilityAssetData> {
-    const url = URL.createObjectURL(new Blob([neuralProbeWorkerSource], { type: 'text/javascript' }));
-    let worker: Worker | undefined;
+    const worker = createWebWorkerFromSource(neuralProbeWorkerSource);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        const instance = worker = new Worker(url);
         const baked = await new Promise<WorkerVisibility>((resolve, reject) => {
-            instance.onmessage = ({ data }): void => {
+            worker.onMessage((data: { type: string; visibility?: WorkerVisibility; message?: string }): void => {
                 if (data?.type === 'visibility' && data.visibility?.depths instanceof Uint16Array) resolve(data.visibility);
                 else reject(new Error(data?.message ?? 'Invalid neural probe visibility Worker reply.'));
-            };
-            instance.onerror = (error): void => reject(new Error(error.message || 'Neural probe visibility Worker failed.'));
+            });
+            worker.onError((error: { message?: string }): void => reject(new Error(error?.message || 'Neural probe visibility Worker failed.')));
             timer = setTimeout(() => reject(new Error('Neural probe visibility bake timed out.')), 120_000);
-            instance.postMessage({ type: 'bake-probe-visibility', snapshot, positions, maxDistance },
-                [snapshot.positions.buffer, snapshot.albedos.buffer, snapshot.twoSided.buffer]);
+            worker.postMessage(
+                { type: 'bake-probe-visibility', snapshot, positions, maxDistance },
+                [snapshot.positions.buffer, snapshot.albedos.buffer, snapshot.twoSided.buffer],
+            );
         });
         return { ...baked, depths: Array.from(baked.depths), sourceKeys: [...sourceKeys] };
     } finally {
         if (timer !== undefined) clearTimeout(timer);
-        worker?.terminate();
-        URL.revokeObjectURL(url);
+        worker.terminate();
     }
 }

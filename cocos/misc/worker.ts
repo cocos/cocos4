@@ -361,6 +361,16 @@ function createWorkerFromPath (path: string): IWorker {
     return getWorkerBackend().createScriptWorker(path);
 }
 
+/** @internal Web-only entry for pre-bundled scripts with their own message protocol. */
+export function createWebWorkerFromSource (source: string): IWorker {
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    try {
+        return createWorkerFromPath(url);
+    } finally {
+        URL.revokeObjectURL(url);
+    }
+}
+
 /**
  * @en
  * Create a worker. The signature is aligned with the mini-game `createWorker`:
