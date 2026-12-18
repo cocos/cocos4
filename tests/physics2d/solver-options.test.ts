@@ -1,0 +1,169 @@
+import { settings, SettingsCategory, Vec2 } from '../../cocos/core';
+import { director, game, Game } from '../../cocos/game';
+import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
+import { Node, Scene } from '../../cocos/scene-graph';
+import '../../exports/physics-2d-builtin';
+import '../../exports/physics-2d-box2d-wasm';
+import '../../exports/physics-2d-box2d';
+import {
+    BoxCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, PhysicsSystem2D, RigidBody2D, selector,
+} from '../../exports/physics-2d-framework';
+
+const dt = 1 / 60;
+let scene: Scene;
+let system: PhysicsSystem2D;
+let startup: { backend: string; velocity: number; position: number; continuous: boolean; warm: boolean };
+
+beforeAll(async () => {
+    settings.overrideSettings(SettingsCategory.PHYSICS, 'physics2D', {
+        velocityIterations: 6, positionIterations: 3, continuousCollision: false, warmStarting: false,
+    });
+    try {
+        game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
+        PhysicsSystem2D.constructAndRegister();
+        system = PhysicsSystem2D.instance;
+        startup = {
+            backend: selector.id,
+            velocity: system.velocityIterations,
+            position: system.positionIterations,
+            continuous: system.physicsWorld.impl.GetContinuousPhysics(),
+            warm: system.physicsWorld.impl.GetWarmStarting(),
+        };
+    } finally {
+        settings.overrideSettings(SettingsCategory.PHYSICS, 'physics2D', undefined);
+    }
+    await waitForBox2dWasmInstantiation();
+});
+
+function useBackend (backend: string): void {
+    scene = new Scene(backend);
+    director.runSceneImmediate(scene);
+    selector.switchTo(backend);
+    expect(selector.id).toBe(backend);
+    system.gravity = new Vec2(0, -320);
+    system.resetAccumulator();
+}
+
+test('startup settings reach the selected Box2D solver', () => {
+    expect(startup).toEqual({ backend: 'box2d', velocity: 6, position: 3, continuous: false, warm: false });
+});
+
+test('a fresh world keeps Box2D defaults until configured and ignores omitted options', () => {
+    useBackend('box2d');
+    const world = system.physicsWorld.impl;
+    expect(world.GetContinuousPhysics()).toBe(true);
+    expect(world.GetWarmStarting()).toBe(true);
+    system.configureSolver({ continuousCollision: false, warmStarting: undefined });
+    expect(world.GetContinuousPhysics()).toBe(false);
+    expect(world.GetWarmStarting()).toBe(true);
+    system.configureSolver({ warmStarting: false });
+    expect(world.GetContinuousPhysics()).toBe(false);
+    expect(world.GetWarmStarting()).toBe(false);
+});
+
+test('invalid input is rejected before changing the current world', () => {
+    useBackend('box2d');
+    system.velocityIterations = 10;
+    const world = system.physicsWorld.impl;
+    expect(world.GetWarmStarting()).toBe(true);
+    [-1, 0.1, NaN, Infinity, 2 ** 31].forEach((value) => {
+        expect(() => system.configureSolver({ warmStarting: false, positionIterations: value })).toThrow(RangeError);
+        expect(() => system.configureSolver({ warmStarting: false, velocityIterations: value })).toThrow(RangeError);
+    });
+    expect(() => system.configureSolver({ velocityIterations: 4, warmStarting: 1 as any })).toThrow(TypeError);
+    expect(() => system.configureSolver({ warmStarting: false, continuousCollision: null as any })).toThrow(TypeError);
+    const misspelled = { warmStarting: false, typo: true };
+    expect(() => system.configureSolver(misspelled)).toThrow('does not support "typo"');
+    expect(world.GetWarmStarting()).toBe(true);
+    expect(system.velocityIterations).toBe(10);
+});
+
+test.each(['builtin', 'box2d-wasm', 'box2d'])('%s reports only available options', (backend: string) => {
+    useBackend(backend);
+    expect(system.supportsSolverOption('velocityIterations')).toBe(backend !== 'builtin');
+    expect(system.supportsSolverOption('positionIterations')).toBe(backend !== 'builtin');
+    expect(system.supportsSolverOption('continuousCollision')).toBe(backend === 'box2d');
+    expect(system.supportsSolverOption('warmStarting')).toBe(backend === 'box2d');
+    if (backend !== 'box2d') {
+        const velocity = system.velocityIterations;
+        expect(() => system.configureSolver({ velocityIterations: 2, continuousCollision: true })).toThrow('does not support');
+        expect(system.velocityIterations).toBe(velocity);
+    }
+});
+
+function addBody (y: number, type: ERigidBody2DType): RigidBody2D {
+    const node = new Node();
+    node.setPosition(0, y, 0);
+    scene.addChild(node);
+    const body = node.addComponent(RigidBody2D);
+    body.type = type;
+    return body;
+}
+
+function addPlatform (type = ERigidBody2DType.Static): void {
+    const support = addBody(0, type);
+    support.gravityScale = 0;
+    const platform = support.node.addComponent(BoxCollider2D);
+    platform.size.set(128, 16);
+    platform.apply();
+}
+
+test('continuous collision prevents a fast box crossing a static platform in one tick', () => {
+    function drop (continuousCollision: boolean): number {
+        useBackend('box2d');
+        system.configureSolver({ continuousCollision, velocityIterations: 10, positionIterations: 10 });
+        addPlatform();
+        const body = addBody(20, ERigidBody2DType.Dynamic);
+        body.gravityScale = 0;
+        const box = body.node.addComponent(BoxCollider2D);
+        box.size.set(2, 2);
+        box.apply();
+        body.linearVelocity = new Vec2(0, -60);
+        system.step(dt);
+        return body.getWorldCenter(new Vec2()).y;
+    }
+    expect(drop(false)).toBeLessThan(-8);
+    expect(drop(true)).toBeGreaterThan(8);
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s iteration controls affect velocity and position constraints independently', (backend: string) => {
+    function solveContact (velocityIterations: number, positionIterations: number, y: number, support = ERigidBody2DType.Static): RigidBody2D {
+        useBackend(backend);
+        system.configureSolver({ velocityIterations, positionIterations });
+        addPlatform(support);
+        const body = addBody(y, ERigidBody2DType.Dynamic);
+        const circle = body.node.addComponent(CircleCollider2D);
+        circle.radius = 8;
+        circle.apply();
+        system.step(dt);
+        return body;
+    }
+    expect(solveContact(0, 0, 16).linearVelocity.y).toBeLessThan(-0.1);
+    expect(solveContact(8, 0, 16).linearVelocity.y).toBeCloseTo(0, 4);
+    // Two ordinary dynamic bodies keep the continuous solver out of this comparison.
+    const unresolved = solveContact(8, 0, 12, ERigidBody2DType.Dynamic).getWorldCenter(new Vec2()).y;
+    const resolved = solveContact(8, 8, 12, ERigidBody2DType.Dynamic).getWorldCenter(new Vec2()).y;
+    expect(resolved).toBeGreaterThan(unresolved + 1);
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s rejects solver changes in a manual step without changing legacy timing', (backend: string) => {
+    useBackend(backend);
+    system.configureSolver({ velocityIterations: 10, positionIterations: 10 });
+    addPlatform();
+    const body = addBody(24, ERigidBody2DType.Dynamic);
+    body.enabledContactListener = true;
+    const collider = body.node.addComponent(BoxCollider2D);
+    collider.size.set(32, 32);
+    collider.apply();
+    const order: string[] = [];
+    collider.on(Contact2DType.BEGIN_CONTACT, () => {
+        expect(system.stepping).toBe(false);
+        expect(() => system.configureSolver({ velocityIterations: 2 })).toThrow('outside the physics step');
+        system._callAfterStep(collider, () => { order.push('operation'); });
+        order.push('callback finished');
+    });
+    for (let tick = 0; tick < 30 && !order.length; ++tick) system.step(dt);
+    expect(order).toEqual(['operation', 'callback finished']);
+    expect(system.velocityIterations).toBe(10);
+    expect(() => system.configureSolver({ velocityIterations: 2 })).not.toThrow();
+});

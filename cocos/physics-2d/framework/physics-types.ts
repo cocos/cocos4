@@ -25,6 +25,33 @@
 import { Enum, Vec2 } from '../../core';
 import { Collider2D } from './components/colliders/collider-2d';
 
+/**
+ * @en Solver options for the current 2D physics backend. Omitted options retain their current values.
+ * @zh 当前 2D 物理后端的求解选项。省略的选项沿用当前值。
+ */
+export interface IPhysics2DSolverOptions {
+    /**
+     * @en Box2D v2 velocity solver iterations.
+     * @zh Box2D v2 速度求解迭代次数。
+     */
+    velocityIterations?: number;
+    /**
+     * @en Box2D v2 position solver iterations.
+     * @zh Box2D v2 位置求解迭代次数。
+     */
+    positionIterations?: number;
+    /**
+     * @en Enable continuous collision detection for fast-moving bodies when supported.
+     * @zh 在后端支持时启用高速运动刚体的连续碰撞检测。
+     */
+    continuousCollision?: boolean;
+    /**
+     * @en Reuse impulses from the previous step as initial values for the solver when supported.
+     * @zh 在后端支持时复用前一步的冲量作为求解初值。
+     */
+    warmStarting?: boolean;
+}
+
 export enum ERigidBody2DType {
     /**
      * @en

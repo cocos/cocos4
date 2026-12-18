@@ -30,6 +30,9 @@ export interface IPhysicsWorld {
     debugDrawFlags: number;
     setGravity: (v: IVec2Like) => void;
     setAllowSleep: (v: boolean) => void;
+    isLocked? (): boolean;
+    setContinuousCollision? (enabled: boolean): void;
+    setWarmStarting? (enabled: boolean): void;
     // setDefaultMaterial: (v: PhysicMaterial) => void;
     step (deltaTime: number, velocityIterations?: number, positionIterations?: number): void;
     syncPhysicsToScene (): void;
