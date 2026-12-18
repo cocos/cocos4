@@ -2,11 +2,6 @@ apply plugin: 'com.android.library'
 
 def googleBillingEnabled = project.findProperty("PROP_ENABLE_GOOGLE_BILLING")?.toBoolean()
 def googlePlayGamesEnabled = project.findProperty("PROP_ENABLE_GOOGLE_PLAY_GAMES")?.toBoolean()
-def googlePlayMinSdk = 24
-if ((googleBillingEnabled || googlePlayGamesEnabled) && PROP_MIN_SDK_VERSION.toInteger() < googlePlayMinSdk) {
-    throw new GradleException("Cocos requires API ${googlePlayMinSdk} or higher when Google Play Billing or Play Games is enabled. " +
-            "Set PROP_MIN_SDK_VERSION=${googlePlayMinSdk} or higher in gradle.properties (currently ${PROP_MIN_SDK_VERSION}).")
-}
 
 android {
     compileSdkVersion PROP_COMPILE_SDK_VERSION.toInteger()
