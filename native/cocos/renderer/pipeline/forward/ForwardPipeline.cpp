@@ -112,10 +112,11 @@ void ForwardPipeline::render(const ccstd::vector<scene::Camera *> &cameras) {
         _commandBuffers[0]->resetQueryPool(_queryPools[0]);
     }
 
+    ensureEnoughSize(cameras);
+    prepareCameraScales(cameras);
     _pipelineUBO->updateMultiCameraUBO(_globalDSManager, cameras);
     _pipelineUBO->updateGlobalUBO(cameras[0]);
 
-    ensureEnoughSize(cameras);
     decideProfilerCamera(cameras);
 
     for (auto *camera : cameras) {

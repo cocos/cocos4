@@ -23,9 +23,16 @@
 ****************************************************************************/
 
 #include "RenderPipeline.h"
+#include <algorithm>
+#include <cmath>
 #if CC_USE_GEOMETRY_RENDERER
     #include "GeometryRenderer.h"
 #endif
+#if CC_USE_AR_MODULE
+    #include "ar/ARModule.h"
+    #include "core/scene-graph/Node.h"
+#endif
+#include "Enum.h"
 #include "GlobalDescriptorSetManager.h"
 #include "InstancedBuffer.h"
 #include "PipelineSceneData.h"
@@ -34,7 +41,12 @@
 #include "RenderFlow.h"
 #include "base/StringUtil.h"
 #include "base/std/hash/hash.h"
+#include "core/assets/EffectAsset.h"
+#include "core/assets/Material.h"
+#include "frame-graph/DevicePass.h"
 #include "frame-graph/FrameGraph.h"
+#include "frame-graph/PassNodeBuilder.h"
+#include "frame-graph/Resource.h"
 #include "gfx-base/GFXDevice.h"
 #include "helper/Utils.h"
 #if CC_USE_DEBUG_RENDERER
@@ -42,6 +54,8 @@
 #endif
 #include "custom/NativeBuiltinUtils.h"
 #include "scene/Camera.h"
+#include "scene/Pass.h"
+#include "scene/RenderWindow.h"
 #include "scene/Skybox.h"
 
 namespace cc {
@@ -196,6 +210,8 @@ bool RenderPipeline::destroy() {
 #if CC_USE_GEOMETRY_RENDERER
     _geometryRenderer = nullptr;
 #endif
+    _cameraCopyCount = 0;
+    trimCameraCopyMaterials();
     _descriptorSet = nullptr;
     CC_SAFE_DESTROY_AND_DELETE(_globalDSManager);
     CC_SAFE_DESTROY_AND_DELETE(_pipelineUBO);
@@ -254,7 +270,10 @@ gfx::InputAssembler *RenderPipeline::getIAByRenderArea(const gfx::Rect &renderAr
 
     gfx::Buffer *vb = nullptr;
     gfx::InputAssembler *ia = nullptr;
-    createQuadInputAssembler(_quadIB, &vb, &ia);
+    if (!_quadIB || !createQuadInputAssembler(_quadIB, &vb, &ia)) {
+        CC_SAFE_DESTROY_AND_DELETE(vb);
+        return nullptr;
+    }
     _quadVB.push_back(vb);
     _quadIA[viewport] = ia;
 
@@ -272,6 +291,8 @@ bool RenderPipeline::createQuadInputAssembler(gfx::Buffer *quadIB, gfx::Buffer *
         *quadVB = _device->createBuffer({gfx::BufferUsageBit::VERTEX | gfx::BufferUsageBit::TRANSFER_DST,
                                          gfx::MemoryUsageBit::DEVICE, vbSize, vbStride});
     }
+
+    if (!*quadVB) return false;
 
     // step 2 create input assembler
     gfx::InputAssemblerInfo info;
@@ -321,6 +342,207 @@ gfx::Rect RenderPipeline::getRenderArea(scene::Camera *camera) {
         static_cast<uint32_t>(vp.z * w),
         static_cast<uint32_t>(vp.w * h),
     };
+}
+
+namespace {
+gfx::Rect getOutputViewport(const scene::Camera *camera) {
+    const auto &vp = camera->getViewport();
+    const float w = static_cast<float>(camera->getWindow()->getWidth());
+    const float h = static_cast<float>(camera->getWindow()->getHeight());
+    gfx::Rect dst;
+    dst.x = static_cast<int32_t>(std::round(vp.x * w));
+    dst.y = static_cast<int32_t>(std::round(vp.y * h));
+    dst.width = static_cast<uint32_t>(std::round((vp.x + vp.z) * w) - static_cast<float>(dst.x));
+    dst.height = static_cast<uint32_t>(std::round((vp.y + vp.w) * h) - static_cast<float>(dst.y));
+    return dst;
+}
+
+RenderPipeline::CameraScale requestedCameraScale(const scene::Camera *camera, float scale) {
+    if (!(scale > 0.F && scale < 1.F)) {
+        return {};
+    }
+#if CC_USE_AR_MODULE
+    // ARStage supplies a background that ForwardStage must load at its original size.
+    auto *const arModule = cc::ar::ARModule::get();
+    if (arModule && arModule->getAPIState() >= 0 && camera->getNode() && arModule->getCameraId() == camera->getNode()->getUuid()) {
+        return {};
+    }
+#endif
+    const auto clear = static_cast<gfx::ClearFlagBit>(camera->getClearFlag());
+    const auto colorMask = gfx::ClearFlagBit::COLOR | static_cast<gfx::ClearFlagBit>(skyboxFlag);
+    const auto &vp = camera->getViewport();
+    if ((clear & colorMask) == gfx::ClearFlagBit::NONE ||
+        (clear & gfx::ClearFlagBit::DEPTH_STENCIL) != gfx::ClearFlagBit::DEPTH_STENCIL ||
+        vp.z <= 0.F || vp.w <= 0.F) {
+        return {};
+    }
+    RenderPipeline::CameraScale result;
+    result.destination = getOutputViewport(camera);
+    const auto &dst = result.destination;
+    if (dst.width == 0 || dst.height == 0) return {};
+    result.factor = scale;
+    result.area.width = std::max(1U, static_cast<uint32_t>(static_cast<float>(dst.width) * scale));
+    result.area.height = std::max(1U, static_cast<uint32_t>(static_cast<float>(dst.height) * scale));
+    return result;
+}
+} // namespace
+
+const RenderPipeline::CameraScale &RenderPipeline::getCameraScale(const scene::Camera *camera) const {
+    static const CameraScale direct{};
+    const auto it = _cameraScales.find(camera);
+    return it != _cameraScales.end() ? it->second : direct;
+}
+
+bool RenderPipeline::prepareCameraCopy(CameraScale &scale) {
+    if (!_width || !_height || !_quadIB || !_globalDSManager->getLinearSampler()) return false;
+    auto *ia = getIAByRenderArea({0, 0, _width, _height});
+    if (!ia) return false;
+    if (_cameraCopyCount == _cameraCopyMaterials.size()) {
+        IMaterialInfo info;
+        info.effectAsset = EffectAsset::get("pipeline/legacy-camera-copy");
+        if (!info.effectAsset) return false;
+        IntrusivePtr<Material> material = ccnew Material();
+        material->initialize(info);
+        _cameraCopyMaterials.emplace_back(std::move(material));
+    }
+    const auto &passes = _cameraCopyMaterials[_cameraCopyCount]->getPasses();
+    if (!passes || passes->empty()) return false;
+    auto *pass = passes->front().get();
+    if (!pass || !pass->getDescriptorSet()) return false;
+    auto *shader = pass->getShaderVariant();
+    if (!shader) return false;
+    scale.ia = ia;
+    scale.pass = pass;
+    scale.shader = shader;
+    ++_cameraCopyCount;
+    return true;
+}
+
+void RenderPipeline::prepareCameraScales(const ccstd::vector<scene::Camera *> &cameras) {
+    // Decide once, before uploading UBOs. A failed copy must never strand an offscreen image.
+    _cameraScales.clear();
+    _cameraCopyCount = 0;
+    const auto prepare = [this](scene::Camera *camera, float factor) {
+        auto scale = requestedCameraScale(camera, factor);
+        if (!scale.hasOutputViewport()) return false;
+        auto *window = camera->getWindow();
+        if (!window->getSwapchain()) {
+            const auto &colors = window->getFramebuffer()->getColorTextures();
+            if (colors.empty() || !colors.front()) return false;
+            scale.format = colors.front()->getFormat();
+            const auto required = gfx::FormatFeatureBit::SAMPLED_TEXTURE | gfx::FormatFeatureBit::LINEAR_FILTER;
+            if (!hasAllFlags(_device->getFormatFeatures(scale.format), required)) return false;
+        }
+        if (prepareCameraCopy(scale)) {
+            _cameraScales.emplace(camera, scale);
+            return true;
+        }
+        if (!_warnedCameraScale) {
+            CC_LOG_WARNING("Legacy camera copy unavailable. Rendering directly to the original target.");
+            _warnedCameraScale = true;
+        }
+        return false;
+    };
+    const float runtime = getShadingScale();
+    for (auto *camera : cameras) {
+        const float requested = camera->getScreenScale();
+        if (requested > 0.F && requested < 1.F) {
+            prepare(camera, runtime == 1.F ? requested : runtime);
+        }
+    }
+    if (_cameraScales.empty()) return;
+    // Round both sides of a shared edge, even if only one camera is downsampled.
+    for (auto *camera : cameras) {
+        if (_cameraScales.count(camera)) continue;
+        const bool shared = std::any_of(_cameraScales.begin(), _cameraScales.end(), [camera](const auto &item) {
+            return item.first->getWindow() == camera->getWindow();
+        });
+        if (!shared) continue;
+        // A full-window blit would overwrite adjacent viewports. Use the same local copy as scaled UI.
+        if (runtime != 1.F && camera->getScreenScale() == 1.F &&
+            (camera->getVisibility() & static_cast<uint32_t>(LayerList::DEFAULT)) && prepare(camera, runtime)) {
+            continue;
+        }
+        auto &direct = _cameraScales[camera];
+        direct.area = direct.destination = getOutputViewport(camera);
+    }
+}
+
+gfx::TextureInfo RenderPipeline::CameraScale::colorTarget(const scene::Camera *camera, float shadingScale, gfx::Format defaultFormat) const {
+    using Usage = gfx::TextureUsageBit;
+    if (enabled()) return {gfx::TextureType::TEX2D, Usage::COLOR_ATTACHMENT | Usage::SAMPLED, format, area.width, area.height};
+
+    // Direct overlays and split-screen neighbors share the full-size output.
+    const float scale = hasOutputViewport() ? 1.F : shadingScale;
+    auto usage = Usage::COLOR_ATTACHMENT;
+    if (scale != 1.F) usage |= Usage::TRANSFER_SRC;
+    return {gfx::TextureType::TEX2D, usage, defaultFormat,
+            static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getWidth()) * scale),
+            static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getHeight()) * scale)};
+}
+
+void RenderPipeline::CameraScale::configureColor(framegraph::RenderTargetAttachment::Descriptor &color, const scene::Camera *camera) const {
+    if (!hasOutputViewport()) return;
+    auto *window = camera->getWindow();
+    color.syncExternalAccess = true;
+    color.beginAccesses = enabled() ? gfx::AccessFlagBit::NONE : gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
+    color.endAccesses = enabled() || !window->getSwapchain() ? gfx::AccessFlagBit::FRAGMENT_SHADER_READ_TEXTURE
+                                                             : gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
+    // A partial SKYBOX draw must preserve the other camera's pixels.
+    if (!enabled() && color.loadOp == gfx::LoadOp::DISCARD && !coversTarget(window->getWidth(), window->getHeight())) {
+        color.loadOp = gfx::LoadOp::LOAD;
+    }
+}
+
+void RenderPipeline::presentCamera(scene::Camera *camera, framegraph::StringHandle input, const CameraScale &scale, bool move) {
+    auto *target = camera->getWindow()->getFramebuffer()->getColorTextures()[0];
+    if (!scale.enabled()) {
+        _fg.presentFromBlackboard(input, target, move);
+        return;
+    }
+
+    auto *ia = scale.ia;
+    auto *pass = scale.pass;
+    auto *shader = scale.shader;
+    const auto offset = _pipelineUBO->getCurrentCameraUBOOffset();
+    static const auto copyPass = framegraph::FrameGraph::stringToHandle("CameraScalePass");
+    static const auto output = framegraph::FrameGraph::stringToHandle("CameraScaleOutput");
+    struct CopyData {
+        framegraph::TextureHandle source;
+    };
+    _fg.addPass<CopyData>(
+        static_cast<uint32_t>(CommonInsertPoint::DIP_POSTPROCESS) + 1, copyPass,
+        [&](framegraph::PassNodeBuilder &builder, CopyData &data) {
+            data.source = builder.read(framegraph::TextureHandle(builder.readFromBlackboard(input)));
+            gfx::TextureInfo info{gfx::TextureType::TEX2D, gfx::TextureUsageBit::COLOR_ATTACHMENT,
+                                  target->getFormat(), target->getWidth(), target->getHeight()};
+            framegraph::RenderTargetAttachment::Descriptor color;
+            color.usage = framegraph::RenderTargetAttachment::Usage::COLOR;
+            const auto &dst = scale.destination;
+            color.loadOp = scale.coversTarget(info.width, info.height) ? gfx::LoadOp::DISCARD : gfx::LoadOp::LOAD;
+            color.syncExternalAccess = true;
+            color.beginAccesses = gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
+            color.endAccesses = camera->getWindow()->getSwapchain() ? gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE
+                                                                    : gfx::AccessFlagBit::FRAGMENT_SHADER_READ_TEXTURE;
+            builder.writeToBlackboard(output, builder.write(builder.create(output, info), color));
+            builder.setViewport(dst);
+        },
+        [this, offset, pass, shader, ia, camera](const CopyData &data, const framegraph::DevicePassResourceTable &table) {
+            auto *set = pass->getDescriptorSet();
+            set->bindTexture(0, table.getRead(data.source));
+            set->bindSampler(0, _globalDSManager->getLinearSampler());
+            set->update();
+            auto *cmd = _commandBuffers[0];
+            auto *pso = PipelineStateManager::getOrCreatePipelineState(pass, shader, ia, table.getRenderPass());
+            if (!pso) return;
+            cmd->bindPipelineState(pso);
+            cmd->bindDescriptorSet(globalSet, _descriptorSet, 1, &offset);
+            cmd->bindDescriptorSet(materialSet, set);
+            cmd->bindInputAssembler(ia);
+            cmd->draw(ia);
+            renderProfiler(table.getRenderPass(), cmd, getProfiler(), camera);
+        });
+    _fg.presentFromBlackboard(output, target, true);
 }
 
 float RenderPipeline::getShadingScale() const {
@@ -391,7 +613,17 @@ bool RenderPipeline::isOccluded(const scene::Camera *camera, const scene::SubMod
     return _queryPools[0]->getResult(id) == 0;
 }
 
+void RenderPipeline::trimCameraCopyMaterials() {
+    _cameraScales.clear();
+    while (_cameraCopyMaterials.size() > _cameraCopyCount) {
+        _cameraCopyMaterials.back()->destroy();
+        _cameraCopyMaterials.pop_back();
+    }
+    _cameraCopyCount = 0;
+}
+
 void RenderPipeline::framegraphGC() {
+    trimCameraCopyMaterials();
     static uint64_t frameCount{0U};
     static constexpr uint32_t INTERVAL_IN_SECONDS = 30;
     if (++frameCount % (INTERVAL_IN_SECONDS * 60) == 0) {

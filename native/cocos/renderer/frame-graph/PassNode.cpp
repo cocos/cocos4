@@ -109,6 +109,7 @@ bool PassNode::canMerge(const FrameGraph &graph, const PassNode &passNode) const
         if (attachmentInPassNodeA.desc.usage != attachmentInPassNodeB.desc.usage ||
             attachmentInPassNodeA.desc.slot != attachmentInPassNodeB.desc.slot ||
             attachmentInPassNodeA.desc.writeMask != attachmentInPassNodeB.desc.writeMask ||
+            attachmentInPassNodeA.desc.syncExternalAccess != attachmentInPassNodeB.desc.syncExternalAccess ||
             attachmentInPassNodeA.level != attachmentInPassNodeB.level ||
             attachmentInPassNodeA.layer != attachmentInPassNodeB.layer ||
             attachmentInPassNodeA.index != attachmentInPassNodeB.index ||

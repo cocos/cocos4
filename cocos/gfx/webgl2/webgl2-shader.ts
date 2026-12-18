@@ -43,7 +43,16 @@ export class WebGL2Shader extends Shader {
 
     private _gpuShader: IWebGL2GPUShader | null = null;
 
+    private _compileFailed = false;
+
+    public override ensureCompiled (): boolean {
+        if (this._compileFailed || !this._gpuShader) return false;
+        this._compileFailed = !this.gpuShader.glProgram;
+        return !this._compileFailed;
+    }
+
     public initialize (info: Readonly<ShaderInfo>): void {
+        this._compileFailed = false;
         this._name = info.name;
         this._stages = info.stages;
         this._attributes = info.attributes;
