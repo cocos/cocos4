@@ -29,7 +29,6 @@ import { AudioClip, AudioMeta } from './audio-clip';
 import downloader from '../asset/asset-manager/downloader';
 import factory from '../asset/asset-manager/factory';
 import parser from '../asset/asset-manager/parser';
-import { Game, game } from '../game';
 
 export function loadAudioPlayer (
     url: string,
@@ -79,24 +78,16 @@ function createAudioClip (
     onComplete(null, out);
 }
 
-const audioHandlers = {
+const useAacFileDownloader = JSB || WECHAT || SUDV2;
+downloader.register({
     '.mp3': loadAudioPlayer,
     '.ogg': loadAudioPlayer,
     '.wav': loadAudioPlayer,
     '.m4a': loadAudioPlayer,
-    '.aac': loadAudioPlayer,
-};
-downloader.register({
-    ...audioHandlers,
-    '.aac': JSB || WECHAT || SUDV2 ? downloadCachedAac : loadAudioPlayer,
+    '.aac': useAacFileDownloader ? downloadCachedAac : loadAudioPlayer,
 });
 
-if (WECHAT || SUDV2) {
-    // These adapters download a local path and install their parsers after importing cc.
-    game.once(Game.EVENT_PRE_BASE_INIT, () => parser.register(audioHandlers));
-}
-
-if (JSB) {
+if (useAacFileDownloader) {
     parser.register('.aac', loadAudioPlayer);
 }
 
