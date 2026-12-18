@@ -22,15 +22,15 @@
  THE SOFTWARE.
 */
 
-import { EDITOR, NODEJS, OPPO, TEST, VIVO, WECHAT, WECHAT_MINI_PROGRAM } from 'internal:constants';
+import { EDITOR, NODEJS, TEST } from 'internal:constants';
 import { ccclass, serializable } from 'cc.decorator';
-import { TextureType, TextureInfo, TextureViewInfo, BufferTextureCopy } from '../../gfx';
+import { TextureType, TextureInfo, TextureViewInfo } from '../../gfx';
 import { ImageAsset } from './image-asset';
+import { ImagePixelReader } from './image-pixels';
 import { PresumedGFXTextureInfo, PresumedGFXTextureViewInfo, SimpleTexture } from './simple-texture';
 import { ITexture2DCreateInfo, Texture2D } from './texture-2d';
-import { legacyCC, ccwindow } from '../../core/global-exports';
-import { errorID, js, sys } from '../../core';
-import { OS } from '../../../pal/system-info/enum-type';
+import { legacyCC } from '../../core/global-exports';
+import { errorID, js } from '../../core';
 
 export type ITextureCubeCreateInfo = ITexture2DCreateInfo;
 /**
@@ -240,50 +240,7 @@ export class TextureCube extends SimpleTexture {
             });
             return;
         }
-        const imageAtlasAsset: ImageAsset = this._mipmapAtlas.atlas.front;
-        if (!imageAtlasAsset.data) {
-            return;
-        }
-        //In ios wechat mini-game platform drawImage and getImageData can not get correct data,so upload to gfxTexture than use readPixels to get data
-        //The performance of upload to gfxTexture and readPixels is not good, so only use this way in the ios wechat mini-game platform
-        if (((WECHAT || WECHAT_MINI_PROGRAM) && sys.os === OS.IOS) || VIVO || OPPO) {
-            this._uploadAtlas();
-            return;
-        }
-        const faceAtlas = this._mipmapAtlas.atlas;
-        const layout = this._mipmapAtlas.layout;
-        const mip0Layout = layout[0];
-
-        const ctx = Object.assign(ccwindow.document.createElement('canvas'), {
-            width: imageAtlasAsset.width,
-            height: imageAtlasAsset.height,
-        }).getContext('2d')!;
-
-        this.reset({
-            width: mip0Layout.width,
-            height: mip0Layout.height,
-            format: imageAtlasAsset.format,
-            mipmapLevel: layout.length,
-        });
-
-        for (let j = 0; j < layout.length; j++) {
-            const layoutInfo = layout[j];
-            _forEachFace(faceAtlas, (face, faceIndex): void => {
-                ctx.clearRect(0, 0, imageAtlasAsset.width, imageAtlasAsset.height);
-                const drawImg = face.data as HTMLImageElement;
-                ctx.drawImage(drawImg, 0, 0);
-                const rawData = ctx.getImageData(layoutInfo.left, layoutInfo.top, layoutInfo.width, layoutInfo.height);
-
-                const bufferAsset = new ImageAsset({
-                    _data: rawData.data,
-                    _compressed: face.isCompressed,
-                    width: rawData.width,
-                    height: rawData.height,
-                    format: face.format,
-                });
-                this._assignImage(bufferAsset, layoutInfo.level, faceIndex);
-            });
-        }
+        this._uploadAtlas();
     }
 
     get mipmapAtlas (): ITextureCubeMipmapAtlas | null {
@@ -565,45 +522,33 @@ export class TextureCube extends SimpleTexture {
     }
 
     protected _uploadAtlas (): void {
-        const layout = this._mipmapAtlas!.layout;
-        const mip0Layout = layout[0];
+        const { atlas, layout } = this._mipmapAtlas!;
+        if (!layout.length) return;
+        const reader = new ImagePixelReader();
+        const front = reader.read(atlas.front);
+        if (!front) return;
+
         this.reset({
-            width: mip0Layout.width,
-            height: mip0Layout.height,
-            format: this._mipmapAtlas!.atlas.front.format,
+            width: layout[0].width,
+            height: layout[0].height,
+            format: front.format,
             mipmapLevel: layout.length,
         });
 
-        _forEachFace(this._mipmapAtlas!.atlas, (face, faceIndex): void => {
-            const tex = new Texture2D();
-            tex.image = face;
-            tex.reset({
-                width: face.width,
-                height: face.height,
-                format: face.format,
-            });
-            tex.uploadData(face.data!);
-
-            for (let i = 0; i < layout.length; i++) {
-                const layoutInfo = layout[i];
-
-                const size = tex.getGFXTexture()!.size;
-                const buffer = new Uint8Array(size); // should use the gfxTexture memory size
-                const region = new BufferTextureCopy();
-                region.texOffset.x = layoutInfo.left;
-                region.texOffset.y = layoutInfo.top;
-                region.texExtent.width = layoutInfo.width;
-                region.texExtent.height = layoutInfo.height;
-
-                this._getGFXDevice()!.copyTextureToBuffers(tex.getGFXTexture()!, [buffer], [region]);
+        _forEachFace(atlas, (face, faceIndex): void => {
+            const pixels = faceIndex === FaceIndex.front ? front : reader.read(face);
+            if (!pixels || pixels.format !== front.format) return;
+            for (const { left, top, width, height, level } of layout) {
+                const data = pixels.region(left, top, width, height);
+                if (!data) continue;
                 const bufferAsset = new ImageAsset({
-                    _data: buffer,
-                    _compressed: face.isCompressed,
-                    width: layoutInfo.width,
-                    height: layoutInfo.height,
-                    format: face.format,
+                    _data: data,
+                    _compressed: false,
+                    width,
+                    height,
+                    format: pixels.format,
                 });
-                this._assignImage(bufferAsset, layoutInfo.level, faceIndex);
+                this._assignImage(bufferAsset, level, faceIndex);
             }
         });
     }
