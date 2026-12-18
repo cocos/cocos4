@@ -33,6 +33,7 @@ import { ERaycast2DType, RaycastResult2D, PHYSICS_2D_PTM_RATIO, PhysicsGroup2D, 
 import { Collider2D } from './components/colliders/collider-2d';
 import { director, DirectorEvent } from '../../game';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
+import type { IPhysics2DSolverOptions } from './physics-types';
 
 let instance: PhysicsSystem2D | null = null;
 cclegacy.internal.PhysicsGroup2D = PhysicsGroup2D;
@@ -146,6 +147,64 @@ export class PhysicsSystem2D extends Eventify(System) {
      * 位置迭代更新数。
      */
     public positionIterations = 10;
+
+    /**
+     * @en Returns whether the current backend supports a solver option.
+     * @zh 查询当前后端是否支持指定的求解选项。
+     */
+    public supportsSolverOption (option: keyof IPhysics2DSolverOptions): boolean {
+        switch (option) {
+        case 'velocityIterations':
+        case 'positionIterations':
+            return selector.id === 'box2d' || selector.id === 'box2d-wasm' || selector.id === 'box2d-jsb';
+        case 'continuousCollision':
+            return typeof this.physicsWorld.setContinuousCollision === 'function';
+        case 'warmStarting':
+            return typeof this.physicsWorld.setWarmStarting === 'function';
+        default:
+            return false;
+        }
+    }
+
+    /**
+     * @en Applies solver options to the current physics world. Call outside the physics step.
+     * Startup defaults can also be supplied as `physics.physics2D` in the game settings.
+     * @zh 将求解选项应用于当前物理世界。请在物理步进之外调用。
+     * 游戏设置中的 `physics.physics2D` 也可以提供启动配置。
+     * @throws If an explicit option is unsupported by the selected backend or has an invalid value.
+     */
+    public configureSolver (options: IPhysics2DSolverOptions): void {
+        if (!options || typeof options !== 'object' || Array.isArray(options)) {
+            throw new TypeError('Expected an object for 2D physics solver options.');
+        }
+        // Manual steps keep the existing public stepping flag unchanged.
+        if (this.stepping || this.physicsWorld.isLocked?.()) {
+            throw new Error('Configure the 2D physics solver outside the physics step.');
+        }
+
+        // Validate the entire request before mutating either the system or the backend.
+        const config = { ...options };
+        for (const key of Object.keys(config) as Array<keyof IPhysics2DSolverOptions>) {
+            const value = config[key];
+            if (value === undefined) continue;
+            if (!this.supportsSolverOption(key)) {
+                throw new Error(`The 2D physics backend "${selector.id}" does not support "${key}".`);
+            }
+            if (key === 'velocityIterations' || key === 'positionIterations') {
+                if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 0x7fffffff) {
+                    throw new RangeError(`"${key}" must be an integer between 0 and 2147483647.`);
+                }
+            } else if (typeof value !== 'boolean') {
+                throw new TypeError(`"${key}" must be boolean.`);
+            }
+        }
+
+        const { continuousCollision, warmStarting, velocityIterations, positionIterations } = config;
+        if (continuousCollision !== undefined) this.physicsWorld.setContinuousCollision?.(continuousCollision);
+        if (warmStarting !== undefined) this.physicsWorld.setWarmStarting?.(warmStarting);
+        if (velocityIterations !== undefined) this.velocityIterations = velocityIterations;
+        if (positionIterations !== undefined) this.positionIterations = positionIterations;
+    }
 
     /**
      * @en
@@ -262,6 +321,11 @@ export class PhysicsSystem2D extends Eventify(System) {
 
         this.gravity = this._gravity;
         this.allowSleep = this._allowSleep;
+
+        const solverOptions = settings.querySettings<IPhysics2DSolverOptions>(SettingsCategory.PHYSICS, 'physics2D');
+        if (solverOptions != null) {
+            this.configureSolver(solverOptions);
+        }
     }
 
     /**
