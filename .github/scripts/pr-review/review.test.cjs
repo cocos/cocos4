@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { explain } = require('./copilot.cjs');
-const { refresh, publish } = require('./guide.cjs');
+const { analyze, refresh, request, publish, snapshot } = require('./guide.cjs');
 const { render } = require('./report.cjs');
 const { MARKER, previous, revision, scopeFor } = require('./scope.cjs');
 const { summary, replaceSummary } = require('./summary.cjs');
@@ -51,14 +51,14 @@ function mock (existing = old) {
 
 test('re-review anchors the previous bot guide, including reverted files, and reruns preserve the range', async () => {
     const api = mock();
-    await publish(api, context, '');
+    await publish(api, context, '', snapshot(pr));
     const [post] = api.writes;
     assert.equal(post.comment_id, old.id);
     assert.equal(previous(post.body).since, prior.head.sha);
     assert.match(post.body, /本轮 1 个文件.*\+10 −1.*全量 2 个文件/);
     assert.match(post.body, /reverted.*\/compare\/a{40}\.\.\.c{40}#diff-/);
     const rerun = mock({ ...old, body: post.body });
-    await publish(rerun, context, '');
+    await publish(rerun, context, '', snapshot(pr));
     assert.deepEqual(rerun.writes, []);
 });
 
@@ -81,7 +81,7 @@ test('a force push, ambiguous or capped comparison, and API errors retain all fi
             if (!change) throw new Error('unreachable');
             return { data: { ...comparison, ...change } };
         };
-        await publish(api, context);
+        await publish(api, context, '', snapshot(pr));
         const [{ body }] = api.writes;
         assert.match(body, /本轮展示完整 PR/);
         assert.equal(previous(body).since, undefined);
@@ -110,7 +110,7 @@ test('publish only applies optional explanations for the identical file range an
     const api = mock();
     const scope = await scopeFor(api, context, pr, old);
     for (const key of [scope.key, 'other']) {
-        await publish(api, context, JSON.stringify({ key, files: [{ id: 0, why: '示例' }] }));
+        await publish(api, context, JSON.stringify({ key, files: [{ id: 0, why: '示例' }] }), snapshot(pr));
     }
     assert.match(api.writes[0].body, /AI · 示例/);
     assert.match(api.writes[1].body, /使用规则摘要/);
@@ -155,4 +155,44 @@ test('CI keeps skipped and unknown states separate and links only matching histo
     assert.match(block, /未确认提交.*web-mobile \/ draw-scene.*issuecomment-10/);
     assert.doesNotMatch(block, /issuecomment-1[12]|@user|https:\/\/bad|通过/);
     assert.match(summary(pr, { runs: [] }, []), /尚无可确认/);
+});
+
+const signal = { ...run, name: 'PR review request', path: '.github/workflows/pr-review-request.yml', conclusion: 'success' };
+const eventFor = workflow_run => ({ ...completed, payload: { ...completed.payload, workflow_run } });
+
+test('only the successful permissionless PR request resolves a revision via GitHub', async () => {
+    const api = mock();
+    const event = eventFor(signal);
+    const resolved = await request(api, event);
+    assert.deepEqual(resolved, snapshot(pr));
+    assert.equal(resolved.trusted, false);
+    for (const change of [{ name: 'Other' }, { path: '.github/workflows/unrelated.yml' }, { event: 'push' },
+        { head_sha: prior.head.sha }, { conclusion: 'skipped' }, { conclusion: 'failure' }]) {
+        assert.equal(await request(api, eventFor({ ...signal, ...change })), null);
+    }
+    api.rest.pulls.list = async () => ({ data: [{ ...pr, author_association: 'MEMBER' }] });
+    assert.equal((await request(api, event)).trusted, true);
+    api.rest.pulls.list = async () => ({ data: [{ ...pr, draft: true }] });
+    assert.equal(await request(api, event), null);
+    api.rest.pulls.list = async () => ({ data: [pr, { ...pr, number: 456 }] });
+    assert.equal(await request(api, event), null);
+});
+
+test('disabled AI and a lost author association stop before reading any patch', async () => {
+    const api = mock();
+    api.paginate = () => assert.fail('an unauthorized analysis must not read patches');
+    const expected = snapshot({ ...pr, author_association: 'MEMBER' });
+    for (const mode of [undefined, 'false', 'trusted']) {
+        assert.deepEqual(await analyze(api, eventFor(signal), expected, mode), {});
+    }
+});
+
+test('the notification never counts as a successful test or CI workflow', async () => {
+    const api = mock();
+    api.rest.actions.listWorkflowRunsForRepo = async () => ({ data: { workflow_runs: [signal] } });
+    const event = eventFor(signal);
+    await publish(api, event, '', await request(api, event));
+    const [{ body }] = api.writes;
+    assert.match(body, /尚无可确认的检查结果/);
+    assert.doesNotMatch(body, /PR review request|通过 1/);
 });

@@ -2,12 +2,18 @@
 
 [The workflow](../../workflows/pr-review-guide.yml) posts one Chinese-language guide per non-draft PR. It refreshes that comment on new commits, reopen and ready-for-review events. It neither approves PRs nor runs or selects engine tests.
 
+## Trigger and permissions
+
+The [PR request](../../workflows/pr-review-request.yml) runs on `pull_request` with no token permissions, checkout or artifacts. Its successful completion triggers the guide on the default branch through `workflow_run`. The guide checks the workflow identity and resolves the current PR from GitHub using its source repository, branch and head SHA. Ambiguous fork matches and drafts are skipped. The publisher checks the revision again before writing. No exception to the public repository policy for `pull_request_target` is needed.
+
+The guide must be present on the default branch before it can publish. If GitHub requires approval for a fork workflow, the request must run first. A successful request alone only confirms that the signal was sent.
+
 ## Review without Copilot
 
 - The first guide covers the full PR. Later guides compare the last **published guide** to the new head, independently of any individual's review status. Repeating an event for the same head preserves the comparison range. File links open the comparison, including changes reverted since the last guide. The full PR is always linked.
 - A new base SHA, changed target or source, rewritten history, missing cursor, failed comparison or [300-file comparison limit](https://docs.github.com/en/rest/commits/commits#compare-two-commits) falls back to the full PR. Only the marked GitHub Actions bot comment can supply the previous revision.
 - Path rules separate implementation, interfaces and configuration, replacement modules, tests and examples, assets and documentation, and generated files including snapshots. Questions link related changed files, such as a script pipeline, its native counterpart and a rendering test. These are review suggestions. They do not establish coverage.
-- CI lists the latest run per `pull_request` workflow on the current head. Skipped checks, cancellations, pending checks and failures stay distinct. Ambiguous fork matches are withheld. The summary flags incomplete reads, including more than 100 runs. The Checks link gives the full GitHub view.
+- CI lists the latest run per `pull_request` workflow on the current head, excluding the request signal itself. Skipped checks, cancellations, pending checks and failures stay distinct. Ambiguous fork matches are withheld. The summary flags incomplete reads, including more than 100 runs. The Checks link gives the full GitHub view.
 - The listed workflows' completion events refresh only the CI section of the same guide, with no Copilot call. Keep the `workflow_run` list in sync when renaming or adding PR workflows. The guide never checks out a PR, downloads its artifacts or runs code from it.
 - Legacy CCTest replies lack a verified head SHA. Links to the latest visible group of bot replies are historical context only. A later manual test reply does not trigger a refresh by itself. A workflow conclusion does not establish a testcase result.
 

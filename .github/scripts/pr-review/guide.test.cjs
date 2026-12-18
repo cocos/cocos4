@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { explain } = require('./copilot.cjs');
 const { MARKER, render } = require('./report.cjs');
-const { publish } = require('./guide.cjs');
+const { publish, snapshot } = require('./guide.cjs');
 
 const pr = {
     number: 42, state: 'open', draft: false, html_url: 'https://github.com/cocos/cocos4/pull/42',
@@ -97,7 +97,7 @@ async function replay (comments, after = pr, notes = '') {
         assert.equal(opts.per_page, 100);
         return method === 'files' ? [file] : map({ data: comments });
     };
-    await publish({ rest, paginate }, context, notes);
+    await publish({ rest, paginate }, context, notes, snapshot(pr));
     return writes;
 }
 

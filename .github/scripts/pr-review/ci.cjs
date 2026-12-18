@@ -1,5 +1,8 @@
 'use strict';
 
+const REQUEST = 'PR review request';
+const REQUEST_PATH = '.github/workflows/pr-review-request.yml';
+
 function isPullRun (run, repo) {
     return run?.event === 'pull_request' && run.repository?.full_name === `${repo.owner}/${repo.repo}`
         && run.head_sha && run.head_branch && run.head_repository?.full_name
@@ -39,7 +42,8 @@ async function uniquePull (github, context, run) {
 }
 
 async function findPull (github, context) {
-    const { action, workflow_run: run, repository } = context.payload;
+    const { action, workflow_run, repository } = context.payload;
+    const run = { repository, ...workflow_run };
     if (context.eventName !== 'workflow_run' || action !== 'completed' || run?.status !== 'completed'
         || !isPullRun(run, context.repo) || repository?.full_name !== run.repository.full_name) return null;
     try {
@@ -58,7 +62,8 @@ async function checksFor (github, context, pr) {
             ...context.repo, event: 'pull_request', head_sha: pr.head.sha, per_page: 100,
         });
         if (data.total_count > data.workflow_runs.length) result.truncated = true;
-        const runs = data.workflow_runs.filter(run => isPullRun(run, context.repo) && matches(run, pr) && !predates(run, pr));
+        const runs = data.workflow_runs.filter(run => run.name !== REQUEST && run.path !== REQUEST_PATH
+            && isPullRun(run, context.repo) && matches(run, pr) && !predates(run, pr));
         const unlinked = runs.find(run => !run.pull_requests.length);
         if (unlinked && (await uniquePull(github, context, unlinked).catch(() => null))?.number !== pr.number) {
             result.unavailable = true;
@@ -79,4 +84,4 @@ async function checksFor (github, context, pr) {
     return result;
 }
 
-module.exports = { checksFor, findPull };
+module.exports = { REQUEST, REQUEST_PATH, checksFor, findPull };
