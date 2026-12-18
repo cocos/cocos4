@@ -72,8 +72,10 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
                 bounds[axis + 3] = Math.max(bounds[axis + 3], triangleBounds[triangle * 6 + 3 + axis]);
             }
         }
-        const node = { bounds, start, end, left: -1, right: -1 };
+        // Preorder guarantees that the left child follows its parent. Keep
+        // the first index beyond each subtree instead, so a miss needs no stack.
         const index = nodes.length;
+        const node = { bounds, start, end, skip: index + 1, right: -1 };
         nodes.push(node);
         if (end - start <= leafSize) return index;
         const extent = centersMax.map((value, axis) => value - centersMin[axis]);
@@ -92,8 +94,9 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
         }
         const minSide = (end - start) / 16;
         const midpoint = lo - start < minSide || end - lo < minSide ? (start + end) >>> 1 : lo;
-        node.left = subdivide(start, midpoint);
+        subdivide(start, midpoint);
         node.right = subdivide(midpoint, end);
+        node.skip = nodes.length;
         return index;
     }
 
@@ -105,7 +108,7 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
         const links = new Int32Array(nodes.length * 4);
         for (const [index, node] of nodes.entries()) {
             bounds.set(node.bounds, index * 6);
-            links.set([node.start, node.end, node.left, node.right], index * 4);
+            links.set([node.start, node.end, node.right < 0 ? -1 : index + 1, node.right], index * 4);
         }
         return { bounds, links };
     }
@@ -114,7 +117,6 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
         return rayTriangleParameter(origin, direction, positions, triangle * 9, edges, triangle * 6);
     }
 
-    const stack = [];
     const rayDirection = [0, 0, 0];
     const inverseDirection = [0, 0, 0];
 
@@ -145,25 +147,23 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
             if (hint && intersectsRayBounds(origin, inverseDirection, hint.bounds, 0, epsilon, 1 - epsilon)
                 && intersectsSegmentTriangle(origin, rayDirection, positions, hint.triangle * 9, edges, hint.triangle * 6, epsilon)) return true;
         }
-        let queued = 1;
-        stack[0] = 0;
-        while (queued) {
-            const node = nodes[stack[--queued]];
-            if (!intersectsRayBounds(origin, inverseDirection, node.bounds, 0, epsilon, 1 - epsilon)) continue;
-            if (node.left >= 0) {
-                stack[queued++] = node.right;
-                stack[queued++] = node.left;
-            } else {
-                for (let i = node.start; i < node.end; ++i) {
-                    const triangle = order[i];
-                    if (intersectsSegmentTriangle(origin, rayDirection, positions, triangle * 9, edges, triangle * 6, epsilon)) {
-                        if (group >= 0) {
-                            const hint = recentBlockers[group] ??= {};
-                            hint.bounds = node.bounds;
-                            hint.triangle = triangle;
-                        }
-                        return true;
+        for (let index = 0; index < nodes.length;) {
+            const node = nodes[index];
+            if (!intersectsRayBounds(origin, inverseDirection, node.bounds, 0, epsilon, 1 - epsilon)) {
+                index = node.skip;
+                continue;
+            }
+            ++index;
+            if (node.right >= 0) continue;
+            for (let i = node.start; i < node.end; ++i) {
+                const triangle = order[i];
+                if (intersectsSegmentTriangle(origin, rayDirection, positions, triangle * 9, edges, triangle * 6, epsilon)) {
+                    if (group >= 0) {
+                        const hint = recentBlockers[group] ??= {};
+                        hint.bounds = node.bounds;
+                        hint.triangle = triangle;
                     }
+                    return true;
                 }
             }
         }
@@ -172,18 +172,16 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
 
     function surfaceDistance(point, limit = Infinity) {
         let bestSquared = limit * limit;
-        let queued = 1;
-        stack[0] = 0;
-        while (queued) {
-            const node = nodes[stack[--queued]];
-            if (boxDistanceSquared(point, node.bounds) >= bestSquared) continue;
-            if (node.left >= 0) {
-                stack[queued++] = node.right;
-                stack[queued++] = node.left;
-            } else {
-                for (let i = node.start; i < node.end; ++i) {
-                    bestSquared = Math.min(bestSquared, triangleDistanceSquared(point, positions, edges, order[i]));
-                }
+        for (let index = 0; index < nodes.length;) {
+            const node = nodes[index];
+            if (boxDistanceSquared(point, node.bounds) >= bestSquared) {
+                index = node.skip;
+                continue;
+            }
+            ++index;
+            if (node.right >= 0) continue;
+            for (let i = node.start; i < node.end; ++i) {
+                bestSquared = Math.min(bestSquared, triangleDistanceSquared(point, positions, edges, order[i]));
             }
         }
         return Math.sqrt(bestSquared);
@@ -193,22 +191,20 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
         setInverseDirection(direction[0], direction[1], direction[2]);
         const epsilon = 0.5 * surfaceBias;
         let closest = limit;
-        let queued = 1;
-        stack[0] = 0;
-        while (queued) {
-            const node = nodes[stack[--queued]];
-            if (!intersectsRayBounds(origin, inverseDirection, node.bounds, 0, epsilon, closest)) continue;
-            if (node.left >= 0) {
-                stack[queued++] = node.right;
-                stack[queued++] = node.left;
-            } else {
-                for (let i = node.start; i < node.end; ++i) {
-                    const triangle = order[i];
-                    const distance = rayTriangleParameter(origin, direction, positions, triangle * 9, edges, triangle * 6);
-                    if (distance > epsilon && distance < closest) {
-                        closest = distance;
-                        if (hit) hit.triangle = triangle;
-                    }
+        for (let index = 0; index < nodes.length;) {
+            const node = nodes[index];
+            if (!intersectsRayBounds(origin, inverseDirection, node.bounds, 0, epsilon, closest)) {
+                index = node.skip;
+                continue;
+            }
+            ++index;
+            if (node.right >= 0) continue;
+            for (let i = node.start; i < node.end; ++i) {
+                const triangle = order[i];
+                const distance = rayTriangleParameter(origin, direction, positions, triangle * 9, edges, triangle * 6);
+                if (distance > epsilon && distance < closest) {
+                    closest = distance;
+                    if (hit) hit.triangle = triangle;
                 }
             }
         }
@@ -285,7 +281,6 @@ function unpackHierarchy(packed, originalOrder, validCount, triangleBounds) {
     }
 
     const nodes = Array(nodeCount);
-    const endOfSubtree = new Uint32Array(nodeCount);
     for (let index = nodeCount - 1; index >= 0; --index) {
         const offset = index * 4;
         const start = packed.links[offset];
@@ -296,7 +291,6 @@ function unpackHierarchy(packed, originalOrder, validCount, triangleBounds) {
         const bounds = Array.from(packed.bounds.subarray(index * 6, index * 6 + 6));
         if (left === -1 && right === -1) {
             if (end - start > leafSize) return null;
-            endOfSubtree[index] = index + 1;
             for (let axis = 0; axis < 3; ++axis) {
                 let min = Infinity;
                 let max = -Infinity;
@@ -308,15 +302,14 @@ function unpackHierarchy(packed, originalOrder, validCount, triangleBounds) {
                 if (bounds[axis] !== min || bounds[axis + 3] !== max) return null;
             }
         } else {
-            if (left !== index + 1 || right <= left || right >= nodeCount || endOfSubtree[left] !== right
+            if (left !== index + 1 || right <= left || right >= nodeCount || nodes[left].skip !== right
                 || nodes[left].start !== start || nodes[left].end !== nodes[right].start || nodes[right].end !== end) return null;
             for (let axis = 0; axis < 3; ++axis) {
                 if (bounds[axis] !== Math.min(nodes[left].bounds[axis], nodes[right].bounds[axis])
                     || bounds[axis + 3] !== Math.max(nodes[left].bounds[axis + 3], nodes[right].bounds[axis + 3])) return null;
             }
-            endOfSubtree[index] = endOfSubtree[right];
         }
-        nodes[index] = { bounds, start, end, left, right };
+        nodes[index] = { bounds, start, end, skip: right < 0 ? index + 1 : nodes[right].skip, right };
     }
-    return nodes[0].start === 0 && nodes[0].end === validCount && endOfSubtree[0] === nodeCount ? nodes : null;
+    return nodes[0].start === 0 && nodes[0].end === validCount && nodes[0].skip === nodeCount ? nodes : null;
 }

@@ -3,8 +3,7 @@ import { evaluateUnitSH, shBasisCount } from './unit-sh-worker.mjs';
 export { shBasisCount };
 export const probeStride = shBasisCount * 3;
 
-export function evaluateSHBasis([x, y, z]) {
-    const result = new Array(shBasisCount);
+export function evaluateSHBasis([x, y, z], result = new Array(shBasisCount)) {
     for (let i = 0; i < shBasisCount; ++i) result[i] = evaluateUnitSH(i, x, y, z);
     return result;
 }

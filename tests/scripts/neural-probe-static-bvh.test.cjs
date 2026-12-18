@@ -56,3 +56,28 @@ test('split and interleaved geometry use the same clipping, backface and edge ru
     assert.equal(intersectsRayBounds([2, 0, 0], [0, 0, 1], bounds, 1, 0, 1), false);
     assert.equal(intersectsRayBounds([0, 0, 0], [0, 0, 1], bounds, 1, 0, 0.999), false);
 });
+
+test('preorder skips missed subtrees without changing the saved child links', async () => {
+    const { buildStaticTriangleBVH } = await import(geometry + 'static-triangle-bvh.mjs');
+    const vertices = [];
+    for (let x = 0; x < 128; ++x) vertices.push(x, 0, 1, x + 0.75, 0, 1, x, 1, 1);
+    const positions = Float32Array.from(vertices);
+    const source = buildStaticTriangleBVH(positions);
+    const saved = { order: source.order, ...source.packNodes() };
+    const restored = buildStaticTriangleBVH(positions, 0, saved);
+    assert.equal(restored.restored, true);
+    assert.deepEqual(restored.packNodes(), source.packNodes());
+    for (const tree of [source, restored]) {
+        for (const x of [127, 0, 61, 93, 30]) {
+            const point = [x + 0.1, 0.1, 0];
+            const hit = {};
+            assert.equal(tree.firstHitDistance(point, [0, 0, 1], 2, hit), 1);
+            assert.equal(hit.triangle, x);
+            assert.equal(tree.occluded(point, [point[0], point[1], 2], 0), true);
+            assert.equal(tree.occluded(point, [point[0], point[1], 0.5], 0), false);
+            assert.equal(tree.surfaceDistance(point), 1);
+        }
+    }
+    saved.links[3] = 2;
+    assert.equal(buildStaticTriangleBVH(positions, 0, saved).restored, false);
+});

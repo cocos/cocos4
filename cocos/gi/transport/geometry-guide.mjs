@@ -598,6 +598,7 @@ function* createGeometryGuideSteps(proxy, positions, options) {
         const spotSample = { probeWeight: 1, contribution: 0, direction: [0, 0, 0] };
 
         if (spotDensity) {
+            const basis = new Array(shBasisCount);
             // Sample small illuminated patches from the lamp as well as from the probes.
             // Combine the two estimates of the first bounce. Later bounces use the cached paths.
             const tangent = spotTangent(emitting);
@@ -620,11 +621,13 @@ function* createGeometryGuideSteps(proxy, positions, options) {
                     spotFirstBounceWeights(patch, normal[0], normal[1], normal[2], positions[probe], probeDensity,
                         spotDensity, lightFacing, distanceSquared, spotSample);
                     if (!(spotSample.contribution > 0) || proxy.occluded(patch, positions[probe], probe)) continue;
-                    const basis = evaluateSHBasis(spotSample.direction);
+                    evaluateSHBasis(spotSample.direction, basis);
                     for (let band = 0; band < shBasisCount; ++band) {
                         const address = probe * probeStride + band * 3;
                         const projection = weight * spotSample.contribution * basis[band];
-                        for (let channel = 0; channel < 3; ++channel) output[address + channel] += projection * albedo[channel];
+                        output[address] += projection * albedo[0];
+                        output[address + 1] += projection * albedo[1];
+                        output[address + 2] += projection * albedo[2];
                     }
                 }
             }
