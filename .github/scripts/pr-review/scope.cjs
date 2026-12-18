@@ -59,8 +59,11 @@ async function scopeFor (github, context, pr, existing) {
     });
     scope.files.sort((a, b) => a.filename < b.filename ? -1 : a.filename > b.filename ? 1 : 0);
     // Analysis and publication fetch independently. Discard positional AI notes if they disagree.
-    scope.key = createHash('sha256').update(revision(pr, scope))
-        .update(JSON.stringify(scope.files.map(f => f.filename))).digest('hex');
+    const hash = createHash('sha256').update(revision(pr, scope));
+    for (const f of scope.files) {
+        hash.update(JSON.stringify([f.filename, f.previous_filename, f.status, f.additions, f.deletions, f.patch]));
+    }
+    scope.key = hash.digest('hex');
     return scope;
 }
 

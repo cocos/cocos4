@@ -85,6 +85,29 @@ test('ignore control flow in the symbol fallback', () => {
     assert.doesNotMatch(body, /for、|return、/);
 });
 
+test('independently guard rule summaries and AI fields in the write-enabled publisher', () => {
+    const token = 'ghp_' + 'x'.repeat(36);
+    const files = [
+        { ...file, filename: 'cocos/' + token + '/a.ts' },
+        { ...file, status: 'renamed', previous_filename: 'keys/' + token + '.pem' },
+        { ...file, filename: 'cc.config.json', patch: '+class Hidden {}\n+password=demo-test\n+context.buildTimeConstants.HIDDEN' },
+        { ...file, filename: 'cocos/ok.ts' },
+        { ...file, filename: 'cocos/ok2.ts' },
+    ];
+    const notes = {
+        summary: '密码为 demo-test',
+        files: [{ id: 0, why: 'Hidden' }, { id: 2, why: 'Hidden' }, { id: 3, why: token },
+            { id: 4, why: '保留安全说明', question: 'Bearer test-token' }],
+    };
+    for (const body of [render(pr, files), render(pr, files, notes)]) {
+        assert.doesNotMatch(body, /x{36}|Hidden|HIDDEN|demo-test|test-token|\.pem/);
+        assert.match(body, /已过滤疑似敏感内容/);
+        assert.match(body, /已隐藏敏感路径/);
+        assert.match(body, /Old、Pipeline/);
+    }
+    assert.match(render(pr, files, notes), /AI · 保留安全说明/);
+});
+
 async function replay (comments, after = pr, notes = '') {
     const writes = [];
     let reads = 0;

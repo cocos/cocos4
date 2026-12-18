@@ -29,6 +29,12 @@ Set the Actions **repository variable** `PR_REVIEW_COPILOT` under **Settings →
 
 No PAT is needed. The analysis job sends filenames and patch excerpts from the review range to Copilot using the job token. It processes up to five batches of 20 files, prioritizing implementation and configuration, with at most 1,600 characters per patch. The job skips files without patches and generated files such as snapshots and common lockfiles. Copilot suggestions can be incomplete or wrong. Missing explanations or a mismatch between the analyzed and published file lists fall back to rules.
 
+### Repeated events and sensitive content
+
+The guide reuses a successful bot comment when the PR revision, comparison range, files, patches and comment text still match. A hidden digest marks completion only when every requested batch provided at least one usable explanation. Repeated events can still run setup, but skip model calls and leave the comment intact, even if CLI installation fails. A new review range, edited or deleted comment, rules-only result or failed batch allows a fresh analysis. A retry of an incomplete review can repeat earlier batches.
+
+Before creating the file list and excerpts for Copilot, the script checks current and previous paths and the entire patch supplied by GitHub, including deleted lines. It excludes suspected credentials, private keys, sensitive configuration files and matching patches. It also drops suspicious summaries, explanations and questions before passing them to the publisher. The publisher repeats the checks and links withheld files without quoting sensitive details. These heuristics can miss custom formats and can hide safe content. Keep credentials out of commits.
+
 ## Diagnose Copilot fallbacks
 
 Look for `PR review Copilot` in the `explain` job. If the variable is unset, the whole job is skipped. An ineligible author in trusted mode skips installation. The publisher runs independently of the AI result and uses rules for any missing explanation.
@@ -36,6 +42,7 @@ Look for `PR review Copilot` in the `explain` job. If the variable is unset, the
 | Log field | Meaning |
 | --- | --- |
 | `stage=authorize` or `stage=select` | No eligible PR, author or patch for the current review. |
+| `stage=select status=skipped reason=already-published` | The existing bot guide already covers this review. No model request was sent. |
 | `stage=install` | npm installed the pinned CLI or reported an installation problem. |
 | `stage=cli` | A batch failed during invocation. `policy` indicates an explicit policy message. `access-denied` alone cannot identify the organization setting. |
 | `stage=json` or `stage=validate` | The response was empty, malformed or had no usable file explanations. Valid file counts are logged per batch. |

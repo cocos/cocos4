@@ -4,6 +4,7 @@ const { createHash } = require('node:crypto');
 const { plain } = require('./copilot.cjs');
 const { categories, category, questions, GENERATED } = require('./classify.cjs');
 const { MARKER, revision, reasons } = require('./scope.cjs');
+const { sensitiveFile } = require('./sensitive.cjs');
 
 // Leave room for questions, links and headings, including escaped filenames.
 const TABLE_LIMIT = 51000;
@@ -28,11 +29,13 @@ function group (path) {
 
 function link (url, file, limit = 180) {
     const id = createHash('sha256').update(file.filename).digest('hex');
+    if (file.hiddenPath) return '[已隐藏敏感路径](' + url + '#diff-' + id + ')';
     const name = file.filename.length > limit ? '…' + file.filename.slice(1 - limit) : file.filename;
     return '[' + escape(name) + '](' + url + '#diff-' + id + ')';
 }
 
 function describe (file) {
+    if (file.withheld) return '已过滤疑似敏感内容，请查看差异';
     const action = { added: '新增', removed: '删除', renamed: '重命名', modified: '修改' }[file.status] || '变更';
     if (file.status === 'renamed') return '原路径 ' + file.previous_filename;
     if (!file.patch) return action + '文件，未提供文本差异';
@@ -49,7 +52,23 @@ function describe (file) {
     return action + '文件，详见差异';
 }
 
+// Store only a digest, bound to this review range and the actual published text.
+// Bump the version if a new filter or prompt must invalidate previous guides.
+function completion (key, body) {
+    return '\n\n<!-- copilot:v1 ' + createHash('sha256').update(key).update(body).digest('hex') + ' -->';
+}
+
+function alreadyPublished (body, key) {
+    const index = body?.lastIndexOf('\n\n<!-- copilot:v1 ');
+    return index > 0 && body.slice(index) === completion(key, body.slice(0, index));
+}
+
 function render (pr, files, notes = {}, scope = {}) {
+    // The publisher fetches its own patches. Neither AI output nor rule-based summaries
+    // should echo a sensitive path, symbol or old filename, even if analysis was skipped.
+    files = files.map(f => sensitiveFile(f)
+        ? { ...f, patch: undefined, withheld: true, hiddenPath: sensitiveFile({ filename: f.filename }) }
+        : f);
     const all = pr.html_url + '/files';
     const diff = scope.since ? repositoryURL(pr) + '/compare/' + scope.since + '...' + pr.head.sha : all;
     const byId = new Map();
@@ -61,7 +80,7 @@ function render (pr, files, notes = {}, scope = {}) {
     const focus = [];
     for (const [id, file] of files.entries()) {
         const kind = byName.get(category(file.filename));
-        const key = group(file.filename);
+        const key = file.hiddenPath ? '已隐藏敏感路径' : group(file.filename);
         kind.count++;
         kind.added += file.additions;
         kind.removed += file.deletions;
@@ -72,7 +91,7 @@ function render (pr, files, notes = {}, scope = {}) {
             + ' | ' + escape(reason) + ' |');
         if (plain(note?.question)) focus.push('AI · ' + escape(note.question) + ' ' + link(diff, file, 72));
     }
-    focus.push(...questions(files, f => link(diff, f, 72)));
+    focus.push(...questions(files.filter(f => !f.withheld), f => link(diff, f, 72)));
 
     const sections = [];
     let shown = 0;
@@ -110,7 +129,7 @@ function render (pr, files, notes = {}, scope = {}) {
     const status = byId.size ? 'Copilot 解读了 ' + byId.size + ' 个文件的差异片段，AI 建议需人工确认。'
         : '使用规则摘要，未获得 Copilot 解读。';
     const generated = byName.get(GENERATED);
-    return [
+    const body = [
         revision(pr, scope),
         '## 审查导览 · ' + pr.head.sha.slice(0, 10),
         scope.since ? '相对上次导览 ' + scope.since.slice(0, 10) + ' 的增量复审 · ' + delta + ' ／ ' + full : full,
@@ -125,6 +144,7 @@ function render (pr, files, notes = {}, scope = {}) {
         ...sections,
         '[完整差异](' + all + ') · [GitHub Checks](' + pr.html_url + '/checks)',
     ].filter(Boolean).join('\n\n');
+    return byId.size && notes.complete === true && scope.key ? body + completion(scope.key, body) : body;
 }
 
-module.exports = { MARKER, render };
+module.exports = { alreadyPublished, MARKER, render };

@@ -2,7 +2,7 @@
 
 const { findPull } = require('./request.cjs');
 const { explain } = require('./copilot.cjs');
-const { render } = require('./report.cjs');
+const { alreadyPublished, render } = require('./report.cjs');
 const { MARKER, scopeFor, source } = require('./scope.cjs');
 
 function snapshot (pr) {
@@ -31,12 +31,16 @@ async function existingGuide (github, context, pr) {
     return existing;
 }
 
-async function analyze (github, context, expected, mode) {
+async function analyze (github, context, expected, mode, invoke) {
     const pr = await current(github, context, expected);
     if (!pr || !(mode === 'all' || (mode === 'trusted' && snapshot(pr).trusted))) return {};
     const existing = await existingGuide(github, context, pr);
     const scope = await scopeFor(github, context, pr, existing);
-    return { ...explain(scope.files), key: scope.key };
+    if (alreadyPublished(existing?.body, scope.key)) {
+        console.log('PR review Copilot stage=select status=skipped reason=already-published');
+        return {};
+    }
+    return { ...explain(scope.files, invoke), key: scope.key };
 }
 
 async function publish (github, context, raw, expected) {
@@ -44,6 +48,9 @@ async function publish (github, context, raw, expected) {
     if (!pr) return;
     const existing = await existingGuide(github, context, pr);
     const scope = await scopeFor(github, context, pr, existing);
+    // Recheck independently. A skipped analysis or failed CLI install has no job output
+    // and must not overwrite an identical, successfully published guide with rules.
+    if (alreadyPublished(existing?.body, scope.key)) return;
     let notes = {};
     try {
         const parsed = JSON.parse(raw || '{}');

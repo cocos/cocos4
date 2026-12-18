@@ -144,6 +144,91 @@ test('disabled AI and a lost author association stop before reading any patch', 
     }
 });
 
+test('a repeated event reuses the successful bot guide without a model call or comment write', async () => {
+    const comment = { ...old };
+    const api = mock(comment);
+    const expected = snapshot(pr);
+    let calls = 0;
+    const invoke = ({ patches }) => {
+        calls++;
+        return { files: patches.map(({ id }) => ({ id, why: '调整渲染顺序' })) };
+    };
+    const analyzeCurrent = () => analyze(api, context, expected, 'all', invoke);
+    const first = await analyzeCurrent();
+    await publish(api, context, JSON.stringify(first), expected);
+    comment.body = api.writes[0].body;
+    assert.match(comment.body, /AI · 调整渲染顺序/);
+    const repeat = await analyzeCurrent();
+    await publish(api, context, JSON.stringify(repeat), expected);
+    await publish(api, context, '', expected);
+    assert.equal(calls, 1);
+    assert.equal(api.writes.length, 1);
+    assert.equal(previous(comment.body).since, prior.head.sha);
+
+    // A changed patch with the same path or an edited guide must not hit the cache.
+    api.rest.repos.compareCommitsWithBasehead = async () => ({
+        data: { ...comparison, files: [file(comparison.files[0].filename, '+class Different {}')] },
+    });
+    await analyzeCurrent();
+    assert.equal(calls, 2);
+    api.rest.repos.compareCommitsWithBasehead = async () => ({ data: comparison });
+    comment.body = comment.body.replace('调整渲染顺序', '被编辑过');
+    await analyzeCurrent();
+    assert.equal(calls, 3);
+    comment.body = api.writes[0].body;
+    comment.user = { login: 'author' };
+    await analyzeCurrent();
+    assert.equal(calls, 4);
+});
+
+test('a 33-file review uses two batches only once across repeated full reviews', async () => {
+    const comment = { ...old, body: MARKER + '\n' };
+    const api = mock(comment);
+    const files = Array.from({ length: 33 }, (_, i) => file('cocos/gfx/' + i + '.ts'));
+    const current = { ...pr, changed_files: files.length, author_association: 'MEMBER' };
+    api.rest.pulls.get = async () => ({ data: current });
+    api.paginate = (method, opts, map) => method === 'files' ? [...files] : map({ data: [comment] });
+    const expected = snapshot(current);
+    const batches = [];
+    for (let i = 0; i < 2; i++) {
+        const notes = await analyze(api, context, expected, 'trusted', ({ patches }) => {
+            batches.push(patches.length);
+            return { files: patches.map(({ id }) => ({ id, why: '调整管线' })) };
+        });
+        await publish(api, context, JSON.stringify(notes), expected);
+        comment.body = api.writes.at(-1).body;
+        assert.deepEqual(batches, [20, 13]);
+        assert.equal(api.writes.length, 1);
+        assert.match(comment.body, /Copilot 解读了 33 个文件/);
+    }
+});
+
+test('a rules-only or failed guide can be retried, and a base change invalidates success', async () => {
+    const comment = { ...old, body: MARKER + '\n' };
+    const api = mock(comment);
+    const expected = snapshot(pr);
+    await publish(api, context, '', expected);
+    comment.body = api.writes.at(-1).body;
+    let calls = 0;
+    const invoke = () => {
+        if (++calls === 1) throw Error('unavailable');
+        return { files: [{ id: 0, why: '可用' }] };
+    };
+    const failed = await analyze(api, context, expected, 'all', invoke);
+    await publish(api, context, JSON.stringify(failed), expected);
+    assert.equal(api.writes.length, 1);
+    const retry = await analyze(api, context, expected, 'all', invoke);
+    await publish(api, context, JSON.stringify(retry), expected);
+    comment.body = api.writes.at(-1).body;
+    assert.match(comment.body, /AI · 可用/);
+    await analyze(api, context, expected, 'all', invoke);
+    assert.equal(calls, 2);
+    const retargeted = { ...pr, base: { ...base, sha: 'e'.repeat(40) } };
+    api.rest.pulls.get = async () => ({ data: retargeted });
+    await analyze(api, context, snapshot(retargeted), 'all', invoke);
+    assert.equal(calls, 3);
+});
+
 test('one native Checks link replaces the CI summary without reading Actions or CCTest results', async () => {
     const api = mock();
     let reads = 0;

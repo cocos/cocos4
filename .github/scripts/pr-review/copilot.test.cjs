@@ -49,8 +49,40 @@ test('a later batch failure preserves prior notes without logging them or an arb
         throw Object.assign(Error(sensitive), { code: 'ETIMEDOUT', status: sensitive });
     }, line => logs.push(line));
     assert.equal(notes.files[0].why, '调整渲染管线');
+    assert.ok(!notes.complete, 'partial batch failures must remain retryable');
     assert.deepEqual(logs, [
         'PR review Copilot batch=1 stage=validate status=ok count=1',
         'PR review Copilot batch=2 stage=cli status=failed reason=timeout',
     ]);
+});
+
+test('screen whole patches and paths before selecting candidates or constructing the overview', () => {
+    const token = 'ghp_' + 'x'.repeat(36);
+    const omitted = [
+        { filename: '.env.local', patch: '+do not send' },
+        { filename: 'renamed.ts', previous_filename: 'signing.p12', patch: '+do not send' },
+        { filename: 'safe.ts', patch: 'a'.repeat(2000) + '\n-' + token + '\n' + 'b'.repeat(2000) },
+    ];
+    const inputs = [];
+    const model = input => { inputs.push(input); return { files: [{ id: 3, why: '调整渲染管线' }] }; };
+    const logs = [];
+    explain(omitted, model, line => logs.push(line));
+    assert.equal(inputs.length, 0);
+    const result = explain([...omitted, files[0]], model, line => logs.push(line));
+    assert.equal(inputs.length, 1);
+    assert.deepEqual(inputs[0].overview, [files[0].filename]);
+    assert.deepEqual(inputs[0].patches.map(p => p.id), [3]);
+    assert.equal(result.files[0].id, 3);
+    assert.doesNotMatch(JSON.stringify([inputs, logs]), /do not send|ghp_|\.env|renamed\.ts|safe\.ts/);
+});
+
+test('reject sensitive explanations, questions and summaries before job outputs and logs', () => {
+    const logs = [];
+    const notes = explain(files.slice(0, 2), () => ({
+        summary: 'password=demo-test',
+        files: [{ id: 0, why: 'ghp_' + 'x'.repeat(36) }, { id: 1, why: '调整渲染路径' }],
+        focus: { id: 1, question: 'Bearer test-token' },
+    }), line => logs.push(line));
+    assert.deepEqual(notes.files, [{ id: 1, why: '调整渲染路径', question: '' }]);
+    assert.doesNotMatch(JSON.stringify([notes, logs]), /demo-test|ghp_|test-token/);
 });
