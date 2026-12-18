@@ -1,9 +1,8 @@
-import { createWebWorkerFromSource } from '../../../misc/worker';
 import type { Vec3 } from '../../../core';
 import { createProbeDepthVisibility } from './probe-visibility';
 import type { RuntimeProbeVisibility } from './probe-visibility';
 import type { ProbePoint, ProbeSceneSnapshot } from './types';
-import { neuralProbeWorkerSource } from './worker-source';
+import { openProbeWorker } from './probe-worker';
 
 const format = 'cocos-neural-probe-visibility-v1';
 
@@ -48,7 +47,7 @@ export async function bakeVisibilityInWorker (
     maxDistance: number,
     sourceKeys: readonly string[],
 ): Promise<NeuralProbeVisibilityAssetData> {
-    const worker = createWebWorkerFromSource(neuralProbeWorkerSource);
+    const worker = openProbeWorker();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
         const baked = await new Promise<WorkerVisibility>((resolve, reject) => {
