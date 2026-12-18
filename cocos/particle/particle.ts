@@ -36,6 +36,37 @@ export class Particle {
     public animatedVelocity: Vec3;
     public ultimateVelocity: Vec3;
     public velocityMultiplier = 1;
+    // VelocityOvertime samples a fresh curve value each step. Keep its accumulated drag
+    // separate so removing that value never leaves an opposing impulse in the base velocity.
+    private _animatedVelocityScale = 1;
+
+    /** @internal Begin a new step, dropping past drag after a zero sample or a disabled module. */
+    public resetAnimatedVelocity (): void {
+        if (this._animatedVelocityScale !== 1 && this.animatedVelocity.lengthSqr() === 0) this._animatedVelocityScale = 1;
+        this.animatedVelocity.set(0, 0, 0);
+    }
+
+    /** @internal */
+    public composeVelocity (multiplier: number): void {
+        this.velocityMultiplier = multiplier;
+        Vec3.scaleAndAdd(this.ultimateVelocity, this.velocity, this.animatedVelocity, this._animatedVelocityScale);
+        this.ultimateVelocity.multiplyScalar(multiplier);
+    }
+
+    /** @internal */
+    public scaleVelocityByDrag (factor: number): void {
+        if (this.velocityMultiplier === 0) return;
+        this.velocity.multiplyScalar(factor);
+        this._animatedVelocityScale *= factor;
+        this.ultimateVelocity.multiplyScalar(factor);
+    }
+
+    /** @internal Vector attraction blends toward the field velocity plus the undamped animation. */
+    public blendBaseVelocity (target: Vec3, weight: number): void {
+        Vec3.lerp(this.velocity, this.velocity, target, weight);
+        this._animatedVelocityScale += (1 - this._animatedVelocityScale) * weight;
+        this.composeVelocity(this.velocityMultiplier);
+    }
 
     /** Add a force in base-velocity units after VelocityOvertime has applied its speed modifier. */
     public addBaseVelocity (delta: Vec3): void {
@@ -108,6 +139,7 @@ export class Particle {
     }
 
     public reset (): void {
+        this._animatedVelocityScale = 1;
         this.rotation.set(0, 0, 0);
         this.startEuler.set(0, 0, 0);
         this.startRotation.set(0, 0, 0, 1);

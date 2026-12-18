@@ -56,7 +56,7 @@ export function applyParticleDrag (p: Particle, settings: IParticleDrag, strengt
     } else {
         factor = Math.exp(-drag);
     }
-    p.setEffectiveVelocity(Vec3.multiplyScalar(dragVelocity, velocity, factor));
+    p.scaleVelocityByDrag(factor);
 }
 
 export function calculateTransform (systemSpace: number, moduleSpace: number, worldTransform: Mat4, outQuat: Quat): boolean {

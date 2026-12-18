@@ -227,6 +227,8 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
             );
         }
         p.setEffectiveVelocity(dampedVel);
+        // Legacy data can explicitly set drag to null.
+        if (!this.drag) return;
         const randDrag = isCurveTwoValues(this.drag) ? pseudoRandom(p.randomSeed + LIMIT_VELOCITY_RAND_OFFSET) : 0;
         applyParticleDrag(p, this, this.drag.evaluate(normalizedTime, randDrag), dt);
     }

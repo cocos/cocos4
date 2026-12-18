@@ -238,7 +238,7 @@ export class ParticleCuller {
             const p: Particle = particleLst[i];
             const dt = clampLifetime ? Math.min(step, p.remainingLifetime) : step;
             p.remainingLifetime -= dt;
-            Vec3.set(p.animatedVelocity, 0, 0, 0);
+            p.resetAnimatedVelocity();
 
             // apply gravity when both the mode is not Constant and the value is not 0.
             const useGravity = !ps.gravityModifier.isZero();

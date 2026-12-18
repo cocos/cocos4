@@ -248,16 +248,12 @@ export default class ParticleSystemRenderer {
     }
 
     public set useGPU (val) {
-        if (this._useGPU === val) {
+        // A no-op or unsupported request must not clear a running CPU fallback.
+        if (this.useGPU === val || (val && !isSupportGPUParticle())) {
             return;
         }
 
-        if (!isSupportGPUParticle()) {
-            this._useGPU = false;
-        } else {
-            this._useGPU = val;
-        }
-
+        this._useGPU = val;
         this._switchProcessor();
     }
 
@@ -324,9 +320,8 @@ export default class ParticleSystemRenderer {
             this._particleSystem.processor.clear();
             this._particleSystem.processor = null!;
         }
-        const useGPU = this._useGPU && isSupportGPUParticle();
-        this.particleMaterial = useGPU ? this.gpuMaterial : this.cpuMaterial;
-        this._particleSystem.processor = useGPU ? new ParticleSystemRendererGPU(this) : new ParticleSystemRendererCPU(this);
+        this.particleMaterial = this._useGPU ? this.gpuMaterial : this.cpuMaterial;
+        this._particleSystem.processor = this._useGPU ? new ParticleSystemRendererGPU(this) : new ParticleSystemRendererCPU(this);
         this._particleSystem.processor.updateAlignSpace(this.alignSpace);
         this._particleSystem.processor.onInit(this._particleSystem);
         this._particleSystem.processor.onEnable();

@@ -192,6 +192,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     private _particleVertexData: PVData;
     private readonly _contacts: Vec3[] = [];
     private _contactCount = 0;
+    private _updateVersion = 0;
     private readonly _recordContact = (_particle: Particle, position: Vec3): void => {
         const index = this._contactCount++;
         (this._contacts[index] ??= new Vec3()).set(position);
@@ -257,6 +258,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     }
 
     public clear (): void {
+        ++this._updateVersion;
         super.clear();
         this._particles!.reset();
         this._eventOrigins.clear();
@@ -276,6 +278,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     }
 
     public onDestroy (): void {
+        ++this._updateVersion;
         this._eventOrigins.clear();
         this._particles?.destroy();
         super.onDestroy();
@@ -476,6 +479,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             return this._particles!.length;
         }
 
+        const updateVersion = ++this._updateVersion;
         const mat: Material | null = ps.getMaterialInstance(0) || this._defaultMat;
         const pass = mat?.passes[0];
         if (pass) {
@@ -533,7 +537,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         for (let i = this._particles!.length - 1; i >= 0; i--) {
             const p = this._particles!.data[i];
             p.remainingLifetime -= dt;
-            Vec3.set(p.animatedVelocity, 0, 0, 0);
+            p.resetAnimatedVelocity();
 
             if (p.remainingLifetime < 0.0) {
                 if (trailEnable) {
@@ -584,6 +588,13 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
                 collision.move(p, dt, world, collisionInverse, physics, frameStart, this._recordContact);
                 for (let j = 0; j < this._contactCount && p.remainingLifetime >= 0; ++j) {
                     ps.onParticleCollision(p, this._contacts[j]);
+                    // A handler can switch processors, re-enter simulation, or clear and
+                    // emit again into the same pool slots. Never resume the stale pass.
+                    if (ps.processor !== this || !this._model) return ps.getParticleCount();
+                    if (updateVersion !== this._updateVersion) {
+                        this._model.enabled = this._particles!.length > 0;
+                        return this._particles!.length;
+                    }
                 }
             } else {
                 Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);

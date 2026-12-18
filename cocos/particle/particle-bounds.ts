@@ -74,7 +74,10 @@ export function getParticlePadding (
     let speed = 0;
     let steer = false;
     const fieldDrag = !!active && magnitude(field.drag) > 0;
-    const fieldLocal = active && field.space !== ParticleSpace.World;
+    const simulationSpace = ps?.simulationSpace ?? ParticleSpace.World;
+    const simLocal = simulationSpace !== ParticleSpace.World;
+    // ForceFieldModule.update evaluates mismatched Local/Custom pairs in world space.
+    const fieldLocal = active && (simLocal ? field.space === simulationSpace : field.space !== ParticleSpace.World);
     if (active) {
         const direction = Math.hypot(magnitude(field.directionX), magnitude(field.directionY), magnitude(field.directionZ));
         speed = (magnitude(field.gravity) + direction) * lifetime;
@@ -96,7 +99,6 @@ export function getParticlePadding (
         if (velocity?.enable && (fieldDrag || reflect || ps._limitVelocityOvertimeModule?.enable)) {
             incoming += Math.hypot(magnitude(velocity.x), magnitude(velocity.y), magnitude(velocity.z));
         }
-        const simLocal = ps.simulationSpace !== ParticleSpace.World;
         if (reflect) {
             // Reflection is in world space and can turn motion along a large
             // local scale axis into motion along a small one.

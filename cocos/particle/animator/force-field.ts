@@ -229,7 +229,8 @@ export class ForceFieldModule extends ParticleModuleBase {
     /** Convert positions and velocity changes using the particle simulation transform. */
     public update (space: number, worldTransform: Mat4): void {
         this._volumeReady = this._volume.update(this.vectorFieldAttraction.isZero() ? null : this.volumeTexture, this.volumeDepth);
-        this._transform = (space === ParticleSpace.World) !== (this.space === ParticleSpace.World);
+        // Legacy fields also transform between Local and Custom.
+        this._transform = space !== this.space;
         this._valid = true;
         if (!this._transform) return;
         // Collapsed transforms cannot be inverted.
@@ -295,7 +296,7 @@ export class ForceFieldModule extends ParticleModuleBase {
             const target = this._volume.sample(this._targetVelocity, 0.5 + offset.x / (2 * end), v, 0.5 + offset.z / (2 * end));
             target.multiplyScalar(this.vectorFieldSpeed.evaluate(age, rand));
             if (this._transform) Vec3.transformMat4Normal(target, target, this._toSimulation);
-            p.addBaseVelocity(target.subtract(p.velocity).multiplyScalar(blend(attraction, attenuation, dt)));
+            p.blendBaseVelocity(target, blend(attraction, attenuation, dt));
         }
     }
 
