@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { EDITOR_NOT_IN_PREVIEW, NODEJS } from 'internal:constants';
+import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
 import { BufferAsset } from '../../asset/assets/buffer-asset';
@@ -32,8 +32,10 @@ import { Director, director } from '../../game/director';
 import { CameraUsage } from '../../render-scene/scene/camera';
 import { Component } from '../../scene-graph/component';
 import { Node } from '../../scene-graph/node';
-import { finiteVolume, includesProbeLight, probeLightScale, setProbeVolumeBounds, useMobileProbeDefaults } from './probe-volume-settings';
-import type { LightProbeInfo, NeuralProbeField } from '../../scene-graph/scene-globals';
+import {
+    finiteVolume, isProbeSceneView as isSceneView, probeLightScale, setProbeVolumeBounds, useMobileProbeDefaults,
+} from './probe-volume-settings';
+import { RuntimeProbeFieldBinding } from './runtime-probe-field';
 import type { LightProbesData } from './light-probe';
 import { GeometryProbeController } from './geometry-probe-controller';
 import type { GeometryProbeInputs, GeometryProbeRuntimeState } from './geometry-probe-controller';
@@ -54,10 +56,6 @@ const editorEditQuietTime = 500;
 
 function worldPoint (offset: Readonly<Vec3>, origin: Readonly<Vec3>, scale: Readonly<Vec3>): ProbePoint {
     return [origin.x + scale.x * offset.x, origin.y + scale.y * offset.y, origin.z + scale.z * offset.z];
-}
-
-function isSceneView (): boolean {
-    return EDITOR_NOT_IN_PREVIEW && !NODEJS && !cclegacy.GAME_VIEW;
 }
 
 /** A world-aligned volume for live diffuse indirect lighting from opaque static geometry. */
@@ -273,8 +271,7 @@ export class GeometryProbeVolume extends Component {
 
     private _controller: GeometryProbeController | null = null;
     private _started = false;
-    private _field: NeuralProbeField | null = null;
-    private _probeInfo: LightProbeInfo | null = null;
+    private _field: RuntimeProbeFieldBinding | null = null;
     private _editorTimer: ReturnType<typeof setTimeout> | null = null;
     private _editorRevision: string | null = null;
     private _editorRefreshAt: number | null = null;
@@ -347,27 +344,13 @@ export class GeometryProbeVolume extends Component {
 
     /** @engineInternal */
     public setGeometryField (data: LightProbesData | null, bounds?: GeometryProbeInputs['bounds']): void {
-        const probeInfo = this.node.scene?.globals.lightProbeInfo;
-        if (!data || !bounds || !probeInfo) {
-            this._probeInfo?.clearNeuralProbeField(this);
-            this._probeInfo = null;
+        const scene = data && this.node.scene;
+        if (!data || !bounds || !scene) {
+            this._field?.clear();
             this._field = null;
             return;
         }
-        if (this._probeInfo && this._probeInfo !== probeInfo) this._probeInfo.clearNeuralProbeField(this);
-        this._probeInfo = probeInfo;
-        const { min, max } = bounds;
-        data.useSharedReceiverSH = this._useSharedReceiverSH;
-        this._field = {
-            owner: this,
-            id: this.uuid,
-            priority: this.priority | 0,
-            data,
-            min: new Vec3(...min),
-            max: new Vec3(...max),
-            usesLight: (source: object) => includesProbeLight(this.lights, source),
-        };
-        probeInfo.setNeuralProbeField(this._field);
+        this._field = new RuntimeProbeFieldBinding(this, scene, data, new Vec3(...bounds.min), new Vec3(...bounds.max)).install(this._field);
     }
 
     protected start (): void {
@@ -380,6 +363,7 @@ export class GeometryProbeVolume extends Component {
     }
 
     protected onDestroy (): void {
+        this.setGeometryField(null);
         if (isSceneView()) director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
     }
 
@@ -412,12 +396,8 @@ export class GeometryProbeVolume extends Component {
     }
 
     private updateLighting (): void {
-        const priority = this.priority | 0;
-        if (this._field && this._field.priority !== priority) {
-            this._field = { ...this._field, priority };
-            this._probeInfo?.setNeuralProbeField(this._field);
-            if (isSceneView()) this.repaintSceneView();
-        }
+        if (this._field && this._field.scene !== this.node.scene) this.setGeometryField(null);
+        if (this._field?.syncPriority() && isSceneView()) this.repaintSceneView();
         this._controller?.update();
     }
 
@@ -437,6 +417,7 @@ export class GeometryProbeVolume extends Component {
         this._editorRefreshAt = null;
         this._controller?.dispose();
         this._controller = null;
+        this.setGeometryField(null);
     }
 
     private getWorldVolume (): { origin: Vec3; scale: Vec3; min: ProbePoint; max: ProbePoint } {

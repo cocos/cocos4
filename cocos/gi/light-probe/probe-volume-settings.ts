@@ -1,10 +1,14 @@
-import { MINIGAME, WECHAT } from 'internal:constants';
-import { Vec3 } from '../../core';
+import { EDITOR_NOT_IN_PREVIEW, MINIGAME, NODEJS, WECHAT } from 'internal:constants';
+import { Vec3, cclegacy } from '../../core';
 import type { Light } from '../../3d/lights/light-component';
 import type { ProbePoint } from './neural/types';
 
 // Prefer progressive updates and shared SH on WeChat. Receivers still check shader and buffer compatibility.
 export const useMobileProbeDefaults = MINIGAME && WECHAT;
+
+export function isProbeSceneView (): boolean {
+    return EDITOR_NOT_IN_PREVIEW && !NODEJS && !cclegacy.GAME_VIEW;
+}
 
 export function finiteVolume (min: ProbePoint, max: ProbePoint): boolean {
     return min.every((value, i) => Number.isFinite(value) && Number.isFinite(max[i]) && value < max[i]);

@@ -36,9 +36,9 @@ import { Director, director } from '../../game/director';
 import { CameraUsage } from '../../render-scene/scene/camera';
 import { Component } from '../../scene-graph/component';
 import { Node } from '../../scene-graph/node';
-import { includesProbeLight, probeLightScale, setProbeVolumeBounds, useMobileProbeDefaults } from './probe-volume-settings';
+import { isProbeSceneView as isEditorSceneView, probeLightScale, setProbeVolumeBounds, useMobileProbeDefaults } from './probe-volume-settings';
 import { NodeEventType } from '../../scene-graph/node-event';
-import type { LightProbeInfo, NeuralProbeField } from '../../scene-graph/scene-globals';
+import type { NeuralProbeField } from '../../scene-graph/scene-globals';
 import { LightProbesData } from './light-probe';
 import { captureNeuralScene, getEditorTrainingInputRevision } from './neural-scene';
 import type { NeuralSceneCapture } from './neural-scene';
@@ -65,7 +65,7 @@ import type { SceneViewProbeBinding } from './neural/scene-view-model-asset';
 import { collectProbeSurfaceCacheSites } from './neural/surface-cache-receivers';
 import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './neural/types';
 import { drawProbePositionGizmos } from './probe-position-gizmo';
-import { createRuntimeProbeData } from './runtime-probe-field';
+import { createRuntimeProbeData, RuntimeProbeFieldBinding } from './runtime-probe-field';
 
 const probeBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(65, 225, 209, 255) : null;
 const lightBoundsColor = EDITOR_NOT_IN_PREVIEW ? new Color(255, 183, 74, 255) : null;
@@ -96,10 +96,6 @@ interface ModelProbeOcclusionPreparation {
     }>;
     snapshot?: ProbeSceneSnapshot;
     client?: ProbeGeometryGuideClient;
-}
-
-function isEditorSceneView (): boolean {
-    return EDITOR_NOT_IN_PREVIEW && !NODEJS && !cclegacy.GAME_VIEW;
 }
 
 /**
@@ -519,8 +515,7 @@ export class NeuralProbeVolume extends Component {
 
     private _started = false;
     private _controller: ReturnType<typeof createNeuralProbeController> | null = null;
-    private _probeInfo: LightProbeInfo | null = null;
-    private _runtimeProbeField: NeuralProbeField | null = null;
+    private _runtimeProbeField: RuntimeProbeFieldBinding | null = null;
     private _diagnosticsEntry: HTMLElement | null = null;
     private _nextDiagnosticsUpdate = 0;
     private _editorPreviewAsset: JsonAsset | null = null;
@@ -658,6 +653,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     protected onDestroy (): void {
+        this.clearRuntimeProbeField();
         this._cancelSurfaceCacheSave?.();
         this._cancelSurfaceCacheSave = null;
         if (isEditorSceneView()) director.off(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
@@ -685,7 +681,16 @@ export class NeuralProbeVolume extends Component {
     }
 
     protected update (): void {
-        if (!isEditorSceneView()) this._controller?.update();
+        if (!isEditorSceneView()) {
+            const field = this._runtimeProbeField;
+            if (field && field.scene !== this.node.scene) {
+                this.disposeController();
+                if (this._started && this.node.scene) this.scheduleTraining();
+            } else {
+                field?.syncPriority();
+                this._controller?.update();
+            }
+        }
         if (PREVIEW && !JSB) {
             if (this.showProbeDiagnostics || this.runtimeState?.modelNotice || this.runtimeState?.editorSaveError) {
                 const now = performance.now();
@@ -973,24 +978,10 @@ export class NeuralProbeVolume extends Component {
         }
 
         const data = createRuntimeProbeData(positions, initialCoefficients);
-        data.useSharedReceiverSH = this._useSharedReceiverSH;
         this.applyProbeVisibility(data, sourceKeys);
+        this._runtimeProbeField = new RuntimeProbeFieldBinding(this, scene, data, min, max).install(this._runtimeProbeField);
         this._probeVisibilitySourceKeys = sourceKeys;
-        const probeInfo = scene.globals.lightProbeInfo;
-        const field = {
-            owner: this,
-            id: this.uuid,
-            priority: this.priority | 0,
-            data,
-            min,
-            max,
-            usesLight: (source: object) => includesProbeLight(this.lights, source, this.light),
-        };
         this.clearModelProbeOcclusion();
-        probeInfo.setNeuralProbeField(field);
-        if (this._probeInfo !== probeInfo) this._probeInfo?.clearNeuralProbeField(this);
-        this._probeInfo = probeInfo;
-        this._runtimeProbeField = field;
         if (this._modelProbeOcclusion && !this.geometryGuidedIndirect && supportsGeometryProbeWorker()) {
             this.setModelProbeOcclusion(true).catch(warn);
         }
@@ -1014,8 +1005,7 @@ export class NeuralProbeVolume extends Component {
     /** @engineInternal */
     public clearRuntimeProbeField (): void {
         this.clearModelProbeOcclusion();
-        this._probeInfo?.clearNeuralProbeField(this);
-        this._probeInfo = null;
+        this._runtimeProbeField?.clear();
         this._runtimeProbeField = null;
         this._probeVisibilitySourceKeys = [];
     }
@@ -1250,11 +1240,10 @@ export class NeuralProbeVolume extends Component {
         if (!model && !this._editorPreviewModel && !this._controller) return;
         const settings = this.getEditorPlacementRevision();
         const field = this._runtimeProbeField;
-        const priority = this.priority | 0;
-        const priorityChanged = field !== null && field.priority !== priority;
+        const sceneChanged = field !== null && field.scene !== this.node.scene;
         const settingsChanged = this._editorPreviewSettings !== settings;
         const keepField = field !== null && this.getEditorTrainingRoot() !== null;
-        if (this._editorPreviewAsset !== asset || this._editorPreviewModel !== model || (!keepField && (settingsChanged || priorityChanged))) {
+        if (sceneChanged || this._editorPreviewAsset !== asset || this._editorPreviewModel !== model || (!keepField && settingsChanged)) {
             this.disposeController();
             this._editorPreviewAsset = asset;
             this._editorPreviewModel = model;
@@ -1269,10 +1258,7 @@ export class NeuralProbeVolume extends Component {
             this._editorTrainingPendingAt = now + editorTrainingQuietMs;
         }
         this._editorPreviewSettings = settings;
-        if (field && priorityChanged) {
-            this._runtimeProbeField = { ...field, priority };
-            this._probeInfo?.setNeuralProbeField(this._runtimeProbeField);
-        }
+        if (field?.syncPriority()) this.repaintSceneView();
         this._controller?.update();
         this.scheduleEditorTrainingCheck();
         this.watchEditorPreviewLights();
