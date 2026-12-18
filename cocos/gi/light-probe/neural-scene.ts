@@ -199,16 +199,23 @@ function readMaterial (material: Material | null, textures: Map<Texture2D, Textu
 
 function readOccluderMaterial (material: Material | null): SurfaceMaterial | null {
     const pass = material?.passes[0];
-    if (!pass || !pass.depthStencilState.depthTest || !pass.depthStencilState.depthWrite
+    if (!pass || pass.depthStencilState?.depthTest === false || pass.depthStencilState?.depthWrite === false
         || pass.defines.USE_ALPHA_TEST || pass.blendState.targets.some((target) => target.blend)) return null;
     return { albedo: [0, 0, 0], cullMode: pass.rasterizerState.cullMode, approximate: false };
 }
 
-function getTrainingMesh (renderer: MeshRenderer): Mesh | null {
+type CapturePurpose = 'transport' | 'probe-occlusion' | 'point-shadow';
+
+function getStaticMesh (renderer: MeshRenderer, purpose: CapturePurpose): Mesh | null {
     const { mesh, node } = renderer;
     // Exclude skinning and renderer subclasses without pulling optional engine modules into this feature.
-    return mesh && renderer.constructor === MeshRenderer && node.mobility === MobilityMode.Static
-        && renderer.bakeSettings.bakeToLightProbe && !mesh.struct.dynamic && !mesh.struct.morph ? mesh : null;
+    if (!mesh || renderer.constructor !== MeshRenderer || node.mobility !== MobilityMode.Static
+        || mesh.struct.dynamic || mesh.struct.morph) return null;
+    // Keep baked visibility and live probe occlusion on the same GI selection. Direct shadows
+    // have a separate opt-in and must also work on mesh materials with no probe parameters.
+    const included = purpose === 'point-shadow'
+        ? renderer.shadowCastingMode === MeshRenderer.ShadowCastingMode.ON : renderer.bakeSettings.bakeToLightProbe;
+    return included ? mesh : null;
 }
 
 function getTrianglePositionLayout (mesh: Mesh, primitive: Mesh.IStruct['primitives'][number]): MeshPositionLayout | null {
@@ -247,7 +254,7 @@ export function getEditorTrainingInputRevision (root: Node): string {
     const materialRevisions = new Map<Material | null, number[] | null>();
     for (const renderer of root.getComponentsInChildren(MeshRenderer)) {
         if (!renderer.enabledInHierarchy) continue;
-        const mesh = getTrainingMesh(renderer);
+        const mesh = getStaticMesh(renderer, 'transport');
         if (!mesh?.data.byteLength) continue;
         const world = renderer.node.worldMatrix;
         const determinant = world.determinant();
@@ -279,13 +286,31 @@ export function getEditorTrainingInputRevision (root: Node): string {
     return revision.join(',');
 }
 
-/* eslint-disable no-await-in-loop -- Yield bounded main-thread slices while sequentially copying geometry. */
 /** Capture the supported static diffuse scene as transferable, independent triangle buffers. */
-export async function captureNeuralScene (
+export function captureNeuralScene (
     root: Node,
     lightDomain: ProbeBounds,
     interrupted: () => boolean,
     options?: { occlusionOnly: boolean },
+): Promise<NeuralSceneCapture> {
+    return captureStaticScene(root, lightDomain, interrupted, options?.occlusionOnly ? 'probe-occlusion' : 'transport');
+}
+
+/** Independent point shadows use only static, opaque depth-writing casters. */
+export function capturePointShadowScene (
+    root: Node,
+    lightDomain: ProbeBounds,
+    interrupted: () => boolean,
+): Promise<NeuralSceneCapture> {
+    return captureStaticScene(root, lightDomain, interrupted, 'point-shadow');
+}
+
+/* eslint-disable no-await-in-loop -- Yield bounded main-thread slices while sequentially copying geometry. */
+async function captureStaticScene (
+    root: Node,
+    lightDomain: ProbeBounds,
+    interrupted: () => boolean,
+    purpose: CapturePurpose,
 ): Promise<NeuralSceneCapture> {
     const diagnostics: NeuralSceneDiagnostics = {
         meshRenderers: 0,
@@ -302,7 +327,7 @@ export async function captureNeuralScene (
     let areaSum = 0;
     let reflectedArea = 0;
     const vertex = new Vec3();
-    const textures = new Map<Texture2D, TextureAverage | null>();
+    const textures = purpose === 'transport' ? new Map<Texture2D, TextureAverage | null>() : null;
     const materialCache = new Map<Material | null, SurfaceMaterial | null>();
     let sliceDeadline = performance.now() + captureSliceMs;
     const checkInterrupted = (): void => {
@@ -322,7 +347,7 @@ export async function captureNeuralScene (
             ++diagnostics.inactiveRenderers;
             continue;
         }
-        const mesh = getTrainingMesh(renderer);
+        const mesh = getStaticMesh(renderer, purpose);
         if (!mesh) {
             ++diagnostics.excludedRenderers;
             continue;
@@ -349,7 +374,7 @@ export async function captureNeuralScene (
 
             const renderMaterial = renderer.getRenderMaterial(slot) ?? null;
             if (!materialCache.has(renderMaterial)) {
-                const material = options?.occlusionOnly ? readOccluderMaterial(renderMaterial) : readMaterial(renderMaterial, textures);
+                const material = textures ? readMaterial(renderMaterial, textures) : readOccluderMaterial(renderMaterial);
                 materialCache.set(renderMaterial, material);
             }
             const material = materialCache.get(renderMaterial);
@@ -419,9 +444,11 @@ export async function captureNeuralScene (
                 next += 9;
             }
             if (!next) continue;
-            const [r, g, b] = material.albedo;
-            areaSum += surfaceArea;
-            reflectedArea += surfaceArea * (0.2126 * r + 0.7152 * g + 0.0722 * b);
+            if (textures) {
+                const [r, g, b] = material.albedo;
+                areaSum += surfaceArea;
+                reflectedArea += surfaceArea * (0.2126 * r + 0.7152 * g + 0.0722 * b);
+            }
             ++diagnostics.sourceSubMeshes;
             diagnostics.sourceTriangles += next / 9;
             pieces.push({ positions: triangles.subarray(0, next), material });
@@ -440,11 +467,13 @@ export async function captureNeuralScene (
             const next = triangle + end - first;
             positions.set(piece.positions.subarray(first * 9, end * 9), triangle * 9);
             if (piece.material.cullMode === CullMode.NONE) twoSided.fill(1, triangle, next);
-            for (; triangle < next; ++triangle) albedos.set(piece.material.albedo, triangle * 3);
+            if (textures) {
+                for (; triangle < next; ++triangle) albedos.set(piece.material.albedo, triangle * 3);
+            } else triangle = next;
         }
     }
     checkInterrupted();
-    const diffuseReflectance = !options?.occlusionOnly && areaSum > 0 ? reflectedArea / areaSum : undefined;
+    const diffuseReflectance = areaSum > 0 ? reflectedArea / areaSum : undefined;
     return { snapshot: { positions, albedos, twoSided, lightDomain, diffuseReflectance }, diagnostics };
 }
 /* eslint-enable no-await-in-loop */

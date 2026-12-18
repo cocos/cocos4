@@ -28,6 +28,7 @@ import { PointLight } from '../../../3d/lights/point-light-component';
 import { Vec3, warn } from '../../../core';
 import { getPipelineSceneData } from '../../../rendering/pipeline-scene-data-utils';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
+import { capturePointShadowScene } from '../neural-scene';
 import type { NeuralSceneCapture } from '../neural-scene';
 import type { LightProbesData } from '../light-probe';
 import { isProbeModel, readModel, readTrainingSamples, sceneModelKeys, trainingCacheKey, writeModel, writeTrainingSamples } from './cache';
@@ -664,7 +665,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const light = volume.geometryPointShadows
             ? lights.find((candidate): candidate is PointLight => candidate instanceof PointLight
                 && candidate.visibility !== 0 && isEmittingProbeLight(candidate)) : undefined;
-        data.runtimePointShadow = light ? pointShadow : null;
+        data.runtimePointShadow = light && pointShadow.available ? pointShadow : null;
         if (!light) {
             pointShadow.setLight(null);
             return;
@@ -1315,8 +1316,13 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     next[key] = solver;
                     next.data[bind](solver);
                 }
-                next.pointShadow = createPointShadowSolver(() => copyProbeSceneSnapshot(receiverSnapshot), (pose, milliseconds) => {
+                next.pointShadow = createPointShadowSolver(async () => {
+                    const root = volume.sourceRoot ?? volume.node.scene;
+                    const { snapshot } = await capturePointShadowScene(root, receiverSnapshot.lightDomain, () => disposed || active !== next);
+                    return snapshot;
+                }, (pose, milliseconds) => {
                     if (disposed || active !== next) return;
+                    if (!next.pointShadow?.available && next.data) next.data.runtimePointShadow = null;
                     change({ pointShadow: pose ? { position: pose.position, milliseconds } : undefined });
                     onScenePreviewUpdated?.();
                 }, volume.workerScriptPath);

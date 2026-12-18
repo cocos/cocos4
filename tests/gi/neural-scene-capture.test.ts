@@ -4,8 +4,12 @@ import type { Material } from '../../cocos/asset/assets/material';
 import { PixelFormat } from '../../cocos/asset/assets/asset-enum';
 import { Texture2D } from '../../cocos/asset/assets/texture-2d';
 import { Vec3, Vec4, sys } from '../../cocos/core';
-import { Attribute, AttributeName, CullMode, Format, PrimitiveMode } from '../../cocos/gfx';
-import { captureNeuralScene, getEditorTrainingInputRevision } from '../../cocos/gi/light-probe/neural-scene';
+import { API, Attribute, AttributeName, CullMode, Device, deviceManager, Format, PrimitiveMode } from '../../cocos/gfx';
+import { prepareGeometryPointShadowField } from '../../cocos/gi/light-probe/geometry-point-shadow';
+import { createPointShadowSolver } from '../../cocos/gi/light-probe/neural/point-shadow';
+import * as worker from '../../cocos/gi/light-probe/neural/probe-worker';
+import { Scene } from '../../cocos/scene-graph/scene';
+import { captureNeuralScene, capturePointShadowScene, getEditorTrainingInputRevision } from '../../cocos/gi/light-probe/neural-scene';
 import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
 import { Node } from '../../cocos/scene-graph/node';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
@@ -62,6 +66,7 @@ function makeCaptureFixture (unaligned: boolean, triangleCount: number) {
     const material = {
         effectAsset: { name: 'builtin-standard' },
         passes: [{
+            depthStencilState: { depthTest: true, depthWrite: true },
             blendState: { targets: [{ blend: false }] },
             rasterizerState: { cullMode },
             defines: {},
@@ -213,4 +218,83 @@ test('receiver occlusion captures an opaque custom effect while preserving the t
         root.destroy();
         mesh.destroy();
     }
+});
+
+test.each([[true, true], [true, false], [false, true], [false, false]])(
+    'decouple GI capture (bake %s) from independent point shadows (cast %s)', async (bake, cast) => {
+        jest.spyOn(worker, 'supportsGeometryProbeWorker').mockReturnValue(true);
+        jest.spyOn(deviceManager, 'gfxDevice', 'get').mockReturnValue({ gfxAPI: API.WEBGL2 } as Device);
+        const { root, mesh, renderer } = makeCaptureFixture(false, 1);
+        const scene = new Scene('Caster');
+        scene.addChild(root);
+        Object.defineProperty(root, 'scene', { value: scene });
+        try {
+            renderer.bakeSettings.bakeToLightProbe = bake;
+            renderer.shadowCastingModeForInspector = cast;
+            const field = await prepareGeometryPointShadowField(scene, root, { min: new Vec3(-3, -3, -3), max: new Vec3(3, 3, 3) }, () => false);
+            field?.dispose();
+            expect(!!field).toBe(cast);
+            for (const occlusionOnly of [false, true]) {
+                const result = await captureNeuralScene(root, lightDomain, () => false, { occlusionOnly });
+                expect(result.diagnostics.sourceTriangles).toBe(Number(bake));
+            }
+        } finally {
+            scene.destroy();
+            mesh.destroy();
+        }
+    },
+);
+
+test('custom opaque casters require no probe metadata or albedo uniforms and exclude transparent geometry', async () => {
+    const { root, mesh, renderer, node } = makeCaptureFixture(false, 1);
+    try {
+        renderer.shadowCastingModeForInspector = true;
+        const pass = {
+            depthStencilState: { depthTest: true, depthWrite: true },
+            blendState: { targets: [{ blend: false }] },
+            rasterizerState: { cullMode: CullMode.BACK },
+            defines: { USE_ALPHA_TEST: false },
+        };
+        const material = { effectAsset: { name: 'custom-opaque' }, passes: [pass] } as unknown as Material;
+        jest.mocked(renderer.getRenderMaterial).mockReturnValue(material);
+        const training = await captureNeuralScene(root, lightDomain, () => false);
+        expect(training.diagnostics.sourceTriangles).toBe(0);
+        const capture = async () => (await capturePointShadowScene(root, lightDomain, () => false)).snapshot;
+        const opaque = await capture();
+        expect(opaque.positions.length).toBe(9);
+        expect(opaque.albedos).toEqual(new Float32Array(3));
+        expect(opaque.diffuseReflectance).toBeUndefined();
+        pass.defines.USE_ALPHA_TEST = true;
+        expect((await capture()).positions.length).toBe(0);
+        pass.defines.USE_ALPHA_TEST = false;
+        pass.depthStencilState.depthWrite = false;
+        expect((await capture()).positions.length).toBe(0);
+        pass.depthStencilState.depthWrite = true;
+        pass.blendState.targets[0].blend = true;
+        expect((await capture()).positions.length).toBe(0);
+        pass.blendState.targets[0].blend = false;
+        node.mobility = MobilityMode.Movable;
+        expect((await capture()).positions.length).toBe(0);
+    } finally {
+        root.destroy();
+        mesh.destroy();
+    }
+});
+
+test.each([true, false])('empty or cancelled point shadow capture starts no Worker (cancel %s)', async (cancel) => {
+    const open = jest.spyOn(worker, 'openProbeWorker');
+    const onUpdated = jest.fn();
+    const capture = jest.fn(async () => ({
+        positions: new Float32Array(cancel ? 9 : 0), albedos: new Float32Array(), twoSided: new Uint8Array(), lightDomain,
+    }));
+    const solver = createPointShadowSolver(capture, onUpdated);
+    expect(capture).not.toHaveBeenCalled();
+    solver.setLight({ id: 'one', position: [1, 1, 1], range: 6 });
+    if (cancel) solver.dispose();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    expect(solver.available).toBe(false);
+    expect(onUpdated).toHaveBeenCalledTimes(cancel ? 0 : 1);
+    solver.dispose();
 });

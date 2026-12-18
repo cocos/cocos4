@@ -34,7 +34,7 @@ export class NeuralPointShadow {
     private unavailable = false;
 
     constructor (
-        private readonly trace: (position: ProbePoint, range: number, resolution: number) => Promise<Uint16Array>,
+        private readonly trace: (position: ProbePoint, range: number, resolution: number) => Promise<Uint16Array | null>,
         private readonly onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
         private readonly close: () => void,
     ) {}
@@ -100,7 +100,14 @@ export class NeuralPointShadow {
         this.nextUpdate = start + updateInterval;
         try {
             const next = await this.trace(pose.position, pose.range, UBONeuralPointShadow.RESOLUTION);
-            if (this.unavailable || this.wanted?.id !== pose.id || this.wanted.range !== pose.range) return;
+            if (this.unavailable) return;
+            if (!next) {
+                this.unavailable = true;
+                this.clear();
+                this.close();
+                return;
+            }
+            if (this.wanted?.id !== pose.id || this.wanted.range !== pose.range) return;
             this.header.set(pose.position);
             this.header[3] = pose.range;
             for (let word = 0; word < this.depth.length; ++word) {
@@ -125,16 +132,19 @@ export class NeuralPointShadow {
 
 /** The Worker owns the static capture once the first shadow map is requested. */
 export function createPointShadowSolver (
-    acquireSnapshot: () => ProbeSceneSnapshot,
+    acquireSnapshot: () => ProbeSceneSnapshot | Promise<ProbeSceneSnapshot>,
     onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
     workerScriptPath?: string,
 ): NeuralPointShadow {
     let client: ProbeGeometryGuideClient | undefined;
-    return new NeuralPointShadow(async (position, range, resolution) => {
+    const shadow = new NeuralPointShadow(async (position, range, resolution) => {
         if (!client) {
+            const snapshot = await acquireSnapshot();
+            if (!shadow.available || !snapshot.positions.length) return null;
             client = new ProbeGeometryGuideClient(openProbeWorker(workerScriptPath));
-            await client.prepareReceiverScene(acquireSnapshot());
+            await client.prepareReceiverScene(snapshot);
         }
         return client.evaluatePointDepth(position, range, resolution);
     }, onUpdated, () => client?.destroy());
+    return shadow;
 }

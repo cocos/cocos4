@@ -4,12 +4,12 @@ import { API, deviceManager } from '../../gfx';
 import type { Node } from '../../scene-graph/node';
 import type { Scene } from '../../scene-graph/scene';
 import { LightProbesData } from './light-probe';
-import { captureNeuralScene } from './neural-scene';
+import { capturePointShadowScene } from './neural-scene';
 import { createPointShadowSolver } from './neural/point-shadow';
 import { supportsGeometryProbeWorker } from './neural/probe-worker';
 import type { ProbePoint } from './neural/types';
 
-/** A direct point-light shadow field prepared from static geometry. @experimental */
+/** A direct point-light shadow field prepared from static opaque meshes with Cast Shadow enabled. @experimental */
 export interface GeometryPointShadowField {
     readonly available: boolean;
     readonly result: { readonly position: readonly number[]; readonly milliseconds: number } | null;
@@ -30,7 +30,7 @@ export async function prepareGeometryPointShadowField (
     if (!supportsGeometryProbeWorker() || (api !== API.WEBGL2 && api !== API.WEBGPU)) return null;
     const { min, max } = bounds;
     const interrupted = (): boolean => cancelled() || (source !== scene && source.scene !== scene);
-    const { snapshot } = await captureNeuralScene(source, { min: coordinates(min), max: coordinates(max) }, interrupted);
+    const { snapshot } = await capturePointShadowScene(source, { min: coordinates(min), max: coordinates(max) }, interrupted);
     if (interrupted() || !snapshot.positions.length) return null;
 
     const data = new LightProbesData();
