@@ -798,12 +798,16 @@ export class UITransform extends Component {
      * @mangle
      */
     public static _sortSiblings (): void {
-        UITransform.priorityChangeNodeMap.forEach((node, ID): void => {
+        const changes = UITransform.priorityChangeNodeMap;
+        if (!changes.size) {
+            return;
+        }
+        changes.forEach((node): void => {
             UITransform._sortChildrenSibling(node);
             node._updateSiblingIndex();
             node.emit('childrenSiblingOrderChanged');
         });
-        UITransform.priorityChangeNodeMap.clear();
+        changes.clear();
     }
 
     /**
@@ -812,7 +816,10 @@ export class UITransform extends Component {
      * @mangle
      */
     public static _cleanChangeMap (): void {
-        UITransform.priorityChangeNodeMap.clear();
+        const changes = UITransform.priorityChangeNodeMap;
+        if (changes.size) {
+            changes.clear();
+        }
     }
 }
 
