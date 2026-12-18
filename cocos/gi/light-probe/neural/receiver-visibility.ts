@@ -1,6 +1,6 @@
 import type { Vec3 } from '../../../core';
 import type { BufferAsset } from '../../../asset/assets/buffer-asset';
-import { USE_NEURAL_RECEIVER_BUDGET } from '../../../render-scene/scene/neural-surface-sh';
+import { USE_NEURAL_RECEIVER_BUDGET } from '../receivers/settings';
 import { createExactProbeVisibility } from './exact-probe-visibility';
 import type { ProbeGeometryGuideClient, ProbeReceiverVisibilityInitialization } from './geometry-guide-client';
 import { createProbeDepthVisibility } from './probe-visibility';

@@ -1,5 +1,4 @@
-import { EDITOR_NOT_IN_PREVIEW, MINIGAME, PREVIEW } from 'internal:constants';
-import { cclegacy, geometry, Mat4, Vec3, Vec4, warn } from '../../core';
+import { cclegacy, Mat4, Vec3, Vec4, warn } from '../../core';
 import { API, BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../gfx';
 import type { Buffer, Device } from '../../gfx';
 import type { WebGPUBuffer } from '../../gfx/webgpu/webgpu-buffer';
@@ -10,13 +9,16 @@ import { finishProbeVisibilityWork, limitProbeExtrapolation, surfaceProbeBandwid
 import type { RuntimeProbeWeights } from '../../gi/light-probe/neural/probe-visibility';
 import type { BakedReceiverVisibility } from '../../gi/light-probe/neural/receiver-visibility-cache';
 import type { RuntimeProbeGPUReceiverRange } from '../../gi/light-probe/neural/runtime-gpu-coefficients';
+import { USE_PREVIEW_NEURAL_RECEIVER_BUDGET } from '../../gi/light-probe/receivers/settings';
+import { LARGE_RECEIVER_EXTENT } from '../../gi/light-probe/receivers/shape';
+import type { NeuralBoxSamples, NeuralSurfaceSamples } from '../../gi/light-probe/receivers/shape';
 import { SH } from '../../gi/light-probe/sh';
-import { HAS_NEURAL_VOLUME_SH_LAYOUT, UBONeuralSurfaceSH, UBONeuralVolumeSH, UBOSHEnum } from '../../rendering/define';
-import type { NeuralBoxSamples } from './neural-box-sh';
+import { UBONeuralSurfaceSH, UBONeuralVolumeSH, UBOSHEnum } from '../../rendering/define';
 
-const axes = ['x', 'y', 'z'] as const;
-const planeTolerance = 0.0001;
-const receiverBias = 0.035;
+export { USE_NEURAL_RECEIVER_BUDGET, USE_PREVIEW_NEURAL_RECEIVER_BUDGET } from '../../gi/light-probe/receivers/settings';
+export { getNeuralSurfacePlane, isLargeNeuralPlane, makeNeuralSurfaceSamples } from '../../gi/light-probe/receivers/shape';
+export type { NeuralSurfacePlane, NeuralSurfaceSamples } from '../../gi/light-probe/receivers/shape';
+
 const gridSize = UBONeuralSurfaceSH.GRID_SIZE;
 // Shared planes reuse the per-receiver coefficient array for static data.
 // One vec4 of corner weights per donor, then packed donor IDs, then one count per cell.
@@ -27,7 +29,6 @@ const sharedCellCountsOffset = sharedCellIdsOffset + gridCellWidth ** 2 * maxCel
 // Static blocker lists occupy vec4 slots 183..257 of the existing 336-slot plane buffer.
 const sharedBlockerCountsOffset = sharedCellCountsOffset + Math.ceil(gridCellWidth ** 2 / 4) * 4;
 const sharedBlockerIdsOffset = sharedBlockerCountsOffset + Math.ceil(gridCellWidth ** 2 / 4) * 4;
-const largeSurfaceExtent = 5;
 const inversePi = 1 / Math.PI;
 const coarseSampleUV = [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]] as const;
 const segmentEpsilon = 1e-5;
@@ -59,11 +60,6 @@ function sharedCellVisibility (masks: Uint32Array, resolution: number, slot: num
     }
     return blocked ? -1 : 0;
 }
-
-// Receiver preparation and refresh do not require the optional shared UBO.
-export const USE_PREVIEW_NEURAL_RECEIVER_BUDGET = PREVIEW && !EDITOR_NOT_IN_PREVIEW && !MINIGAME;
-// Only the incremental receiver preparation path consumes precomputed visibility records.
-export const USE_NEURAL_RECEIVER_BUDGET = USE_PREVIEW_NEURAL_RECEIVER_BUDGET || HAS_NEURAL_VOLUME_SH_LAYOUT;
 
 interface PackedProbeCoefficients {
     revision: number;
@@ -189,84 +185,6 @@ function interpolateCoarsePlane (blockers: readonly number[]): Float32Array {
         }
     }
     return weights;
-}
-
-export interface NeuralSurfacePlane {
-    readonly center: Vec3;
-    readonly halfExtents: Vec3;
-    readonly normalAxis: number;
-    readonly side: number;
-}
-
-/** Without a visibility field, only broad planes justify sampling beyond the model center. */
-export function isLargeNeuralPlane (bounds: geometry.AABB, scale: Readonly<Vec3>): boolean {
-    const h = bounds.halfExtents;
-    return Math.min(h.x, h.y, h.z) < planeTolerance
-        && 2 * Math.max(Math.abs(h.x * scale.x), Math.abs(h.y * scale.y), Math.abs(h.z * scale.z)) >= largeSurfaceExtent;
-}
-
-/** Use spatial sampling only for a plane whose vertices agree on the receiving side. */
-export function getNeuralSurfacePlane (bounds: geometry.AABB, normals: ArrayLike<number>): NeuralSurfacePlane | null {
-    const h = bounds.halfExtents;
-    const thinAxis = axes.findIndex((axis) => h[axis] < planeTolerance);
-    if (thinAxis < 0 || !normals.length || axes.some((axis, i) => i !== thinAxis && h[axis] < 0.001)) return null;
-
-    const side = Math.sign(normals[thinAxis]);
-    if (!side) return null;
-    for (let i = 0; i < normals.length; i += 3) {
-        if (!(normals[i + thinAxis] * side > 0.9)) return null;
-    }
-    return { center: bounds.center.clone(), halfExtents: h.clone(), normalAxis: thinAxis, side };
-}
-
-export interface NeuralSurfaceSamples {
-    readonly points: Vec3[];
-    readonly edgeU: Vec3;
-    readonly edgeV: Vec3;
-    readonly normal: Vec3;
-    /** Rows of the world position to normalized plane transform, including the origin offset. */
-    readonly projection: Float32Array;
-}
-
-/** Put shared-edge samples at the same world positions before applying the visibility bias. */
-export function makeNeuralSurfaceSamples (plane: NeuralSurfacePlane, matrix: Mat4): NeuralSurfaceSamples | null {
-    const { center, halfExtents, normalAxis, side } = plane;
-    const x = axes[(normalAxis + 1) % 3];
-    const y = axes[(normalAxis + 2) % 3];
-    const localOrigin = center.clone();
-    localOrigin[x] -= halfExtents[x];
-    localOrigin[y] -= halfExtents[y];
-    const localU = new Vec3();
-    const localV = new Vec3();
-    const localN = new Vec3();
-    localU[x] = 2 * halfExtents[x];
-    localV[y] = 2 * halfExtents[y];
-    localN[axes[normalAxis]] = side;
-    const origin = Vec3.transformMat4(new Vec3(), localOrigin, matrix);
-    const edgeU = Vec3.transformMat4Normal(new Vec3(), localU, matrix);
-    const edgeV = Vec3.transformMat4Normal(new Vec3(), localV, matrix);
-    const sideDirection = Vec3.transformMat4Normal(new Vec3(), localN, matrix);
-
-    const normal = Vec3.cross(new Vec3(), edgeU, edgeV);
-    if (Vec3.lengthSqr(normal) < 1e-12 || !Vec3.lengthSqr(sideDirection)) return null;
-    normal.normalize();
-    if (Vec3.dot(normal, sideDirection) < 0) normal.multiplyScalar(-1);
-
-    // The projected rows remain correct under sheared world transforms.
-    const u = Vec3.cross(new Vec3(), edgeV, normal);
-    const v = Vec3.cross(new Vec3(), normal, edgeU);
-    u.multiplyScalar(1 / Vec3.dot(u, edgeU));
-    v.multiplyScalar(1 / Vec3.dot(v, edgeV));
-    const projection = new Float32Array([u.x, u.y, u.z, -Vec3.dot(u, origin), v.x, v.y, v.z, -Vec3.dot(v, origin)]);
-    const sampleOrigin = Vec3.scaleAndAdd(new Vec3(), origin, normal, receiverBias);
-    const points: Vec3[] = [];
-    for (let row = 0; row < gridSize; ++row) {
-        const rowOrigin = Vec3.scaleAndAdd(new Vec3(), sampleOrigin, edgeV, row / (gridSize - 1));
-        for (let column = 0; column < gridSize; ++column) {
-            points.push(Vec3.scaleAndAdd(new Vec3(), rowOrigin, edgeU, column / (gridSize - 1)));
-        }
-    }
-    return { points, projection, edgeU, edgeV, normal };
 }
 
 /** Uploads a dedicated runtime probe UBO before scene draws are submitted. */
@@ -699,7 +617,7 @@ export class NeuralSurfaceProbeSamples {
         let resolution: 32 | 64 = 32;
         let masks: Uint32Array[] | null = null;
         if (probeIds.length * 4 <= UBONeuralSurfaceSH.MAX_PROBES
-            && Math.max(samples.edgeU.lengthSqr(), samples.edgeV.lengthSqr()) > largeSurfaceExtent ** 2) {
+            && Math.max(samples.edgeU.lengthSqr(), samples.edgeV.lengthSqr()) > LARGE_RECEIVER_EXTENT ** 2) {
             masks = yield* pack(64);
             if (masks) resolution = 64;
         }

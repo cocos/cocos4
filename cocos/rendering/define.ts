@@ -22,7 +22,8 @@
  THE SOFTWARE.
 */
 
-import { JSB, MINIGAME, PREVIEW, WECHAT } from 'internal:constants';
+import { JSB } from 'internal:constants';
+import { HAS_NEURAL_VOLUME_SH_LAYOUT, PROBE_SURFACE_GRID_SIZE } from '../gi/light-probe/receivers/settings';
 import { Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { SubModel } from '../render-scene/scene/submodel';
@@ -162,10 +163,7 @@ export enum ModelLocalBindings {
     UBO_NEURAL_VOLUME_SH,
     COUNT,
 }
-// Ordinary Creator previews keep their layout unless the WebGL2 probe experiment is requested at startup.
-const previewNeuralVolumeSH = PREVIEW && typeof location !== 'undefined'
-    && new URLSearchParams(location.search).get('neuralProbeSharedSH') === '1';
-export const HAS_NEURAL_VOLUME_SH_LAYOUT = !JSB && ((MINIGAME && WECHAT) || previewNeuralVolumeSH);
+export { HAS_NEURAL_VOLUME_SH_LAYOUT };
 const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + (JSB ? 0 : 2) + Number(HAS_NEURAL_VOLUME_SH_LAYOUT);
 const LOCAL_SAMPLER_COUNT = ModelLocalBindings.UBO_NEURAL_SURFACE_SH - ModelLocalBindings.SAMPLER_JOINTS;
 const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - ModelLocalBindings.UBO_NEURAL_VOLUME_SH - 1;
@@ -813,7 +811,7 @@ localDescriptorSetLayout.bindings[UBOSHEnum.BINDING] = UBOSH.DESCRIPTOR;
 
 /** Optional diffuse and specular SH samples on a static plane or box. */
 export class UBONeuralSurfaceSH {
-    public static readonly GRID_SIZE = 4;
+    public static readonly GRID_SIZE = PROBE_SURFACE_GRID_SIZE;
     public static readonly GRID_POINTS = UBONeuralSurfaceSH.GRID_SIZE ** 2;
     public static readonly COEFFICIENT_VECTORS = UBOSHEnum.COUNT / 4;
     public static readonly GRID_VECTORS = UBONeuralSurfaceSH.GRID_POINTS * UBONeuralSurfaceSH.COEFFICIENT_VECTORS;

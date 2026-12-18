@@ -2,12 +2,14 @@ import { geometry, Mat4, Vec3 } from '../../cocos/core';
 import { Director, director } from '../../cocos/game/director';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import { limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../cocos/gi/light-probe/neural/probe-visibility';
+import { collectProbeSurfaceCacheSites } from '../../cocos/gi/light-probe/neural/surface-cache-receivers';
 import { API } from '../../cocos/gfx';
 import { Model } from '../../cocos/render-scene/scene/model';
 import { makeNeuralBoxSamples } from '../../cocos/render-scene/scene/neural-box-sh';
 import { getNeuralSurfacePlane, makeNeuralSurfaceSamples, NeuralSurfaceProbeSamples } from '../../cocos/render-scene/scene/neural-surface-sh';
 import { UBONeuralSurfaceSH, UBOSHEnum } from '../../cocos/rendering/define';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
+import type { Scene } from '../../cocos/scene-graph/scene';
 
 const up = [0, 1, 0, 0, 1, 0];
 
@@ -217,6 +219,28 @@ test.each([API.WEBGPU, API.WEBGL2])('unoccluded runtime SH samples only large pl
     const blocked = samplePlane();
     blocked.update(0);
     expect(blocked.values[red + row]).toBe(0);
+});
+
+test('baked sites match the live shader grid and coarse ordering under a mirrored and sheared transform', () => {
+    const matrix = new Mat4(-2, 0.3, 0.2, 0, 0.6, 1.4, -0.2, 0, 0.3, 0.5, 2, 0, 8, -3, 5, 1);
+    const scene = {
+        getComponentsInChildren: () => [{
+            enabledInHierarchy: true,
+            node: { mobility: MobilityMode.Static, worldMatrix: matrix },
+            mesh: {
+                struct: { primitives: [{}], minPosition: new Vec3(-1, 0, -2), maxPosition: new Vec3(1, 0, 2) },
+                readAttribute: () => up,
+            },
+        }],
+    } as unknown as Scene;
+    const cached = collectProbeSurfaceCacheSites(scene, new Vec3(-10, -10, -10), new Vec3(10, 10, 10));
+    const plane = getNeuralSurfacePlane(new geometry.AABB(0, 0, 0, 1, 0, 2), up)!;
+    const { points, normal } = makeNeuralSurfaceSamples(plane, matrix)!;
+    const site = (p: Vec3): number[] => [p.x, p.y, p.z, normal.x, normal.y, normal.z];
+    expect(cached.fine).toHaveLength(UBONeuralSurfaceSH.GRID_POINTS);
+    expect(cached.fine).toEqual(points.map(site));
+    const center = Vec3.lerp(new Vec3(), points[0], points[15], 0.5);
+    expect(cached.coarse).toEqual([points[0], points[3], points[12], points[15], center].map(site));
 });
 
 test('samples adjacent floor edges at identical world positions and places the samples on the exposed side', () => {

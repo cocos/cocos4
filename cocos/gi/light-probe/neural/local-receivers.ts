@@ -1,4 +1,6 @@
 import { Vec3, warn } from '../../../core';
+import { PROBE_SURFACE_GRID_SIZE as planarGridSize } from '../receivers/settings';
+import { getCoarsePlanePoints } from '../receivers/shape';
 import type { ProbeGeometryPose, ProbePlanarRayCount, ProbePlanarSite } from './geometry-guide-client';
 import type { RuntimeProbeWeights } from './probe-visibility';
 import type { ProbePoint } from './types';
@@ -9,7 +11,6 @@ const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, M
     Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];
 const faceCount = 6;
 const receiverBudget = 20;
-const planarGridSize = 4;
 const planarPointCount = planarGridSize ** 2;
 const sparsePlaneBudget = 4;
 const coarsePlanarBudget = 153;
@@ -203,9 +204,7 @@ export class ProbeLocalReceivers {
                 Vec3.max(max, max, point);
             }
         }
-        const receiverPoints = this.coarse && !sparse
-            ? [points[0], points[planarGridSize - 1], points[planarPointCount - planarGridSize], points[planarPointCount - 1], center]
-            : points;
+        const receiverPoints = this.coarse && !sparse ? getCoarsePlanePoints(points, center) : points;
         const box: Receiver = {
             id: ++this.nextId,
             sparse,
