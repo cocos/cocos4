@@ -21,6 +21,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
+import { RTL_ENABLED } from '../../utils/text-direction';
 import { CacheMode, Label } from '../../components';
 import type { ISharedLabelData } from './font-utils';
 import type { UITransform } from '../../framework/ui-transform';
@@ -98,6 +99,9 @@ export class TTFUtils {
 
         layout.horizontalAlign = comp.horizontalAlign; // render Only
         layout.verticalAlign = comp.verticalAlign; // render Only
+        if (RTL_ENABLED) {
+            layout.direction = comp.direction;
+        }
     }
 
     getAssemblerData (): ISharedLabelData {

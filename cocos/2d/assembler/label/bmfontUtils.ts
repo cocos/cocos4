@@ -35,6 +35,7 @@ import { TextOutputLayoutData, TextOutputRenderData } from './text-output-data';
 import { TextStyle } from './text-style';
 import { TextLayout } from './text-layout';
 import { view } from '../../../ui/view';
+import { RTL_ENABLED } from '../../utils/text-direction';
 
 const _defaultLetterAtlas = new LetterAtlas(64, 64);
 const _defaultFontAtlas = new FontAtlas(null);
@@ -60,6 +61,9 @@ export class BmfontUtils {
         style.originFontSize = _fntConfig ? _fntConfig.fontSize : comp.fontSize;
         layout.horizontalAlign = comp.horizontalAlign;
         layout.verticalAlign = comp.verticalAlign;
+        if (RTL_ENABLED) {
+            layout.direction = comp.direction;
+        }
         layout.spacingX = comp.spacingX;
         const overflow = comp.overflow;
         layout.overFlow = overflow;

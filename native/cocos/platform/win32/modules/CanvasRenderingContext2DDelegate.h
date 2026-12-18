@@ -46,6 +46,7 @@ public:
     using Color4F = ccstd::array<float, 4>;
     using TextAlign = ICanvasRenderingContext2D::TextAlign;
     using TextBaseline = ICanvasRenderingContext2D::TextBaseline;
+    using TextDirection = ICanvasRenderingContext2D::TextDirection;
     CanvasRenderingContext2DDelegate();
     ~CanvasRenderingContext2DDelegate() override;
 
@@ -65,6 +66,8 @@ public:
     void updateFont(const ccstd::string &fontName, float fontSize, bool bold, bool italic, bool oblique, bool smallCaps) override;
     void setTextAlign(TextAlign align) override;
     void setTextBaseline(TextBaseline baseline) override;
+    void setTextDirection(TextDirection direction) override;
+    TextDirection getTextDirection() const override;
     void setFillStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) override;
     void setStrokeStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) override;
     void setLineWidth(float lineWidth) override;
@@ -112,6 +115,7 @@ private:
     Size _textSize;
     TextAlign _textAlign{TextAlign::CENTER};
     TextBaseline _textBaseLine{TextBaseline::TOP};
+    TextDirection _textDirection{TextDirection::INHERIT};
     Color4F _fillStyle;
     Color4F _strokeStyle;
 

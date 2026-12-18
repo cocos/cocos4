@@ -32,6 +32,9 @@ export class TextOutputLayoutData {
     // string after process
     public parsedString: string[] = [];
 
+    // Whether each line of parsedString is right-to-left, in the same order
+    public lineIsRtl: boolean[] = [];
+
     // node part
     public nodeContentSize = Size.ZERO.clone(); // both
 
@@ -45,6 +48,7 @@ export class TextOutputLayoutData {
 
     public reset (): void {
         this.parsedString.length = 0;
+        this.lineIsRtl.length = 0;
         this.nodeContentSize.set(0, 0);
         this.canvasSize.set();
         this.canvasPadding.set();

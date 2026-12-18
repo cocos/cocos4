@@ -24,6 +24,9 @@
 
 #include "gtest/gtest.h"
 #include "platform/interfaces/modules/canvas/CanvasFont.h"
+#if CC_PLATFORM == CC_PLATFORM_MACOS
+    #include "platform/apple/modules/CanvasRenderingContext2DDelegate.h"
+#endif
 
 using cc::detail::parseCanvasFont;
 
@@ -125,3 +128,43 @@ TEST(CanvasFontTest, LeavesUnquotedNamesAndExistingDefaultsUnchanged) {
     EXPECT_EQ(unquoted.family, "Times  New Roman");
 #endif
 }
+
+#if CC_PLATFORM == CC_PLATFORM_MACOS
+TEST(CanvasFontTest, TrailingArabicSpaceMovesInkOnlyByTheReservedAdvance) {
+    using Canvas = cc::CanvasRenderingContext2DDelegate;
+    constexpr int WIDTH = 160;
+    constexpr int HEIGHT = 90;
+    Canvas canvas;
+    canvas.recreateBuffer(WIDTH, HEIGHT);
+    canvas.updateFont("Arial", 30, false, false, false, false);
+    canvas.setFillStyle(255, 255, 255, 255);
+    canvas.setTextAlign(Canvas::TextAlign::LEFT);
+
+    // Render into a wide buffer so we can detect ink that a measured-width canvas would clip.
+    const auto rightEdge = [&](const ccstd::string &text) {
+        canvas.clearRect(0, 0, WIDTH, HEIGHT);
+        canvas.fillText(text, 0, 60, WIDTH);
+        const auto *pixels = canvas.getDataRef().getBytes();
+        for (int x = WIDTH - 1; x >= 0; --x) {
+            for (int y = 0; y < HEIGHT; ++y) {
+                if (pixels[(y * WIDTH + x) * 4 + 3] != 0) {
+                    return x;
+                }
+            }
+        }
+        return -1;
+    };
+
+    const ccstd::string word = "مرحبا";
+    const ccstd::string spaced = word + " ";
+    for (const auto direction : {Canvas::TextDirection::INHERIT, Canvas::TextDirection::RTL}) {
+        canvas.setTextDirection(direction);
+        const float reserved = canvas.measureText(spaced)[0] - canvas.measureText(word)[0];
+        const int plainEdge = rightEdge(word);
+        const int spacedEdge = rightEdge(spaced);
+        ASSERT_GE(plainEdge, 0);
+        ASSERT_GE(spacedEdge, 0);
+        EXPECT_NEAR(spacedEdge - plainEdge, reserved, 1.0F);
+    }
+}
+#endif

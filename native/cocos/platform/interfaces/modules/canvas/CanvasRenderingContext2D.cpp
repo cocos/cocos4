@@ -256,6 +256,34 @@ void CanvasRenderingContext2D::setTextBaseline(const ccstd::string &textBaseline
     }
 }
 
+void CanvasRenderingContext2D::setTextDirection(const ccstd::string &textDirection) {
+    _textDirection = textDirection;
+    if (textDirection == "rtl") {
+        _delegate->setTextDirection(TextDirection::RTL);
+    } else if (textDirection == "ltr") {
+        _delegate->setTextDirection(TextDirection::LTR);
+    } else {
+        _delegate->setTextDirection(TextDirection::INHERIT);
+    }
+
+    // what the platform answers is what counts: it may not take the direction
+    switch (_delegate->getTextDirection()) {
+        case TextDirection::LTR:
+            _textDirectionEffective = "ltr";
+            break;
+        case TextDirection::RTL:
+            _textDirectionEffective = "rtl";
+            break;
+        default:
+            _textDirectionEffective = "inherit";
+            break;
+    }
+}
+
+const ccstd::string &CanvasRenderingContext2D::getTextDirection() const {
+    return _textDirectionEffective;
+}
+
 void CanvasRenderingContext2D::setFillStyle(const ccstd::string &fillStyle) {
     CSSColorParser::Color color = CSSColorParser::parse(fillStyle);
     _delegate->setFillStyle(color.r, color.g, color.b, static_cast<uint8_t>(color.a * 255));

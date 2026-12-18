@@ -430,6 +430,9 @@ static void setCanvasRenderingContext2DProps(cc::ICanvasRenderingContext2D *cont
     props->getProperty("textBaseline", &propVal);
     if (!propVal.isUndefined()) context->setTextBaseline(propVal.toString());
 
+    props->getProperty("direction", &propVal);
+    if (!propVal.isUndefined()) context->setTextDirection(propVal.toString());
+
     props->getProperty("strokeStyle", &propVal);
     if (!propVal.isUndefined()) context->setStrokeStyle(propVal.toString());
 
