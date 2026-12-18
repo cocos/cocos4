@@ -26,9 +26,9 @@ import { IParticleModule, Particle, PARTICLE_MODULE_ORDER } from './particle';
 import { Node } from '../scene-graph/node';
 import { TransformBit } from '../scene-graph/node-enum';
 import { ParticleSpace } from './enum';
-import { approx, EPSILON, Mat4, pseudoRandom, Quat, randomRangeInt, Vec3, Vec4, bits } from '../core';
+import { approx, EPSILON, geometry, Mat4, pseudoRandom, Quat, randomRangeInt, Vec3, Vec4, bits } from '../core';
 import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function';
-import { getParticleMeshExtent, getParticlePadding } from './particle-bounds';
+import { getParticleMeshExtent, getParticlePadding, includeParticlePlaneProjection } from './particle-bounds';
 import type { ParticleSystem } from './particle-system';
 import { director } from '../game/director';
 import type { PhysicsSystem } from '../physics/framework/physics-system';
@@ -43,6 +43,9 @@ const _extent = new Vec3();
 const _edge = new Vec3();
 const _nodeRol = new Quat();
 const _nodeScale = new Vec3();
+const _emitterBounds = new geometry.AABB();
+const _minEventOffset = new Vec3();
+const _maxEventOffset = new Vec3();
 
 const _animModule = [
     '_colorOverLifetimeModule',
@@ -312,6 +315,10 @@ export class ParticleCuller {
     }
 
     public calculatePositions (ancestors = new Set<ParticleSystem>()): void {
+        this._calculatePositions(ancestors);
+    }
+
+    private _calculatePositions (ancestors: Set<ParticleSystem>, eventMin?: Vec3, eventMax?: Vec3): void {
         this.clear();
         this._initModuleList();
         this._emit(this._particleSystem.capacity, 0, this._particlesAll);
@@ -329,6 +336,19 @@ export class ParticleCuller {
             }
         } else {
             this._updateParticles(this._particleSystem.startLifetime.evaluate(0, rand), this._particlesAll);
+        }
+        if (eventMin && eventMax) {
+            // Place the child in its actual world envelope before sampling its own
+            // sub-emitters. A world-space collision plane does not move with it.
+            const origin = ps.node.worldPosition;
+            Vec3.subtract(_minEventOffset, eventMin, origin);
+            Vec3.subtract(_maxEventOffset, eventMax, origin);
+            if (ps.collisionModule.enable && ps.collisionModule.usePlane) {
+                geometry.AABB.fromPoints(_emitterBounds, this.minPos, this.maxPos);
+                includeParticlePlaneProjection(_minEventOffset, _maxEventOffset, ps, _emitterBounds, this._runAnimateList.length > 0);
+            }
+            this.minPos.add(_minEventOffset);
+            this.maxPos.add(_maxEventOffset);
         }
         if (ancestors.size && !ps.renderer.useGPU && (ps._forceFieldModule?.enable || ps.collisionModule.enable)) {
             // The parent may trigger this system anywhere in its envelope.
@@ -351,10 +371,7 @@ export class ParticleCuller {
                     || ancestors.has(target) || sampled.has(target)) continue;
                 sampled.add(target);
                 const child = new ParticleCuller(target);
-                child.calculatePositions(ancestors);
-                const origin = target.node.worldPosition;
-                child.minPos.subtract(origin).add(parentMin);
-                child.maxPos.subtract(origin).add(parentMax);
+                child._calculatePositions(ancestors, parentMin, parentMax);
                 Vec3.min(this.minPos, this.minPos, child.minPos);
                 Vec3.max(this.maxPos, this.maxPos, child.maxPos);
             }

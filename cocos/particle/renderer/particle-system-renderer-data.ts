@@ -325,6 +325,6 @@ export default class ParticleSystemRenderer {
         this._particleSystem.processor.updateAlignSpace(this.alignSpace);
         this._particleSystem.processor.onInit(this._particleSystem);
         this._particleSystem.processor.onEnable();
-        (this._particleSystem as any).bindModule();
+        this._particleSystem._onProcessorChanged();
     }
 }

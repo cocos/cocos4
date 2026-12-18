@@ -49,7 +49,7 @@ import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function
 import ParticleSystemRenderer from './renderer/particle-system-renderer-data';
 import TrailModule from './renderer/trail';
 import { ParticleSystemRendererBase } from './renderer/particle-system-renderer-base';
-import type { Particle } from './particle';
+import type { IParticleModule, Particle } from './particle';
 import { PARTICLE_MODULE_PROPERTY } from './particle';
 import { TransformBit } from '../scene-graph/node-enum';
 import { Camera } from '../render-scene/scene';
@@ -444,18 +444,16 @@ export class ParticleSystem extends ModelRenderer {
     @displayOrder(17)
     @tooltip('i18n:particle_system.aabbHalfX')
     get aabbHalfX (): number {
-        const res = this.getBoundingX();
-        if (res) {
-            return res;
-        } else {
-            return 0;
-        }
+        return this._boundingBox?.halfExtents.x ?? this._aabbHalfX;
     }
 
     set aabbHalfX (value: number) {
-        this.setBoundingX(value);
+        if (this._aabbHalfX === value) return;
+        this._aabbHalfX = value;
+        this._setBoundingExtent('x', value);
     }
 
+    // Store only authored extents. Zero keeps an axis automatic across cloning and reloads.
     @serializable
     private _aabbHalfX = 0;
 
@@ -467,16 +465,13 @@ export class ParticleSystem extends ModelRenderer {
     @displayOrder(17)
     @tooltip('i18n:particle_system.aabbHalfY')
     get aabbHalfY (): number {
-        const res = this.getBoundingY();
-        if (res) {
-            return res;
-        } else {
-            return 0;
-        }
+        return this._boundingBox?.halfExtents.y ?? this._aabbHalfY;
     }
 
     set aabbHalfY (value: number) {
-        this.setBoundingY(value);
+        if (this._aabbHalfY === value) return;
+        this._aabbHalfY = value;
+        this._setBoundingExtent('y', value);
     }
 
     @serializable
@@ -490,16 +485,13 @@ export class ParticleSystem extends ModelRenderer {
     @displayOrder(17)
     @tooltip('i18n:particle_system.aabbHalfZ')
     get aabbHalfZ (): number {
-        const res = this.getBoundingZ();
-        if (res) {
-            return res;
-        } else {
-            return 0;
-        }
+        return this._boundingBox?.halfExtents.z ?? this._aabbHalfZ;
     }
 
     set aabbHalfZ (value: number) {
-        this.setBoundingZ(value);
+        if (this._aabbHalfZ === value) return;
+        this._aabbHalfZ = value;
+        this._setBoundingExtent('z', value);
     }
 
     @serializable
@@ -690,9 +682,11 @@ export class ParticleSystem extends ModelRenderer {
         return this._limitVelocityOvertimeModule;
     }
 
-    public set limitVelocityOvertimeModule (val) {
-        if (!val) return;
-        this._limitVelocityOvertimeModule = val;
+    public set limitVelocityOvertimeModule (value: LimitVelocityOvertimeModule | null) {
+        const previous = this._limitVelocityOvertimeModule;
+        if (previous === value) return;
+        this._limitVelocityOvertimeModule = value;
+        this._replaceMotionModule(previous, value);
     }
 
     // rotation overtime module
@@ -763,14 +757,19 @@ export class ParticleSystem extends ModelRenderer {
     }
 
     public set forceFieldModule (value: ForceFieldModule | null) {
-        if (!value || value === this._forceFieldModule) return;
-        if (this._forceFieldModule) {
-            this.processor?.enableModule(this._forceFieldModule.name, false, this._forceFieldModule);
-            this._forceFieldModule.target = null;
-        }
+        const previous = this._forceFieldModule;
+        if (!value || value === previous) return;
         this._forceFieldModule = value;
-        value.bindTarget(this.processor);
-        this.processor?.enableModule(value.name, value.enable, value);
+        this._replaceMotionModule(previous, value);
+    }
+
+    private _replaceMotionModule (previous: IParticleModule | null, value: IParticleModule | null): void {
+        if (previous) previous.target = null;
+        value?.bindTarget(this.processor);
+        // The processor indexes modules by name. Replacing an enabled module in
+        // one pass also avoids sampling the bounds twice.
+        if (value?.enable) this.processor?.enableModule(value.name, true, value);
+        else if (previous?.enable) this.processor?.enableModule(previous.name, false, previous);
     }
 
     // noise module
@@ -939,7 +938,7 @@ export class ParticleSystem extends ModelRenderer {
         if (this._trailModule && !this.renderer.useGPU && this._trailModule.enable) {
             this._trailModule.onInit(this);
         }
-        this.bindModule();
+        this._onProcessorChanged();
         this._resetPosition();
 
         // this._system.add(this);
@@ -1000,10 +999,10 @@ export class ParticleSystem extends ModelRenderer {
     }
 
     /**
-     * @en Bind module to particle processor.
-     * @zh 把模块绑定到粒子更新函数上。
+     * @engineInternal
+     * @mangle
      */
-    private bindModule (): void {
+    public _onProcessorChanged (): void {
         if (this._colorOverLifetimeModule) this._colorOverLifetimeModule.bindTarget(this.processor);
         if (this._sizeOvertimeModule) this._sizeOvertimeModule.bindTarget(this.processor);
         if (this._rotationOvertimeModule) this._rotationOvertimeModule.bindTarget(this.processor);
@@ -1013,6 +1012,8 @@ export class ParticleSystem extends ModelRenderer {
         if (this._textureAnimationModule) this._textureAnimationModule.bindTarget(this.processor);
         if (this._noiseModule) this._noiseModule.bindTarget(this.processor);
         if (this._forceFieldModule) this._forceFieldModule.bindTarget(this.processor);
+        // The GPU ignores CPU-only modules, so its trajectory can differ from the CPU's.
+        if (this.renderCulling) this._calculateBounding(false);
     }
 
     // TODO: Fast forward current particle system by simulating particles over given period of time, then pause it.
@@ -1205,7 +1206,18 @@ export class ParticleSystem extends ModelRenderer {
         }
     }
 
-    private _calculateBounding (forceRefresh: boolean): void {
+    private _setBoundingExtent (axis: 'x' | 'y' | 'z', value: number): void {
+        if (!this._boundingBox || !this._culler) return;
+        if (value === 0) {
+            this._calculateBounding(false);
+            return;
+        }
+        this._boundingBox.halfExtents[axis] = value;
+        this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
+    }
+
+    /** @engineInternal */
+    public _calculateBounding (forceRefresh: boolean): void {
         const self = this;
         if (self._boundingBox) {
             if (!self._culler) {
@@ -1214,28 +1226,17 @@ export class ParticleSystem extends ModelRenderer {
             self._culler.calculatePositions();
             geometry.AABB.fromPoints(self._boundingBox, self._culler.minPos, self._culler.maxPos);
             if (forceRefresh) {
-                self.aabbHalfX = self._boundingBox.halfExtents.x;
-                self.aabbHalfY = self._boundingBox.halfExtents.y;
-                self.aabbHalfZ = self._boundingBox.halfExtents.z;
+                // The inspector's Reset Bounds action returns all axes to automatic.
+                self._aabbHalfX = self._aabbHalfY = self._aabbHalfZ = 0;
             } else {
-                if (self.aabbHalfX) {
-                    self.setBoundingX(self.aabbHalfX);
-                } else {
-                    self.aabbHalfX = self._boundingBox.halfExtents.x;
-                }
-
-                if (self.aabbHalfY) {
-                    self.setBoundingY(self.aabbHalfY);
-                } else {
-                    self.aabbHalfY = self._boundingBox.halfExtents.y;
-                }
-
-                if (self.aabbHalfZ) {
-                    self.setBoundingZ(self.aabbHalfZ);
-                } else {
-                    self.aabbHalfZ = self._boundingBox.halfExtents.z;
-                }
+                const extent = self._boundingBox.halfExtents;
+                if (self._aabbHalfX) extent.x = self._aabbHalfX;
+                if (self._aabbHalfY) extent.y = self._aabbHalfY;
+                if (self._aabbHalfZ) extent.z = self._aabbHalfZ;
+                self._culler.setBoundingBoxSize(extent);
             }
+            // Resampling already includes the emitter's current world position.
+            if (self._oldPos) self.node.getWorldPosition(self._oldPos);
             self._culler.clear();
         }
     }
@@ -1656,42 +1657,6 @@ export class ParticleSystem extends ModelRenderer {
         const i = this.bursts.indexOf(burst);
         if (i > -1) {
             this.bursts.splice(i, 1);
-        }
-    }
-
-    private getBoundingX (): number {
-        return this._aabbHalfX;
-    }
-
-    private getBoundingY (): number {
-        return this._aabbHalfY;
-    }
-
-    private getBoundingZ (): number {
-        return this._aabbHalfZ;
-    }
-
-    private setBoundingX (value: number): void {
-        if (this._boundingBox && this._culler) {
-            this._boundingBox.halfExtents.x = value;
-            this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
-            this._aabbHalfX = value;
-        }
-    }
-
-    private setBoundingY (value: number): void {
-        if (this._boundingBox && this._culler) {
-            this._boundingBox.halfExtents.y = value;
-            this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
-            this._aabbHalfY = value;
-        }
-    }
-
-    private setBoundingZ (value: number): void {
-        if (this._boundingBox && this._culler) {
-            this._boundingBox.halfExtents.z = value;
-            this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
-            this._aabbHalfZ = value;
         }
     }
 

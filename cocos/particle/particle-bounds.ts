@@ -1,9 +1,46 @@
-import { Mat4, RealCurve, RealInterpolationMode, Vec3 } from '../core';
+import { geometry, Mat4, RealCurve, RealInterpolationMode, Vec3 } from '../core';
 import CurveRange, { Mode } from './animator/curve-range';
 import { ParticleRenderMode, ParticleSpace } from './enum';
 import type { ParticleSystem } from './particle-system';
 
 const inverse = new Mat4();
+const planeTransform = new Mat4();
+const planeNormal = new Vec3();
+const planePoint = new Vec3();
+
+/** Include the instantaneous correction of event origins behind an infinite world-space plane.
+ * The input box contains world-axis offsets relative to this emitter's node. */
+export function includeParticlePlaneProjection (min: Vec3, max: Vec3, ps: ParticleSystem, emitter: geometry.AABB, hasAnimation: boolean): void {
+    const collision = ps.collisionModule;
+    // A finite plane rejects particles already behind its surface.
+    if (!collision.enable || !collision.usePlane || collision.planeSize.x > 0 || collision.planeSize.y > 0) return;
+    if (!hasAnimation && ps.startSpeed.isZero() && ps.gravityModifier.isZero()) return;
+
+    const n = Vec3.normalize(planeNormal, collision.planeNormal);
+    // An offset shape is transformed by the emitter even when born at an event.
+    const shape = ps._shapeModule;
+    const origin = shape?.enable
+        ? Vec3.transformMat4(planePoint, shape.position, ps.getParticleWorldMatrix(planeTransform))
+        : ps.node.worldPosition;
+    let distance = collision.planeDistance - Vec3.dot(n, origin);
+    if (distance > 0) {
+        // A sample at the node may already have been pushed onto the plane.
+        // In that case only add the extra penetration caused by the event offset.
+        Vec3.scaleAndAdd(planePoint, origin, n, distance).subtract(emitter.center);
+        const ext = emitter.halfExtents;
+        if (Math.abs(planePoint.x) <= ext.x && Math.abs(planePoint.y) <= ext.y && Math.abs(planePoint.z) <= ext.z) distance = 0;
+    }
+    const depth = distance - n.x * (n.x < 0 ? max.x : min.x)
+        - n.y * (n.y < 0 ? max.y : min.y) - n.z * (n.z < 0 ? max.z : min.z);
+    if (depth <= 0) return;
+    // For each axis, projection moves the far face most at the corner nearest
+    // the plane's negative side on the other two axes.
+    const dx = n.x * Math.max(0, depth - Math.abs(n.x) * (max.x - min.x));
+    const dy = n.y * Math.max(0, depth - Math.abs(n.y) * (max.y - min.y));
+    const dz = n.z * Math.max(0, depth - Math.abs(n.z) * (max.z - min.z));
+    min.add3f(Math.min(0, dx), Math.min(0, dy), Math.min(0, dz));
+    max.add3f(Math.max(0, dx), Math.max(0, dy), Math.max(0, dz));
+}
 
 // Include cubic control points, since the value can overshoot both keys.
 function curveMagnitude (curve: RealCurve): number {

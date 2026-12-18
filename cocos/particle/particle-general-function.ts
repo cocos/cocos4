@@ -31,6 +31,7 @@ import type { Particle } from './particle';
 export const particleEmitZAxis = new Vec3(0, 0, -1);
 
 interface IParticleDrag {
+    readonly name?: string;
     multiplyDragByParticleSize: boolean;
     multiplyDragByParticleVelocity: boolean;
 }
@@ -56,7 +57,7 @@ export function applyParticleDrag (p: Particle, settings: IParticleDrag, strengt
     } else {
         factor = Math.exp(-drag);
     }
-    p.scaleVelocityByDrag(factor);
+    p.scaleVelocityByDrag(factor, settings.name);
 }
 
 export function calculateTransform (systemSpace: number, moduleSpace: number, worldTransform: Mat4, outQuat: Quat): boolean {

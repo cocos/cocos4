@@ -40,20 +40,16 @@ import { Pass } from '../../render-scene';
 import { ParticleNoise } from '../noise';
 import { NoiseModule } from '../animator/noise-module';
 import { isCurveTwoValues } from '../particle-general-function';
-import { getParticleMeshExtent, getParticlePadding } from '../particle-bounds';
+import { getParticleMeshExtent, getParticlePadding, includeParticlePlaneProjection } from '../particle-bounds';
 import type { ParticleSystem } from '../particle-system';
 import type ParticleSystemRenderer from './particle-system-renderer-data';
 
-const frameStart = new Vec3();
-const collisionWorld = new Mat4();
-const collisionInverse = new Mat4();
 const _tempNodeScale = new Vec4();
 const _tempAttribUV = v3();
 const _tempWorldTrans = new Mat4();
 const _minOriginOffset = new Vec3();
 const _maxOriginOffset = new Vec3();
 const _originOffset = new Vec3();
-const _tempParentInverse = new Mat4();
 const _node_rot = new Quat();
 
 const _animModule = [
@@ -190,6 +186,11 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     private _defaultMat: Material | null = null;
     private _node_scale: Vec3;
     private _particleVertexData: PVData;
+    // A collision callback may prewarm another system before this pass resumes.
+    private readonly _collisionWorld = new Mat4();
+    private readonly _collisionInverse = new Mat4();
+    private readonly _parentInverse = new Mat4();
+    private readonly _frameStart = new Vec3();
     private readonly _contacts: Vec3[] = [];
     private _contactCount = 0;
     private _updateVersion = 0;
@@ -205,7 +206,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     private readonly _liveMin = new Vec3();
     private readonly _liveMax = new Vec3();
     private readonly _liveSize = new Vec3();
-    // Remaining lifetime of the last particle affected by spatial motion.
+    // Remaining lifetime of the last particle affected by spatial motion or drag.
     // A particle at zero remaining lifetime is still rendered for this frame.
     private _liveBoundsLifetime = -1;
     private _defaultTrailMat: Material | null = null;
@@ -332,6 +333,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             Vec3.max(_maxOriginOffset, _maxOriginOffset, _originOffset);
             maxLifetime = Math.max(maxLifetime, p.startLifetime);
         }
+        includeParticlePlaneProjection(_minOriginOffset, _maxOriginOffset, ps, emitterBounds, this._runAnimateList.length > 0);
         geometry.AABB.fromPoints(this._eventBounds, _minOriginOffset, _maxOriginOffset);
         this._eventBounds.center.add(emitterBounds.center);
         this._eventBounds.halfExtents.add(emitterBounds.halfExtents);
@@ -391,6 +393,11 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         }
 
         this.updateMaterialParams();
+        // Future emissions can leave the old sampled box before any live
+        // particle is available to extend it.
+        if ((name === PARTICLE_MODULE_NAME.LIMIT || name === PARTICLE_MODULE_NAME.FORCE_FIELD) && this._particleSystem?.renderCulling) {
+            this._particleSystem._calculateBounding(false);
+        }
     }
 
     public updateAlignSpace (space: number): void {
@@ -501,9 +508,9 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         let collide = dt > 0 && collision.enable && (collision.usePlane || collision.useColliders);
         let world: Mat4 | null = null;
         if (collide && ps.simulationSpace !== ParticleSpace.World) {
-            world = ps.getParticleWorldMatrix(collisionWorld);
+            world = ps.getParticleWorldMatrix(this._collisionWorld);
             collide = Mat4.determinant(world) !== 0;
-            if (collide) Mat4.invert(collisionInverse, world);
+            if (collide) Mat4.invert(this._collisionInverse, world);
         }
         if (collide) collision.prepare();
         const physics = collide && collision.useColliders ? director.getSystem('PHYSICS') as PhysicsSystem | undefined : undefined;
@@ -518,16 +525,18 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
 
             if (ps.node.parent) {
                 const r: Quat = ps.node.parent.worldRotation;
-                Mat4.fromQuat(_tempParentInverse, r);
-                _tempParentInverse.transpose();
+                Mat4.fromQuat(this._parentInverse, r);
+                this._parentInverse.transpose();
             }
         }
 
-        // Momentum persists after a field or collision module is switched off.
-        // Accumulate in simulation space during the existing particle pass.
-        const spatial = collide || (ps._forceFieldModule?.enable && ps._forceFieldModule.hasVolume);
+        // Drag at higher simulation rates can travel beyond the 60 Hz estimate.
+        // Keep tracking particles already affected when a module is switched off.
+        const limit = ps._limitVelocityOvertimeModule;
+        const trackMotion = collide || (ps._forceFieldModule?.enable && ps._forceFieldModule.hasVolume)
+            || (limit?.enable && limit.drag && !limit.drag.isZero());
         const remaining = this._liveBoundsLifetime - dt;
-        const trackBounds = ps.renderCulling && (spatial || remaining >= 0);
+        const trackBounds = ps.renderCulling && (trackMotion || remaining >= 0);
         if (trackBounds) {
             this._liveMin.set(Infinity, Infinity, Infinity);
             this._liveMax.set(-Infinity, -Infinity, -Infinity);
@@ -561,7 +570,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
                     this._gravity.w = 1.0;
                     if (!approx(gravityFactor, 0.0, EPSILON)) {
                         if (ps.node.parent) {
-                            this._gravity = this._gravity.transformMat4(_tempParentInverse);
+                            this._gravity = this._gravity.transformMat4(this._parentInverse);
                         }
                         this._gravity = this._gravity.transformMat4(this._localMat);
 
@@ -577,7 +586,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             p.velocityMultiplier = 1;
             Vec3.copy(p.ultimateVelocity, p.velocity);
 
-            if (collide) frameStart.set(p.position);
+            if (collide) this._frameStart.set(p.position);
             this._runAnimateList.forEach((value): void => {
                 value.animate(p, dt);
             });
@@ -585,7 +594,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             if (collide) {
                 this._contactCount = 0;
                 // Custom handlers also need contacts when no collision sub-emitter is configured.
-                collision.move(p, dt, world, collisionInverse, physics, frameStart, this._recordContact);
+                collision.move(p, dt, world, this._collisionInverse, physics, this._frameStart, this._recordContact);
                 for (let j = 0; j < this._contactCount && p.remainingLifetime >= 0; ++j) {
                     ps.onParticleCollision(p, this._contacts[j]);
                     // A handler can switch processors, re-enter simulation, or clear and
@@ -600,7 +609,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
                 Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
             }
             if (trackBounds) {
-                this._liveBoundsLifetime = spatial ? Math.max(this._liveBoundsLifetime, p.remainingLifetime) : remaining;
+                this._liveBoundsLifetime = trackMotion ? Math.max(this._liveBoundsLifetime, p.remainingLifetime) : remaining;
                 Vec3.min(this._liveMin, this._liveMin, p.position);
                 Vec3.max(this._liveMax, this._liveMax, p.position);
                 this._liveSize.x = Math.max(this._liveSize.x, Math.abs(p.size.x));
