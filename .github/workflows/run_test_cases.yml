@@ -1,7 +1,9 @@
 name: run test cases
 # Leave the legacy run name empty so GitHub uses its event-specific default.
 run-name: >-
-  ${{ github.event_name == 'schedule' && (github.event.schedule == '0 3 * * 1-5' && 'CCTest nightly · 03:00' || 'CCTest retry check · 05:00') ||
+  ${{ github.event_name == 'schedule' &&
+      (github.event.schedule == '17 3 * * 1-5' && 'CCTest nightly · 03:17' ||
+       github.event.schedule == '17 5 * * 1-5' && 'CCTest retry check · 05:17' || 'CCTest retry check · 07:17') ||
       github.event_name == 'workflow_dispatch' && 'CCTest manual · PR-TEST' ||
       (github.event.action == 'created' && github.event.issue.pull_request && github.event.comment.body == '@cocos-robot cctest' &&
        format('CCTest smart PR #{0}', github.event.issue.number)) || '' }}
@@ -9,9 +11,11 @@ run-name: >-
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 3 * * 1-5'
+    - cron: '17 3 * * 1-5'
       timezone: Asia/Shanghai
-    - cron: '0 5 * * 1-5'
+    - cron: '17 5 * * 1-5'
+      timezone: Asia/Shanghai
+    - cron: '17 7 * * 1-5'
       timezone: Asia/Shanghai
   pull_request:
   issue_comment:
@@ -670,8 +674,9 @@ jobs:
               };
               const job = await get('common/private/job/getStatusById?id=' + id);
               if (job?.id !== id || job.planId !== 'PR-TEST' || job.editorVersion !== ref ||
-                  (job.projectName && job.projectName !== 'test-cases') ||
-                  !['PASS','FAIL'].includes(job.status) || !/^\d+$/.test(job.planStamp) ||
+                  (job.projectName && job.projectName !== 'test-cases')) throw Error('Unexpected CCTest job');
+              if (job.status === 'RUNNING') return { status: 'RUNNING' };
+              if (!['PASS','FAIL'].includes(job.status) || !/^\d+$/.test(job.planStamp) ||
                   !Array.isArray(job.platforms) || !job.platforms.length) throw Error('Job not confirmed terminal');
               const config = await get('planConfig/PR-TEST/' + job.planStamp + '/testConfig.json');
               if (config.planId !== job.planId || config.projectName !== 'test-cases') throw Error('Wrong frozen plan');
@@ -725,7 +730,8 @@ jobs:
                 job: id, status: failed ? 'FAIL' : 'PASS', rows, incomplete: [] };
             }
 
-            // Aggregate both scheduled runs. A check without tests must not replace a real report.
+            const retrySlots = [5, 7];
+            // Aggregate all scheduled runs. A check without tests must not replace a real report.
             async function inspect(runs, date, current = false) {
               const state = { complete: {}, busy: {}, partial: {}, slot: 0 };
               for (const run of runs.filter(r => localDay(r.created_at) === date)) {
@@ -770,13 +776,16 @@ jobs:
                       job.steps.length === 0 && !artifact(os)) continue;
                   // A completed Actions job alone is not evidence that the remote devices stopped.
                   const pending = result?.pending || result?.job || await dispatchId(run, key, job, step);
+                  // A later retry for this group gets a fresh ID. Conflicting IDs in one slot remain unsafe.
+                  const prior = state.partial[key];
+                  const newerRetry = prior && retrySlots.includes(s?.slot) && s.slot > prior.slot;
                   if (!s || s.head !== state.selection.head || s.testSha !== state.selection.testSha ||
                       !uuid.test(pending) || (result?.job && result.job !== pending) ||
-                      (state.partial[key] && state.partial[key].pending !== pending)) {
+                      (prior && prior.pending !== pending && !newerRetry)) {
                     state.busy[key] = run.id;
                     core.warning(os + ' dispatch could not be confirmed for run ' + run.id + '. Deferring retry.');
                   } else {
-                    state.partial[key] = { run: run.id, pending, reportedFailure: result?.reportedFailure };
+                    state.partial[key] = { run: run.id, slot: s.slot ?? 3, pending, reportedFailure: result?.reportedFailure };
                   }
                 }
               }
@@ -791,11 +800,15 @@ jobs:
 
             if (['schedule', 'workflow_dispatch'].includes(context.eventName)) {
               const scheduled = context.eventName === 'schedule';
-              const slot = scheduled ? Number(context.payload.schedule.split(' ')[1]) : null;
+              const [minute, slot] = scheduled ? context.payload.schedule.split(' ', 2).map(Number) : [null, null];
+              const retry = retrySlots.includes(slot);
+              const slotTime = scheduled ? '0' + slot + ':' + minute : null;
               const now = Date.now();
               const day = localDay(now);
-              const cutoff = scheduled ? Date.parse(day + 'T06:00:00+08:00') : null;
-              const summary = core.summary.addHeading('PR-TEST · ' + (scheduled ? day + ' · 0' + slot + ':00 Shanghai' : 'manual'));
+              const deadline = '09:00';
+              const cutoff = scheduled ? Date.parse(day + 'T' + deadline + ':00+08:00') : null;
+              const cutoffPassed = () => scheduled && Date.now() >= cutoff;
+              const summary = core.summary.addHeading('PR-TEST · ' + (scheduled ? day + ' · ' + slotTime + ' Shanghai' : 'manual'));
 
               let runs = [];
               try {
@@ -807,8 +820,8 @@ jobs:
               if (scheduled) {
                 const current = runs.find(r => r.id === context.runId) ??
                   (await actions.getWorkflowRun({ ...repo, run_id: context.runId })).data;
-                if (![3,5].includes(slot) || localDay(current.created_at) !== day || Number(process.env.GITHUB_RUN_ATTEMPT) > 1 ||
-                    now < Date.parse(day + 'T0' + slot + ':00:00+08:00')) {
+                if (minute !== 17 || (slot !== 3 && !retry) || localDay(current.created_at) !== day ||
+                    Number(process.env.GITHUB_RUN_ATTEMPT) > 1 || now < Date.parse(day + 'T' + slotTime + ':00+08:00')) {
                   throw Error('Stale scheduled event. Use Run workflow for an independent manual run.');
                 }
               }
@@ -817,14 +830,17 @@ jobs:
               const today = await inspect(runs, scheduled ? day : null, true);
               const duplicate = scheduled && today.slot >= slot;
               let recovered;
-              // Recover evidence before considering runner availability. A busy runner can still have a finished report.
-              if (slot === 5 && !duplicate && Date.now() < cutoff) {
+              // Even a late or out-of-order trigger can recover a report without starting a new test.
+              if ((retry && !duplicate) || cutoffPassed()) {
                 for (const [key, os, platforms] of hosts) {
                   const partial = today.partial[key];
                   if (!partial || today.complete[key] || today.busy[key]) continue;
                   try {
                     const result = await recoverReport(partial.pending, key, platforms, today.selection);
-                    if (result) {
+                    if (result?.status === 'RUNNING') {
+                      partial.running = true;
+                      today.busy[key] = partial.run;
+                    } else if (result) {
                       if (partial.reportedFailure) result.status = 'FAIL';
                       today.complete[key] = { run: partial.run, result };
                       recovered ??= {};
@@ -836,9 +852,8 @@ jobs:
                   }
                 }
               }
-              const expired = scheduled && Date.now() >= cutoff;
               // Give existing PR runs priority. Only defer the affected runner group.
-              if (scheduled && !expired && !duplicate && Object.keys(today.complete).length < hosts.length) {
+              if (scheduled && !cutoffPassed() && !duplicate && Object.keys(today.complete).length < hosts.length) {
                 try {
                   for (const status of ['queued', 'in_progress']) {
                     const { data } = await actions.listWorkflowRuns({ ...workflow, status, per_page: 30 });
@@ -853,6 +868,7 @@ jobs:
                 } catch { core.warning('Unable to check other PR queues. Runner allocation is managed by GitHub.'); }
               }
 
+              const expired = cutoffPassed();
               const targets = [];
               const errors = [];
               for (const [key, os] of hosts) {
@@ -863,13 +879,15 @@ jobs:
                   status = done.result.status + ' · verified report';
                   if (recovered?.[key]) status += ' (recovered from CCTest)';
                   if (done.result.status === 'FAIL') errors.push(os + ' already reported test failures');
+                } else if (today.partial[key]?.running) {
+                  status = 'CCTest still running';
                 } else if (busy) {
                   status = 'queued, running or awaiting confirmation';
-                  if (slot === 5 && !runs.some(r => r.id === busy && r.status !== 'completed')) {
+                  if (retry && !runs.some(r => r.id === busy && r.status !== 'completed')) {
                     errors.push(os + ' has no verified report and cannot safely retry');
                   }
                 } else if (expired || duplicate) {
-                  status = expired ? '06:00 cutoff passed' : 'already dispatched in this slot';
+                  status = expired ? deadline + ' cutoff passed' : 'already dispatched in this slot';
                 } else {
                   targets.push(key);
                   status = today.partial[key] ? 'retry missing coverage' : 'run full suite';
@@ -890,7 +908,7 @@ jobs:
               if (!targets.length) {
                 if (recovered) publish({ ...today.selection, targets, slot, cutoff }, recovered);
                 await summary.write();
-                if (expired && Object.keys(today.complete).length < hosts.length) core.setFailed('06:00 cutoff · full reports unavailable');
+                if (expired && Object.keys(today.complete).length < hosts.length) core.setFailed(deadline + ' cutoff · full reports unavailable');
                 else if (errors.length) core.setFailed(errors.join('. '));
                 return;
               }
@@ -926,6 +944,11 @@ jobs:
               summary.addRaw('\n\nEngine ' + selection.head + '\n\nTest project ' + selection.testSha +
                 '\n\nPrevious reports · ' + (Object.keys(selection.previous).join(', ') || 'none'));
               await summary.write();
+              // Resolving revisions and reading baselines can take us past the dispatch deadline.
+              if (cutoffPassed()) {
+                if (recovered) publish({ ...selection, targets: [], slot, cutoff }, recovered);
+                return core.setFailed(deadline + ' cutoff reached during selection. No new tests dispatched.');
+              }
               publish({ ...selection, targets, slot, cutoff }, recovered);
               return;
             }
@@ -1203,9 +1226,9 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
-            // Re-running only failed jobs can bypass the selector. Let 05:00 own retries.
+            // Re-running only failed jobs can bypass the selector. Let the two scheduled checks own retries.
             if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1) throw Error('Use Run workflow for an independent manual run.');
-            if (Date.now() >= JSON.parse(process.env.SELECTION).cutoff) throw Error('06:00 passed while waiting for a runner');
+            if (Date.now() >= JSON.parse(process.env.SELECTION).cutoff) throw Error('09:00 cutoff passed while waiting for a runner');
 
       - &check_pr
         name: Check the requested PR revision
@@ -1288,12 +1311,12 @@ jobs:
       - &run_cases
         name: Run test cases
         id: run_test_cases
-        timeout-minutes: 100
+        # Both self-hosted groups also share this step with manual and PR runs.
+        timeout-minutes: ${{ github.event_name == 'schedule' && 240 || 100 }}
         uses: actions/github-script@v7
         with:
           script: |
             const { plan, ref, index, cutoff } = JSON.parse(process.env.SELECTION);
-            if (cutoff && Date.now() >= cutoff) throw Error('Nightly cutoff reached before scheduling');
             const windows = process.platform === 'win32';
             const indexes = windows ? index : '0,2,4';
             const devices = windows ? 'E:\\cctest\\devices.json' : '/Users/admin/Documents/cctest/devices.json';
@@ -1340,6 +1363,7 @@ jobs:
               pending = lines.pop();
               lines.forEach(stdline);
             };
+            if (cutoff && Date.now() >= cutoff) throw Error('Nightly cutoff reached before scheduling');
             await exec.exec('scheduler', ['cicd', '-p', plan, '-v', ref, '-g', 'PR-TEST', '-i', indexes,
               '-d', devices, '-r', 'https://cctest.cocos.org'], { listeners: { stdout } });
             if (pending) stdline(pending);
