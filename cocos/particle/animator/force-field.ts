@@ -259,7 +259,7 @@ export class ForceFieldModule extends ParticleModuleBase {
         if (distance < start || distance >= end) return;
         const attenuation = ((end - distance) / (end - start)) ** Math.max(0, this.falloff);
         const age = p.startLifetime > 0 ? clamp01(1 - p.remainingLifetime / p.startLifetime) : 0;
-        const rand = pseudoRandom(p.randomSeed);
+        const rand = pseudoRandom(p.randomSeed ^ ParticleModuleRandSeed.FORCE_FIELD);
         const velocity = this._velocity;
         const initial = this._initial;
         if (this._transform) {
@@ -318,8 +318,8 @@ export class ForceFieldModule extends ParticleModuleBase {
         const axis = this._axis.set(0, 1, 0);
         const { x, y } = this.rotationRandomness;
         if (x || y) {
-            const tiltX = (pseudoRandom(seed ^ ParticleModuleRandSeed.VELOCITY_X) - 0.5) * Math.PI * clamp01(x);
-            const tiltZ = (pseudoRandom(seed ^ ParticleModuleRandSeed.VELOCITY_Z) - 0.5) * Math.PI * clamp01(y);
+            const tiltX = (pseudoRandom(seed ^ ParticleModuleRandSeed.FORCE_FIELD_ROTATION_X) - 0.5) * Math.PI * clamp01(x);
+            const tiltZ = (pseudoRandom(seed ^ ParticleModuleRandSeed.FORCE_FIELD_ROTATION_Z) - 0.5) * Math.PI * clamp01(y);
             axis.set(Math.sin(tiltX), Math.cos(tiltX) * Math.cos(tiltZ), Math.cos(tiltX) * Math.sin(tiltZ));
         }
         const target = Vec3.cross(this._targetVelocity, axis, this._offset);
