@@ -1,3 +1,4 @@
+import { radicalInverse } from '../../sampling/low-discrepancy.mjs';
 import { learnLocalKernels, fitLocalReadout } from './fit-local-transport.mjs';
 import { sampleLocalTransport } from './local-refinement.mjs';
 import { localTransportFormat, localStride, validateLocalTransport } from './local-transport-worker.mjs';
@@ -223,17 +224,6 @@ function createRandom(seed) {
     };
 }
 
-function halton(index, base) {
-    let scale = 1;
-    let value = 0;
-    while (index > 0) {
-        scale /= base;
-        value += (index % base) * scale;
-        index = Math.floor(index / base);
-    }
-    return value;
-}
-
 function sampleLights(proxy, trainingCount, heldoutCount, random) {
     const { min, max } = proxy.lightDomain;
     const clearance = proxy.surfaceBias * 16;
@@ -251,7 +241,7 @@ function sampleLights(proxy, trainingCount, heldoutCount, random) {
         }
     }
     for (let index = 1; lights.length < trainingCount && index <= trainingCount * 40; ++index) {
-        const point = toDomain([halton(index, 2), halton(index, 3), halton(index, 5)]);
+        const point = toDomain([radicalInverse(index, 2), radicalInverse(index, 3), radicalInverse(index, 5)]);
         if (!proxy.nearSurface(point, clearance)) lights.push(point);
     }
     const required = trainingCount + heldoutCount;
@@ -276,7 +266,7 @@ function sampleEmitterPoses(proxy, { lightKind, trainingCount, heldoutCount }, r
     if (lightKind === 'directional') {
         return Array.from({ length: trainingCount + heldoutCount }, (_, index) => {
             if (index >= trainingCount) return sphereDirection(random(), random());
-            return axisDirections[index] ?? sphereDirection(halton(index + 1, 2), halton(index + 1, 3));
+            return axisDirections[index] ?? sphereDirection(radicalInverse(index + 1, 2), radicalInverse(index + 1, 3));
         });
     }
 
@@ -289,8 +279,8 @@ function sampleEmitterPoses(proxy, { lightKind, trainingCount, heldoutCount }, r
             return [...point, ...sphereDirection(random(), random()), narrowest * random(), random()];
         }
         const sequenceIndex = index + 1;
-        const forward = axisDirections[index] ?? sphereDirection(halton(sequenceIndex, 7), halton(sequenceIndex, 11));
-        return [...point, ...forward, narrowest * halton(sequenceIndex, 13), halton(sequenceIndex, 17)];
+        const forward = axisDirections[index] ?? sphereDirection(radicalInverse(sequenceIndex, 7), radicalInverse(sequenceIndex, 11));
+        return [...point, ...forward, narrowest * radicalInverse(sequenceIndex, 13), radicalInverse(sequenceIndex, 17)];
     });
 }
 
@@ -920,7 +910,7 @@ export function samplePilotField(proxy, positions, count = 12, maximumBounces = 
     const domain = proxy.lightDomain;
     const samples = [];
     for (let i = 1; samples.length < count && i <= count * 40; ++i) {
-        const unit = [halton(i, 2), halton(i, 3), halton(i, 5)];
+        const unit = [radicalInverse(i, 2), radicalInverse(i, 3), radicalInverse(i, 5)];
         const world = unit.map((value, axis) => domain.min[axis] + value * (domain.max[axis] - domain.min[axis]));
         if (!proxy.nearSurface(world, proxy.surfaceBias * 16)) samples.push(world);
     }

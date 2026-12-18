@@ -61,18 +61,20 @@ async function main() {
         throw new Error('Usage: node scripts/build-neural-probe-worker.cjs [--check | --minigame <build-dir> [--check]]');
     }
     const root = path.resolve(__dirname, '../cocos/gi/light-probe/neural');
-    // The test runner and Creator consume the typed decoder, while Node 18
-    // and the standalone Worker need its dependency-free ESM equivalent.
+    // Keep self-contained arithmetic identical in the engine, Worker and Node tools.
     const ts = require('typescript');
-    const decoder = await fs.readFile(path.join(root, 'local-transport.ts'), 'utf8');
-    const js = generatedHeader + ts.transpileModule(decoder, {
-        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020, newLine: ts.NewLineKind.LineFeed },
-    }).outputText;
-    const kernel = path.join(root, 'local-transport-worker.mjs');
-    if (args.includes('--check') || minigame) {
-        if (await fs.readFile(kernel, 'utf8') !== js) throw new Error('Neural probe decoder is stale. Regenerate the Worker.');
-    } else {
-        await fs.writeFile(kernel, js);
+    const check = args.includes('--check') || minigame;
+    for (const name of ['local-transport', '../../geometry/ray-intersection']) {
+        const input = await fs.readFile(path.join(root, name + '.ts'), 'utf8');
+        const js = generatedHeader + ts.transpileModule(input, {
+            compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020, newLine: ts.NewLineKind.LineFeed },
+        }).outputText;
+        const kernel = path.join(root, name + '-worker.mjs');
+        if (check) {
+            if (await fs.readFile(kernel, 'utf8') !== js) throw new Error('Stale Worker module: ' + kernel);
+        } else {
+            await fs.writeFile(kernel, js);
+        }
     }
     const entry = '\0neural-probe-worker';
     const bundle = await rollup({

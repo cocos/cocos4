@@ -1,4 +1,5 @@
 import type { Vec3 } from '../../../core';
+import { intersectsRayBounds, intersectsSegmentTriangle } from '../../geometry/ray-intersection';
 import { findSurfaceBlockers, findSurfaceBlockerSteps } from './surface-blockers';
 import { findSurfaceProbeMask, findSurfaceProbeMaskSteps } from './probe-surface-mask';
 import { finishProbeVisibilityWork } from './probe-visibility';
@@ -30,23 +31,34 @@ export function createExactProbeVisibility (
         throw new RangeError('Invalid neural probe receiver geometry.');
     }
 
+    // Query scratch is local to this field. The synchronous segment test never
+    // yields, even when called by an incremental mask generator.
     const stack: number[] = [];
+    const start = [0, 0, 0];
+    const delta = [0, 0, 0];
+    const inverse = [0, 0, 0];
     const surfaceMasks = new Map<string, Uint32Array | null>();
     const query: RuntimeProbeVisibility = (probeIndex, receiver): boolean => {
         const probe = positions[probeIndex];
         if (!probe) return false;
-        const origin = [probe.x, probe.y, probe.z];
-        const direction = [receiver.x - probe.x, receiver.y - probe.y, receiver.z - probe.z];
-        const distance = Math.hypot(direction[0], direction[1], direction[2]);
+        start[0] = probe.x;
+        start[1] = probe.y;
+        start[2] = probe.z;
+        delta[0] = receiver.x - start[0];
+        delta[1] = receiver.y - start[1];
+        delta[2] = receiver.z - start[2];
+        const distance = Math.hypot(delta[0], delta[1], delta[2]);
         if (!Number.isFinite(distance)) return false;
         if (distance <= surfaceBias) return true;
-        const inverse = direction.map((axis) => (axis ? 1 / axis : 0));
+        inverse[0] = delta[0] ? 1 / delta[0] : 0;
+        inverse[1] = delta[1] ? 1 / delta[1] : 0;
+        inverse[2] = delta[2] ? 1 / delta[2] : 0;
         const epsilon = 0.5 * surfaceBias / distance;
         let queued = 1;
         stack[0] = 0;
         while (queued) {
             const node = stack[--queued];
-            if (!crossesBox(bounds, node * 6, origin, inverse, epsilon)) continue;
+            if (!intersectsRayBounds(start, inverse, bounds, node * 6, epsilon, 1 - epsilon)) continue;
             const link = node * 4;
             if (links[link + 2] >= 0) {
                 stack[queued++] = links[link + 3];
@@ -54,7 +66,8 @@ export function createExactProbeVisibility (
                 continue;
             }
             for (let triangle = links[link]; triangle < links[link + 1]; ++triangle) {
-                if (crossesTriangle(triangles, triangle * 9, origin, direction, epsilon)) return false;
+                const offset = triangle * 9;
+                if (intersectsSegmentTriangle(start, delta, triangles, offset, triangles, offset + 3, epsilon)) return false;
             }
         }
         return true;
@@ -110,7 +123,9 @@ export function createExactProbeVisibility (
             direction[1] = point.y - probe.y;
             direction[2] = point.z - probe.z;
             const distance = Math.hypot(direction[0], direction[1], direction[2]);
-            return distance > surfaceBias && crossesTriangle(triangles, triangle * 9, from, direction, 0.5 * surfaceBias / distance);
+            const offset = triangle * 9;
+            return distance > surfaceBias
+                && intersectsSegmentTriangle(from, direction, triangles, offset, triangles, offset + 3, 0.5 * surfaceBias / distance);
         };
         const visible = (point: Readonly<Vec3>): boolean => query(probeIndex, point);
         const args = [geometry, origin, edgeU, edgeV, probe, triangleOccludes, visible, resolution] as const;
@@ -130,59 +145,4 @@ export function createExactProbeVisibility (
     );
     query.readBakedReceiver = readReceiverVisibilityCache(receiverCache, positions, geometry);
     return query;
-}
-
-function crossesBox (bounds: Float32Array, offset: number, origin: number[], inverse: number[], epsilon: number): boolean {
-    let entry = epsilon;
-    let exit = 1 - epsilon;
-    for (let axis = 0; axis < 3; ++axis) {
-        const min = bounds[offset + axis];
-        const max = bounds[offset + axis + 3];
-        const coordinate = origin[axis];
-        const scale = inverse[axis];
-        if (!scale) {
-            if (coordinate < min || coordinate > max) return false;
-            continue;
-        }
-        const a = (min - coordinate) * scale;
-        const b = (max - coordinate) * scale;
-        entry = Math.max(entry, Math.min(a, b));
-        exit = Math.min(exit, Math.max(a, b));
-        if (entry > exit) return false;
-    }
-    return true;
-}
-
-function crossesTriangle (
-    triangles: Float32Array,
-    offset: number,
-    origin: number[],
-    direction: number[],
-    epsilon: number,
-): boolean {
-    const ux = triangles[offset + 3];
-    const uy = triangles[offset + 4];
-    const uz = triangles[offset + 5];
-    const vx = triangles[offset + 6];
-    const vy = triangles[offset + 7];
-    const vz = triangles[offset + 8];
-    const [dx, dy, dz] = direction;
-    const hx = dy * vz - dz * vy;
-    const hy = dz * vx - dx * vz;
-    const hz = dx * vy - dy * vx;
-    const determinant = ux * hx + uy * hy + uz * hz;
-    if (determinant === 0) return false;
-    const rx = origin[0] - triangles[offset];
-    const ry = origin[1] - triangles[offset + 1];
-    const rz = origin[2] - triangles[offset + 2];
-    const inverse = 1 / determinant;
-    const u = (rx * hx + ry * hy + rz * hz) * inverse;
-    if (u < -1e-7 || u > 1 + 1e-7) return false;
-    const qx = ry * uz - rz * uy;
-    const qy = rz * ux - rx * uz;
-    const qz = rx * uy - ry * ux;
-    const v = (dx * qx + dy * qy + dz * qz) * inverse;
-    if (v < -1e-7 || u + v > 1 + 1e-7) return false;
-    const t = (vx * qx + vy * qy + vz * qz) * inverse;
-    return t > epsilon && t < 1 - epsilon;
 }

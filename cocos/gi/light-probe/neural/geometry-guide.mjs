@@ -1,3 +1,4 @@
+import { radicalInverse } from '../../sampling/low-discrepancy.mjs';
 import { buildTriangleProxy } from './geometry.mjs';
 import {
     boxReceiverRayCount, checkedProbeBounceCount, coarsePlanarRayCount, defaultProbeBounceCount, defaultProbeRayCount, planarBounceCount,
@@ -36,15 +37,6 @@ function normalized(vector) {
     const length = Math.hypot(...vector);
     if (!(length > 1e-8)) throw new RangeError('Geometry guide requires a nonzero light direction.');
     return vector.map(component => component / length);
-}
-
-function radicalInverse(index, base) {
-    let result = 0;
-    for (let factor = 1 / base; index > 0; factor /= base) {
-        result += index % base * factor;
-        index = Math.floor(index / base);
-    }
-    return result;
 }
 
 // Rotate the downward-facing cone onto the beam without switching reference axes
