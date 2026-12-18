@@ -431,6 +431,7 @@ module.exports = link(mixin({
         blur: 'A non-negative float specifying the level of shadow blur.',
     },
     limitVelocityOvertimeModule: {
+        drag: 'Applies drag after limiting speed. Set Dampen to 0 to use drag alone.',
         limitX: 'Minimum speed along X-axis',
         limitY: 'Minimum speed along Y-axis',
         limitZ: 'Minimum speed along Z-axis',

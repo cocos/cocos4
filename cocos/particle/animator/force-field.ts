@@ -29,6 +29,7 @@ import { deserializeTag, SerializationInput } from '../../core/data';
 import { ParticleModuleRandSeed, ParticleSpace } from '../enum';
 import { Particle, ParticleModuleBase, PARTICLE_MODULE_NAME } from '../particle';
 import { getParticlePadding } from '../particle-bounds';
+import { applyParticleDrag } from '../particle-general-function';
 import type { ParticleSystem } from '../particle-system';
 import CurveRange, { Mode } from './curve-range';
 import { ForceFieldVolume } from './force-field-volume';
@@ -283,28 +284,19 @@ export class ForceFieldModule extends ParticleModuleBase {
             this._rotate(p.randomSeed, this.rotationSpeed.evaluate(age, rand), blend(rotation, attenuation, dt));
         }
 
-        let drag = this.drag.evaluate(age, rand) * dt * attenuation;
-        if (drag > 0) {
-            if (this.multiplyDragByParticleSize) {
-                drag *= Math.max(Math.abs(p.size.x), Math.abs(p.size.y), p.particleSystem?.startSize3D ? Math.abs(p.size.z) : 0);
-            }
-            // Integrate linear or quadratic drag without reversing at large dt.
-            velocity.multiplyScalar(this.multiplyDragByParticleVelocity ? 1 / (1 + drag * velocity.length()) : Math.exp(-drag));
-        }
+        const delta = velocity.subtract(initial);
+        if (this._transform) Vec3.transformMat4Normal(delta, delta, this._toSimulation);
+        p.addBaseVelocity(delta);
+        applyParticleDrag(p, this, this.drag.evaluate(age, rand) * attenuation, dt, this._transform ? this._toField : undefined);
 
         const attraction = this.vectorFieldAttraction.evaluate(age, rand);
         if (attraction > 0 && this._volumeReady) {
             const v = this.shape === ForceFieldShape.Cylinder ? 0.5 + offset.y / this.length : 0.5 + offset.y / (2 * end);
             const target = this._volume.sample(this._targetVelocity, 0.5 + offset.x / (2 * end), v, 0.5 + offset.z / (2 * end));
             target.multiplyScalar(this.vectorFieldSpeed.evaluate(age, rand));
-            Vec3.lerp(velocity, velocity, target, blend(attraction, attenuation, dt));
+            if (this._transform) Vec3.transformMat4Normal(target, target, this._toSimulation);
+            p.addBaseVelocity(target.subtract(p.velocity).multiplyScalar(blend(attraction, attenuation, dt)));
         }
-
-        // Keep any non-persistent component of ultimateVelocity intact.
-        const delta = velocity.subtract(initial);
-        if (this._transform) Vec3.transformMat4Normal(delta, delta, this._toSimulation);
-        p.velocity.add(delta);
-        p.ultimateVelocity.add(delta);
     }
 
     private _distance (offset: Vec3): number {

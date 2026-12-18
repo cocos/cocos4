@@ -73,6 +73,7 @@ export function getParticlePadding (
 
     let speed = 0;
     let steer = false;
+    const fieldDrag = !!active && magnitude(field.drag) > 0;
     const fieldLocal = active && field.space !== ParticleSpace.World;
     if (active) {
         const direction = Math.hypot(magnitude(field.directionX), magnitude(field.directionY), magnitude(field.directionZ));
@@ -81,7 +82,7 @@ export function getParticlePadding (
         const vector = field.volumeTexture && magnitude(field.vectorFieldAttraction) > 0;
         if (rotation) speed += magnitude(field.rotationSpeed);
         if (vector) speed += Math.sqrt(3) * magnitude(field.vectorFieldSpeed);
-        steer = rotation || !!vector || magnitude(field.drag) > 0;
+        steer = rotation || !!vector || fieldDrag;
     }
 
     const velocity = ps?._velocityOvertimeModule;
@@ -91,9 +92,8 @@ export function getParticlePadding (
         let incoming = magnitude(ps.startSpeed) + 9.8 * lifetime * magnitude(ps.gravityModifier);
         const force = ps._forceOvertimeModule;
         if (force?.enable) incoming += lifetime * Math.hypot(magnitude(force.x), magnitude(force.y), magnitude(force.z));
-        // Limits and impacts persist the change to effective velocity. The next
-        // field step can then act on an impulse caused by animated velocity.
-        if (velocity?.enable && (reflect || ps._limitVelocityOvertimeModule?.enable)) {
+        // Drag, limits and impacts all persist changes to the composed velocity.
+        if (velocity?.enable && (fieldDrag || reflect || ps._limitVelocityOvertimeModule?.enable)) {
             incoming += Math.hypot(magnitude(velocity.x), magnitude(velocity.y), magnitude(velocity.z));
         }
         const simLocal = ps.simulationSpace !== ParticleSpace.World;

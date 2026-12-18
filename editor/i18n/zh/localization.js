@@ -422,6 +422,7 @@ module.exports = link(mixin({
         blur: '阴影的模糊程度',
     },
     limitVelocityOvertimeModule: {
+        drag: '在限速后施加阻力。将 Dampen 设为 0 可单独使用阻力。',
         limitX: 'X 轴方向上的速度下限',
         limitY: 'Y 轴方向上的速度下限',
         limitZ: 'Z 轴方向上的速度下限',

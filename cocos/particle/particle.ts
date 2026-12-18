@@ -37,6 +37,12 @@ export class Particle {
     public ultimateVelocity: Vec3;
     public velocityMultiplier = 1;
 
+    /** Add a force in base-velocity units after VelocityOvertime has applied its speed modifier. */
+    public addBaseVelocity (delta: Vec3): void {
+        this.velocity.add(delta);
+        Vec3.scaleAndAdd(this.ultimateVelocity, this.ultimateVelocity, delta, this.velocityMultiplier);
+    }
+
     /** Persist only the change to effective velocity, expressed in base-velocity units. */
     public setEffectiveVelocity (value: Vec3): void {
         if (this.velocityMultiplier !== 0) {
@@ -128,8 +134,8 @@ export const PARTICLE_MODULE_ORDER = [
     'sizeModule',
     'colorModule',
     'forceModule',
-    'forceFieldModule',
     'velocityModule',
+    'forceFieldModule',
     'limitModule',
     'rotationModule',
     'textureModule',

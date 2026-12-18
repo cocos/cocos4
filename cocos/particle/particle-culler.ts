@@ -108,7 +108,8 @@ export class ParticleCuller {
         this._updateList.clear();
         this._animateList.clear();
         _animModule.forEach((val: string): void => {
-            if ((val === '_forceFieldModule' || val === '_noiseModule') && this._particleSystem.renderer.useGPU) return;
+            if ((val === '_forceFieldModule' || val === '_noiseModule' || val === '_limitVelocityOvertimeModule')
+                && this._particleSystem.renderer.useGPU) return;
             const pm = this._particleSystem[val] as IParticleModule;
             if (pm && pm.enable) {
                 if (pm.needUpdate) {

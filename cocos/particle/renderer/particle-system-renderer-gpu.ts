@@ -223,8 +223,8 @@ export default class ParticleSystemRendererGPU extends ParticleSystemRendererBas
     }
 
     public enableModule (name: string, val: boolean, pm: IParticleModule): void {
-        // Force fields are CPU-only, including when enabled from scripts.
-        if (name === PARTICLE_MODULE_NAME.FORCE_FIELD) return;
+        // These modules are CPU-only, including when enabled from scripts.
+        if (name === PARTICLE_MODULE_NAME.FORCE_FIELD || name === PARTICLE_MODULE_NAME.LIMIT) return;
         const mat: Material | null = this._particleSystem?.getMaterialInstance(0) || this._defaultMat;
         if (!mat) {
             return;
