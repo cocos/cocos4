@@ -1,5 +1,8 @@
 apply plugin: 'com.android.library'
 
+def googleBillingEnabled = project.findProperty("PROP_ENABLE_GOOGLE_BILLING")?.toBoolean()
+def googlePlayGamesEnabled = project.findProperty("PROP_ENABLE_GOOGLE_PLAY_GAMES")?.toBoolean()
+
 android {
     compileSdkVersion PROP_COMPILE_SDK_VERSION.toInteger()
     namespace 'com.cocos.lib'
@@ -21,11 +24,11 @@ android {
         manifest.srcFile "AndroidManifest.xml"
     }
 
-    if(project.hasProperty("PROP_ENABLE_GOOGLE_BILLING") && project.PROP_ENABLE_GOOGLE_BILLING.toBoolean()) {
+    if (googleBillingEnabled) {
         sourceSets.main.java.srcDirs += ["../java/vendor/billing"]
     }
 
-    if(project.hasProperty("PROP_ENABLE_GOOGLE_PLAY_GAMES") && project.PROP_ENABLE_GOOGLE_PLAY_GAMES.toBoolean()) {
+    if (googlePlayGamesEnabled) {
         sourceSets.main.java.srcDirs += ["../java/vendor/play"]
     }
 
@@ -45,10 +48,10 @@ android {
 
 dependencies {
     api fileTree(include: ['*.jar'], dir: '../java/libs')
-    if(project.hasProperty("PROP_ENABLE_GOOGLE_BILLING") && project.PROP_ENABLE_GOOGLE_BILLING.toBoolean()) {
-        implementation "com.android.billingclient:billing:7.1.0"
+    if (googleBillingEnabled) {
+        implementation "com.android.billingclient:billing:8.+"
     }
-    if(project.hasProperty("PROP_ENABLE_GOOGLE_PLAY_GAMES") && project.PROP_ENABLE_GOOGLE_PLAY_GAMES.toBoolean()) {
+    if (googlePlayGamesEnabled) {
         implementation "com.google.android.gms:play-services-games-v2:+"
     }
 }
