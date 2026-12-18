@@ -22,9 +22,9 @@
  THE SOFTWARE.
 */
 
+import { MINIGAME, PREVIEW } from 'internal:constants';
 import type { ProbeSolver } from './runtime/probe-solver';
 import { copySurfacePayload } from '../cache/surface/asset';
-import { MINIGAME, PREVIEW } from 'internal:constants';
 import { Vec3, warn } from '../../core';
 import { director, Director } from '../../game/director';
 import type { Node } from '../../scene-graph/node';

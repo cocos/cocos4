@@ -31,7 +31,17 @@ export function findSurfaceProbeMask (
     pointIsVisible: (point: Readonly<Vec3>) => boolean,
     resolution: 32 | 64,
 ): Uint32Array | null {
-    return finishProbeVisibilityWork(findSurfaceProbeMaskSteps(geometry, origin, edgeU, edgeV, probe, triangleOccludes, pointIsVisible, resolution, false));
+    return finishProbeVisibilityWork(findSurfaceProbeMaskSteps(
+        geometry,
+        origin,
+        edgeU,
+        edgeV,
+        probe,
+        triangleOccludes,
+        pointIsVisible,
+        resolution,
+        false,
+    ));
 }
 
 export function* findSurfaceProbeMaskSteps (

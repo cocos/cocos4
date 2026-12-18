@@ -22,8 +22,8 @@
  THE SOFTWARE.
 */
 
-import type { ProbeSolver } from '../runtime/probe-solver';
 import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
+import type { ProbeSolver } from '../runtime/probe-solver';
 import type { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
 import { Vec3, warn } from '../../../core';

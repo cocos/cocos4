@@ -22,9 +22,9 @@
  THE SOFTWARE.
 */
 
-import { copySurfaceCacheBytes } from '../cache/surface/asset';
 import { EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, NODEJS, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
+import { copySurfaceCacheBytes } from '../cache/surface/asset';
 import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
 import assetManager from '../../asset/asset-manager/asset-manager';
