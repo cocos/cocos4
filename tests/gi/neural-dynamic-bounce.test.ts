@@ -8,7 +8,7 @@ import { director } from '../../cocos/game/director';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { createDynamicProbeBounce } from '../../cocos/gi/light-probe/neural/dynamic-bounce';
-import { meterProbeExposure, ProbeExposure, sampleLight } from '../../cocos/gi/light-probe/neural/light-sources';
+import { meterProbeExposure, ProbeExposure, ProbeLightBatch, sampleLight } from '../../cocos/gi/light-probe/neural/light-sources';
 import type { ProbeLight } from '../../cocos/gi/light-probe/neural/light-sources';
 import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
@@ -232,6 +232,59 @@ function meter (field: ProbeExposure, lights: ProbeLight[], scales: number[] = [
         getLightIndirectScale: (light) => scales[lights.indexOf(light)] ?? 1,
     });
 }
+
+test('a probe batch meters each lamp once, invalidates rejected lamps and respects legacy exposure settings', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const previousHDR = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const light = lamp.addComponent(PointLight);
+        light.luminousFlux = 100000;
+        light.range = 15;
+        const volume = { node: lamp, automaticProbeExposure: true, matchSceneExposure: true, getLightIndirectScale: jest.fn(() => 0.25) };
+        const bounds: ProbeBounds = { min: [-12, 0, -12], max: [12, 6, 12] };
+        const read = jest.fn((source: ProbeLight, scale: number) => sampleLight(source, bounds, scale));
+        const getBounds = jest.fn((): ProbeBounds | null => bounds);
+        const batch = new ProbeLightBatch(volume, getBounds, read);
+        batch.sync([]);
+        expect(getBounds).not.toHaveBeenCalled();
+        batch.sync([light]);
+        const raw = sampleLight(light, bounds, 0.25)!;
+        expect(batch.sample(light, 0)!.tint[0]).toBeCloseTo(raw.tint[0] * meterProbeExposure(scene, light, bounds)!);
+        expect(read).toHaveBeenCalledTimes(1);
+        read.mockReturnValueOnce(null);
+        batch.sync([light]);
+        expect(batch.sample(light, 0)).toBeNull();
+        expect(batch.exposure!.scale(light)).toBe(0);
+        expect(volume.getLightIndirectScale).toHaveBeenCalledTimes(2);
+        batch.sync([light]);
+        expect(batch.exposure!.scale(light)).toBeGreaterThan(1);
+        batch.sync([]);
+        expect(batch.exposure!.scale(light)).toBe(0);
+        expect(getBounds).toHaveBeenCalledTimes(1);
+        volume.matchSceneExposure = false;
+        batch.sync([light]);
+        expect(batch.exposure).toBeUndefined();
+        expect(batch.sample(light, 0)).toEqual(raw);
+        volume.matchSceneExposure = true;
+        getBounds.mockReturnValueOnce(null);
+        batch.sync([light]);
+        batch.sync([light]);
+        expect(batch.exposure).toBeNull();
+        expect(getBounds).toHaveBeenCalledTimes(2);
+        expect(batch.sample(light, 0)).toEqual(raw);
+        pipeline.isHDR = false;
+        batch.sync([light]);
+        expect(batch.exposure).toBeUndefined();
+        pipeline.isHDR = true;
+        batch.sync([light]);
+        expect(batch.exposure!.scale(light)).toBeGreaterThan(1);
+    } finally {
+        pipeline.isHDR = previousHDR;
+        cleanup();
+    }
+});
 
 test('probe exposure keeps lamp types independent and never locks in an inactive or zero-output light', () => {
     const { scene, lamp, cleanup } = createFixture();

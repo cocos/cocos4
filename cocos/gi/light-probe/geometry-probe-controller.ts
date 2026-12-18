@@ -24,7 +24,6 @@
 
 import { MINIGAME, PREVIEW } from 'internal:constants';
 import { Vec3, warn } from '../../core';
-import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
 import { director, Director } from '../../game/director';
 import type { Node } from '../../scene-graph/node';
 import type { Scene } from '../../scene-graph/scene';
@@ -36,8 +35,8 @@ import { prepareReceiverVisibility } from './neural/receiver-visibility';
 import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './neural/geometry-guide-client';
 import type { ProbeGeometryPose, ProbeGeometryStatistics } from './neural/geometry-guide-client';
 import type { ProbeGeometryBackendName, ProbeGeometryResidentResult } from './neural/geometry-gpu-contract';
-import { lightKind, ProbeExposure, ProbeLightSources, sampleLight } from './neural/light-sources';
-import type { ProbeLight, ProbeLightSample } from './neural/light-sources';
+import { equalPoses, equalValues, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from './neural/light-sources';
+import type { ProbeLight } from './neural/light-sources';
 import { accumulateProbeLighting, nominalProbeSpacing, ProbeLocalReceivers } from './neural/local-receivers';
 import { ProbeBounceBlend, ProbeBounceStage } from './neural/probe-bounce-stage';
 import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from './neural/probe-worker';
@@ -108,8 +107,7 @@ interface GeometryLayout {
 }
 
 interface GeometryField extends GeometryLayout {
-    exposure?: ProbeExposure | null;
-    diffuseReflectance?: number;
+    lightBatch: ProbeLightBatch;
     scene: Scene;
     client: ProbeGeometryGuideClient;
     data: LightProbesData;
@@ -136,16 +134,6 @@ const batchSize = 12;
 const legacyComponent = 'cc.NeuralProbeVolume';
 const legacyActive = 'An enabled NeuralProbeVolume already provides lighting on this node.';
 const staleLayout = 'Saved probe positions are outside the volume. An automatic layout is active.';
-
-function equalValues (a: ArrayLike<number>, b: ArrayLike<number>): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; ++i) if (a[i] !== b[i]) return false;
-    return true;
-}
-
-function equalPoses (a: ProbeGeometryPose, b: ProbeGeometryPose): boolean {
-    return a.range === b.range && a.aperture?.radiusSquared === b.aperture?.radiusSquared && equalValues(a.input, b.input);
-}
 
 export class GeometryProbeController {
     private _state: GeometryProbeRuntimeState = { phase: 'idle' };
@@ -290,7 +278,19 @@ export class GeometryProbeController {
                 data,
                 input,
                 snapshot: retained,
-                diffuseReflectance: snapshot.diffuseReflectance,
+                lightBatch: new ProbeLightBatch(
+                    this.volume,
+                    () => {
+                        // A geometry solver sharing an authored neural volume's domain
+                        // must keep its legacy scale for older assets.
+                        const paired = this.volume.lightDomain && this.volume.node.getComponent(legacyComponent) as {
+                            automaticProbeExposure?: boolean;
+                        } | null;
+                        return paired?.automaticProbeExposure === false ? null : input.bounds;
+                    },
+                    (light, scale) => sampleLight(light, input.bounds, this.volume.indirectIntensity * scale, true, true),
+                    snapshot.diffuseReflectance,
+                ),
                 positions,
                 origin,
                 scale,
@@ -468,22 +468,10 @@ export class GeometryProbeController {
         const obsolete = new Set(field.lights.keys());
         const scene = this.volume.node.scene;
         const lights = this.lightSources.collect(scene, this.volume.lights);
-        if (!this.volume.automaticProbeExposure || !getPipelineSceneData().isHDR) {
-            field.exposure = undefined;
-        } else if (field.exposure === undefined && lights.length) {
-            // A runtime geometry solver sharing an authored neural volume's domain
-            // also shares its units, including the legacy scale of older assets.
-            const paired = this.volume.lightDomain && this.volume.node.getComponent(legacyComponent) as { automaticProbeExposure?: boolean } | null;
-            field.exposure = paired?.automaticProbeExposure !== false
-                ? new ProbeExposure(scene, field.input.bounds, field.diffuseReflectance) : null;
-        }
-        const read = (light: ProbeLight, scale: number): ProbeLightSample | null => (
-            sampleLight(light, field.input.bounds, this.volume.indirectIntensity * scale, true, true)
-        );
-        const batch = field.exposure?.sync(lights, read, this.volume);
+        field.lightBatch.sync(lights);
         for (let i = 0; i < lights.length; ++i) {
             const light = lights[i];
-            const sampled = batch ? batch[i] : read(light, this.volume.getLightIndirectScale(light));
+            const sampled = field.lightBatch.sample(light, i);
             if (!sampled) continue;
             obsolete.delete(light);
             const pose = { input: sampled.input, kind: lightKind(light), range: sampled.range, aperture: sampled.aperture };
@@ -704,7 +692,7 @@ export class GeometryProbeController {
             if (!publisher || !current() || field.client.backend !== 'webgpu-resident') return false;
             this.syncLights(field);
             // Do not reweight a stale resident batch after another lamp joined.
-            if (field.exposure && (field.lights.size !== batch.length
+            if (field.lightBatch.exposure && (field.lights.size !== batch.length
                 || batch.some(([light, sample]) => field.lights.get(light) !== sample))) return true;
             for (const [index, [light, sample]] of batch.entries()) {
                 if (field.lights.get(light) === sample) sample.residentPose = poses[index];
@@ -747,7 +735,7 @@ export class GeometryProbeController {
         if (!field.dirty) return;
         // Keep the last complete field until the new lamp's first bounce.
         // An explicitly empty light list still clears the field immediately.
-        if (field.exposure && field.data.hasRuntimeCoefficients) {
+        if (field.lightBatch.exposure && field.data.hasRuntimeCoefficients) {
             const resident = field.client.backend === 'webgpu-resident';
             for (const sample of field.lights.values()) {
                 if (resident ? !sample.residentPose : !sample.result) return;

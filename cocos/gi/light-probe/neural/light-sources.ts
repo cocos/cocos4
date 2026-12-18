@@ -162,6 +162,18 @@ export interface ProbeLightSample {
     aperture?: ProbeSpotAperture;
 }
 
+type LightPose = Pick<ProbeLightSample, 'range' | 'aperture'> & { input: readonly number[] };
+
+export function equalValues (a: ArrayLike<number>, b: ArrayLike<number>): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; ++i) if (a[i] !== b[i]) return false;
+    return true;
+}
+
+export function equalPoses (a: LightPose, b: LightPose): boolean {
+    return a.range === b.range && a.aperture?.radiusSquared === b.aperture?.radiusSquared && equalValues(a.input, b.input);
+}
+
 /**
  * The stored SH and local transport weights assume unit on-axis intensity.
  * A cone covers (1 - cos(halfAngle)) / 2 of a sphere. Average the finite
@@ -224,6 +236,44 @@ function cameraExposure (scene: Scene | null): number {
 
 type ReadLight = (light: ProbeLight, scale: number) => ProbeLightSample | null;
 
+interface LightVolume {
+    readonly node: { readonly scene: Scene | null };
+    readonly automaticProbeExposure: boolean;
+    readonly matchSceneExposure?: boolean;
+    getLightIndirectScale(light: ProbeLight): number;
+}
+
+/** One batch per field so a replacement can warm up while the old field is still visible. */
+export class ProbeLightBatch {
+    // A null meter remembers a legacy volume's opt-out until metering is reset.
+    public exposure?: ProbeExposure | null;
+    private samples?: readonly (ProbeLightSample | null)[];
+
+    constructor (
+        private readonly volume: LightVolume,
+        private readonly bounds: () => ProbeBounds | null,
+        private readonly read: ReadLight,
+        private readonly diffuseReflectance?: number,
+    ) {}
+
+    public sync (lights: readonly ProbeLight[]): void {
+        const { volume } = this;
+        if (!volume.automaticProbeExposure || volume.matchSceneExposure === false || !getPipelineSceneData().isHDR) {
+            this.exposure = undefined;
+        } else if (this.exposure === undefined && lights.length) {
+            const bounds = this.bounds();
+            this.exposure = bounds && new ProbeExposure(volume.node.scene, bounds, this.diffuseReflectance);
+        }
+        // Even an empty list must invalidate the previous metering revision.
+        this.samples = this.exposure?.sync(lights, this.read, volume);
+    }
+
+    public sample (light: ProbeLight, index: number): ProbeLightSample | null {
+        // A rejected metered sample is final. Only unmetered fields read lazily.
+        return this.samples ? this.samples[index] : this.read(light, this.volume.getLightIndirectScale(light));
+    }
+}
+
 /** Meter only samples which can contribute to this field, before publishing any tint. */
 export class ProbeExposure {
     private readonly references: number[] = [];
@@ -245,7 +295,7 @@ export class ProbeExposure {
     public sync (
         lights: readonly ProbeLight[],
         read: ReadLight,
-        volume: { getLightIndirectScale(light: ProbeLight): number },
+        volume: Pick<LightVolume, 'getLightIndirectScale'>,
     ): readonly (ProbeLightSample | null)[] {
         const { references, weights, samples } = this;
         ++this.revision;

@@ -26,7 +26,6 @@ import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import type { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
 import { Vec3, warn } from '../../../core';
-import { getPipelineSceneData } from '../../../rendering/pipeline-scene-data-utils';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
 import { capturePointShadowScene } from '../neural-scene';
 import type { NeuralSceneCapture } from '../neural-scene';
@@ -43,7 +42,7 @@ import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './geometry-gui
 import type { ProbeGeometryStatistics } from './geometry-guide-client';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
-import { isEmittingProbeLight, lightKind, ProbeExposure, ProbeLightSources, sampleLight } from './light-sources';
+import { equalPoses, equalValues, isEmittingProbeLight, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from './light-sources';
 import type { ProbeLight, ProbeLightSample } from './light-sources';
 import { accumulateProbeLighting, NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from './local-receivers';
 import type { LocalReceiverLight } from './local-receivers';
@@ -150,9 +149,8 @@ interface LoadedProbeModels {
 }
 
 interface ActiveField {
-    exposure?: ProbeExposure;
+    lightBatch: ProbeLightBatch;
     lightScale: (light: ProbeLight) => number;
-    diffuseReflectance?: number;
     data: LightProbesData | null;
     models: Map<ProbeLightKind, ActiveModel>;
     samples: Map<ProbeLight, LightSample>;
@@ -195,14 +193,6 @@ function queueTraining (run: () => Promise<LoadedProbeModels | null>): Promise<L
     const training = trainingTail.then(run);
     trainingTail = training.then(() => undefined, () => undefined);
     return training;
-}
-
-function samePose (a: LightPose, b: LightPose): boolean {
-    return a.range === b.range && a.aperture?.radiusSquared === b.aperture?.radiusSquared && same(a.input, b.input);
-}
-
-function same (a: readonly number[], b: readonly number[]): boolean {
-    return a.length === b.length && a.every((value, i) => value === b[i]);
 }
 
 function calculateCoefficients (field: ActiveField): Float32Array | null {
@@ -295,7 +285,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         if (!field.data || !field.dirty) return;
         // A newly enabled lamp can lower the gain of existing ones before
         // its own first result arrives. Publish the new combination together.
-        if (field.exposure && field.hasBaseLight) {
+        if (field.lightBatch.exposure && field.hasBaseLight) {
             for (const [light, sample] of field.samples) {
                 if (sample.current && !sample.predicted && !field.models.get(lightKind(light))?.failed) return;
             }
@@ -356,26 +346,13 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     function syncSamples (field: ActiveField, lights: ProbeLight[]): void {
-        if (!volume.automaticProbeExposure || !volume.matchSceneExposure || !getPipelineSceneData().isHDR) {
-            field.exposure = undefined;
-        } else if (!field.exposure && lights.length) {
-            field.exposure = new ProbeExposure(volume.node.scene, volume.getProbePlacement(), field.diffuseReflectance);
-        }
-        const read = (light: ProbeLight, scale: number): ProbeLightSample | null => {
-            const item = field.models.get(lightKind(light));
-            if (!item || (item.failed && !field.geometryGuide)) return null;
-            // Local transport evaluates the actual source-to-surface distance. Like
-            // geometry, it can illuminate the volume from outside the training box.
-            const useRange = !!field.geometryGuide || item.model.format === localTransportFormat;
-            return sampleLight(light, item.model.lightDomain, volume.indirectIntensity * scale, useRange, volume.matchSceneExposure);
-        };
-        const sampled = field.exposure?.sync(lights, read, volume);
+        field.lightBatch.sync(lights);
         const remaining = new Set(field.samples.keys());
         let membershipChanged = false;
         for (let i = 0; i < lights.length; ++i) {
             const light = lights[i];
             remaining.delete(light);
-            const next = sampled ? sampled[i] : read(light, volume.getLightIndirectScale(light));
+            const next = field.lightBatch.sample(light, i);
             const existing = field.samples.get(light);
             if (!existing) {
                 if (next) {
@@ -394,15 +371,15 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 }
                 continue;
             }
-            if (!existing.current && existing.predicted && !samePose(existing.predicted, next)) {
+            if (!existing.current && existing.predicted && !equalPoses(existing.predicted, next)) {
                 existing.predicted = undefined;
             }
             const previous = existing.current;
             if (!previous) membershipChanged = true;
-            if (!previous || !same(previous.tint, next.tint)) {
+            if (!previous || !equalValues(previous.tint, next.tint)) {
                 field.dirty = true;
                 field.receiverLightsEnabled = undefined;
-            } else if (field.receiverLightsEnabled && !samePose(previous, next)) {
+            } else if (field.receiverLightsEnabled && !equalPoses(previous, next)) {
                 field.receiverLightsEnabled = undefined;
             }
             existing.current = next;
@@ -422,7 +399,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     function matchesPose (field: ActiveField, request: ProbeEvaluation): boolean {
         const { sample, light, epoch } = request;
         return field.samples.get(light) === sample && sample.epoch === epoch && !!sample.current
-            && samePose(sample.current, request);
+            && equalPoses(sample.current, request);
     }
 
     async function evaluateGroup (
@@ -490,7 +467,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     if (field.samples.get(light) !== sample || !sample.current || sample.epoch !== epoch) return false;
                     const matched = matchesPose(field, request);
                     const last = sample.predicted;
-                    if (!matched && last && samePose(last, sample.current)) return false;
+                    if (!matched && last && equalPoses(last, sample.current)) return false;
                     // Accept a completed first bounce even on a slow device. A moving lamp can
                     // otherwise invalidate every result before a single one reaches the screen.
                     if (last) {
@@ -568,7 +545,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         for (const [light, sample] of field.samples) {
             const { current, predicted } = sample;
             if (current && lightKind(light) === kind
-                && (!predicted || predicted.partial || !samePose(predicted, current))) {
+                && (!predicted || predicted.partial || !equalPoses(predicted, current))) {
                 const { input, range, outsideModel, aperture } = current;
                 batch.push({ light, sample, input, range, outsideModel, aperture, epoch: sample.epoch });
             }
@@ -606,7 +583,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     if (!radiance) continue;
                     if (!radiance.every(Number.isFinite)) throw new Error('Neural probe inference produced non-finite coefficients.');
                     const last = sample.predicted;
-                    if (field.geometryGuide && last?.partial && samePose(last, group[index])) {
+                    if (field.geometryGuide && last?.partial && equalPoses(last, group[index])) {
                         sample.blend ??= new ProbeBounceBlend();
                         sample.blend.accept(last, last, last.radiance, radiance, false);
                     } else if (last && kind !== 'directional') {
@@ -1217,7 +1194,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const model = ordered[0];
             const positions = model.placement.positions;
             for (const artifact of ordered) {
-                if (!artifact.placement.positions.every((point, index) => same(point, positions[index]))) {
+                if (!artifact.placement.positions.every((point, index) => equalValues(point, positions[index]))) {
                     throw new Error('Neural probe models must share the same probe positions.');
                 }
                 const inference = scenePreview ? createCPUProbeInference(artifact) : createProbeInference(artifact);
@@ -1260,10 +1237,22 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             }
             const next: ActiveField = {
                 data: null,
-                diffuseReflectance: model.geometry.diffuseReflectance,
+                lightBatch: new ProbeLightBatch(
+                    volume,
+                    () => volume.getProbePlacement(),
+                    (light, scale) => {
+                        const item = next.models.get(lightKind(light));
+                        if (!item || (item.failed && !next.geometryGuide)) return null;
+                        // Local transport evaluates the actual source-to-surface distance. Like
+                        // geometry, it can illuminate the volume from outside the training box.
+                        const useRange = !!next.geometryGuide || item.model.format === localTransportFormat;
+                        return sampleLight(light, item.model.lightDomain, volume.indirectIntensity * scale, useRange, volume.matchSceneExposure);
+                    },
+                    model.geometry.diffuseReflectance,
+                ),
                 // During retraining both fields can be live. Each bounce must
                 // use the same calibration as its own static probe samples.
-                lightScale: (light): number => volume.getLightIndirectScale(light) * (next.exposure?.scale(light) ?? 1),
+                lightScale: (light): number => volume.getLightIndirectScale(light) * (next.lightBatch.exposure?.scale(light) ?? 1),
                 models,
                 samples: new Map(),
                 coefficients: new Float32Array(model.layers[3]),
@@ -1557,7 +1546,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     return {
-        exposureScale (light): number { return active?.exposure?.scale(light) ?? 1; },
+        exposureScale (light): number { return active?.lightBatch.exposure?.scale(light) ?? 1; },
         get state (): Readonly<NeuralProbeRuntimeState> { return state; },
         getSourceLights: sources,
         getContributingLights (): readonly Light[] {
