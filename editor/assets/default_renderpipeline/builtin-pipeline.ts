@@ -392,15 +392,20 @@ class ForwardLighting {
         camera: renderer.scene.Camera,
         light: renderer.scene.SpotLight,
         index: number,
-    ): void {
+        reusableCSMId?: number,
+    ): string {
         const size = ppl.pipelineSceneData.shadows.size;
+        const prefix = reusableCSMId === undefined ? 'SpotShadow' : 'Shadow';
+        const id = reusableCSMId ?? index;
+        const shadowMap = `${prefix}Map${id}`;
         const shadowPass = ppl.addRenderPass(size.x, size.y, 'default');
-        shadowPass.name = `SpotLightShadowPass${index}`;
-        shadowPass.addRenderTarget(`SpotShadowMap${index}`, LoadOp.CLEAR, StoreOp.STORE, new Color(1, 1, 1, 1));
-        shadowPass.addDepthStencil(`SpotShadowDepth${index}`, LoadOp.CLEAR, StoreOp.DISCARD);
+        shadowPass.name = reusableCSMId === undefined ? `SpotLightShadowPass${index}` : 'SpotlightShadowPass';
+        shadowPass.addRenderTarget(shadowMap, LoadOp.CLEAR, StoreOp.STORE, new Color(1, 1, 1, 1));
+        shadowPass.addDepthStencil(`${prefix}Depth${id}`, LoadOp.CLEAR, StoreOp.DISCARD);
         shadowPass.addQueue(rendering.QueueHint.NONE, 'shadow-caster')
             .addScene(camera, rendering.SceneFlags.OPAQUE | rendering.SceneFlags.MASK | rendering.SceneFlags.SHADOW_CASTER)
             .useLightFrustum(light);
+        return shadowMap;
     }
     public addSpotlightShadowPasses(
         ppl: rendering.BasicPipeline,
@@ -448,13 +453,13 @@ class ForwardLighting {
         // the preceding light has been accumulated, keeping the main shadow map intact.
         for (let i = firstLight; i < this.shadowEnabledSpotLights.length; ++i) {
             const light = this.shadowEnabledSpotLights[i];
-            this._addSpotlightShadowPass(ppl, camera, light, 0);
+            const shadowMap = this._addSpotlightShadowPass(ppl, camera, light, 0);
             pass = ppl.addMultisampleRenderPass(viewport.width, viewport.height, samples, 0, 'default');
             pass.name = 'SpotlightWithShadowMap';
             pass.setViewport(viewport);
             pass.addRenderTarget(colorName, LoadOp.LOAD, StoreOp.STORE);
             pass.addDepthStencil(depthStencilName, LoadOp.LOAD, StoreOp.STORE);
-            pass.addTexture('SpotShadowMap0', 'cc_spotShadowMap');
+            pass.addTexture(shadowMap, 'cc_spotShadowMap');
             this.addQueue(pass, rendering.QueueHint.BLEND, 'forward-add')
                 .addScene(camera, rendering.SceneFlags.BLEND, light);
         }
@@ -468,7 +473,7 @@ class ForwardLighting {
         colorName: string,
         depthStencilName: string,
         depthStencilStoreOp: gfx.StoreOp,
-        id: number, // window id
+        reusableCSMId: number | undefined,
         width: number,
         height: number,
         camera: renderer.scene.Camera,
@@ -479,16 +484,8 @@ class ForwardLighting {
         this._addLightQueues(camera, pass);
 
         let count = 0;
-        const shadowMapSize = ppl.pipelineSceneData.shadows.size;
         for (const light of this.shadowEnabledSpotLights) {
-            const shadowPass = ppl.addRenderPass(shadowMapSize.x, shadowMapSize.y, 'default');
-            shadowPass.name = 'SpotlightShadowPass';
-            // Reuse csm shadow map
-            shadowPass.addRenderTarget(`ShadowMap${id}`, LoadOp.CLEAR, StoreOp.STORE, new Color(1, 1, 1, 1));
-            shadowPass.addDepthStencil(`ShadowDepth${id}`, LoadOp.CLEAR, StoreOp.DISCARD);
-            shadowPass.addQueue(rendering.QueueHint.NONE, 'shadow-caster')
-                .addScene(camera, rendering.SceneFlags.OPAQUE | rendering.SceneFlags.MASK | rendering.SceneFlags.SHADOW_CASTER)
-                .useLightFrustum(light);
+            const shadowMap = this._addSpotlightShadowPass(ppl, camera, light, 0, reusableCSMId);
 
             // Add spot-light pass
             // Save last RenderPass to the `pass` variable
@@ -502,7 +499,7 @@ class ForwardLighting {
             pass.setViewport(viewport);
             pass.addRenderTarget(colorName, LoadOp.LOAD);
             pass.addDepthStencil(depthStencilName, LoadOp.LOAD, storeOp);
-            pass.addTexture(`ShadowMap${id}`, 'cc_spotShadowMap');
+            pass.addTexture(shadowMap, 'cc_spotShadowMap');
             const queue = this.addQueue(pass, rendering.QueueHint.BLEND, 'forward-add');
             queue.addScene(
                 camera,
@@ -1123,10 +1120,12 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         this._buildForwardMainLightPass(pass, cameraConfigs,
             id, camera, colorName, depthStencilName, firstStoreOp, mainLight);
 
-        // Forward Lighting (Additive Lights)
+        // The transparent pass after SSR still samples the main shadow map.
+        // Reuse the first spot shadow slot instead of overwriting that map.
+        const reusableCSMId = cameraConfigs.enableSSR && cameraConfigs.enableMainLightShadowMap ? undefined : id;
         pass = this.forwardLighting
             .addLightPasses(colorName, depthStencilName, depthStencilStoreOp,
-                id, width, height, camera, cameraConfigs.renderViewport, ppl, pass);
+                reusableCSMId, width, height, camera, cameraConfigs.renderViewport, ppl, pass);
 
         return pass;
     }

@@ -3271,13 +3271,19 @@ export function WebGL2CmdFuncBlitTexture (
     regionIndices.sort((a, b): number => regions[a].srcSubres.mipLevel - regions[b].srcSubres.mipLevel);
 
     const { mask: srcMask, attachment: srcAttachment } = blitInfo(FormatInfos[src.format]);
-    const { mask: dstMask, attachment: dstAttachment } = blitInfo(FormatInfos[dst.format]);
+    const { attachment: dstAttachment } = blitInfo(FormatInfos[dst.format]);
+    const depthBlit = srcAttachment !== WebGLConstants.COLOR_ATTACHMENT0;
 
     if (cache.glReadFramebuffer !== srcFramebuffer) {
         gl.bindFramebuffer(WebGLConstants.READ_FRAMEBUFFER, srcFramebuffer);
         cache.glReadFramebuffer = srcFramebuffer;
     }
 
+    // The shared blit FBOs may still have color attachments with a different
+    // sample count or size. Keep depth blits isolated from color blits.
+    if (depthBlit) {
+        gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, WebGLConstants.COLOR_ATTACHMENT0, WebGLConstants.RENDERBUFFER, null);
+    }
     if (src.glTexture) {
         gl.framebufferTexture2D(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, src.glTarget, src.glTexture, srcMip);
     } else {
@@ -3295,6 +3301,9 @@ export function WebGL2CmdFuncBlitTexture (
     } else {
         if (cache.glFramebuffer !== dstFramebuffer) {
             bindDrawFramebuffer(gl, dstFramebuffer, cache);
+        }
+        if (depthBlit) {
+            gl.framebufferRenderbuffer(WebGLConstants.DRAW_FRAMEBUFFER, WebGLConstants.COLOR_ATTACHMENT0, WebGLConstants.RENDERBUFFER, null);
         }
         if (dst.glTexture) {
             gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, dstAttachment, dst.glTarget, dst.glTexture, dstMip);
@@ -3329,9 +3338,8 @@ export function WebGL2CmdFuncBlitTexture (
         );
     }
 
-    // These blit FBOs are shared. A lingering multisampled depth attachment
-    // would make a subsequent single-sample color blit incomplete.
-    if (srcMask & WebGLConstants.DEPTH_BUFFER_BIT) {
+    // Detach depth here so ordinary color blits need no extra GL calls.
+    if (depthBlit) {
         gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, WebGLConstants.RENDERBUFFER, null);
         if (!isSwapchain) {
             gl.framebufferRenderbuffer(WebGLConstants.DRAW_FRAMEBUFFER, dstAttachment, WebGLConstants.RENDERBUFFER, null);

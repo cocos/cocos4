@@ -1664,8 +1664,8 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
             }
             this._compiler.compile(renderGraph);
         }
-        // Track live resources after culling, also in builds without the debug compiler.
-        // Resolve targets and sampled textures need not appear as raster attachments.
+        // Release builds skip the compiler. Track live resources here in both builds,
+        // collecting attachments and resolve targets during the existing hash traversal.
         const used = this._resourceUses;
         used.clear();
         for (const v of renderGraph.v()) {
@@ -1682,21 +1682,12 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
             if (DEBUG && !renderGraph.getValid(v)) {
                 continue;
             }
-            for (const name of renderGraph.value(type, v).computeViews.keys()) {
+            const pass = renderGraph.value(type, v);
+            for (const name of pass.computeViews.keys()) {
                 used.add(name);
             }
             if (type === RenderGraphValue.RasterPass) {
-                const pass = renderGraph.value(type, v);
-                for (const name of pass.rasterViews.keys()) {
-                    used.add(name);
-                }
-                const subpassGraph = pass.subpassGraph;
-                for (const subpass of subpassGraph.v()) {
-                    for (const pair of subpassGraph.getSubpass(subpass).resolvePairs) {
-                        used.add(pair.target);
-                    }
-                }
-                genHashValue(pass);
+                genHashValue(renderGraph.value(type, v), this._resourceGraph, used);
             }
         }
     }

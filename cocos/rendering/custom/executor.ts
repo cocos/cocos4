@@ -797,13 +797,13 @@ class DeviceRenderPass implements RecordingInterface {
         }
         // Cached passes may reuse the same attachments with different resolve targets.
         const gpuTex = (srcTex as any).gpuTexture;
-        gpuTex.resolveTex = null;
+        if (gpuTex) gpuTex.resolveTex = null;
         const subpassGraph = this._rasterPass.subpassGraph;
         for (const v of subpassGraph.v()) {
             for (const pair of subpassGraph.getSubpass(v).resolvePairs) {
                 if (pair.source !== srcName) continue;
                 const dst = this._getOrCreateDeviceTex(pair.target);
-                if (pair.resolveFlags === ResolveFlags.COLOR) {
+                if (gpuTex && pair.resolveFlags === ResolveFlags.COLOR) {
                     gpuTex.resolveTex = (dst.getGPUTexture() as any).gpuTexture;
                 } else if (context.device.gfxAPI === API.WEBGL2
                     && pair.resolveFlags === (ResolveFlags.DEPTH | ResolveFlags.STENCIL)
@@ -1681,52 +1681,27 @@ export class Executor {
     }
 
     private _removeDeviceResource (): void {
-        const resourceUses = (context.pipeline as WebPipeline).resourceUses;
-        const deletes: string[] = [];
-        const deviceTexs = context.deviceTextures;
-        for (const [name, dTex] of deviceTexs) {
-            const resId = context.resourceGraph.vertex(name);
-            const trait = context.resourceGraph.getTraits(resId);
-            // Resize cannot change an attachment's format or sample count. Recreate
-            // incompatible targets before resolving after a change to HDR or MSAA.
-            if (dTex.texture && (trait.residency === ResourceResidency.MEMORYLESS || trait.residency === ResourceResidency.MANAGED)) {
-                const desc = context.resourceGraph.getDesc(resId);
-                if (dTex.texture.format !== desc.format || dTex.texture.samples !== desc.sampleCount) {
-                    deletes.push(name);
-                    continue;
-                }
+        const used = (context.pipeline as WebPipeline).resourceUses;
+        for (const [name, resource] of context.deviceTextures) {
+            const residency = resource.trait!.residency;
+            if (residency !== ResourceResidency.MANAGED && residency !== ResourceResidency.MEMORYLESS) continue;
+
+            // Resize can change the dimensions but not the format or sample count.
+            const texture = resource.texture;
+            const desc = resource.description!;
+            if ((residency === ResourceResidency.MANAGED && !used.has(name))
+                || (texture && (texture.format !== desc.format || texture.samples !== desc.sampleCount))) {
+                resource.release();
+                context.deviceTextures.delete(name);
             }
-            if (!resourceUses.has(name)) {
-                switch (trait.residency) {
-                case ResourceResidency.MANAGED:
-                    deletes.push(name);
-                    break;
-                default:
-                }
-            }
-        }
-        for (const name of deletes) {
-            deviceTexs.get(name)!.release();
-            deviceTexs.delete(name);
         }
 
-        const deletesBuff: string[] = [];
-        const deviceBuffs = context.deviceBuffers;
-        for (const [name, dBuff] of deviceBuffs) {
-            const resId = context.resourceGraph.vertex(name);
-            const trait = context.resourceGraph.getTraits(resId);
-            if (!resourceUses.has(name)) {
-                switch (trait.residency) {
-                case ResourceResidency.MANAGED:
-                    deletesBuff.push(name);
-                    break;
-                default:
-                }
+        const graph = context.resourceGraph;
+        for (const [name, buffer] of context.deviceBuffers) {
+            if (!used.has(name) && graph.getTraits(graph.vertex(name)).residency === ResourceResidency.MANAGED) {
+                buffer.release();
+                context.deviceBuffers.delete(name);
             }
-        }
-        for (const name of deletesBuff) {
-            deviceBuffs.get(name)!.release();
-            deviceBuffs.delete(name);
         }
     }
 
