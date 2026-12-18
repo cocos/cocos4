@@ -2,8 +2,8 @@ import { PointLight } from '../../cocos/3d/lights/point-light-component';
 import { SpotLight } from '../../cocos/3d/lights/spot-light-component';
 import { GeometryProbeController } from '../../cocos/gi/light-probe/geometry-probe-controller';
 import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-volume';
-import { ProbeBounceBlend } from '../../cocos/gi/light-probe/neural/probe-bounce-stage';
-import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/neural/probe-worker';
+import { ProbeBounceBlend } from '../../cocos/gi/light-probe/runtime/probe-bounce-stage';
+import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/runtime/probe-worker';
 import type { NeuralSceneCapture } from '../../cocos/gi/light-probe/neural-scene';
 import { Vec3 } from '../../cocos/core';
 import { director, Director } from '../../cocos/game/director';
@@ -13,7 +13,7 @@ import { Scene } from '../../cocos/scene-graph/scene';
 
 jest.mock('internal:constants', () => ({ ...jest.requireActual('internal:constants'), PREVIEW: false, MINIGAME: false }));
 
-jest.mock('../../cocos/gi/light-probe/neural/probe-worker', () => ({
+jest.mock('../../cocos/gi/light-probe/runtime/probe-worker', () => ({
     openProbeWorker: jest.fn(),
     supportsGeometryProbeWorker: jest.fn(),
     usesPackagedGeometryWorker: true,
@@ -102,7 +102,7 @@ async function settleUpdate (): Promise<void> {
 
 function useBrowserPreview (): void {
     jest.requireMock('internal:constants').PREVIEW = true;
-    jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker').usesPackagedGeometryWorker = false;
+    jest.requireMock('../../cocos/gi/light-probe/runtime/probe-worker').usesPackagedGeometryWorker = false;
 }
 
 let controller: GeometryProbeController | undefined;
@@ -116,7 +116,7 @@ afterEach(() => {
     controller?.dispose();
     controller = undefined;
     jest.requireMock('internal:constants').PREVIEW = false;
-    jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker').usesPackagedGeometryWorker = true;
+    jest.requireMock('../../cocos/gi/light-probe/runtime/probe-worker').usesPackagedGeometryWorker = true;
     jest.clearAllMocks();
 });
 

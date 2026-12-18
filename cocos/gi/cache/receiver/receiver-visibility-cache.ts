@@ -1,7 +1,7 @@
 import type { Vec3 } from '../../../core';
-import type { Tetrahedron } from '../delaunay';
-import type { ProbeReceiverOccluders } from './exact-probe-visibility';
-import type { RuntimeProbeWeights } from './probe-visibility';
+import type { Tetrahedron } from '../../light-probe/delaunay';
+import type { ProbeReceiverOccluders } from '../../visibility/exact-probe-visibility';
+import type { RuntimeProbeWeights } from '../../visibility/probe-visibility';
 
 const magic = 0x5253504e; // NPSR
 const headerSize = 40;

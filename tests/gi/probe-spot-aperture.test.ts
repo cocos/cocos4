@@ -1,7 +1,7 @@
 import { createCPUProbeInference } from '../../cocos/gi/light-probe/neural/cpu-inference';
-import { probeSpotAperture, probeSpotFluxGain } from '../../cocos/gi/light-probe/neural/light-sources';
+import { probeSpotAperture, probeSpotFluxGain } from '../../cocos/gi/light-probe/runtime/light-sources';
 import { localResponse, localStride, localTransportFormat, predictLocalTransport } from '../../cocos/gi/light-probe/neural/local-transport';
-import type { ProbeModel } from '../../cocos/gi/light-probe/neural/types';
+import type { ProbeModel } from '../../cocos/gi/light-probe/runtime/types';
 
 // An unoccluded, infinitesimal diffuse patch directly below a normal-incidence lamp.
 const patch = new Float32Array(localStride);

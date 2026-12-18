@@ -1,8 +1,8 @@
 import type { Vec3 } from '../../../core';
-import { createProbeDepthVisibility } from './probe-visibility';
-import type { RuntimeProbeVisibility } from './probe-visibility';
+import { createProbeDepthVisibility } from '../../visibility/probe-visibility';
+import type { RuntimeProbeVisibility } from '../../visibility/probe-visibility';
 import type { ProbePoint, ProbeSceneSnapshot } from './types';
-import { openProbeWorker } from './probe-worker';
+import { openProbeWorker } from '../runtime/probe-worker';
 
 const format = 'cocos-neural-probe-visibility-v1';
 

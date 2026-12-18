@@ -1,9 +1,9 @@
 import { Vec3, Vec4 } from '../../cocos/core';
 import { Director, director } from '../../cocos/game/director';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
-import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
-import { NeuralPointShadow } from '../../cocos/gi/light-probe/neural/point-shadow';
-import { createProbeDepthVisibility } from '../../cocos/gi/light-probe/neural/probe-visibility';
+import { createExactProbeVisibility } from '../../cocos/gi/visibility/exact-probe-visibility';
+import { NeuralPointShadow } from '../../cocos/gi/light-probe/runtime/point-shadow';
+import { createProbeDepthVisibility } from '../../cocos/gi/visibility/probe-visibility';
 import { API } from '../../cocos/gfx';
 import type { Device } from '../../cocos/gfx';
 import { Model } from '../../cocos/render-scene/scene/model';

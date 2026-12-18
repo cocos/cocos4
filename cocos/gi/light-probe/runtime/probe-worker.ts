@@ -1,7 +1,7 @@
 import { JSB, MINIGAME, RUNTIME_BASED, WECHAT } from 'internal:constants';
 import { createWebWorkerFromSource, createWorker, getWorkerCapabilities } from '../../../misc/worker';
 import type { IWorker } from '../../../misc/worker';
-import { neuralProbeWorkerSource } from './worker-source';
+import { neuralProbeWorkerSource } from '../neural/worker-source';
 
 export const usesPackagedGeometryWorker = WECHAT && MINIGAME;
 

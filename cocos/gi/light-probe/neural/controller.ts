@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import type { ProbeSolver } from '../runtime/probe-solver';
 import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import type { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
@@ -37,22 +38,22 @@ import type { ProbeModelEditorReference } from './creator-preview';
 import { createCPUProbeInference } from './cpu-inference';
 import { createDynamicProbeBounce } from './dynamic-bounce';
 import type { DynamicProbeBounce, DynamicProbeBounceStats } from './dynamic-bounce';
-import { prepareReceiverVisibility } from './receiver-visibility';
-import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './geometry-guide-client';
-import type { ProbeGeometryStatistics } from './geometry-guide-client';
+import { prepareReceiverVisibility } from '../receivers/receiver-visibility';
+import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from '../solvers/geometry-guide-client';
+import type { ProbeGeometryStatistics } from '../solvers/geometry-guide-client';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
-import { equalPoses, equalValues, isEmittingProbeLight, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from './light-sources';
-import type { ProbeLight, ProbeLightSample } from './light-sources';
-import { accumulateProbeLighting, NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from './local-receivers';
-import type { LocalReceiverLight } from './local-receivers';
+import { equalPoses, equalValues, isEmittingProbeLight, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from '../runtime/light-sources';
+import type { ProbeLight, ProbeLightSample } from '../runtime/light-sources';
+import { accumulateProbeLighting, NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from '../receivers/local-receivers';
+import type { LocalReceiverLight } from '../receivers/local-receivers';
 import { localTransportFormat } from './local-transport';
 import { deserializeProbeModels, readTrainingSourceKeys } from './model-asset';
-import { createPointShadowSolver } from './point-shadow';
-import type { NeuralPointShadow } from './point-shadow';
-import { ProbeBounceBlend, ProbeBounceStage } from './probe-bounce-stage';
-import type { RuntimeProbeVisibility } from './probe-visibility';
-import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from './probe-worker';
+import { createPointShadowSolver } from '../runtime/point-shadow';
+import type { NeuralPointShadow } from '../runtime/point-shadow';
+import { ProbeBounceBlend, ProbeBounceStage } from '../runtime/probe-bounce-stage';
+import type { RuntimeProbeVisibility } from '../../visibility/probe-visibility';
+import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from '../runtime/probe-worker';
 import { getSceneViewSubtleCrypto } from './scene-view-model-asset';
 import type {
     ProbeLightKind, ProbeLightTrainingPath, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeTrainingSampleCache,
@@ -103,7 +104,7 @@ export interface NeuralProbeRuntimeState {
     }[];
 }
 
-export interface NeuralProbeController {
+export interface NeuralProbeController extends ProbeSolver {
     exposureScale(light: ProbeLight): number;
     readonly state: Readonly<NeuralProbeRuntimeState>;
     getSourceLights(): readonly Light[];
@@ -112,9 +113,6 @@ export interface NeuralProbeController {
     refineLightPath(poses: ProbeLightTrainingPath): Promise<boolean>;
     refreshEditorTraining(isCurrent: () => boolean, confirmCurrent?: () => boolean, force?: boolean): Promise<void>;
     cancelEditorTraining(): void;
-    refreshSurfaceCache(): Promise<boolean>;
-    update(): void;
-    dispose(): void;
 }
 
 type LightPose = Pick<ProbeLightSample, 'input' | 'range' | 'aperture'>;

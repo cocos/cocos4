@@ -3,12 +3,12 @@ import { geometry, Vec3 } from '../../../core';
 import { AttributeName } from '../../../gfx';
 import { MobilityMode } from '../../../scene-graph/node-enum';
 import type { Scene } from '../../../scene-graph/scene';
-import { PROBE_SURFACE_GRID_SIZE as gridSize } from '../receivers/settings';
+import { PROBE_SURFACE_GRID_SIZE as gridSize } from '../../light-probe/receivers/settings';
 import {
     getCoarsePlanePoints, getNeuralReceiverBox, getNeuralSurfacePlane, makeNeuralBoxSamples, makeNeuralSurfaceSamples,
-} from '../receivers/shape';
-import type { ProbePlanarSite, ProbeSurfaceCacheSites } from './geometry-guide-client';
-import type { ProbePoint } from './types';
+} from '../../light-probe/receivers/shape';
+import type { ProbePlanarSite, ProbeSurfaceCacheSites } from './types';
+import type { ProbePoint } from '../../light-probe/runtime/types';
 
 const point = ({ x, y, z }: Readonly<Vec3>): ProbePoint => [x, y, z];
 

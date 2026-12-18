@@ -1,11 +1,12 @@
 import { Vec3, warn } from '../../../core';
-import { PROBE_SURFACE_GRID_SIZE as planarGridSize } from '../receivers/settings';
-import { getCoarsePlanePoints } from '../receivers/shape';
-import type { ProbeGeometryPose, ProbePlanarRayCount, ProbePlanarSite } from './geometry-guide-client';
-import type { RuntimeProbeWeights } from './probe-visibility';
-import type { ProbePoint } from './types';
+import { PROBE_SURFACE_GRID_SIZE as planarGridSize } from './settings';
+import { getCoarsePlanePoints } from './shape';
+import type { ProbeGeometryPose } from '../solvers/geometry-guide-client';
+import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cache/surface/types';
+import type { RuntimeProbeWeights } from '../../visibility/probe-visibility';
+import type { ProbePoint } from '../runtime/types';
 
-export { nominalProbeSpacing } from './probe-visibility';
+export { nominalProbeSpacing } from '../../visibility/probe-visibility';
 
 const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4,
     Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];

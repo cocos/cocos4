@@ -2,7 +2,7 @@ import type { Buffer } from '../../../gfx/base/buffer';
 import type { WebGPUBuffer } from '../../../gfx/webgpu/webgpu-buffer';
 import { UBOSHEnum } from '../../../rendering/define';
 import { RenderScene } from '../../../render-scene/core/render-scene';
-import type { RuntimeProbeWeights } from './probe-visibility';
+import type { RuntimeProbeWeights } from '../../visibility/probe-visibility';
 
 const coefficientCount = 27;
 const receiverStride = 12;

@@ -2,7 +2,7 @@ import { warn } from '../../../core';
 import { BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../../gfx';
 import type { Buffer, Device } from '../../../gfx';
 import { UBONeuralPointShadow } from '../../../rendering/define';
-import { ProbeGeometryGuideClient } from './geometry-guide-client';
+import { ProbeGeometryGuideClient } from '../solvers/geometry-guide-client';
 import { openProbeWorker } from './probe-worker';
 import type { ProbePoint, ProbeSceneSnapshot } from './types';
 

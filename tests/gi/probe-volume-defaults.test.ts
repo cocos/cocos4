@@ -1,10 +1,10 @@
-import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/neural/receiver-visibility';
+import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/receivers/receiver-visibility';
 import { BufferAsset } from '../../cocos/asset/assets/buffer-asset';
 import { Vec3 } from '../../cocos/core';
 import { PointLight } from '../../cocos/3d/lights/point-light-component';
 import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-volume';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
-import { ProbeLightSources } from '../../cocos/gi/light-probe/neural/light-sources';
+import { ProbeLightSources } from '../../cocos/gi/light-probe/runtime/light-sources';
 import { Node } from '../../cocos/scene-graph/node';
 import { Scene } from '../../cocos/scene-graph/scene';
 import { deserialize } from '../../cocos/serialization/deserialize';

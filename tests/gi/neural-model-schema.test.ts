@@ -3,7 +3,7 @@ import { TextEncoder } from 'node:util';
 import { probeModelWeightCount } from '../../cocos/gi/light-probe/neural/model-layout';
 import { layouts, localStride, localTransportFormat, probeStride } from '../../cocos/gi/light-probe/neural/model-schema';
 import { sceneModelKeys } from '../../cocos/gi/light-probe/neural/scene-model-keys';
-import type { ProbeLightKind, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/neural/types';
+import type { ProbeLightKind, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 
 const kinds: ProbeLightKind[] = ['omni', 'spot', 'directional'];
 

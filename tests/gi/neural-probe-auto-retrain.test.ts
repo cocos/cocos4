@@ -12,17 +12,17 @@ import type { NeuralSceneCapture } from '../../cocos/gi/light-probe/neural-scene
 import type { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import * as dynamicBounce from '../../cocos/gi/light-probe/neural/dynamic-bounce';
 import * as cache from '../../cocos/gi/light-probe/neural/cache';
-import { NeuralProbeSurfaceQuality, ProbeLocalReceivers } from '../../cocos/gi/light-probe/neural/local-receivers';
+import { NeuralProbeSurfaceQuality, ProbeLocalReceivers } from '../../cocos/gi/light-probe/receivers/local-receivers';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
-import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/neural/receiver-visibility';
+import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/receivers/receiver-visibility';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { saveProbeModelsInCreator } from '../../cocos/gi/light-probe/neural/creator-preview';
 import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from '../../cocos/gi/light-probe/neural/model-asset';
-import type { ProbeModel, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/neural/types';
+import type { ProbeModel, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 import { neuralProbeModelFormat, neuralProbeSpotModelFormat } from '../../cocos/gi/light-probe/neural/worker-source';
 
 jest.mock('internal:constants', () => ({ ...jest.requireActual('internal:constants'), PREVIEW: true, JSB: false }));
-jest.mock('../../cocos/gi/light-probe/neural/probe-worker', () => ({ ...jest.requireActual('../../cocos/gi/light-probe/neural/probe-worker') }));
+jest.mock('../../cocos/gi/light-probe/runtime/probe-worker', () => ({ ...jest.requireActual('../../cocos/gi/light-probe/runtime/probe-worker') }));
 jest.mock('../../cocos/gi/light-probe/neural/creator-preview', () => ({
     isLocalCreatorPreview: () => true,
     saveProbeModelsInCreator: jest.fn().mockResolvedValue(null),
@@ -755,7 +755,7 @@ test('a late hybrid first bounce skips queued spotlight poses, then restores ful
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
     } as unknown as LightProbesData);
     const workers = mockTrainingWorkers();
-    const bridge = jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker');
+    const bridge = jest.requireMock('../../cocos/gi/light-probe/runtime/probe-worker');
     bridge.usesPackagedGeometryWorker = true;
     const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
     try {
@@ -826,7 +826,7 @@ test.each([
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
     } as unknown as LightProbesData);
     const workers = mockTrainingWorkers();
-    const bridge = jest.requireMock('../../cocos/gi/light-probe/neural/probe-worker');
+    const bridge = jest.requireMock('../../cocos/gi/light-probe/runtime/probe-worker');
     bridge.usesPackagedGeometryWorker = true;
     const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
     try {

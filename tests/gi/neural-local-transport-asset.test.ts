@@ -5,13 +5,13 @@ import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volum
 import { isProbeModel, trainingCacheKey } from '../../cocos/gi/light-probe/neural/cache';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { createCPUProbeInference } from '../../cocos/gi/light-probe/neural/cpu-inference';
-import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/neural/geometry-guide-client';
+import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
 import { createProbeInference } from '../../cocos/gi/light-probe/neural/inference';
 import { localStride, localTransportFormat, predictLocalTransport } from '../../cocos/gi/light-probe/neural/local-transport';
 import { deserializeProbeModels, serializeProbeModels } from '../../cocos/gi/light-probe/neural/model-asset';
 import { encodeProbeFloats } from '../../cocos/gi/light-probe/neural/model-float-storage';
-import * as worker from '../../cocos/gi/light-probe/neural/probe-worker';
-import type { ProbeBounds, ProbeModel, ProbePoint } from '../../cocos/gi/light-probe/neural/types';
+import * as worker from '../../cocos/gi/light-probe/runtime/probe-worker';
+import type { ProbeBounds, ProbeModel, ProbePoint } from '../../cocos/gi/light-probe/runtime/types';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { validateModelStructure } from '../../editor/extensions/neural-probe-model/validation';
 

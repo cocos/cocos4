@@ -2,7 +2,7 @@ import { webcrypto } from 'node:crypto';
 import { TextEncoder } from 'node:util';
 import { NeuralProbeTrainingQuality, NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
 import { sceneModelKeys } from '../../cocos/gi/light-probe/neural/cache';
-import type { ProbeLightKind, ProbePlacement, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/neural/types';
+import type { ProbeLightKind, ProbePlacement, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 
 beforeAll(() => {
     globalThis.TextEncoder ??= TextEncoder;

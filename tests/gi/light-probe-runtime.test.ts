@@ -1,7 +1,7 @@
 import { Mat4, Vec3, Vec4 } from '../../cocos/core';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
-import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
-import { prepareReceiverVisibilityCache, readReceiverVisibilityCache } from '../../cocos/gi/light-probe/neural/receiver-visibility-cache';
+import { createExactProbeVisibility } from '../../cocos/gi/visibility/exact-probe-visibility';
+import { prepareReceiverVisibilityCache, readReceiverVisibilityCache } from '../../cocos/gi/cache/receiver/receiver-visibility-cache';
 import { SH } from '../../cocos/gi/light-probe/sh';
 import { Director, director } from '../../cocos/game/director';
 import { API } from '../../cocos/gfx';

@@ -5,9 +5,9 @@ import type { Node } from '../../scene-graph/node';
 import type { Scene } from '../../scene-graph/scene';
 import { LightProbesData } from './light-probe';
 import { capturePointShadowScene } from './neural-scene';
-import { createPointShadowSolver } from './neural/point-shadow';
-import { supportsGeometryProbeWorker } from './neural/probe-worker';
-import type { ProbePoint } from './neural/types';
+import { createPointShadowSolver } from './runtime/point-shadow';
+import { supportsGeometryProbeWorker } from './runtime/probe-worker';
+import type { ProbePoint } from './runtime/types';
 
 /** A direct point-light shadow field prepared from static opaque meshes with Cast Shadow enabled. @experimental */
 export interface GeometryPointShadowField {

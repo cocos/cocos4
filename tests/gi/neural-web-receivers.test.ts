@@ -1,5 +1,5 @@
 import { BufferAsset } from '../../cocos/asset/assets/buffer-asset';
-import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/neural/receiver-visibility';
+import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/receivers/receiver-visibility';
 import { Vec3 } from '../../cocos/core';
 
 test('synchronous receivers skip table transfer and keep testing the actual triangle', async () => {

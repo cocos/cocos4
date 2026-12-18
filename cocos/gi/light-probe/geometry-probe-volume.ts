@@ -40,8 +40,8 @@ import type { LightProbesData } from './light-probe';
 import { GeometryProbeController } from './geometry-probe-controller';
 import type { GeometryProbeInputs, GeometryProbeRuntimeState } from './geometry-probe-controller';
 import { getEditorTrainingInputRevision } from './neural-scene';
-import type { ProbeGeometryBackendPreference } from './neural/geometry-gpu-contract';
-import type { ProbeBounds, ProbePoint } from './neural/types';
+import type { ProbeGeometryBackendPreference } from './solvers/geometry-gpu-contract';
+import type { ProbeBounds, ProbePoint } from './runtime/types';
 import { drawProbePositionGizmos } from './probe-position-gizmo';
 
 export enum GeometryProbeQuality {

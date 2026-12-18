@@ -1,4 +1,4 @@
-import { Vec3 } from '../../../core/math/vec3';
+import { Vec3 } from '../../core/math/vec3';
 import { finishProbeVisibilityWork } from './probe-visibility';
 
 type Segment = [number, number, number, number];

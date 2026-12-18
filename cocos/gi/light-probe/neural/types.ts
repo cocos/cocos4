@@ -22,35 +22,10 @@
  THE SOFTWARE.
 */
 
-export type ProbePoint = [number, number, number];
+import type { ProbeBounds, ProbeLightKind, ProbePoint } from '../runtime/types';
 
-export type ProbeLightKind = 'omni' | 'spot' | 'directional';
-
-/** Per-pose finite spot emitter, separate from the model's eight training features. */
-export interface ProbeSpotAperture {
-    /** Source radius squared divided by the cone's fraction of a sphere. */
-    readonly radiusSquared: number;
-    /** Undo the range-averaged correction already applied to the exposed tint. */
-    readonly normalization: number;
-}
-
-export interface ProbeBounds {
-    min: ProbePoint;
-    max: ProbePoint;
-}
-
-export interface ProbeSceneSnapshot {
-    /** Surface-area weighted diffuse reflectance. Optional for pre-metering assets. */
-    diffuseReflectance?: number;
-    positions: Float32Array;
-    albedos: Float32Array;
-    twoSided: Uint8Array;
-    lightDomain: ProbeBounds;
-}
-
-export interface ProbePlacement extends ProbeBounds {
-    count: number;
-}
+export type { ProbeBounds, ProbeLightKind, ProbeLightTrainingPath, ProbePlacement, ProbePoint,
+    ProbeSceneSnapshot, ProbeSpotAperture } from '../runtime/types';
 
 export interface ProbeTrainingSampleCache {
     version: 2;
@@ -74,8 +49,6 @@ export interface ProbeTrainingSampleCache {
         patchCount: number;
     };
 }
-
-export type ProbeLightTrainingPath = ReadonlyMap<ProbeLightKind, readonly number[][]>;
 
 export interface ProbeModel {
     format: string;

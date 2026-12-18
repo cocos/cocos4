@@ -1,11 +1,11 @@
 import type { Vec3 } from '../../../core';
 import type { BufferAsset } from '../../../asset/assets/buffer-asset';
-import { USE_NEURAL_RECEIVER_BUDGET } from '../receivers/settings';
-import { createExactProbeVisibility } from './exact-probe-visibility';
-import type { ProbeGeometryGuideClient, ProbeReceiverVisibilityInitialization } from './geometry-guide-client';
-import { createProbeDepthVisibility } from './probe-visibility';
-import type { RuntimeProbeVisibility } from './probe-visibility';
-import { prepareReceiverVisibilityCache } from './receiver-visibility-cache';
+import { USE_NEURAL_RECEIVER_BUDGET } from './settings';
+import { createExactProbeVisibility } from '../../visibility/exact-probe-visibility';
+import type { ProbeGeometryGuideClient, ProbeReceiverVisibilityInitialization } from '../solvers/geometry-guide-client';
+import { createProbeDepthVisibility } from '../../visibility/probe-visibility';
+import type { RuntimeProbeVisibility } from '../../visibility/probe-visibility';
+import { prepareReceiverVisibilityCache } from '../../cache/receiver/receiver-visibility-cache';
 
 /**
  * One receiver-to-probe test for geometry, model and hybrid fields. A receiver cache only

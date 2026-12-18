@@ -1,8 +1,8 @@
 import { geometry, Mat4, Vec3 } from '../../cocos/core';
 import { Director, director } from '../../cocos/game/director';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
-import { limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../cocos/gi/light-probe/neural/probe-visibility';
-import { collectProbeSurfaceCacheSites } from '../../cocos/gi/light-probe/neural/surface-cache-receivers';
+import { limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../cocos/gi/visibility/probe-visibility';
+import { collectProbeSurfaceCacheSites } from '../../cocos/gi/cache/surface/surface-cache-receivers';
 import { API } from '../../cocos/gfx';
 import { Model } from '../../cocos/render-scene/scene/model';
 import { makeNeuralBoxSamples } from '../../cocos/render-scene/scene/neural-box-sh';

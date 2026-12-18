@@ -1,14 +1,18 @@
+import type { ProbePlanarSite, ProbePlanarRayCount, ProbeSurfaceCacheSites, ProbeSurfaceCacheStatistics } from '../../cache/surface/types';
 import { BUILD, WEBGPU } from 'internal:constants';
 import type { IWorker } from '../../../misc/worker';
 import { warn } from '../../../core';
-import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeSpotAperture } from './types';
-import type { ProbeDepthVisibilityData } from './probe-visibility';
-import type { ProbeReceiverOccluders } from './exact-probe-visibility';
+import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeSpotAperture } from '../runtime/types';
+import type { ProbeDepthVisibilityData } from '../../visibility/probe-visibility';
+import type { ProbeReceiverOccluders } from '../../visibility/exact-probe-visibility';
 import type { PackagedGeometryGPUData, ProbeGeometryBackendName, ProbeGeometryBackendPreference, ProbeGeometryGPUBackend,
     ProbeGeometryGPUData, ProbeGeometryResidentResult } from './geometry-gpu-contract';
-import { usesPackagedGeometryWorker } from './probe-worker';
+import { usesPackagedGeometryWorker } from '../runtime/probe-worker';
 import { createWebGPUProbeGeometry } from './geometry-webgpu';
-import type { ProbeBounceStage } from './probe-bounce-stage';
+import type { ProbeBounceStage } from '../runtime/probe-bounce-stage';
+
+export { copyProbeSceneSnapshot } from '../../cache/surface/types';
+export type { ProbePlanarSite, ProbePlanarRayCount, ProbeSurfaceCacheSites, ProbeSurfaceCacheStatistics } from '../../cache/surface/types';
 
 // Keep the build-time choice outside the downlevel async state machine, so
 // non-WebGPU targets can discard the resident solver and its WGSL entirely.
@@ -21,28 +25,6 @@ export interface ProbeGeometryPose {
     aperture?: ProbeSpotAperture;
     prediction?: Float32Array;
     confidence?: number;
-}
-
-export type ProbePlanarSite = readonly [number, number, number, number, number, number];
-export type ProbePlanarRayCount = 32 | 64 | 96;
-
-export interface ProbeSurfaceCacheSites {
-    readonly boxes: readonly ProbePoint[];
-    readonly fine: readonly ProbePlanarSite[];
-    readonly coarse: readonly ProbePlanarSite[];
-}
-
-export interface ProbeSurfaceCacheStatistics {
-    bvhHits: number;
-    probeHits: number;
-    planarHits: number;
-    entryCount: number;
-    pathBytes: number;
-}
-
-/** Retain the immutable triangle capture when sending an independent copy to a Worker. */
-export function copyProbeSceneSnapshot (snapshot: ProbeSceneSnapshot): ProbeSceneSnapshot {
-    return { ...snapshot, positions: snapshot.positions.slice(), albedos: snapshot.albedos.slice(), twoSided: snapshot.twoSided.slice() };
 }
 
 export interface ProbeGeometryStatistics {

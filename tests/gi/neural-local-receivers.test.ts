@@ -1,8 +1,8 @@
 import { Vec3 } from '../../cocos/core';
-import { NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from '../../cocos/gi/light-probe/neural/local-receivers';
-import type { LocalReceiverLight, LocalReceiverLighting } from '../../cocos/gi/light-probe/neural/local-receivers';
-import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cocos/gi/light-probe/neural/geometry-guide-client';
-import type { ProbePoint } from '../../cocos/gi/light-probe/neural/types';
+import { NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from '../../cocos/gi/light-probe/receivers/local-receivers';
+import type { LocalReceiverLight, LocalReceiverLighting } from '../../cocos/gi/light-probe/receivers/local-receivers';
+import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
+import type { ProbePoint } from '../../cocos/gi/light-probe/runtime/types';
 
 function lightAt (x: number, id = 'lamp'): LocalReceiverLight {
     return { id, kind: 'omni', input: [x, 1, 0], range: 8, tint: [2, 1, 0.5] };

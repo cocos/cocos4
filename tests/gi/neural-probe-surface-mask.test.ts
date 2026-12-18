@@ -1,6 +1,6 @@
 import { Vec3 } from '../../cocos/core';
-import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
-import * as maskModule from '../../cocos/gi/light-probe/neural/probe-surface-mask';
+import { createExactProbeVisibility } from '../../cocos/gi/visibility/exact-probe-visibility';
+import * as maskModule from '../../cocos/gi/visibility/probe-surface-mask';
 
 const size = 32;
 

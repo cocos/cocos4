@@ -1,9 +1,9 @@
-import type { Vec3 } from '../../../core';
-import { intersectsRayBounds, intersectsSegmentTriangle } from '../../geometry/ray-intersection';
+import type { Vec3 } from '../../core';
+import { intersectsRayBounds, intersectsSegmentTriangle } from '../geometry/ray-intersection';
 import { findSurfaceBlockers, findSurfaceBlockerSteps } from './surface-blockers';
 import { findSurfaceProbeMask, findSurfaceProbeMaskSteps } from './probe-surface-mask';
 import { finishProbeVisibilityWork } from './probe-visibility';
-import { readReceiverVisibilityCache } from './receiver-visibility-cache';
+import { readReceiverVisibilityCache } from '../cache/receiver/receiver-visibility-cache';
 import type { RuntimeProbeVisibility } from './probe-visibility';
 
 const maxCachedSurfaceMasks = 4096;

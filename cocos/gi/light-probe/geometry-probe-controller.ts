@@ -22,6 +22,8 @@
  THE SOFTWARE.
 */
 
+import type { ProbeSolver } from './runtime/probe-solver';
+import { copySurfacePayload } from '../cache/surface/asset';
 import { MINIGAME, PREVIEW } from 'internal:constants';
 import { Vec3, warn } from '../../core';
 import { director, Director } from '../../game/director';
@@ -31,17 +33,17 @@ import type { GeometryProbeVolume } from './geometry-probe-volume';
 import type { LightProbesData } from './light-probe';
 import { captureNeuralScene } from './neural-scene';
 import { createRuntimeProbeData } from './runtime-probe-field';
-import { prepareReceiverVisibility } from './neural/receiver-visibility';
-import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './neural/geometry-guide-client';
-import type { ProbeGeometryPose, ProbeGeometryStatistics } from './neural/geometry-guide-client';
-import type { ProbeGeometryBackendName, ProbeGeometryResidentResult } from './neural/geometry-gpu-contract';
-import { equalPoses, equalValues, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from './neural/light-sources';
-import type { ProbeLight } from './neural/light-sources';
-import { accumulateProbeLighting, nominalProbeSpacing, ProbeLocalReceivers } from './neural/local-receivers';
-import { ProbeBounceBlend, ProbeBounceStage } from './neural/probe-bounce-stage';
-import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from './neural/probe-worker';
-import { RuntimeProbeGPUCoefficients } from './neural/runtime-gpu-coefficients';
-import type { ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './neural/types';
+import { prepareReceiverVisibility } from './receivers/receiver-visibility';
+import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './solvers/geometry-guide-client';
+import type { ProbeGeometryPose, ProbeGeometryStatistics } from './solvers/geometry-guide-client';
+import type { ProbeGeometryBackendName, ProbeGeometryResidentResult } from './solvers/geometry-gpu-contract';
+import { equalPoses, equalValues, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from './runtime/light-sources';
+import type { ProbeLight } from './runtime/light-sources';
+import { accumulateProbeLighting, nominalProbeSpacing, ProbeLocalReceivers } from './receivers/local-receivers';
+import { ProbeBounceBlend, ProbeBounceStage } from './runtime/probe-bounce-stage';
+import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from './runtime/probe-worker';
+import { RuntimeProbeGPUCoefficients } from './runtime/gpu-coefficients';
+import type { ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './runtime/types';
 
 export interface GeometryProbeInputs {
     root: Node;
@@ -135,7 +137,7 @@ const legacyComponent = 'cc.NeuralProbeVolume';
 const legacyActive = 'An enabled NeuralProbeVolume already provides lighting on this node.';
 const staleLayout = 'Saved probe positions are outside the volume. An automatic layout is active.';
 
-export class GeometryProbeController {
+export class GeometryProbeController implements ProbeSolver {
     private _state: GeometryProbeRuntimeState = { phase: 'idle' };
     private active: GeometryField | null = null;
     private pending: ProbeGeometryGuideClient | null = null;
@@ -239,7 +241,7 @@ export class GeometryProbeController {
             const receiverDistance = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) * 1.001;
             const asset = this.volume.surfaceCacheAsset;
             const hasCache = asset?.validate();
-            const surfaceCache = this.volume.useSurfaceCache && hasCache && asset ? asset.buffer().slice(0) : null;
+            const surfaceCache = this.volume.useSurfaceCache && hasCache && asset ? copySurfacePayload(asset.buffer()) : null;
             const retained = reusable ?? (install && hasCache ? copyProbeSceneSnapshot(snapshot) : undefined);
             const prepared = await client.prepare(
                 snapshot,

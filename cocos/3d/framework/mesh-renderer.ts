@@ -45,7 +45,7 @@ import { isEnableEffect } from '../../rendering/define';
 import type { Model } from '../../render-scene/scene';
 import type { ReflectionProbeManager } from '../reflection-probe';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
-import { isNeuralProbeReceiverMaterial } from '../../gi/light-probe/neural/material';
+import { isNeuralProbeReceiverMaterial } from '../../gi/light-probe/receivers/material';
 
 const { ccclass, help, executeInEditMode, executionOrder, menu, visible, type,
     formerlySerializedAs, serializable, editable, disallowAnimation } = _decorator;

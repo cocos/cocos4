@@ -1,7 +1,7 @@
 import { includesProbeLight } from '../../cocos/gi/light-probe/probe-volume-settings';
 import type { Light } from '../../cocos/3d/lights/light-component';
-import { probeSpotFluxGain } from '../../cocos/gi/light-probe/neural/light-sources';
-import { ProbeBounceBlend } from '../../cocos/gi/light-probe/neural/probe-bounce-stage';
+import { probeSpotFluxGain } from '../../cocos/gi/light-probe/runtime/light-sources';
+import { ProbeBounceBlend } from '../../cocos/gi/light-probe/runtime/probe-bounce-stage';
 
 test('spot flux follows cone solid angle, finite aperture and range rather than a scene multiplier', () => {
     for (const degrees of [12, 45, 80, 120]) {

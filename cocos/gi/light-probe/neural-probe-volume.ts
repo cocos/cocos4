@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { copySurfaceCacheBytes } from '../cache/surface/asset';
 import { EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, NODEJS, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
 import { Light } from '../../3d/lights/light-component';
@@ -46,15 +47,15 @@ import { getProbeTrainingRecipes, maxNeuralProbeTrainingPoses, NeuralProbeTraini
 import type { ProbeTrainingRecipes } from './neural/cache';
 import { createNeuralProbeController } from './neural/controller';
 import type { NeuralProbeController, NeuralProbeRuntimeState } from './neural/controller';
-import { prepareReceiverVisibility } from './neural/receiver-visibility';
-import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './neural/geometry-guide-client';
-import type { ProbeSurfaceCacheStatistics } from './neural/geometry-guide-client';
-import { getProbeLightTint, isEmittingProbeLight, isProbeLight, sampleTrainingLightPath } from './neural/light-sources';
-import { getProbePlanarRayCount, NeuralProbeSurfaceQuality } from './neural/local-receivers';
+import { prepareReceiverVisibility } from './receivers/receiver-visibility';
+import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './solvers/geometry-guide-client';
+import type { ProbeSurfaceCacheStatistics } from './solvers/geometry-guide-client';
+import { getProbeLightTint, isEmittingProbeLight, isProbeLight, sampleTrainingLightPath } from './runtime/light-sources';
+import { getProbePlanarRayCount, NeuralProbeSurfaceQuality } from './receivers/local-receivers';
 import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from './neural/model-asset';
 import { drawProbeDiagnostics, removeProbeDiagnostics } from './neural/preview-diagnostics';
-import { openProbeWorker, supportsGeometryProbeWorker } from './neural/probe-worker';
-import type { RuntimeProbeVisibility } from './neural/probe-visibility';
+import { openProbeWorker, supportsGeometryProbeWorker } from './runtime/probe-worker';
+import type { RuntimeProbeVisibility } from '../visibility/probe-visibility';
 import { bakeVisibilityInWorker, readProbeVisibility } from './neural/probe-visibility-asset';
 import type { NeuralProbeVisibilityAssetData } from './neural/probe-visibility-asset';
 import {
@@ -62,7 +63,7 @@ import {
     importSceneViewProbeAsset,
 } from './neural/scene-view-model-asset';
 import type { SceneViewProbeBinding } from './neural/scene-view-model-asset';
-import { collectProbeSurfaceCacheSites } from './neural/surface-cache-receivers';
+import { collectProbeSurfaceCacheSites } from '../cache/surface/surface-cache-receivers';
 import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot } from './neural/types';
 import { drawProbePositionGizmos } from './probe-position-gizmo';
 import { createRuntimeProbeData, RuntimeProbeFieldBinding } from './runtime-probe-field';
@@ -786,18 +787,7 @@ export class NeuralProbeVolume extends Component {
 
     /** @engineInternal Makes a transferable copy without detaching the bound asset. */
     public copySurfaceCacheBytes (enabled = this.useSurfaceCache, occlusionOnly = false): ArrayBuffer | undefined {
-        const asset = this.surfaceCacheAsset;
-        if (!enabled || !asset?.validate()) return undefined;
-        const source = asset.buffer();
-        if (occlusionOnly && source.byteLength >= 24) {
-            const header = new DataView(source);
-            // NPSC v5 stores the independently checksummed BVH before the path blocks.
-            if (header.getUint32(0, true) === 0x4353504e && header.getUint32(4, true) === 5) {
-                const end = header.getUint32(20, true);
-                return end > 24 && end <= source.byteLength ? source.slice(0, end) : undefined;
-            }
-        }
-        return source.slice(0);
+        return enabled ? copySurfaceCacheBytes(this.surfaceCacheAsset, occlusionOnly) : undefined;
     }
 
     /** @engineInternal Bakes static transport in a Worker and reuses matching previously saved paths. */

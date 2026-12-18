@@ -28,12 +28,12 @@ import { PolynomialSolver } from './polynomial-solver';
 import { LightProbeInfo } from '../../scene-graph/scene-globals';
 import { Vec3, Vec4, cclegacy, clamp01, EPSILON } from '../../core';
 import { SH } from './sh';
-import { finishProbeVisibilityWork } from './neural/probe-visibility';
-import type { RuntimeProbeVisibility, RuntimeProbeWeights } from './neural/probe-visibility';
-import type { BakedReceiverVisibility, ReceiverVisibilityShape } from './neural/receiver-visibility-cache';
-import type { LocalReceiverLighting, ProbeLocalReceivers } from './neural/local-receivers';
-import type { NeuralPointShadow } from './neural/point-shadow';
-import type { RuntimeProbeGPUCoefficients } from './neural/runtime-gpu-coefficients';
+import { finishProbeVisibilityWork } from '../visibility/probe-visibility';
+import type { RuntimeProbeVisibility, RuntimeProbeWeights } from '../visibility/probe-visibility';
+import type { BakedReceiverVisibility, ReceiverVisibilityShape } from '../cache/receiver/receiver-visibility-cache';
+import type { LocalReceiverLighting, ProbeLocalReceivers } from './receivers/local-receivers';
+import type { NeuralPointShadow } from './runtime/point-shadow';
+import type { RuntimeProbeGPUCoefficients } from './runtime/gpu-coefficients';
 
 const _v1 = new Vec3(0.0, 0.0, 0.0);
 const _v2 = new Vec3(0.0, 0.0, 0.0);

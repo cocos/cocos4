@@ -1,6 +1,6 @@
-import type { Vec3 } from '../../../core';
-import type { LightProbesData } from '../light-probe';
-import type { BakedReceiverLookup } from './receiver-visibility-cache';
+import type { Vec3 } from '../../core';
+import type { LightProbesData } from '../light-probe/light-probe';
+import type { BakedReceiverLookup } from '../cache/receiver/receiver-visibility-cache';
 
 /**
  * Receiver-to-probe visibility for one fixed probe layout and one static scene.

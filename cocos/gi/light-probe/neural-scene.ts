@@ -33,8 +33,8 @@ import { Mat4, Vec3, Vec4, clamp01 } from '../../core';
 import { CullMode, PrimitiveMode } from '../../gfx';
 import { MobilityMode } from '../../scene-graph/node-enum';
 import type { Node } from '../../scene-graph/node';
-import { isNeuralProbeTrainingMaterial } from './neural/material';
-import type { ProbeBounds, ProbePoint, ProbeSceneSnapshot } from './neural/types';
+import { isNeuralProbeTrainingMaterial } from './receivers/material';
+import type { ProbeBounds, ProbePoint, ProbeSceneSnapshot } from './runtime/types';
 
 export interface NeuralSceneDiagnostics {
     meshRenderers: number;

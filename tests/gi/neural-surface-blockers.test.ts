@@ -1,5 +1,5 @@
 import { Vec3 } from '../../cocos/core';
-import { createExactProbeVisibility } from '../../cocos/gi/light-probe/neural/exact-probe-visibility';
+import { createExactProbeVisibility } from '../../cocos/gi/visibility/exact-probe-visibility';
 
 const origin = new Vec3(0, 0.035, 0);
 const right = new Vec3(4, 0, 0);

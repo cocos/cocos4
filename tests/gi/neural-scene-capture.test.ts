@@ -6,11 +6,11 @@ import { Texture2D } from '../../cocos/asset/assets/texture-2d';
 import { Vec3, Vec4, sys } from '../../cocos/core';
 import { API, Attribute, AttributeName, CullMode, Device, deviceManager, Format, PrimitiveMode } from '../../cocos/gfx';
 import { prepareGeometryPointShadowField } from '../../cocos/gi/light-probe/geometry-point-shadow';
-import { createPointShadowSolver } from '../../cocos/gi/light-probe/neural/point-shadow';
-import * as worker from '../../cocos/gi/light-probe/neural/probe-worker';
+import { createPointShadowSolver } from '../../cocos/gi/light-probe/runtime/point-shadow';
+import * as worker from '../../cocos/gi/light-probe/runtime/probe-worker';
 import { Scene } from '../../cocos/scene-graph/scene';
 import { captureNeuralScene, capturePointShadowScene, getEditorTrainingInputRevision } from '../../cocos/gi/light-probe/neural-scene';
-import type { ProbeBounds } from '../../cocos/gi/light-probe/neural/types';
+import type { ProbeBounds } from '../../cocos/gi/light-probe/runtime/types';
 import { Node } from '../../cocos/scene-graph/node';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
 

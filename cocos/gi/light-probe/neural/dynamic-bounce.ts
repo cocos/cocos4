@@ -28,9 +28,9 @@ import { clamp01, Vec3, Vec4 } from '../../../core';
 import { MobilityMode } from '../../../scene-graph/node-enum';
 import type { Node } from '../../../scene-graph/node';
 import { SH } from '../sh';
-import { lightKind, sampleLight } from './light-sources';
-import type { ProbeLight } from './light-sources';
-import { isNeuralProbeTrainingMaterial } from './material';
+import { lightKind, sampleLight } from '../runtime/light-sources';
+import type { ProbeLight } from '../runtime/light-sources';
+import { isNeuralProbeTrainingMaterial } from '../receivers/material';
 import type { ProbeBounds, ProbeLightKind, ProbePoint, ProbeSpotAperture } from './types';
 
 export interface DynamicProbeBounceStats {

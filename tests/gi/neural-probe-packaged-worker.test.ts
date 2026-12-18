@@ -1,12 +1,12 @@
 import { minigame } from 'pal/minigame';
 import { resetWorkerBackendCache } from '../../cocos/misc/worker';
 import type { IWorker } from '../../cocos/misc/worker';
-import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/neural/geometry-guide-client';
-import { createWebGPUProbeGeometry } from '../../cocos/gi/light-probe/neural/geometry-webgpu';
-import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/neural/probe-worker';
-import type { ProbeSceneSnapshot } from '../../cocos/gi/light-probe/neural/types';
+import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
+import { createWebGPUProbeGeometry } from '../../cocos/gi/light-probe/solvers/geometry-webgpu';
+import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/runtime/probe-worker';
+import type { ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 
-jest.mock('../../cocos/gi/light-probe/neural/geometry-webgpu', () => ({ createWebGPUProbeGeometry: jest.fn() }));
+jest.mock('../../cocos/gi/light-probe/solvers/geometry-webgpu', () => ({ createWebGPUProbeGeometry: jest.fn() }));
 const mockGPU = jest.mocked(createWebGPUProbeGeometry);
 const workerFactory = jest.fn(() => new LegacyWorker());
 const platform = minigame as unknown as Record<string, unknown>;

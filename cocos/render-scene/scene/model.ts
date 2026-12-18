@@ -51,8 +51,8 @@ import { ShadowType } from './shadows';
 import { ProbeType, ReflectionProbe } from './reflection-probe';
 import { ReflectionProbeType } from '../../3d/reflection-probe/reflection-probe-enum';
 import type { LightProbesData } from '../../gi/light-probe/light-probe';
-import type { RuntimeProbeWeights } from '../../gi/light-probe/neural/probe-visibility';
-import type { RuntimeProbeGPUCoefficients } from '../../gi/light-probe/neural/runtime-gpu-coefficients';
+import type { RuntimeProbeWeights } from '../../gi/visibility/probe-visibility';
+import type { RuntimeProbeGPUCoefficients } from '../../gi/light-probe/runtime/gpu-coefficients';
 import type { SH } from '../../gi/light-probe/sh';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
 import {
