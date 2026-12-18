@@ -229,6 +229,10 @@ jobs:
           name: spine-emscripten-${{ matrix.config.target }}
           path: dist-${{ matrix.config.target }}
 
+      - name: Test package checks
+        if: ${{ matrix.config.target == 'head' }}
+        run: node --test tests/scripts/package-checks.test.cjs
+
       - name: Build Declarations (base)
         if: ${{ matrix.config.target == 'base' }}
         run: |
@@ -237,24 +241,17 @@ jobs:
           cd ./engine-HEAD
           npm install --ignore-scripts
           # Use package-size-check.js in HEAD
-          node --max-old-space-size=4096 .github/workflows/package-size-check.js "$ROOT_DIR"
+          node --max-old-space-size=4096 .github/workflows/package-size-check.js "$ROOT_DIR" "$ROOT_DIR/package-for-compare"
 
       - name: Build Declarations (head)
         if: ${{ matrix.config.target == 'head' }}
         run: |
           ROOT_DIR=$(pwd)
           npm install
-          node --max-old-space-size=4096 .github/workflows/package-size-check.js "$ROOT_DIR"
+          node --max-old-space-size=4096 .github/workflows/package-size-check.js "$ROOT_DIR" "$ROOT_DIR/package-for-compare"
 
       - name: Pack for compare
-        run: |
-          mkdir package-for-compare
-          cp ./bin/.declarations/cc.d.ts ./package-for-compare
-          cp -r build-cc-out-2d-empty-legacy-pipline ./package-for-compare
-          cp -r build-cc-out-2d-legacy-pipline ./package-for-compare
-          cp -r build-cc-out-2d-new-pipline ./package-for-compare
-          cp -r build-cc-out-all ./package-for-compare
-          cp -r build-cc-out-all-web ./package-for-compare
+        run: cp ./bin/.declarations/cc.d.ts ./package-for-compare/
 
       - name: Upload Declarations Artifact
         uses: actions/upload-artifact@v4
@@ -313,80 +310,7 @@ jobs:
           cat ./interface-diff.txt
 
       - name: Check Package Size
-        run: |
-          PACKAGE_SIZE_INFO="## Code Size Check Report
-          | Wechat (WASM) | Before | After | Diff |
-          |:-:|:-:|:-:|:-:|"
-
-          BASE_SIZE=0
-          HEAD_SIZE=0
-          DIFF_SIZE=0
-          ICON="✅ "
-
-          reset_diff_vars() {
-            BASE_SIZE=0
-            HEAD_SIZE=0
-            DIFF_SIZE=0
-            ICON="✅ "
-          }
-
-          check_diff() {
-            ccbuild_out_folder_name="$1"
-            if [ -d ./artifacts/package-for-compare-base/$ccbuild_out_folder_name ]; then
-              BASE_SIZE=$(du -sb ./artifacts/package-for-compare-base/$ccbuild_out_folder_name | awk '{print $1}')
-            fi
-            HEAD_SIZE=$(du -sb ./artifacts/package-for-compare-head/$ccbuild_out_folder_name | awk '{print $1}')
-            DIFF_SIZE=$((HEAD_SIZE - BASE_SIZE))
-            if [ "$DIFF_SIZE" -gt 0 ]; then
-              ICON="⚠️ +"
-            elif [ "$DIFF_SIZE" -lt 0 ]; then
-              ICON="👍 "
-            else
-              ICON="✅ "
-            fi
-          }
-
-          # Check Wechat platform
-          check_diff "build-cc-out-2d-empty-legacy-pipline"
-          PACKAGE_SIZE_INFO=$(printf "%s\n%s\n" "${PACKAGE_SIZE_INFO}" "| 2D Empty (legacy pipeline) | $BASE_SIZE bytes | $HEAD_SIZE bytes | $ICON$DIFF_SIZE bytes |")
-          reset_diff_vars
-
-          check_diff "build-cc-out-2d-legacy-pipline"
-          PACKAGE_SIZE_INFO=$(printf "%s\n%s\n" "${PACKAGE_SIZE_INFO}" "| 2D All (legacy pipeline) | $BASE_SIZE bytes | $HEAD_SIZE bytes | $ICON$DIFF_SIZE bytes |")
-          reset_diff_vars
-
-          check_diff "build-cc-out-2d-new-pipline"
-          PACKAGE_SIZE_INFO=$(printf "%s\n%s\n" "${PACKAGE_SIZE_INFO}" "| 2D All (new pipeline) | $BASE_SIZE bytes | $HEAD_SIZE bytes | $ICON$DIFF_SIZE bytes |")
-          reset_diff_vars
-
-          check_diff "build-cc-out-all"
-          PACKAGE_SIZE_INFO=$(printf "%s\n%s\n" "${PACKAGE_SIZE_INFO}" "| (2D + 3D) All | $BASE_SIZE bytes | $HEAD_SIZE bytes | $ICON$DIFF_SIZE bytes |")
-          reset_diff_vars
-
-          PACKAGE_SIZE_INFO=$(printf "%s\n" "${PACKAGE_SIZE_INFO}")
-
-          # Check Web platform
-          WEB_PLATFORM_TABLE_HEADER="| Web (WASM + ASMJS) | Before | After | Diff |
-          |:-:|:-:|:-:|:-:|"
-          PACKAGE_SIZE_INFO=$(printf "%s\n\n\n%s\n" "${PACKAGE_SIZE_INFO}" "$WEB_PLATFORM_TABLE_HEADER")
-
-          check_diff "build-cc-out-all-web"
-          PACKAGE_SIZE_INFO=$(printf "%s\n%s\n" "${PACKAGE_SIZE_INFO}" "| (2D + 3D) All | $BASE_SIZE bytes | $HEAD_SIZE bytes | $ICON$DIFF_SIZE bytes |")
-          reset_diff_vars
-
-          printf "%s\n" "$PACKAGE_SIZE_INFO"
-
-          DIFF_FILE_PATH=./interface-diff.txt
-          ORIGINAL_DIFF_CONTENT=$(cat ${DIFF_FILE_PATH})
-          echo "Original Diff: "
-          printf "%s\n" "$ORIGINAL_DIFF_CONTENT"
-
-          # Use printf to avoid \n missing
-          printf "%s\n" "$PACKAGE_SIZE_INFO" > ${DIFF_FILE_PATH}
-          printf "%s\n" "$ORIGINAL_DIFF_CONTENT" >> ${DIFF_FILE_PATH}
-
-          echo "Diff after merge: "
-          cat ${DIFF_FILE_PATH}
+        run: node .github/workflows/package-size-report.js
 
       - name: Write PR number to file
         uses: actions/github-script@v7

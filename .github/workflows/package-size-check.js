@@ -1,59 +1,19 @@
 const fs = require('fs-extra');
-const ps = require('path');
+const ps = require('node:path');
 const { buildEngine, StatsQuery } = require('@cocos/ccbuild');
+const presets = require('./package-size-presets');
+const { loadChecks, checkArtifacts, checkRejectedBuilds, resolvePresets } = require('./package-checks');
 
 const args = process.argv.slice(2);
-if (args.length == 0) {
+if (!args[0]) {
     console.error('Please specify the engine root path');
     process.exit(1);
 }
 
-const engineRoot = args[0];
-console.log(`Engine root: ${engineRoot}`);
+const engineRoot = ps.resolve(args[0]);
+const outputRoot = args[1] ? ps.resolve(args[1]) : engineRoot;
 
-const features2DCommon = [
-    "2d",
-    "affine-transform",
-    "animation",
-    "audio",
-    "base",
-    "dragon-bones",
-    "gfx-webgl",
-    "gfx-webgl2",
-    "graphics",
-    "intersection-2d",
-    "mask",
-    "particle-2d",
-    "physics-2d-framework",
-    "physics-2d-builtin",
-    "physics-2d-box2d",
-    "physics-2d-box2d-wasm",
-    "profiler",
-    "rich-text",
-    "spine", // Old version uses 'spine' feature
-    "spine-3.8", // New version uses 'spine-xxx' feature
-    "tiled-map",
-    "tween",
-    "ui",
-    "ui-skew",
-    "video",
-    "webview",
-];
-
-const features2DEmptyLegacyPipeline = [
-    "2d",
-    "audio",
-    "base",
-    "gfx-webgl2",
-    "legacy-pipeline",
-];
-
-const features2DLegacyPipeline = [...features2DCommon, "legacy-pipeline"];
-const features2DNewPipeline = [...features2DCommon, "custom-pipeline", "custom-pipeline-builtin-scripts"];
-
-console.log(`2d features: [ ${features2DLegacyPipeline.join(', ')} ]`);
-
-async function buildEngineForFeatures(options) {
+async function buildEngineForFeatures(options, checks) {
     console.log(`>>> ==============================================================`);
     console.log(`>>> ============== features: ${options.features.join(', ')}`);
     console.log(`>>> ============== outDir: ${options.outDir}`);
@@ -108,70 +68,24 @@ async function buildEngineForFeatures(options) {
     await fs.emptyDir(outDir);
 
     await buildEngine(ccbuildOptions);
+    await checkArtifacts(outDir, ccbuildOptions, checks);
 }
 
-(async () => {
+async function main () {
     const statsQuery = await StatsQuery.create(engineRoot);
-
-    const excludeFeatures = [
-        'vendor-google',
-        'xr',
-        'spine-3.8',
-        'spine-4.2',
-    ];
-    
-    const allFeatures = statsQuery.getFeatures().filter(feature => !excludeFeatures.includes(feature));
-    console.log(`all features: [ ${allFeatures.join(', ')} ]`);
-    const allFeaturesForWeChat = [...allFeatures, 'spine-3.8'];
-    let allFeaturesForWeb = [...allFeatures, 'spine-4.2'];
-
-    if (!fs.pathExistsSync(ps.join(engineRoot, 'cocos', 'spine', 'lib', 'spine-version-4.2.ts'))) {
-        console.log(`Doesn't found spine-version-4.2.ts`);
-        allFeaturesForWeb = allFeaturesForWeChat;
-    } else {
-        console.log(`Found spine-version-4.2.ts`);
+    const available = statsQuery.getFeatures();
+    const builds = resolvePresets(presets, available, engineRoot);
+    const checks = loadChecks(ps.resolve(__dirname, '../../tests/package-checks'));
+    await checkRejectedBuilds(engineRoot, available, checks, buildEngine);
+    for (const preset of builds) {
+        await buildEngineForFeatures({
+            ...preset,
+            outDir: ps.join(outputRoot, `build-cc-out-${preset.name}`),
+        }, checks);
     }
+}
 
-    await buildEngineForFeatures({
-        features: allFeaturesForWeChat,
-        outDir: ps.join(engineRoot, 'build-cc-out-all'),
-        noDeprecatedFeatures: false,
-        platform: "WECHAT",
-        nativeCodeBundleMode: "wasm",
-        // wasmCompressionMode: 'brotli',
-    });
-
-    await buildEngineForFeatures({
-        features: allFeaturesForWeb,
-        outDir: ps.join(engineRoot, 'build-cc-out-all-web'),
-        noDeprecatedFeatures: false,
-        platform: "HTML5",
-    });
-
-    await buildEngineForFeatures({
-        features: features2DLegacyPipeline,
-        outDir: ps.join(engineRoot, 'build-cc-out-2d-legacy-pipline'),
-        noDeprecatedFeatures: true,
-        platform: "WECHAT",
-        nativeCodeBundleMode: "wasm",
-        // wasmCompressionMode: 'brotli',
-    });
-
-    await buildEngineForFeatures({
-        features: features2DNewPipeline,
-        outDir: ps.join(engineRoot, 'build-cc-out-2d-new-pipline'),
-        noDeprecatedFeatures: true,
-        platform: "WECHAT",
-        nativeCodeBundleMode: "wasm",
-        // wasmCompressionMode: 'brotli',
-    });
-    
-    await buildEngineForFeatures({
-        features: features2DEmptyLegacyPipeline,
-        outDir: ps.join(engineRoot, 'build-cc-out-2d-empty-legacy-pipline'),
-        noDeprecatedFeatures: true,
-        platform: "WECHAT",
-        nativeCodeBundleMode: "wasm",
-        // wasmCompressionMode: 'brotli',
-    });
-})();
+main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});
