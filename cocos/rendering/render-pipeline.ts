@@ -65,6 +65,13 @@ const tmpRect = new Rect();
 const scaledDestination = new Rect();
 const tmpViewport = new Viewport();
 
+function quadVertices (u0: number, v0: number, u1: number, v1: number, u2: number, v2: number, u3: number, v3: number): Float32Array {
+    return new Float32Array([
+        -1, -1, u0, v0, 1, -1, u1, v1,
+        -1, 1, u2, v2, 1, 1, u3, v3,
+    ]);
+}
+
 export class BloomRenderData {
     renderPass: RenderPass = null!;
 
@@ -504,10 +511,7 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
         try {
             if (!this._cameraScaleQuad) {
                 const y = this._device.capabilities.screenSpaceSignY > 0 ? 0 : 1;
-                const quad = this._createQuadInputAssembler(new Float32Array([
-                    -1, -1, 0, y, 1, -1, 1, y,
-                    -1, 1, 0, 1 - y, 1, 1, 1, 1 - y,
-                ]));
+                const quad = this._createQuadInputAssembler(quadVertices(0, y, 1, y, 0, 1 - y, 1, 1 - y));
                 if (quad.quadIA) this._cameraScaleQuad = quad;
             }
             if (this._cameraScaleQuad) {
@@ -523,7 +527,7 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
             if (!this._warnedCameraScale) warn(err);
         }
         pass?.destroy();
-        if (this._cameraScalePasses[index]) this._cameraScalePasses.splice(index, 1);
+        this._cameraScalePasses.splice(index, 1);
         if (!this._warnedCameraScale) {
             warn('Legacy camera copy unavailable. Rendering directly to the original target.');
             this._warnedCameraScale = true;
@@ -655,8 +659,6 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
     }
 
     private _genQuadVertexData (surfaceTransform: SurfaceTransform, renderArea: Rect): Float32Array {
-        const vbData = new Float32Array(4 * 4);
-
         const minX = renderArea.x / this._width;
         const maxX = (renderArea.x + renderArea.width) / this._width;
         let minY = renderArea.y / this._height;
@@ -666,48 +668,25 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
             maxY       = minY;
             minY       = temp;
         }
-        let n = 0;
         switch (surfaceTransform) {
-        case (SurfaceTransform.IDENTITY):
-            n = 0;
-            vbData[n++] = -1.0; vbData[n++] = -1.0; vbData[n++] = minX; vbData[n++] = maxY;
-            vbData[n++] = 1.0; vbData[n++] = -1.0; vbData[n++] = maxX; vbData[n++] = maxY;
-            vbData[n++] = -1.0; vbData[n++] = 1.0; vbData[n++] = minX; vbData[n++] = minY;
-            vbData[n++] = 1.0; vbData[n++] = 1.0; vbData[n++] = maxX; vbData[n++] = minY;
-            break;
-        case (SurfaceTransform.ROTATE_90):
-            n = 0;
-            vbData[n++] = -1.0; vbData[n++] = -1.0; vbData[n++] = maxX; vbData[n++] = maxY;
-            vbData[n++] = 1.0; vbData[n++] = -1.0; vbData[n++] = maxX; vbData[n++] = minY;
-            vbData[n++] = -1.0; vbData[n++] = 1.0; vbData[n++] = minX; vbData[n++] = maxY;
-            vbData[n++] = 1.0; vbData[n++] = 1.0; vbData[n++] = minX; vbData[n++] = minY;
-            break;
-        case (SurfaceTransform.ROTATE_180):
-            n = 0;
-            vbData[n++] = -1.0; vbData[n++] = -1.0; vbData[n++] = minX; vbData[n++] = minY;
-            vbData[n++] = 1.0; vbData[n++] = -1.0; vbData[n++] = maxX; vbData[n++] = minY;
-            vbData[n++] = -1.0; vbData[n++] = 1.0; vbData[n++] = minX; vbData[n++] = maxY;
-            vbData[n++] = 1.0; vbData[n++] = 1.0; vbData[n++] = maxX; vbData[n++] = maxY;
-            break;
-        case (SurfaceTransform.ROTATE_270):
-            n = 0;
-            vbData[n++] = -1.0; vbData[n++] = -1.0; vbData[n++] = minX; vbData[n++] = minY;
-            vbData[n++] = 1.0; vbData[n++] = -1.0; vbData[n++] = minX; vbData[n++] = maxY;
-            vbData[n++] = -1.0; vbData[n++] = 1.0; vbData[n++] = maxX; vbData[n++] = minY;
-            vbData[n++] = 1.0; vbData[n++] = 1.0; vbData[n++] = maxX; vbData[n++] = maxY;
-            break;
+        case SurfaceTransform.IDENTITY:
+            return quadVertices(minX, maxY, maxX, maxY, minX, minY, maxX, minY);
+        case SurfaceTransform.ROTATE_90:
+            return quadVertices(maxX, maxY, maxX, minY, minX, maxY, minX, minY);
+        case SurfaceTransform.ROTATE_180:
+            return quadVertices(minX, minY, maxX, minY, minX, maxY, maxX, maxY);
+        case SurfaceTransform.ROTATE_270:
+            return quadVertices(minX, minY, minX, maxY, maxX, minY, maxX, maxY);
         default:
-            break;
+            return new Float32Array(16);
         }
-
-        return vbData;
     }
 
     /**
      * @zh
      * 创建四边形输入汇集器。
      */
-    protected _createQuadInputAssembler (vertices?: Float32Array): PipelineInputAssemblerData {
+    protected _createQuadInputAssembler (vertices?: Float32Array, sharedIB?: Buffer): PipelineInputAssemblerData {
         // create vertex buffer
         const inputAssemblerData = new PipelineInputAssemblerData();
 
@@ -725,20 +704,22 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
             return inputAssemblerData;
         }
 
-        let quadIB: Buffer | null = null;
+        let quadIB: Buffer | null = sharedIB ?? null;
         try {
             if (quadVB.isAllocated === false) return inputAssemblerData;
             if (vertices) quadVB.update(vertices);
-            // WebGPU only accepts uint16 and uint32 index formats.
-            const indices = new Uint16Array([0, 1, 2, 1, 3, 2]);
-            quadIB = this._device.createBuffer(new BufferInfo(
-                BufferUsageBit.INDEX | BufferUsageBit.TRANSFER_DST,
-                MemoryUsageBit.DEVICE,
-                indices.byteLength,
-                indices.BYTES_PER_ELEMENT,
-            ));
-            if (!quadIB || quadIB.isAllocated === false) return inputAssemblerData;
-            quadIB.update(indices);
+            if (!quadIB) {
+                // WebGPU only accepts uint16 and uint32 index formats.
+                const indices = new Uint16Array([0, 1, 2, 1, 3, 2]);
+                quadIB = this._device.createBuffer(new BufferInfo(
+                    BufferUsageBit.INDEX | BufferUsageBit.TRANSFER_DST,
+                    MemoryUsageBit.DEVICE,
+                    indices.byteLength,
+                    indices.BYTES_PER_ELEMENT,
+                ));
+                if (!quadIB || quadIB.isAllocated === false) return inputAssemblerData;
+                quadIB.update(indices);
+            }
 
             const attributes = [new Attribute('a_position', Format.RG32F), new Attribute('a_texCoord', Format.RG32F)];
             const quadIA = this._device.createInputAssembler(new InputAssemblerInfo(attributes, [quadVB], quadIB));
@@ -750,7 +731,7 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
         } finally {
             if (!inputAssemblerData.quadIA) {
                 quadVB.destroy();
-                quadIB?.destroy();
+                if (!sharedIB) quadIB?.destroy();
             }
         }
     }
@@ -778,10 +759,13 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
      */
     public destroy (): boolean {
         this._trimCameraScalePasses(0);
-        this._cameraScaleQuad?.quadIA?.destroy();
-        this._cameraScaleQuad?.quadVB?.destroy();
-        this._cameraScaleQuad?.quadIB?.destroy();
-        this._cameraScaleQuad = null;
+        const quad = this._cameraScaleQuad;
+        if (quad) {
+            quad.quadIA?.destroy();
+            quad.quadVB?.destroy();
+            quad.quadIB?.destroy();
+            this._cameraScaleQuad = null;
+        }
         for (let i = 0; i < this._flows.length; i++) {
             this._flows[i].destroy();
         }

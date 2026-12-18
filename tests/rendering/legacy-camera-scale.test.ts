@@ -1,6 +1,6 @@
 import { EffectAsset } from '../../cocos/asset/assets/effect-asset';
 import { Material } from '../../cocos/asset/assets/material';
-import { ClearFlagBit, Format, FormatFeatureBit, Rect, ShaderInfo, ShaderStage, ShaderStageFlagBit, TextureUsageBit } from '../../cocos/gfx';
+import { ClearFlagBit, Format, FormatFeatureBit, Rect, ShaderInfo, ShaderStage, ShaderStageFlagBit, SurfaceTransform, TextureUsageBit } from '../../cocos/gfx';
 import { WebGLBuffer } from '../../cocos/gfx/webgl/webgl-buffer';
 import { WebGLCmdFuncCreateFramebuffer } from '../../cocos/gfx/webgl/webgl-commands';
 import { WebGL2Buffer } from '../../cocos/gfx/webgl2/webgl2-buffer';
@@ -35,6 +35,38 @@ afterEach(() => { jest.restoreAllMocks(); });
 describe('legacy camera scaling', () => {
     it('accepts an empty frame before pipeline activation', () => {
         new ForwardPipeline().render([]);
+    });
+
+    it.each([1, -1])('preserves legacy quad UVs for every surface transform (signY=%s)', (sign) => {
+        const { pipe, device } = createRenderer(true);
+        device.capabilities.screenSpaceSignY = sign;
+        pipe._width = pipe._height = 8;
+        const area = new Rect(1, 2, 4, 5);
+        const left = 1 / 8;
+        const right = 5 / 8;
+        const [bottom, top] = sign > 0 ? [2 / 8, 7 / 8] : [7 / 8, 2 / 8];
+        for (const [rotation, expected] of [
+            [SurfaceTransform.IDENTITY, [left, bottom, right, bottom, left, top, right, top]],
+            [SurfaceTransform.ROTATE_90, [right, bottom, right, top, left, bottom, left, top]],
+            [SurfaceTransform.ROTATE_180, [left, top, right, top, left, bottom, right, bottom]],
+            [SurfaceTransform.ROTATE_270, [left, top, left, bottom, right, top, right, bottom]],
+        ]) {
+            const data: Float32Array = pipe._genQuadVertexData(rotation, area);
+            expect(Array.from(data).filter((_, i) => i % 4 >= 2)).toEqual(expected);
+        }
+    });
+
+    it('keeps the shared quad index buffer alive if the second input assembler fails', () => {
+        const { pipe, device } = createRenderer(true);
+        const first = pipe._createQuadInputAssembler();
+        device.createInputAssembler.mockReturnValueOnce(null);
+        expect(pipe._createQuadInputAssembler(undefined, first.quadIB).quadIA).toBeNull();
+        expect(device.createBuffer).toHaveBeenCalledTimes(3);
+        expect(first.quadIB.destroy).not.toHaveBeenCalled();
+        expect(device.createBuffer.mock.results[2].value.destroy).toHaveBeenCalledTimes(1);
+        const second = pipe._createQuadInputAssembler(undefined, first.quadIB);
+        expect(second.quadIB).toBe(first.quadIB);
+        expect(first.quadIB.update).toHaveBeenCalledTimes(1);
     });
 
     it('leaves invalid scales and cameras that load prior attachments untouched', () => {

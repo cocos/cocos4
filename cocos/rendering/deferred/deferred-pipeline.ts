@@ -31,7 +31,6 @@ import { ccclass, displayOrder, type, serializable } from 'cc.decorator';
 import { EDITOR } from 'internal:constants';
 import { builtinResMgr } from '../../asset/asset-manager/builtin-res-mgr';
 import { Texture2D } from '../../asset/assets/texture-2d';
-import { PipelineInputAssemblerData } from '../render-types';
 import { RenderPipeline, IRenderPipelineInfo, PipelineRenderData } from '../render-pipeline';
 import { MainFlow } from './main-flow';
 import { RenderTextureConfig } from '../pipeline-serialization';
@@ -161,21 +160,20 @@ export class DeferredPipeline extends RenderPipeline {
         this._descriptorSet.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, builtinResMgr.get<Texture2D>('default-texture').getGFXTexture()!);
         this._descriptorSet.update();
 
-        let inputAssemblerDataOffscreen = new PipelineInputAssemblerData();
-        inputAssemblerDataOffscreen = this._createQuadInputAssembler();
-        if (!inputAssemblerDataOffscreen.quadIB || !inputAssemblerDataOffscreen.quadVB || !inputAssemblerDataOffscreen.quadIA) {
-            return false;
-        }
-        this._quadIB = inputAssemblerDataOffscreen.quadIB;
-        this._quadVBOffscreen = inputAssemblerDataOffscreen.quadVB;
-        this._quadIAOffscreen = inputAssemblerDataOffscreen.quadIA;
+        const offscreen = this._createQuadInputAssembler();
+        if (!offscreen.quadIB || !offscreen.quadVB || !offscreen.quadIA) return false;
+        this._quadIB = offscreen.quadIB;
+        this._quadVBOffscreen = offscreen.quadVB;
+        this._quadIAOffscreen = offscreen.quadIA;
 
-        const inputAssemblerDataOnscreen = this._createQuadInputAssembler();
-        if (!inputAssemblerDataOnscreen.quadIB || !inputAssemblerDataOnscreen.quadVB || !inputAssemblerDataOnscreen.quadIA) {
+        // Only UVs differ. Both quads use the same six indices, owned by the pipeline.
+        const onscreen = this._createQuadInputAssembler(undefined, this._quadIB);
+        if (!onscreen.quadIB || !onscreen.quadVB || !onscreen.quadIA) {
+            this._destroyQuadInputAssembler();
             return false;
         }
-        this._quadVBOnscreen = inputAssemblerDataOnscreen.quadVB;
-        this._quadIAOnscreen = inputAssemblerDataOnscreen.quadIA;
+        this._quadVBOnscreen = onscreen.quadVB;
+        this._quadIAOnscreen = onscreen.quadIA;
 
         if (!this._gbufferRenderPass) {
             const colorAttachment0 = new ColorAttachment();

@@ -27,19 +27,20 @@ import { systemInfo } from 'pal/system-info';
 import { WebGLEXT } from './webgl-define';
 import { WebGLDevice } from './webgl-device';
 import {
-    IWebGLGPUInputAssembler, IWebGLGPUUniform, IWebGLAttrib, IWebGLGPUDescriptorSet, IWebGLGPUBuffer, IWebGLGPUFramebuffer, IWebGLGPUInput,
-    IWebGLGPUPipelineState, IWebGLGPUShader, IWebGLGPUTexture, IWebGLGPUUniformBlock, IWebGLGPUUniformSamplerTexture, IWebGLGPURenderPass,
+    IWebGLGPUInputAssembler, IWebGLGPUUniform, IWebGLAttrib, IWebGLGPUDescriptorSet, IWebGLGPUBuffer, IWebGLGPUFramebuffer,
+    IWebGLGPUPipelineState, IWebGLGPUShader, IWebGLGPUTexture, IWebGLGPUUniformBlock, IWebGLGPURenderPass,
 } from './webgl-gpu-objects';
 import {
     BufferUsageBit, ColorMask, CullMode, Format, BufferTextureCopy, Color, Rect,
-    FormatInfos, FormatSize, LoadOp, MemoryUsageBit, ShaderStageFlagBit, UniformSamplerTexture,
+    FormatInfos, FormatSize, GetTypeSize, LoadOp, MemoryUsageBit,
     TextureFlagBit, TextureType, Type, FormatInfo, DynamicStateFlagBit, BufferSource, DrawInfo,
     IndirectBuffer, DynamicStates, Extent, getTypedArrayConstructor, formatAlignment, Offset, alignTo,
     TextureBlit, Filter,
 } from '../base/define';
 
 import { WebGLConstants } from '../gl-constants';
-import { assertID, debugID, error, errorID } from '../../core/platform/debug';
+import { bindGLSamplers, createGLProgram, releaseShaderStages } from '../gl-shader';
+import { assertID, errorID } from '../../core/platform/debug';
 import { cclegacy } from '../../core/global-exports';
 import { OS } from '../../../pal/system-info/enum-type';
 
@@ -324,60 +325,6 @@ function GFXTypeToTypedArrayCtor (type: Type): Int32ArrayConstructor | Float32Ar
     default: {
         errorID(16312);
         return Float32Array;
-    }
-    }
-}
-
-function WebGLTypeToGFXType (glType: GLenum, gl: WebGLRenderingContext): Type {
-    switch (glType) {
-    case WebGLConstants.BOOL: return Type.BOOL;
-    case WebGLConstants.BOOL_VEC2: return Type.BOOL2;
-    case WebGLConstants.BOOL_VEC3: return Type.BOOL3;
-    case WebGLConstants.BOOL_VEC4: return Type.BOOL4;
-    case WebGLConstants.INT: return Type.INT;
-    case WebGLConstants.INT_VEC2: return Type.INT2;
-    case WebGLConstants.INT_VEC3: return Type.INT3;
-    case WebGLConstants.INT_VEC4: return Type.INT4;
-    case WebGLConstants.UNSIGNED_INT: return Type.UINT;
-    case WebGLConstants.FLOAT: return Type.FLOAT;
-    case WebGLConstants.FLOAT_VEC2: return Type.FLOAT2;
-    case WebGLConstants.FLOAT_VEC3: return Type.FLOAT3;
-    case WebGLConstants.FLOAT_VEC4: return Type.FLOAT4;
-    case WebGLConstants.FLOAT_MAT2: return Type.MAT2;
-    case WebGLConstants.FLOAT_MAT3: return Type.MAT3;
-    case WebGLConstants.FLOAT_MAT4: return Type.MAT4;
-    case WebGLConstants.SAMPLER_2D: return Type.SAMPLER2D;
-    case WebGLConstants.SAMPLER_CUBE: return Type.SAMPLER_CUBE;
-    default: {
-        errorID(16313);
-        return Type.UNKNOWN;
-    }
-    }
-}
-
-function WebGLGetTypeSize (glType: GLenum, gl: WebGLRenderingContext): number {
-    switch (glType) {
-    case WebGLConstants.BOOL: return 4;
-    case WebGLConstants.BOOL_VEC2: return 8;
-    case WebGLConstants.BOOL_VEC3: return 12;
-    case WebGLConstants.BOOL_VEC4: return 16;
-    case WebGLConstants.INT: return 4;
-    case WebGLConstants.INT_VEC2: return 8;
-    case WebGLConstants.INT_VEC3: return 12;
-    case WebGLConstants.INT_VEC4: return 16;
-    case WebGLConstants.UNSIGNED_INT: return 4;
-    case WebGLConstants.FLOAT: return 4;
-    case WebGLConstants.FLOAT_VEC2: return 8;
-    case WebGLConstants.FLOAT_VEC3: return 12;
-    case WebGLConstants.FLOAT_VEC4: return 16;
-    case WebGLConstants.FLOAT_MAT2: return 16;
-    case WebGLConstants.FLOAT_MAT3: return 36;
-    case WebGLConstants.FLOAT_MAT4: return 64;
-    case WebGLConstants.SAMPLER_2D: return 4;
-    case WebGLConstants.SAMPLER_CUBE: return 4;
-    default: {
-        errorID(16314);
-        return 0;
     }
     }
 }
@@ -1095,124 +1042,12 @@ export function WebGLCmdFuncDestroyFramebuffer (device: WebGLDevice, gpuFramebuf
     }
 }
 
-function releaseShaderStages (gl: WebGLDevice['gl'], shader: IWebGLGPUShader): void {
-    for (const stage of shader.gpuStages) {
-        if (!stage.glShader) continue;
-        if (shader.glProgram) gl.detachShader(shader.glProgram, stage.glShader);
-        gl.deleteShader(stage.glShader);
-        stage.glShader = null;
-    }
+export function WebGLCmdFuncCreateShader (device: WebGLDevice, gpuShader: IWebGLGPUShader): void {
+    createGLProgram(device.gl, gpuShader, '', device.extensions.destroyShadersImmediately, (program) => initUniforms(device, gpuShader, program));
 }
 
-export function WebGLCmdFuncCreateShader (device: WebGLDevice, gpuShader: IWebGLGPUShader): void {
+function initUniforms (device: WebGLDevice, gpuShader: IWebGLGPUShader, glProgram: WebGLProgram): boolean {
     const { gl, stateCache } = device;
-
-    for (let k = 0; k < gpuShader.gpuStages.length; k++) {
-        const gpuStage = gpuShader.gpuStages[k];
-
-        let glShaderType: GLenum = 0;
-        let shaderTypeStr = '';
-        let lineNumber = 1;
-
-        switch (gpuStage.type) {
-        case ShaderStageFlagBit.VERTEX: {
-            shaderTypeStr = 'VertexShader';
-            glShaderType = WebGLConstants.VERTEX_SHADER;
-            break;
-        }
-        case ShaderStageFlagBit.FRAGMENT: {
-            shaderTypeStr = 'FragmentShader';
-            glShaderType = WebGLConstants.FRAGMENT_SHADER;
-            break;
-        }
-        default: {
-            errorID(16322);
-            releaseShaderStages(gl, gpuShader);
-            return;
-        }
-        }
-
-        const glShader = gl.createShader(glShaderType);
-        if (!glShader) {
-            releaseShaderStages(gl, gpuShader);
-            return;
-        }
-        gpuStage.glShader = glShader;
-        gl.shaderSource(gpuStage.glShader, gpuStage.source);
-        gl.compileShader(gpuStage.glShader);
-
-        if (!gl.getShaderParameter(gpuStage.glShader, WebGLConstants.COMPILE_STATUS)) {
-            errorID(16323, shaderTypeStr, gpuShader.name);
-            errorID(16324, gpuStage.source.replace(/^|\n/g, (): string => `\n${lineNumber++} `));
-            error(gl.getShaderInfoLog(gpuStage.glShader));
-            releaseShaderStages(gl, gpuShader);
-            return;
-        }
-    }
-
-    const glProgram = gl.createProgram();
-    if (!glProgram) {
-        releaseShaderStages(gl, gpuShader);
-        return;
-    }
-
-    gpuShader.glProgram = glProgram;
-
-    // link program
-    for (let k = 0; k < gpuShader.gpuStages.length; k++) {
-        const gpuStage = gpuShader.gpuStages[k];
-        gl.attachShader(gpuShader.glProgram, gpuStage.glShader!);
-    }
-
-    gl.linkProgram(gpuShader.glProgram);
-
-    // detach & delete immediately
-    if (device.extensions.destroyShadersImmediately) {
-        releaseShaderStages(gl, gpuShader);
-    }
-
-    if (gl.getProgramParameter(gpuShader.glProgram, WebGLConstants.LINK_STATUS)) {
-        debugID(16325, gpuShader.name);
-    } else {
-        errorID(16326, gpuShader.name);
-        error(gl.getProgramInfoLog(gpuShader.glProgram));
-        WebGLCmdFuncDestroyShader(device, gpuShader);
-        return;
-    }
-
-    // parse inputs
-    const activeAttribCount: number = gl.getProgramParameter(gpuShader.glProgram, WebGLConstants.ACTIVE_ATTRIBUTES);
-    gpuShader.glInputs = new Array<IWebGLGPUInput>(activeAttribCount);
-
-    for (let i = 0; i < activeAttribCount; ++i) {
-        const attribInfo = gl.getActiveAttrib(gpuShader.glProgram, i);
-        if (attribInfo) {
-            const { type: attribType, name: attribName, size: attribSize } = attribInfo;
-            let varName: string;
-            const nameOffset = attribName.indexOf('[');
-            if (nameOffset !== -1) {
-                varName = attribName.substring(0, nameOffset);
-            } else {
-                varName = attribName;
-            }
-
-            const glLoc = gl.getAttribLocation(gpuShader.glProgram, varName);
-            const gfxType = WebGLTypeToGFXType(attribType, gl);
-            const stride = WebGLGetTypeSize(attribType, gl);
-
-            gpuShader.glInputs[i] = {
-                binding: glLoc,
-                name: varName,
-                type: gfxType,
-                stride,
-                count: attribSize,
-                size: stride * attribSize,
-
-                glType: attribType,
-                glLoc,
-            };
-        }
-    }
 
     // create uniform blocks
     if (gpuShader.blocks.length > 0) {
@@ -1234,7 +1069,7 @@ export function WebGLCmdFuncCreateShader (device: WebGLDevice, gpuShader: IWebGL
             for (let u = 0; u < block.members.length; ++u) {
                 const uniform = block.members[u];
                 const glType = GFXTypeToWebGLType(uniform.type, gl);
-                const stride = WebGLGetTypeSize(glType, gl);
+                const stride = glType ? GetTypeSize(uniform.type) : 0;
                 const size = stride * uniform.count;
 
                 glBlock.glUniforms[u] = {
@@ -1254,45 +1089,17 @@ export function WebGLCmdFuncCreateShader (device: WebGLDevice, gpuShader: IWebGL
         }
     }
 
-    // WebGL doesn't support Framebuffer Fetch
-    for (let i = 0; i < gpuShader.subpassInputs.length; ++i) {
-        const subpassInput = gpuShader.subpassInputs[i];
-        gpuShader.samplerTextures.push(
-            new UniformSamplerTexture(subpassInput.set, subpassInput.binding, subpassInput.name, Type.SAMPLER2D, subpassInput.count),
-        );
-    }
-
-    // create uniform sampler textures
-    if (gpuShader.samplerTextures.length > 0) {
-        gpuShader.glSamplerTextures = new Array<IWebGLGPUUniformSamplerTexture>(gpuShader.samplerTextures.length);
-
-        for (let i = 0; i < gpuShader.samplerTextures.length; ++i) {
-            const sampler = gpuShader.samplerTextures[i];
-            gpuShader.glSamplerTextures[i] = {
-                set: sampler.set,
-                binding: sampler.binding,
-                name: sampler.name,
-                type: sampler.type,
-                count: sampler.count,
-                units: [],
-                glUnits: null!,
-                glType: GFXTypeToWebGLType(sampler.type, gl),
-                glLoc: null!,
-            };
-        }
-    }
-
     // parse uniforms
-    const activeUniformCount = gl.getProgramParameter(gpuShader.glProgram, WebGLConstants.ACTIVE_UNIFORMS);
+    const activeUniformCount = gl.getProgramParameter(glProgram, WebGLConstants.ACTIVE_UNIFORMS);
 
     for (let i = 0; i < activeUniformCount; ++i) {
-        const uniformInfo = gl.getActiveUniform(gpuShader.glProgram, i);
+        const uniformInfo = gl.getActiveUniform(glProgram, i);
         if (uniformInfo) {
             const isSampler = (uniformInfo.type === WebGLConstants.SAMPLER_2D)
                 || (uniformInfo.type === WebGLConstants.SAMPLER_CUBE);
 
             if (!isSampler) {
-                const glLoc = gl.getUniformLocation(gpuShader.glProgram, uniformInfo.name);
+                const glLoc = gl.getUniformLocation(glProgram, uniformInfo.name);
                 if (device.extensions.isLocationActive(glLoc)) {
                     let varName: string;
                     const nameOffset = uniformInfo.name.indexOf('[');
@@ -1336,103 +1143,6 @@ export function WebGLCmdFuncCreateShader (device: WebGLDevice, gpuShader: IWebGL
         }
     }
 
-    // texture unit index mapping optimization
-    const glActiveSamplers: IWebGLGPUUniformSamplerTexture[] = [];
-    const glActiveSamplerLocations: WebGLUniformLocation[] = [];
-    const { bindingMappings, capabilities } = device;
-    const { texUnitCacheMap } = device.stateCache;
-    const { maxTextureUnits } = capabilities;
-
-    if (!(cclegacy.rendering && cclegacy.rendering.enableEffectImport)) {
-        let flexibleSetBaseOffset = 0;
-        for (let i = 0; i < gpuShader.blocks.length; ++i) {
-            if (gpuShader.blocks[i].set === bindingMappings.flexibleSet) {
-                flexibleSetBaseOffset++;
-            }
-        }
-
-        let arrayOffset = 0;
-        for (let i = 0; i < gpuShader.samplerTextures.length; ++i) {
-            const sampler = gpuShader.samplerTextures[i];
-            const glLoc = gl.getUniformLocation(gpuShader.glProgram, sampler.name);
-            if (device.extensions.isLocationActive(glLoc)) {
-                glActiveSamplers.push(gpuShader.glSamplerTextures[i]);
-                glActiveSamplerLocations.push(glLoc);
-            }
-            if (texUnitCacheMap[sampler.name] === undefined) {
-                let binding = sampler.binding + bindingMappings.samplerTextureOffsets[sampler.set] + arrayOffset;
-                if (sampler.set === bindingMappings.flexibleSet) { binding -= flexibleSetBaseOffset; }
-                texUnitCacheMap[sampler.name] = binding % maxTextureUnits;
-                arrayOffset += sampler.count - 1;
-            }
-        }
-    } else {
-        for (let i = 0; i < gpuShader.samplerTextures.length; ++i) {
-            const sampler = gpuShader.samplerTextures[i];
-            const glLoc = gl.getUniformLocation(gpuShader.glProgram, sampler.name);
-            if (device.extensions.isLocationActive(glLoc)) {
-                glActiveSamplers.push(gpuShader.glSamplerTextures[i]);
-                glActiveSamplerLocations.push(glLoc);
-            }
-            if (texUnitCacheMap[sampler.name] === undefined) {
-                texUnitCacheMap[sampler.name] = sampler.flattened % maxTextureUnits;
-            }
-        }
-    }
-
-    if (glActiveSamplers.length) {
-        const usedTexUnits: boolean[] = [];
-        // try to reuse existing mappings first
-        for (let i = 0; i < glActiveSamplers.length; ++i) {
-            const glSampler = glActiveSamplers[i];
-
-            let cachedUnit = texUnitCacheMap[glSampler.name];
-            if (cachedUnit !== undefined) {
-                glSampler.glLoc = glActiveSamplerLocations[i];
-                for (let t = 0; t < glSampler.count; ++t) {
-                    while (usedTexUnits[cachedUnit]) {
-                        cachedUnit = (cachedUnit + 1) % maxTextureUnits;
-                    }
-                    glSampler.units.push(cachedUnit);
-                    usedTexUnits[cachedUnit] = true;
-                }
-            }
-        }
-        // fill in the rest sequencially
-        let unitIdx = 0;
-        for (let i = 0; i < glActiveSamplers.length; ++i) {
-            const glSampler = glActiveSamplers[i];
-
-            if (!device.extensions.isLocationActive(glSampler.glLoc)) {
-                glSampler.glLoc = glActiveSamplerLocations[i];
-                for (let t = 0; t < glSampler.count; ++t) {
-                    while (usedTexUnits[unitIdx]) {
-                        unitIdx = (unitIdx + 1) % maxTextureUnits;
-                    }
-                    if (texUnitCacheMap[glSampler.name] === undefined) {
-                        texUnitCacheMap[glSampler.name] = unitIdx;
-                    }
-                    glSampler.units.push(unitIdx);
-                    usedTexUnits[unitIdx] = true;
-                }
-            }
-        }
-
-        if (stateCache.glProgram !== gpuShader.glProgram) {
-            gl.useProgram(gpuShader.glProgram);
-        }
-
-        for (let i = 0; i < glActiveSamplers.length; i++) {
-            const glSampler = glActiveSamplers[i];
-            glSampler.glUnits = new Int32Array(glSampler.units);
-            gl.uniform1iv(glSampler.glLoc, glSampler.glUnits);
-        }
-
-        if (stateCache.glProgram !== gpuShader.glProgram) {
-            gl.useProgram(stateCache.glProgram);
-        }
-    }
-
     // strip out the inactive ones
     for (let i = 0; i < gpuShader.glBlocks.length;) {
         if (gpuShader.glBlocks[i].glActiveUniforms.length) {
@@ -1443,7 +1153,15 @@ export function WebGLCmdFuncCreateShader (device: WebGLDevice, gpuShader: IWebGL
         }
     }
 
-    gpuShader.glSamplerTextures = glActiveSamplers;
+    return bindGLSamplers(
+        gl,
+        gpuShader,
+        stateCache,
+        device.bindingMappings,
+        device.capabilities.maxTextureUnits,
+        !!cclegacy.rendering?.enableEffectImport,
+        device.extensions.isLocationActive,
+    );
 }
 
 export function WebGLCmdFuncDestroyShader (device: WebGLDevice, gpuShader: IWebGLGPUShader): void {
