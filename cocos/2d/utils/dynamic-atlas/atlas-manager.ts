@@ -24,7 +24,7 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { System, macro, cclegacy } from '../../../core';
-import { Atlas, DynamicAtlasTexture } from './atlas';
+import { Atlas, DynamicAtlasTexture, space } from './atlas';
 import { director, DirectorEvent } from '../../../game';
 import { SpriteFrame } from '../../assets';
 import { Filter } from '../../../gfx/base/define';
@@ -46,7 +46,7 @@ export class DynamicAtlasManager extends System {
     public static instance: DynamicAtlasManager;
 
     private _atlases: Atlas[] = [];
-    private _atlasIndex = -1;
+    private _rejected: WeakMap<TextureBase, { width: number; height: number }> | null = null;
 
     private _maxAtlasCount = 5;
     private _textureSize = 2048;
@@ -150,15 +150,6 @@ export class DynamicAtlasManager extends System {
         this._maxFrameSize = value;
     }
 
-    private newAtlas (): Atlas | null {
-        let atlas = this._atlases[++this._atlasIndex];
-        if (!atlas && this._atlasIndex < this.maxAtlasCount) {
-            atlas = new Atlas(this._textureSize, this._textureSize);
-            this._atlases.push(atlas);
-        }
-        return atlas;
-    }
-
     private beforeSceneLoad (): void {
         this.reset();
     }
@@ -186,28 +177,52 @@ export class DynamicAtlasManager extends System {
         texture: DynamicAtlasTexture;
     } | null {
         if (EDITOR_NOT_IN_PREVIEW) return null;
-        if (!this._enabled || this._atlasIndex >= this._maxAtlasCount
-            || !spriteFrame || spriteFrame.original) return null;
+        if (!this._enabled || !spriteFrame || spriteFrame.original) return null;
 
         if (!spriteFrame.packable) return null;
 
-        // hack for pixel game,should pack to different sampler atlas
-        const sampler = spriteFrame.texture.getSamplerInfo();
+        const texture = spriteFrame.texture as Texture2D;
+        if (!texture) return null;
+        const { width, height, image } = texture;
+        // 文字画布可能刚刚改变尺寸。等纹理同步后再合入，避免实际写入超过预留区域。
+        if (width <= 0 || height <= 0 || (image && (image.width !== width || image.height !== height))) return null;
+        // 页数封顶后，未释放空间时空位只会变小。避免每帧为同一张未合入的图重复扫描。
+        const rejected = this._rejected?.get(texture);
+        if (rejected && rejected.width === width && rejected.height === height
+            && this._atlases.length >= this._maxAtlasCount) return null;
+        const sampler = texture.getSamplerInfo();
         if (sampler.minFilter !== Filter.LINEAR || sampler.magFilter !== Filter.LINEAR || sampler.mipFilter !== Filter.NONE) {
             return null;
         }
 
-        let atlas: Atlas | null = this._atlases[this._atlasIndex];
-        if (!atlas) {
-            atlas = this.newAtlas();
+        // 同一纹理的所有子帧必须使用同一个位置，即使期间已经开了新页。
+        const last = this._atlases.length - 1;
+        for (let i = last - 1; i >= 0; --i) {
+            const atlas = this._atlases[i];
+            if (atlas.hasTexture(texture)) return atlas.insertSpriteFrame(spriteFrame);
         }
 
-        const frame = atlas ? atlas.insertSpriteFrame(spriteFrame) : null;
-        if (!frame && this._atlasIndex < this._maxAtlasCount) {
-            atlas = this.newAtlas();
-            return atlas ? atlas.insertSpriteFrame(spriteFrame) : null;
+        // 相邻提交的图片优先放在当前页，达到页数上限后才回填旧页。
+        const limitReached = this._atlases.length >= this._maxAtlasCount;
+        const first = limitReached ? 0 : Math.max(last, 0);
+        for (let i = last; i >= first; --i) {
+            const frame = this._atlases[i].insertSpriteFrame(spriteFrame);
+            if (frame) return frame;
         }
-        return frame;
+
+        // 合入的是整张源纹理，即使精灵帧只使用了其中的一小块。
+        if (limitReached) {
+            if (!this._rejected) this._rejected = new WeakMap();
+            this._rejected.set(texture, { width, height });
+            return null;
+        }
+        const limit = this._textureSize - 2 * space;
+        if (width > limit || height > limit) return null;
+
+        const atlas = new Atlas(this._textureSize, this._textureSize);
+        this._rejected = null;
+        this._atlases.push(atlas);
+        return atlas.insertSpriteFrame(spriteFrame);
     }
 
     /**
@@ -224,7 +239,7 @@ export class DynamicAtlasManager extends System {
             this._atlases[i].destroy();
         }
         this._atlases.length = 0;
-        this._atlasIndex = -1;
+        this._rejected = null;
     }
 
     /**
@@ -240,13 +255,23 @@ export class DynamicAtlasManager extends System {
     public deleteAtlasSpriteFrame (spriteFrame: SpriteFrame): void {
         if (!spriteFrame.original) return;
 
-        let atlas: Atlas;
-        for (let i = this._atlases.length - 1; i >= 0; i--) {
-            atlas = this._atlases[i];
+        for (let i = this._atlases.length - 1; i >= 0; --i) {
+            const atlas = this._atlases[i];
+            if (!atlas.hasTexture(spriteFrame.original._texture)) continue;
             atlas.removeSpriteFrame(spriteFrame);
+            this._removeEmptyAtlas(i);
+            spriteFrame._resetDynamicAtlasFrame();
+            return;
         }
-        const texture = spriteFrame.original._texture;
-        this.deleteAtlasTexture(texture);
+    }
+
+    private _removeEmptyAtlas (index: number): void {
+        this._rejected = null;
+        const atlas = this._atlases[index];
+        if (atlas.isEmpty()) {
+            atlas.destroy();
+            this._atlases.splice(index, 1);
+        }
     }
 
     /**
@@ -260,16 +285,12 @@ export class DynamicAtlasManager extends System {
      * @param texture  the texture that will be removed from the atlas.
      */
     public deleteAtlasTexture (texture: TextureBase): void {
-        if (texture) {
-            for (let i = this._atlases.length - 1; i >= 0; i--) {
-                this._atlases[i].deleteInnerTexture(texture as Texture2D);
-
-                if (this._atlases[i].isEmpty()) {
-                    this._atlases[i].destroy();
-                    this._atlases.splice(i, 1);
-                    this._atlasIndex--;
-                }
-            }
+        for (let i = this._atlases.length - 1; i >= 0; --i) {
+            const atlas = this._atlases[i];
+            if (!atlas.hasTexture(texture)) continue;
+            atlas.deleteInnerTexture(texture as Texture2D);
+            this._removeEmptyAtlas(i);
+            return;
         }
     }
 
@@ -286,7 +307,7 @@ export class DynamicAtlasManager extends System {
     public packToDynamicAtlas (comp, frame: SpriteFrame | null): void {
         if (EDITOR_NOT_IN_PREVIEW || !this._enabled) return;
 
-        if (frame && !frame.original && frame.packable && frame.texture && frame.texture.width > 0 && frame.texture.height > 0) {
+        if (frame && !frame.original && frame.packable) {
             const packedFrame = this.insertSpriteFrame(frame);
             if (packedFrame) {
                 frame._setDynamicAtlasFrame(packedFrame);

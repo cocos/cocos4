@@ -26,7 +26,7 @@ import {
     API, Feature, MemoryStatus,
     CommandBufferInfo, BufferInfo, BufferViewInfo, TextureInfo, TextureViewInfo, SamplerInfo, DescriptorSetInfo,
     ShaderInfo, InputAssemblerInfo, RenderPassInfo, FramebufferInfo, DescriptorSetLayoutInfo, PipelineLayoutInfo,
-    QueueInfo, BufferTextureCopy, DeviceInfo, DeviceCaps, GeneralBarrierInfo, TextureBarrierInfo, BufferBarrierInfo,
+    QueueInfo, BufferTextureCopy, TextureCopy, DeviceInfo, DeviceCaps, GeneralBarrierInfo, TextureBarrierInfo, BufferBarrierInfo,
     SwapchainInfo, BindingMappingInfo, Format, FormatFeature, TextureType, TextureUsageBit,
     TextureFlagBit, Offset, Extent, SampleCount, TextureSubresLayers, TextureUsage, TextureFlags,
 } from './define';
@@ -47,6 +47,12 @@ import { GeneralBarrier } from './states/general-barrier';
 import { TextureBarrier } from './states/texture-barrier';
 import { BufferBarrier } from './states/buffer-barrier';
 import { Swapchain } from './swapchain';
+
+interface IWebGLCopyTexture {
+    readonly format: Format;
+    readonly glTarget: GLenum;
+    readonly glTexture: WebGLTexture | null;
+}
 
 /**
  * @en GFX Device.
@@ -197,6 +203,7 @@ export abstract class Device {
     protected _bufferBarriers = new Map<number, BufferBarrier>();
     /** @mangle */
     protected _swapchainFormat = Format.RGBA8;
+    private _textureCopyFramebuffer: WebGLFramebuffer | null = null;
 
     /** @mangle */
     public static canvas: HTMLCanvasElement; // Hack for WebGL device initialization process
@@ -374,6 +381,57 @@ export abstract class Device {
      * @param regions The region descriptions.
      */
     public abstract copyTexImagesToTexture (texImages: Readonly<TexImageSource[]>, texture: Texture, regions: Readonly<BufferTextureCopy[]>): void;
+
+    /**
+     * 尝试直接复制两张 RGBA8 二维纹理第 0 级的区域。返回 false 时由调用者回退到上传图片。
+     * @engineInternal
+     */
+    public copyTextureRegions? (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean;
+
+    /** WebGL 1 和 2 共用的区域复制逻辑，帧缓冲绑定点及其原值由后端提供。 */
+    protected _copyTextureRegionsGL (
+        gl: WebGLRenderingContext | WebGL2RenderingContext,
+        target: GLenum,
+        previous: WebGLFramebuffer | null,
+        unit: { glTexture: WebGLTexture | null },
+        source: IWebGLCopyTexture,
+        destination: IWebGLCopyTexture,
+        regions: readonly TextureCopy[],
+    ): boolean {
+        if (!source?.glTexture || !destination?.glTexture || source.glTexture === destination.glTexture
+            || source.format !== Format.RGBA8 || destination.format !== Format.RGBA8
+            || source.glTarget !== gl.TEXTURE_2D || destination.glTarget !== gl.TEXTURE_2D
+            || !gl.copyTexSubImage2D) return false;
+
+        if (!this._textureCopyFramebuffer) {
+            this._textureCopyFramebuffer = gl.createFramebuffer();
+            if (!this._textureCopyFramebuffer) return false;
+        }
+        gl.bindFramebuffer(target, this._textureCopyFramebuffer);
+        try {
+            gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source.glTexture, 0);
+            if (unit.glTexture !== destination.glTexture) {
+                gl.bindTexture(gl.TEXTURE_2D, destination.glTexture);
+                unit.glTexture = destination.glTexture;
+            }
+            for (let i = 0; i < regions.length; ++i) {
+                const { srcOffset, dstOffset, extent } = regions[i];
+                gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, dstOffset.x, dstOffset.y, srcOffset.x, srcOffset.y, extent.width, extent.height);
+            }
+        } finally {
+            // 及时解绑，防止帧缓冲延长源纹理的生命周期。
+            gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+            gl.bindFramebuffer(target, previous);
+        }
+        return true;
+    }
+
+    protected _destroyTextureCopyFramebuffer (gl: WebGLRenderingContext | WebGL2RenderingContext): void {
+        if (this._textureCopyFramebuffer) {
+            gl.deleteFramebuffer(this._textureCopyFramebuffer);
+            this._textureCopyFramebuffer = null;
+        }
+    }
 
     /**
      * @en Whether the device has specific feature.

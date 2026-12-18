@@ -55,7 +55,7 @@ import {
     CommandBufferType, ShaderInfo,
     QueueInfo, CommandBufferInfo, DescriptorSetInfo, DescriptorSetLayoutInfo, FramebufferInfo, InputAssemblerInfo, PipelineLayoutInfo,
     RenderPassInfo, SamplerInfo, TextureInfo, TextureViewInfo, BufferInfo, BufferViewInfo, DeviceInfo, TextureBarrierInfo, GeneralBarrierInfo,
-    BufferBarrierInfo, QueueType, API, Feature, BufferTextureCopy, SwapchainInfo, FormatFeature, FormatFeatureBit, Format,
+    BufferBarrierInfo, QueueType, API, Feature, BufferTextureCopy, TextureCopy, SwapchainInfo, FormatFeature, FormatFeatureBit, Format,
 } from '../base/define';
 import { WebGLCmdFuncCopyBuffersToTexture, WebGLCmdFuncCopyTextureToBuffers, WebGLCmdFuncCopyTexImagesToTexture } from './webgl-commands';
 import { GeneralBarrier } from '../base/states/general-barrier';
@@ -258,6 +258,7 @@ export class WebGLDevice extends Device {
     }
 
     public destroy (): void {
+        this._destroyTextureCopyFramebuffer(this.gl);
         if (this._queue) {
             this._queue.destroy();
             this._queue = null;
@@ -596,6 +597,19 @@ export class WebGLDevice extends Device {
             this,
             (texture as WebGLTexture).gpuTexture,
             buffers,
+            regions,
+        );
+    }
+
+    public copyTextureRegions (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean {
+        const cache = this.stateCache;
+        return this._copyTextureRegionsGL(
+            this.gl,
+            this.gl.FRAMEBUFFER,
+            cache.glFramebuffer,
+            cache.glTexUnits[cache.texUnit],
+            (source as WebGLTexture).gpuTexture,
+            (destination as WebGLTexture).gpuTexture,
             regions,
         );
     }
