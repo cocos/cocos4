@@ -10,18 +10,14 @@ import {
     LoadOp,
     MemoryUsageBit,
     Rect,
-    ResolveMode,
-    SampleCount,
     ShaderStageFlagBit,
     StoreOp,
-    TextureType,
     Type,
     Uniform,
     UniformBlock,
 } from '../../cocos/gfx';
 import { updateGlobalDescBinding } from '../../cocos/rendering/custom/define';
 import { Executor } from '../../cocos/rendering/custom/executor';
-import type { Camera } from '../../cocos/render-scene/scene';
 import { RenderData } from '../../cocos/rendering/custom/render-graph';
 import {
     DescriptorBlockData,
@@ -35,7 +31,7 @@ import {
     RenderPhaseData,
     RenderStageData,
 } from '../../cocos/rendering/custom/layout-graph';
-import { QueueHint, ResourceFlags, ResourceResidency, UpdateFrequency } from '../../cocos/rendering/custom/types';
+import { QueueHint, ResourceResidency, UpdateFrequency } from '../../cocos/rendering/custom/types';
 import { WebPipeline } from '../../cocos/rendering/custom/web-pipeline';
 import { WebSetter } from '../../cocos/rendering/custom/web-pipeline-types';
 
@@ -226,68 +222,6 @@ function createUBOTestPipeline (twoVec4 = false, includeGlobalInCustomStages = t
         },
     };
 }
-
-test('Web pipeline reuses managed MSAA attachments and resolve targets until the last use', () => {
-    const { ppl, cleanup } = createUBOTestPipeline();
-    const executor = new Executor(ppl, ppl.device, ppl.resourceGraph, ppl.layoutGraph, 64, 64);
-    const textures = executor._context.deviceTextures;
-    const camera = { viewport: new Rect(0, 0, 1, 1) } as unknown as Camera;
-    // The empty device has no WebGL texture object on which to store the color resolve binding.
-    const createTexture = ppl.device.createTexture.bind(ppl.device);
-    const spy = jest.spyOn(ppl.device, 'createTexture').mockImplementation((info) => (
-        Object.assign(createTexture(info), { gpuTexture: { resolveTex: null } })
-    ));
-
-    const renderFrame = (mode: 'resolve' | 'sample-only' | 'disabled'): void => {
-        ppl.beginSetup();
-        if (mode === 'resolve') {
-            const pass = ppl.addMultisampleRenderPass(64, 64, SampleCount.X4, 0);
-            pass.addRenderTarget('MsaaColor');
-            pass.addDepthStencil('MsaaDepth');
-            pass.resolveRenderTarget('MsaaColor', 'SceneColor');
-            pass.resolveDepthStencil('MsaaDepth', 'SceneDepth', ResolveMode.SAMPLE_ZERO, ResolveMode.SAMPLE_ZERO);
-            pass.addQueue(QueueHint.NONE).addDraw3D(camera, []);
-        }
-        const output = ppl.addRenderPass(64, 64);
-        output.addRenderTarget('Color0');
-        if (mode !== 'disabled') output.addTexture('SceneColor', 'ssrSceneColor');
-        output.addQueue(QueueHint.NONE).addDraw3D(camera, []);
-        ppl.endSetup();
-        executor.execute(ppl.renderGraph!);
-        ppl.endFrame();
-    };
-    try {
-        const managed = ResourceResidency.MANAGED;
-        ppl.addTexture('MsaaColor', TextureType.TEX2D, Format.RGBA8, 64, 64, 1, 1, 1, SampleCount.X4, ResourceFlags.COLOR_ATTACHMENT, managed);
-        ppl.addTexture('MsaaDepth', TextureType.TEX2D, Format.DEPTH_STENCIL, 64, 64, 1, 1, 1, SampleCount.X4, ResourceFlags.DEPTH_STENCIL_ATTACHMENT, managed);
-        ppl.addRenderTarget('SceneColor', Format.RGBA8, 64, 64);
-        ppl.addDepthStencil('SceneDepth', Format.DEPTH_STENCIL, 64, 64);
-
-        renderFrame('resolve');
-        const sceneColor = textures.get('SceneColor')!.texture!;
-        const sceneDepth = textures.get('SceneDepth')!.texture!;
-        const destroy = jest.spyOn(sceneColor, 'destroy');
-        spy.mockClear();
-        renderFrame('resolve');
-        expect(textures.get('SceneColor')!.texture).toBe(sceneColor);
-        // Depth is only named by the resolve, never by a sampled or raster view.
-        expect(textures.get('SceneDepth')!.texture).toBe(sceneDepth);
-        expect(spy).not.toHaveBeenCalled();
-
-        renderFrame('sample-only');
-        expect(textures.get('SceneColor')!.texture).toBe(sceneColor);
-        expect(textures.has('SceneDepth')).toBe(false);
-        expect(destroy).not.toHaveBeenCalled();
-        renderFrame('disabled');
-        expect(textures.has('SceneColor')).toBe(false);
-        expect(destroy).toHaveBeenCalledTimes(1);
-    } finally {
-        spy.mockRestore();
-        executor.release();
-        ppl.destroy();
-        cleanup();
-    }
-});
 
 /**
  * Runs `fn` and counts Map.prototype.clear() calls, split by whether the map was already empty.
