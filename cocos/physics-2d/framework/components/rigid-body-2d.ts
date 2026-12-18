@@ -24,12 +24,14 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { IRigidBody2D } from '../../spec/i-rigid-body';
-import { _decorator, Vec2, IVec2Like, CCBoolean, CCFloat } from '../../../core';
+import { _decorator, Vec2, IVec2Like, CCBoolean, CCFloat, isValid, js } from '../../../core';
+import { HAS_BOX2D_V3 } from '../box2d-v3-support';
 import { ERigidBody2DType } from '../physics-types';
 import { createRigidBody } from '../physics-selector';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
 import { Component } from '../../../scene-graph';
 import { help, serializable, tooltip } from '../../../core/data/decorators';
+import type { Collider2D } from './colliders/collider-2d';
 
 const { type, menu, ccclass } = _decorator;
 
@@ -113,6 +115,33 @@ export class RigidBody2D extends Component {
         if (this._body) {
             this._body.setAllowSleep(v);
         }
+    }
+
+    /**
+     * @en Returns the Box2D v3 sleep speed threshold in meters per second.
+     * @zh 获取 Box2D v3 的休眠速度阈值，单位为米每秒。
+     * @throws If the rigid body has not been initialized with a backend that supports sleep thresholds.
+     */
+    getSleepThreshold (): number {
+        if (!HAS_BOX2D_V3 || !this._body?.impl || !this._body.getSleepThreshold) {
+            throw new Error('Sleep threshold requires an initialized Box2D v3 rigid body.');
+        }
+        return this._body.getSleepThreshold();
+    }
+
+    /**
+     * @en Sets the Box2D v3 sleep speed threshold in meters per second.
+     * @zh 设置 Box2D v3 的休眠速度阈值，单位为米每秒。
+     * @throws If the rigid body has not been initialized with a backend that supports sleep thresholds, or the speed is invalid.
+     */
+    setSleepThreshold (speed: number): void {
+        if (!HAS_BOX2D_V3 || !this._body?.impl || !this._body.setSleepThreshold) {
+            throw new Error('Sleep threshold requires an initialized Box2D v3 rigid body.');
+        }
+        if (!Number.isFinite(speed) || speed < 0 || !Number.isFinite(Math.fround(speed))) {
+            throw new RangeError('Sleep threshold must be a non-negative finite speed.');
+        }
+        this._body.setSleepThreshold(speed);
     }
 
     /**
@@ -231,6 +260,41 @@ export class RigidBody2D extends Component {
         if (this._body) {
             this._body.setFixedRotation(v);
         }
+    }
+
+    /**
+     * @en Prevents simulated translation of the center of mass along the world X axis.
+     * Supported by Box2D v3. Direct node transforms can still reposition the body.
+     * @zh 禁止模拟时质心沿世界 X 轴平移。Box2D v3 支持此选项，仍可通过节点变换直接移动刚体。
+     */
+    @type(CCBoolean)
+    get lockPositionX (): boolean {
+        return this._lockPositionX;
+    }
+    set lockPositionX (value: boolean) {
+        this._setTranslationLocks(value, this._lockPositionY);
+    }
+
+    /**
+     * @en Prevents simulated translation of the center of mass along the world Y axis.
+     * Supported by Box2D v3. Direct node transforms can still reposition the body.
+     * @zh 禁止模拟时质心沿世界 Y 轴平移。Box2D v3 支持此选项，仍可通过节点变换直接移动刚体。
+     */
+    @type(CCBoolean)
+    get lockPositionY (): boolean {
+        return this._lockPositionY;
+    }
+    set lockPositionY (value: boolean) {
+        this._setTranslationLocks(this._lockPositionX, value);
+    }
+
+    private _setTranslationLocks (lockX: boolean, lockY: boolean): void {
+        if (this._body && (lockX || lockY) && (!HAS_BOX2D_V3 || !this._body.setTranslationLocks)) {
+            throw new Error('RigidBody2D translation locks require the Box2D v3 backend.');
+        }
+        if (HAS_BOX2D_V3) this._body?.setTranslationLocks?.(lockX, lockY);
+        this._lockPositionX = lockX;
+        this._lockPositionY = lockY;
     }
 
     /**
@@ -538,11 +602,62 @@ export class RigidBody2D extends Component {
         return 0;
     }
 
+    /**
+     * @en Number of initialized colliders bound to this Box2D body, including sensors and disabled colliders.
+     * @zh 已绑定到此 Box2D 刚体并完成初始化的碰撞体组件数量，包括传感器和已禁用的组件。
+     */
+    get attachedColliderCount (): number {
+        return this._collectAttachedColliders(null, true);
+    }
+
+    /**
+     * @en Lists initialized colliders whose `body` resolves to this Box2D body. Includes same-node and explicitly
+     * attached components, even while disabled. Each component appears once regardless of its fixture count.
+     * @zh 查询 `body` 指向此 Box2D 刚体的已初始化碰撞体，包括同节点和显式绑定的组件。
+     * 禁用组件仍保留绑定。一个组件即使包含多个夹具也只返回一次。
+     * @param out @en Reusable array whose previous contents are replaced. @zh 可复用的输出数组，原有内容将被替换。
+     * @param includeSensors @en Include sensors. Defaults to true. @zh 是否包含传感器，默认为 true。
+     * @returns @en Number of colliders written to `out`. @zh 写入 `out` 的碰撞体数量。
+     */
+    getAttachedColliders (out: Collider2D[], includeSensors = true): number {
+        const count = this._collectAttachedColliders(out, includeSensors);
+        out.length = count;
+        return count;
+    }
+
+    private _collectAttachedColliders (out: Collider2D[] | null, includeSensors: boolean): number {
+        if (!isValid(this, true) || !isValid(this.node, true) || !this._body?.impl) return 0;
+        // Avoid a circular import with @type(RigidBody2D) on Collider2D and a temporary getComponents() array.
+        const Collider = js.getClassByName('cc.Collider2D') as Constructor<Collider2D> | undefined;
+        if (!Collider) return 0;
+        let count = 0;
+        for (const component of this.node.components) {
+            if (!(component instanceof Collider) || !isValid(component, true)
+                || component.body !== this || (!includeSensors && component.sensor)) continue;
+            if (out) out[count] = component;
+            ++count;
+        }
+        if (this._attachedColliders) {
+            for (const collider of this._attachedColliders) {
+                if (!isValid(collider, true) || collider.node === this.node || !isValid(collider.node, true)
+                    || collider.body !== this || (!includeSensors && collider.sensor)) continue;
+                if (out) out[count] = collider;
+                ++count;
+            }
+        }
+        return count;
+    }
+
     /// COMPONENT LIFECYCLE ///
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
-            this._body = createRigidBody();
+            const body = createRigidBody();
+            if ((this._lockPositionX || this._lockPositionY) && (!HAS_BOX2D_V3 || !body.setTranslationLocks)) {
+                throw new Error('RigidBody2D translation locks require the Box2D v3 backend.');
+            }
+            this._body = body;
             this._body.initialize(this);
+            this._attachedColliders?.forEach((collider) => collider.apply());
         }
     }
 
@@ -559,9 +674,26 @@ export class RigidBody2D extends Component {
     }
 
     protected onDestroy (): void {
-        if (this._body) {
-            this._body.onDestroy!();
+        const body = this._body;
+        if (body) {
+            // Dependent fixtures must be removed before the native body is destroyed.
+            this._body = null;
+            this._attachedColliders?.forEach((collider) => collider.impl?.apply());
+            this._attachedColliders = null;
+            body.onDestroy!();
         }
+    }
+
+    private _attachedColliders: Set<Collider2D> | null = null;
+
+    /** @internal */
+    _addAttachedCollider (collider: Collider2D): void {
+        (this._attachedColliders ??= new Set()).add(collider);
+    }
+
+    /** @internal */
+    _removeAttachedCollider (collider: Collider2D): void {
+        this._attachedColliders?.delete(collider);
     }
 
     private _body: IRigidBody2D | null = null;
@@ -595,4 +727,10 @@ export class RigidBody2D extends Component {
 
     @serializable
     private _fixedRotation = false;
+
+    @serializable
+    private _lockPositionX = false;
+
+    @serializable
+    private _lockPositionY = false;
 }

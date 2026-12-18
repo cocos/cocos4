@@ -24,20 +24,39 @@
 
 import { EDITOR_NOT_IN_PREVIEW, TEST } from 'internal:constants';
 import { IPhysicsWorld } from '../spec/i-physics-world';
-import { CCObjectFlags, Vec3, Color, IVec2Like, Vec2, Rect, js, errorID } from '../../core';
+import { CCObjectFlags, Vec3, Color, IVec2Like, Vec2, Rect, js, errorID, isValid } from '../../core';
 import { BuiltinShape2D } from './shapes/shape-2d';
 import { BuiltinBoxShape } from './shapes/box-shape-2d';
 import { BuiltinCircleShape } from './shapes/circle-shape-2d';
 import { BuiltinPolygonShape } from './shapes/polygon-shape-2d';
 import { EPhysics2DDrawFlags, Contact2DType, ERaycast2DType, RaycastResult2D } from '../framework/physics-types';
+import type { IColliderIntersection2D } from '../framework/physics-types';
 import { PhysicsSystem2D, Collider2D } from '../framework';
 import { BuiltinContact } from './builtin-contact';
 import { Node, find } from '../../scene-graph';
 import { director } from '../../game';
 import type { Graphics } from '../../2d/components/graphics';
+import { intersectColliderBoundaries } from './collider-intersection';
+import type { ColliderBoundary } from './collider-intersection';
 
 const contactResults: BuiltinContact[] = [];
 const testIntersectResults: Collider2D[] = [];
+
+function getBoundary (collider: Collider2D): ColliderBoundary {
+    if (!isValid(collider, true) || !isValid(collider.node, true)) {
+        throw new Error('PhysicsSystem2D.intersectColliders requires valid Builtin colliders.');
+    }
+    const shape = collider.impl;
+    if (shape instanceof BuiltinCircleShape) {
+        shape.update();
+        return { type: 'circle', center: shape.worldPosition, radius: shape.worldRadius };
+    }
+    if (shape instanceof BuiltinBoxShape || shape instanceof BuiltinPolygonShape) {
+        shape.update();
+        return { type: 'polygon', vertices: shape.worldPoints };
+    }
+    throw new Error('PhysicsSystem2D.intersectColliders requires initialized Builtin box, circle, or polygon colliders.');
+}
 
 /** @mangle */
 export class BuiltinPhysicsWorld implements IPhysicsWorld {
@@ -266,6 +285,9 @@ export class BuiltinPhysicsWorld implements IPhysicsWorld {
         return testIntersectResults;
     }
 
+    intersectColliders (a: Collider2D, b: Collider2D): IColliderIntersection2D {
+        return intersectColliderBoundaries(getBoundary(a), getBoundary(b));
+    }
     // empty implements
     impl (): any {
         return null;

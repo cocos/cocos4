@@ -1,0 +1,7 @@
+{
+    "constantOverrides": {
+        "MINIGAME": true,
+        "BYTEDANCE": true,
+        "WASM_SUBPACKAGE": true
+    }
+}

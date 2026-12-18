@@ -26,6 +26,7 @@ import { B2, B2ObjectType, addImplPtrReference, getTSObjectFromWASMObjectPtr, re
 import { Vec2 } from '../../core';
 import { PHYSICS_2D_PTM_RATIO } from '../framework/physics-types';
 import { Collider2D, Contact2DType, PhysicsSystem2D } from '../framework';
+import type { RigidBody2D } from '../framework';
 import { B2Shape2D } from './shapes/shape-2d';
 import { IPhysics2DContact, IPhysics2DImpulse, IPhysics2DManifoldPoint, IPhysics2DWorldManifold } from '../spec/i-physics-contact';
 
@@ -67,6 +68,9 @@ export class PhysicsContact implements IPhysics2DContact {
     colliderA: Collider2D | null = null;
     colliderB: Collider2D | null = null;
 
+    private _bodyA: RigidBody2D | null = null;
+    private _bodyB: RigidBody2D | null = null;
+
     disabled = false;
     disabledOnce = false;
 
@@ -81,8 +85,12 @@ export class PhysicsContact implements IPhysics2DContact {
 
     init (b2contact: number): void {
         const ab = B2.ContactGetFixture(b2contact) as Vec2;
-        this.colliderA = (getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, ab.x)).collider;
-        this.colliderB = (getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, ab.y)).collider;
+        const shapeA = getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, ab.x);
+        const shapeB = getTSObjectFromWASMObjectPtr<B2Shape2D>(B2ObjectType.Fixture, ab.y);
+        this.colliderA = shapeA.collider;
+        this.colliderB = shapeB.collider;
+        this._bodyA = shapeA.rigidBody;
+        this._bodyB = shapeB.rigidBody;
         this.disabled = false;
         this.disabledOnce = false;
         this._impulsePtr = 0;
@@ -100,6 +108,8 @@ export class PhysicsContact implements IPhysics2DContact {
 
         this.colliderA = null;
         this.colliderB = null;
+        this._bodyA = null;
+        this._bodyB = null;
         this.disabled = false;
         this._impulsePtr = 0;
 
@@ -192,8 +202,8 @@ export class PhysicsContact implements IPhysics2DContact {
         const colliderA = this.colliderA;
         const colliderB = this.colliderB;
 
-        const hasListenerA = colliderA?.body?.enabledContactListener;
-        const hasListenerB = colliderB?.body?.enabledContactListener;
+        const hasListenerA = colliderA && this._bodyA?.enabledContactListener;
+        const hasListenerB = colliderB && this._bodyB?.enabledContactListener;
 
         if (hasListenerA) {
             colliderA.emit(contactType, colliderA, colliderB, this);

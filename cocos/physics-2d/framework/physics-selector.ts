@@ -28,12 +28,13 @@ import { IRigidBody2D } from '../spec/i-rigid-body';
 import { IBoxShape, ICircleShape, IPolygonShape, IBaseShape } from '../spec/i-physics-shape';
 import { IPhysicsWorld } from '../spec/i-physics-world';
 import { debug, errorID, log } from '../../core';
+import { HAS_BOX2D_V3 } from './box2d-v3-support';
 import { ECollider2DType, EJoint2DType  } from './physics-types';
 import { IJoint2D, IDistanceJoint, ISpringJoint, IFixedJoint, IMouseJoint,
     IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint } from '../spec/i-physics-joint';
 
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
-export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm'| string;
+export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm' | 'box2d-v3' | string;
 
 interface IPhysicsWrapperObject {
     PhysicsWorld: any,
@@ -42,6 +43,7 @@ interface IPhysicsWrapperObject {
     BoxShape?: any,
     CircleShape?: any,
     PolygonShape?: any,
+    CapsuleShape?: any,
 
     DistanceJoint?: any,
     FixedJoint?: any,
@@ -54,6 +56,13 @@ interface IPhysicsWrapperObject {
 }
 
 interface IPhysicsBackend { [key: string]: IPhysicsWrapperObject; }
+
+let initializeV3World: ((world: IPhysicsWorld) => void) | undefined;
+
+/** @engineInternal */
+export function setV3WorldInitializer (initialize: typeof initializeV3World): void {
+    initializeV3World = initialize;
+}
 
 export interface IPhysicsSelector {
     /**
@@ -90,18 +99,16 @@ export interface IPhysicsSelector {
 
     /**
      * @en
-     * To register the backend, the system will use the last backend registered before initialization,
-     * and the registration after that needs to be switched manually.
-     * @zh
-     * 注册后端，系统将使用在初始化前注册的最后一个后端，此后注册的需要手动切换。
+     * Register a backend. The last legacy backend registered before initialization takes precedence.
+     * @zh 注册后端。系统优先使用初始化前最后注册的传统后端。
      */
     register: (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject) => void,
 
     /**
-     * @en
-     * Switch to the physics backend corresponding to the id in the registry.
-     * @zh
-     * 切换为注册表里对应 id 的物理后端。
+     * @en Recreate the world with a registered backend after releasing the previous scene's physics components.
+     * Choose Box2D v2 or v3 in Feature Cropping. A game cannot switch between these versions at runtime.
+     * @zh 释放旧场景的物理组件之后，使用已注册的后端重建物理世界。
+     * 请在功能裁剪中选择 Box2D v2 或 v3，游戏运行时不能切换这两个版本。
      */
     switchTo: (id: IPhysicsEngineId) => void,
 
@@ -109,10 +116,19 @@ export interface IPhysicsSelector {
     [x: string]: any,
 }
 
+function checkBackendSelection (id: IPhysicsEngineId): void {
+    // The editor and source-level tests may inspect more than one implementation.
+    if (!EDITOR && !TEST && selector.id && id !== selector.id && (id === 'box2d-v3' || selector.id === 'box2d-v3')) {
+        throw new Error('Select Box2D v3 in Feature Cropping. Switching to or from v3 at runtime is unsupported.');
+    }
+}
+
 function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
+    checkBackendSelection(id);
     if (!EDITOR && !TEST) debug(`[PHYSICS2D]: register ${id}.`);
     selector.backend[id] = wrapper;
-    if (!selector.physicsWorld || selector.id === id) {
+    const selectableAtStartup = !selector.physicsWorld && (id !== 'box2d-v3' || !selector.id);
+    if (selectableAtStartup || selector.id === id) {
         const mutableSelector = selector as Mutable<IPhysicsSelector>;
         mutableSelector.id = id;
         mutableSelector.wrapper = wrapper;
@@ -120,18 +136,31 @@ function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
 }
 
 function switchTo (id: IPhysicsEngineId): void {
-    //if (!selector.runInEditor) return;
+    checkBackendSelection(id);
     const mutableSelector = selector as Mutable<IPhysicsSelector>;
-    if (selector.physicsWorld && id !== selector.id && selector.backend[id] != null) {
-        //selector.physicsWorld.destroy();//todo
+    const previousWorld = selector.physicsWorld;
+    const nextWrapper = previousWorld && id !== selector.id ? selector.backend[id] : undefined;
+    // Keep the current world and its backend together until the next world is ready.
+    const nextWorld = createPhysicsWorld(nextWrapper ?? selector.wrapper);
+    const nextId = nextWrapper ? id : selector.id;
+    if (HAS_BOX2D_V3 && previousWorld && nextId === 'box2d-v3') {
+        try {
+            initializeV3World?.(nextWorld);
+        } catch (error) {
+            nextWorld.destroy?.();
+            throw error;
+        }
+    }
+    // Legacy callers may keep a reference to the old world across switchTo().
+    if (HAS_BOX2D_V3 && (selector.id === 'box2d-v3' || nextId === 'box2d-v3')) previousWorld?.destroy?.();
+    if (nextWrapper) {
         if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
         mutableSelector.id = id;
-        mutableSelector.wrapper = selector.backend[id];
-        mutableSelector.physicsWorld = createPhysicsWorld();
-    } else {
-        if (!EDITOR && !TEST) debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
-        mutableSelector.physicsWorld = createPhysicsWorld();
+        mutableSelector.wrapper = nextWrapper;
+    } else if (!EDITOR && !TEST) {
+        debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
     }
+    mutableSelector.physicsWorld = nextWorld;
 }
 
 /**
@@ -176,9 +205,9 @@ export function checkPhysicsModule (obj: any): boolean {
     return false;
 }
 
-export function createPhysicsWorld (): IPhysicsWorld {
-    if (DEBUG && checkPhysicsModule(selector.wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
-    return new selector.wrapper.PhysicsWorld();
+export function createPhysicsWorld (wrapper = selector.wrapper): IPhysicsWorld {
+    if (DEBUG && checkPhysicsModule(wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
+    return new wrapper.PhysicsWorld();
 }
 
 const EntireBody: IRigidBody2D = {
@@ -288,10 +317,28 @@ function initColliderProxy (): void {
         if (DEBUG && checkPhysicsModule(selector.wrapper.PolygonShape)) { return ENTIRE_SHAPE; }
         return new selector.wrapper.PolygonShape();
     };
+
+    if (HAS_BOX2D_V3) {
+        CREATE_COLLIDER_PROXY[ECollider2DType.CAPSULE] = function createCapsuleShape (): IBaseShape {
+            if (!selector.wrapper.CapsuleShape) {
+                throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
+            }
+            return new selector.wrapper.CapsuleShape();
+        };
+    }
 }
 
 // joints
-const CREATE_JOINT_PROXY = { INITED: false };
+const jointTypes = {
+    [EJoint2DType.DISTANCE]: 'DistanceJoint',
+    [EJoint2DType.SPRING]: 'SpringJoint',
+    [EJoint2DType.WHEEL]: 'WheelJoint',
+    [EJoint2DType.MOUSE]: 'MouseJoint',
+    [EJoint2DType.FIXED]: 'FixedJoint',
+    [EJoint2DType.SLIDER]: 'SliderJoint',
+    [EJoint2DType.RELATIVE]: 'RelativeJoint',
+    [EJoint2DType.HINGE]: 'HingeJoint',
+} as const;
 
 interface IEntireJoint extends IDistanceJoint, IFixedJoint, IMouseJoint, ISpringJoint, IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint { }
 const ENTIRE_JOINT: IEntireJoint = {
@@ -322,85 +369,10 @@ const ENTIRE_JOINT: IEntireJoint = {
 };
 
 export function createJoint (type: EJoint2DType): IJoint2D {
-    initJointProxy();
-    return CREATE_JOINT_PROXY[type]();
-}
-
-function initJointProxy (): void {
-    if (CREATE_JOINT_PROXY.INITED) return;
-    CREATE_JOINT_PROXY.INITED = true;
-
-    const PHYSICS_2D_BUILTIN = selector.id === 'builtin';
-
-    CREATE_JOINT_PROXY[EJoint2DType.SPRING] = function createSpringJoint (): ISpringJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.SpringJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.SpringJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.DISTANCE] = function createDistanceJoint (): IDistanceJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.DistanceJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.DistanceJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.FIXED] = function createFixedJoint (): IFixedJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.FixedJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.FixedJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.MOUSE] = function createMouseJoint (): IMouseJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.MouseJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.MouseJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.RELATIVE] = function createRelativeJoint (): IRelativeJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.RelativeJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.RelativeJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.SLIDER] = function createSliderJoint (): ISliderJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.SliderJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.SliderJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.WHEEL] = function createWheelJoint (): IWheelJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.WheelJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.WheelJoint();
-        }
-    };
-
-    CREATE_JOINT_PROXY[EJoint2DType.HINGE] = function createHingeJoint (): IHingeJoint {
-        if (PHYSICS_2D_BUILTIN) {
-            return ENTIRE_JOINT;
-        } else {
-            if (DEBUG && checkPhysicsModule(selector.wrapper.HingeJoint)) { return ENTIRE_JOINT; }
-            return new selector.wrapper.HingeJoint();
-        }
-    };
+    // The active backend can change between scenes. Only cache the type-to-wrapper mapping.
+    if (selector.id === 'builtin') return ENTIRE_JOINT;
+    if (type === EJoint2DType.None) throw new Error('Cannot create a joint without a joint type.');
+    const Joint = selector.wrapper[jointTypes[type]];
+    if (DEBUG && checkPhysicsModule(Joint)) return ENTIRE_JOINT;
+    return new Joint();
 }

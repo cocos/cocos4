@@ -25,10 +25,11 @@
 import b2 from '@cocos/box2d';
 
 import { IBaseShape } from '../../spec/i-physics-shape';
-import { Collider2D, PhysicsSystem2D, RigidBody2D, PHYSICS_2D_PTM_RATIO } from '../../../../exports/physics-2d-framework';
+import { Collider2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO, RigidBody2D } from '../../../../exports/physics-2d-framework';
 import { Rect, Vec3 } from '../../../core';
 import { b2PhysicsWorld } from '../physics-world';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
+import { AttachedColliderPose } from '../../framework/utils/attached-collider-pose';
 
 const tempFilter = new b2.Filter();
 const lowerBound = new b2.Vec2();
@@ -52,8 +53,12 @@ export class b2Shape2D implements IBaseShape {
 
     protected _collider: Collider2D | null = null;
     protected _body: b2.Body | null = null;
+    protected _attachedPose: AttachedColliderPose | null = null;
 
     private _inited = false;
+    private _destroying = false;
+    private _explicitlyAttached = false;
+    private _rigidBody: RigidBody2D | null = null;
 
     private _rect = new Rect();
 
@@ -65,19 +70,31 @@ export class b2Shape2D implements IBaseShape {
         return this._collider!;
     }
 
+    get rigidBody (): RigidBody2D | null {
+        return this._rigidBody;
+    }
+
     initialize (comp: Collider2D): void {
         this._collider = comp;
+        this._prepareAttachmentQueries();
+    }
+
+    private _prepareAttachmentQueries (): void {
+        // A disabled or pending attachment is queryable even before its first fixture exists.
+        if (this.collider.attachedRigidBody) {
+            (PhysicsSystem2D.instance.physicsWorld as b2PhysicsWorld)._usesAttachedColliders = true;
+        }
     }
 
     onLoad (): void {
     }
 
     onEnable (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this._init);
+        PhysicsSystem2D.instance._callAfterStep(this, this._init, !!this.collider.attachedRigidBody);
     }
 
     onDisable (): void {
-        PhysicsSystem2D.instance._callAfterStep(this, this._destroy);
+        PhysicsSystem2D.instance._callAfterStep(this, this._destroy, this._explicitlyAttached);
     }
 
     start (): void {
@@ -92,6 +109,20 @@ export class b2Shape2D implements IBaseShape {
     }
 
     apply (): void {
+        this._prepareAttachmentQueries();
+        this._attachedPose = AttachedColliderPose.capture(this.collider);
+        // A synchronous END_CONTACT listener can change the target while a fixture is removed.
+        // The current rebuild reads that latest target after the old fixture is gone.
+        if (this._destroying) return;
+        if (this._explicitlyAttached || this.collider.attachedRigidBody) {
+            // Only explicit attachments defer fixture changes during manual steps.
+            PhysicsSystem2D.instance._callAfterStep(this, this._rebuild, true);
+        } else {
+            this._rebuild();
+        }
+    }
+
+    private _rebuild (): void {
         this._destroy();
         if (this.collider.enabledInHierarchy) {
             this._init();
@@ -99,6 +130,10 @@ export class b2Shape2D implements IBaseShape {
     }
 
     get worldAABB (): Readonly<Rect> {
+        if (!this._fixtures.length && this._collider?.attachedRigidBody) {
+            this._rect.set(0, 0, 0, 0);
+            return this._rect;
+        }
         const MAX = 10e6;
 
         let minX = MAX; let minY = MAX;
@@ -151,21 +186,25 @@ export class b2Shape2D implements IBaseShape {
         if (this._inited) return;
 
         const comp = this.collider;
-        const scale = comp.node.worldScale;
-        // relative Position from shape to rigid body
+        const body = comp.attachedRigidBody ? comp.body : comp.getComponent(RigidBody2D);
         let relativePosition = Vec3.ZERO;
-        const body = comp.getComponent(RigidBody2D);
-
-        //if rigid body is not attached to the same node of collider, this b2.shape is attached
-        // to the groundRigidBody(pos zero, rot zero)
-        if (body && body.impl && body.impl.impl) {
+        if (body?.impl?.impl) {
+            // Snapshot the listener owner for the lifetime of this fixture. A legacy collider
+            // created before its same-node body keeps its original, possibly null, listener.
+            this._rigidBody = comp.body;
             this._body = body.impl.impl as b2.Body;
+            this._attachedPose ??= AttachedColliderPose.capture(comp);
+        } else if (comp.attachedRigidBody) {
+            // A missing explicit target never becomes a fixture on the world's static body.
+            return;
         } else {
             this._body = (PhysicsSystem2D.instance.physicsWorld as b2PhysicsWorld).groundBodyImpl;
             relativePosition = comp.node.worldPosition;
         }
 
-        const shapes = scale.x === 0 && scale.y === 0 ? [] : this._createShapes(scale.x, scale.y, relativePosition.x, relativePosition.y);
+        const scaleX = this._attachedPose?.scaleX ?? comp.node.worldScale.x;
+        const scaleY = this._attachedPose?.scaleY ?? comp.node.worldScale.y;
+        const shapes = scaleX === 0 && scaleY === 0 ? [] : this._createShapes(scaleX, scaleY, relativePosition.x, relativePosition.y);
 
         const filter = getFilter(this);
 
@@ -193,27 +232,35 @@ export class b2Shape2D implements IBaseShape {
             this._fixtures.push(fixture);
         }
 
+        this._explicitlyAttached = !!comp.attachedRigidBody;
         this._inited = true;
     }
 
     _destroy (): void {
-        if (!this._inited) return;
+        if (!this._inited || this._destroying) return;
+
+        this._destroying = true;
 
         const fixtures = this._fixtures;
         const body = this._body;
 
-        for (let i = fixtures.length - 1; i >= 0; i--) {
-            const fixture = fixtures[i];
-            fixture.m_userData = null;
+        try {
+            for (let i = fixtures.length - 1; i >= 0; i--) {
+                const fixture = fixtures[i];
+                fixture.m_userData = null;
 
-            (PhysicsSystem2D.instance.physicsWorld as b2PhysicsWorld).unregisterContactFixture(fixture);
+                (PhysicsSystem2D.instance.physicsWorld as b2PhysicsWorld).unregisterContactFixture(fixture);
 
-            if (body) {
-                body.DestroyFixture(fixture);
+                if (body) {
+                    body.DestroyFixture(fixture);
+                }
             }
+        } finally {
+            this._destroying = false;
         }
 
         this._body = null;
+        this._rigidBody = null;
 
         this._fixtures.length = 0;
         this._shapes.length = 0;
