@@ -37,10 +37,10 @@ const lamps = [
 
 async function load() {
     return Object.assign({}, ...await Promise.all([
-        import(source + 'geometry-surface-cache.mjs'),
-        import(source + 'geometry-surface-cache-compression.mjs'),
-        import(source + 'geometry.mjs'),
-        import(source + 'geometry-guide.mjs'),
+        import(source + '../../cache/surface/geometry-surface-cache.mjs'),
+        import(source + '../../cache/codec/cache-blocks.mjs'),
+        import(source + '../../geometry/triangle-proxy.mjs'),
+        import(source + '../../transport/geometry-guide.mjs'),
     ]));
 }
 

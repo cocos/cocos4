@@ -101,8 +101,8 @@ test('local sweeps converge within their budget and leave fully absorbing scenes
 
 test('spatial clustering preserves energy and the first moment across bounce depths', async () => {
     const { learnLocalKernels } = await import(source + 'fit-local-transport.mjs');
-    const { trainingProbePaths } = await import(source + 'geometry-guide.mjs');
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { trainingProbePaths } = await import(source + '../../transport/geometry-guide.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const { localStride } = await import(source + 'local-transport-worker.mjs');
     const proxy = buildTriangleProxy(corner());
     const settings = { trainingCount: 128, maximumBounces: 3 };

@@ -98,7 +98,7 @@ async function main() {
     // Keep self-contained arithmetic identical in the engine, Worker and Node tools.
     const ts = require('typescript');
     const check = args.includes('--check') || minigame;
-    for (const name of ['local-transport', '../../geometry/ray-intersection']) {
+    for (const name of ['local-transport', '../../geometry/ray-intersection', '../../math/unit-sh']) {
         const input = await fs.readFile(path.join(root, name + '.ts'), 'utf8');
         const js = generatedHeader + ts.transpileModule(input, {
             compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020, newLine: ts.NewLineKind.LineFeed },

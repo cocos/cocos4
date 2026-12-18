@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const source = '../../cocos/gi/light-probe/neural/';
 
 test('spot occluder hints re-test each ray through doors, across walls and at segment endpoints', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const proxy = buildTriangleProxy(roomWithDoor());
     const probe = [0, 1, -1];
     for (const [x, z, expected] of [[-2, 1, true], [-2.1, 1, true], [0, 1, false],
@@ -41,7 +41,7 @@ function roomWithDoor() {
 }
 
 test('triangle proxy preserves an opening and blocks both sides of the wall', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const scene = buildTriangleProxy(roomWithDoor());
     assert.equal(scene.occluded([0, 1, -2], [0, 1, 2]), false);
     assert.equal(scene.occluded([2, 1, -2], [2, 1, 2]), true);
@@ -53,7 +53,7 @@ test('triangle proxy preserves an opening and blocks both sides of the wall', as
 });
 
 test('paired patches sample both equal-area halves of a triangle, even after single-sided patches', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const triangle = [0, 0, 0, 0, 0, 1, 1, 0, 0];
     for (const mixed of [false, true]) {
         const scene = buildTriangleProxy({
@@ -78,8 +78,9 @@ test('paired patches sample both equal-area halves of a triangle, even after sin
 });
 
 test('geometry guide keeps spot bounce through a doorway and darkens a sealed room', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
-    const { createProbeGeometryGuide, createReceiverGeometryScene, constrainProbePrediction } = await import(source + 'geometry-guide.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
+    const { createProbeGeometryGuide, createReceiverGeometryScene } = await import(source + '../../transport/geometry-guide.mjs');
+    const { constrainProbePrediction } = await import(source + '../solvers/hybrid-policy.mjs');
     function rooms(closed) {
         const fixture = roomWithDoor();
         const positions = Array.from(fixture.positions);
@@ -125,7 +126,7 @@ test('geometry guide keeps spot bounce through a doorway and darkens a sealed ro
 });
 
 test('a tiny spotlight turn keeps both probe and receiver samples continuous across the former axis switch', async () => {
-    const { createProbeGeometryGuide, createReceiverGeometryScene } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide, createReceiverGeometryScene } = await import(source + '../../transport/geometry-guide.mjs');
     const scene = roomWithDoor();
     const probes = [[0, 0.3, -1], [1.2, 0.3, -1], [2, 0.3, -1]];
     const guide = createProbeGeometryGuide(scene, probes, { spotRays: 48 });
@@ -143,8 +144,8 @@ test('a tiny spotlight turn keeps both probe and receiver samples continuous acr
 });
 
 test('sampled first surface retains sidedness and directional light orientation', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
-    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
+    const { createProbeGeometryGuide } = await import(source + '../../transport/geometry-guide.mjs');
     const fixture = roomWithDoor();
     const floor = {
         lightDomain: fixture.lightDomain,
@@ -163,7 +164,7 @@ test('sampled first surface retains sidedness and directional light orientation'
 });
 
 test('geometry guide keeps a near-wall point light from spiking on the second bounce', async () => {
-    const { createProbeGeometryGuide, finishGeometryWork } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide, finishGeometryWork } = await import(source + '../../transport/geometry-guide.mjs');
     const scene = roomWithDoor();
     const probes = [[2, 1, -2]];
     const guide = createProbeGeometryGuide(scene, probes, { maximumBounces: 2 });
@@ -196,7 +197,7 @@ test('geometry guide keeps a near-wall point light from spiking on the second bo
 });
 
 test('a close spotlight keeps the sampled first bounce and bounds secondary path spikes', async () => {
-    const { createProbeGeometryGuide, finishGeometryWork } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide, finishGeometryWork } = await import(source + '../../transport/geometry-guide.mjs');
     const scene = roomWithDoor();
     const probes = [[2, 1, -2]];
     const guide = createProbeGeometryGuide(scene, probes, { maximumBounces: 2 });
@@ -219,7 +220,7 @@ test('a close spotlight keeps the sampled first bounce and bounds secondary path
 });
 
 test('geometry guide finds a narrow spotlight footprint between probe ray directions', async () => {
-    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide } = await import(source + '../../transport/geometry-guide.mjs');
     const fixture = roomWithDoor();
     const floor = {
         lightDomain: fixture.lightDomain,
@@ -237,7 +238,7 @@ test('geometry guide finds a narrow spotlight footprint between probe ray direct
 });
 
 test('spot aperture is applied once to probe and receiver paths, including a resumed low-ray preview', async () => {
-    const { createProbeGeometryGuide, createReceiverGeometryScene, finishGeometryWork } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide, createReceiverGeometryScene, finishGeometryWork } = await import(source + '../../transport/geometry-guide.mjs');
     const room = roomWithDoor();
     const probes = [[0.35, 0.8, -0.5], [1.4, 1, -0.3]];
     const guide = createProbeGeometryGuide(room, probes, { raysPerProbe: 48, spotRays: 96, maximumBounces: 3 });
@@ -258,7 +259,7 @@ test('spot aperture is applied once to probe and receiver paths, including a res
 });
 
 test('guide bounds predictions by geometry while preserving signed SH coefficients', async () => {
-    const { constrainProbePrediction } = await import(source + 'geometry-guide.mjs');
+    const { constrainProbePrediction } = await import(source + '../solvers/hybrid-policy.mjs');
     const baseline = new Float32Array(27);
     baseline[0] = 1;
     baseline[3] = -0.1;
@@ -290,8 +291,8 @@ test('same snapshot and probe settings produce finite deterministic trained SH',
 });
 
 test('elongated probe placement adds clear paired wall anchors and preserves the probe budget', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
-    const { learnProbePlacement } = await import(source + 'placement.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
+    const { learnProbePlacement } = await import(source + '../placement/adaptive.mjs');
     const { samplePilotField } = await import(source + 'train.mjs');
     const { trainProbeVolume } = await import(source + 'worker.mjs');
     const positions = [];
@@ -328,8 +329,8 @@ test('elongated probe placement adds clear paired wall anchors and preserves the
 });
 
 test('probe placement reserves clear floor receivers in a wide scene with a lower foundation', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
-    const { learnProbePlacement } = await import(source + 'placement.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
+    const { learnProbePlacement } = await import(source + '../placement/adaptive.mjs');
     const { samplePilotField } = await import(source + 'train.mjs');
     const positions = [];
     function floor(x0, x1, z0, z1, y) {
@@ -367,7 +368,7 @@ test('probe placement reserves clear floor receivers in a wide scene with a lowe
 });
 
 test('omni readout preserves a dimming trend away from a probe with brighter training examples', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const { buildProbeTransport, computeDiffuseTargets, trainSceneModel } = await import(source + 'train.mjs');
     const { predictLight, probeStride } = await import(source + 'model-format.mjs');
     const positions = [];
@@ -396,7 +397,7 @@ test('omni readout preserves a dimming trend away from a probe with brighter tra
 });
 
 test('adaptive omni sampling saves poses in a smooth nonzero field and reserves the same held-out poses', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const { trainSceneModel } = await import(source + 'train.mjs');
     const room = roomWithDoor();
     const proxy = buildTriangleProxy({
@@ -423,7 +424,7 @@ test('adaptive omni sampling saves poses in a smooth nonzero field and reserves 
 });
 
 test('adaptive omni sampling preserves the exact fixed model when a changing field needs the full budget', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const { trainSceneModel } = await import(source + 'train.mjs');
     const proxy = buildTriangleProxy(roomWithDoor());
     const options = {
@@ -440,7 +441,7 @@ test('adaptive omni sampling preserves the exact fixed model when a changing fie
 });
 
 test('spot cone and directional light change the physical teacher at a fixed probe', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const { buildProbeTransport, computeDiffuseTargets } = await import(source + 'train.mjs');
     const room = roomWithDoor();
     const floor = buildTriangleProxy({
@@ -466,7 +467,7 @@ test('spot cone and directional light change the physical teacher at a fixed pro
 });
 
 test('spotlight quadrature resolves a narrow beam missed by the placement proxy', async () => {
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const { buildProbeTransport, computeDiffuseTargets } = await import(source + 'train.mjs');
     const a = [-10, 0, -10];
     const b = [-10, 0, 10];
@@ -672,7 +673,7 @@ test('browser geometry Worker yields the first bounce and waits for the draw ack
     drain();
     const first = replies.get(3);
     assert.equal(first.type, 'geometry-guide-first-bounce');
-    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide } = await import(source + '../../transport/geometry-guide.mjs');
     const direct = createProbeGeometryGuide(snapshot, positions, { maximumBounces: 1 });
     assert.deepEqual(first.values[0], direct.evaluate(pose.input, pose.kind, pose.range));
     receive({ data: { ...resume, id: 99 } });
@@ -784,7 +785,7 @@ test('browser Worker decodes optional compressed receiver visibility without ini
     self.postMessage = (message, transfer) => { reply = structuredClone(message, { transfer: Array.from(transfer) }); };
     vm.runInNewContext(bundled, { self, WorkerGlobalScope, ArrayBuffer });
 
-    const { compressGeometrySurfaceCachePayload } = await import(source + 'geometry-surface-cache-compression.mjs');
+    const { compressGeometrySurfaceCachePayload } = await import(source + '../../cache/codec/cache-blocks.mjs');
     const raw = new ArrayBuffer(8_192);
     new Uint8Array(raw).fill(11, 40);
     const header = new DataView(raw);
@@ -815,7 +816,7 @@ test('one-shot browser probe occlusion transfers exact blockers or a depth atlas
     self.addEventListener = (_, listener) => { receive = listener; };
     self.postMessage = (message, transfer) => { reply = message; transfers = Array.from(transfer); };
     vm.runInNewContext(bundled, { self, WorkerGlobalScope, Float32Array, Int32Array, Uint8Array, Uint16Array });
-    const { buildTriangleProxy } = await import(source + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
     const snapshot = roomWithDoor();
     const positions = [[0, 0.4, -1], [1, 0.7, 1]];
     const prepare = { id: 1, type: 'geometry-guide-prepare-occlusion', snapshot, positions, receiverDistance: 6 };
@@ -999,7 +1000,7 @@ test('browser Worker integrates planar diffuse at the specified face and reuses 
 });
 
 test('planar diffuse refines a dominant bounce and caps the extra rays for a batch', async () => {
-    const { createReceiverGeometryScene } = await import(source + 'geometry-guide.mjs');
+    const { createReceiverGeometryScene } = await import(source + '../../transport/geometry-guide.mjs');
     const height = 0.25;
     const patchCenter = height * Math.sqrt(0.5 / (32 - 0.5));
     const halfSize = 0.011;
@@ -1199,7 +1200,7 @@ test('finished WeChat and Douyin builds can load a standalone neural probe Worke
 });
 
 test('mobile spotlight preview takes a shorter paired sample set and settles to the exact full solve', async () => {
-    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide } = await import(source + '../../transport/geometry-guide.mjs');
     const capture = roomWithDoor();
     const points = [[0, 0.4, -1], [1, 0.7, 1]];
     const aim = [0, 1, -1, 0, -1, 0, 0.85, 0.25];
@@ -1226,7 +1227,7 @@ test('mobile spotlight preview takes a shorter paired sample set and settles to 
 test('packaged Worker with native timers resumes cooperative slices without host messages', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
     const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
-    const { createProbeGeometryGuide } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide } = await import(source + '../../transport/geometry-guide.mjs');
     const snapshot = roomWithDoor();
     const { positions, albedos, twoSided, lightDomain } = snapshot;
     const packed = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };
@@ -1271,7 +1272,8 @@ test('packaged Worker with native timers resumes cooperative slices without host
 test('packaged WeChat Worker solves both lighting paths in isolated sessions on one host', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
     const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
-    const { createProbeGeometryGuide, createReceiverGeometryScene, constrainProbePrediction } = await import(source + 'geometry-guide.mjs');
+    const { createProbeGeometryGuide, createReceiverGeometryScene } = await import(source + '../../transport/geometry-guide.mjs');
+    const { constrainProbePrediction } = await import(source + '../solvers/hybrid-policy.mjs');
     const snapshot = roomWithDoor();
     const { positions, albedos, twoSided, lightDomain } = snapshot;
     const packed = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };

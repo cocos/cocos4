@@ -1,5 +1,9 @@
+import { equalBytes, bytesOf } from '../codec/bytes.mjs';
+import {
+    planarBounceLimit, planarBounceCount, defaultProbeRayCount, defaultProbeBounceCount, boxReceiverRayCount, coarsePlanarRayCount,
+} from '../../transport/settings.mjs';
 import { compressedSurfaceCacheRevision, splitSurfaceCacheRevision, compressGeometrySurfaceCachePayload,
-    decompressGeometrySurfaceCachePayload } from './geometry-surface-cache-compression.mjs';
+    decompressGeometrySurfaceCachePayload } from '../codec/cache-blocks.mjs';
 
 /** Exact, versioned static ray paths for a single captured scene. Bump the
  * revision when the proxy, sampling directions, bias or path layout changes. */
@@ -13,23 +17,6 @@ const defaultFileBytes = 8 * 1024 * 1024;
 const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const probePath = 0;
 const planarPath = 1;
-const planarBounceLimit = 2;
-
-// Planar surface refinement is an auxiliary solver. Keep its old cost cap while
-// allowing one-bounce scenes to exclude all higher-order contributions.
-export function planarBounceCount(maximumBounces) {
-    return Math.min(maximumBounces, planarBounceLimit);
-}
-
-export function checkedProbeBounceCount(count = defaultProbeBounceCount) {
-    if (!Number.isInteger(count) || count < 1 || count > 4) throw new RangeError('Invalid diffuse probe bounce count.');
-    return count;
-}
-export const defaultProbeRayCount = 96;
-export const defaultProbeBounceCount = 3;
-export const boxReceiverRayCount = 256;
-export const coarsePlanarRayCount = 32;
-
 function sceneArrays(snapshot) {
     return [snapshot.positions, snapshot.albedos, snapshot.twoSided];
 }
@@ -43,21 +30,6 @@ function validScene(snapshot) {
         && lightDomain?.min?.length === 3 && lightDomain?.max?.length === 3
         && Array.from(lightDomain.min).every((min, axis) => Number.isFinite(min)
             && Number.isFinite(lightDomain.max[axis]) && min < lightDomain.max[axis]);
-}
-
-function bytesOf(array) {
-    return new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
-}
-
-function equalBytes(a, b) {
-    if (a === b) return true;
-    if (a?.byteLength !== b?.byteLength) return false;
-    const left = bytesOf(a);
-    const right = bytesOf(b);
-    for (let i = 0; i < left.length; ++i) {
-        if (left[i] !== right[i]) return false;
-    }
-    return true;
 }
 
 function exactNumberKey(value) {

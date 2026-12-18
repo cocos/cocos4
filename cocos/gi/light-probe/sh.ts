@@ -23,8 +23,7 @@
 */
 
 import { Vec4, Vec3, cclegacy, assertIsTrue } from '../../core';
-
-const SH_BASIS_COUNT = 9;
+import { evaluateUnitSH, shBasisCount } from '../math/unit-sh';
 
 export class LightProbeSampler {
     /**
@@ -78,18 +77,6 @@ export class LightProbeSampler {
  */
 export class SH {
     private static LMAX = 2;
-
-    private static basisFunctions: { (v: Vec3): number }[] =    [
-        (v: Vec3): number => 0.282095,                              // 0.5 * Math.sqrt(1.0 / Math.PI)
-        (v: Vec3): number => 0.488603 * v.y,                        // 0.5 * Math.sqrt(3.0 / Math.PI) * v.y
-        (v: Vec3): number => 0.488603 * v.z,                        // 0.5 * Math.sqrt(3.0 / Math.PI) * v.z
-        (v: Vec3): number => 0.488603 * v.x,                        // 0.5 * Math.sqrt(3.0 / Math.PI) * v.x
-        (v: Vec3): number => 1.09255 * v.y * v.x,                   // 0.5 * Math.sqrt(15.0 / Math.PI) * v.y * v.x
-        (v: Vec3): number => 1.09255 * v.y * v.z,                   // 0.5 * Math.sqrt(15.0 / Math.PI) * v.y * v.z
-        (v: Vec3): number => 0.946175 * (v.z * v.z - 1.0 / 3.0),    // 0.75 * Math.sqrt(5.0 / Math.PI) * (v.z * v.z - 1.0 / 3.0)
-        (v: Vec3): number => 1.09255 * v.z * v.x,                   // 0.5 * Math.sqrt(15.0 / Math.PI) * v.z * v.x
-        (v: Vec3): number => 0.546274 * (v.x * v.x - v.y * v.y),    // 0.25 * Math.sqrt(15.0 / Math.PI) * (v.x * v.x - v.y * v.y)
-    ];
 
     private static basisOverPI: number[] =    [
         0.0897936,  // 0.282095 / Math.PI
@@ -288,7 +275,7 @@ export class SH {
      * return basis function count
      */
     public static getBasisCount (): number {
-        return SH_BASIS_COUNT;
+        return shBasisCount;
     }
 
     /**
@@ -296,9 +283,7 @@ export class SH {
      */
     public static evaluateBasis (index: number, sample: Vec3): number {
         assertIsTrue(index < this.getBasisCount());
-        const func = this.basisFunctions[index];
-
-        return func(sample);
+        return evaluateUnitSH(index, sample.x, sample.y, sample.z);
     }
 
     public static reduceRinging (coefficients: Vec3[], lambda: number): void {

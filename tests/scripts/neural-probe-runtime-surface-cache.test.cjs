@@ -4,9 +4,9 @@ const assert = require('node:assert/strict');
 const root = '../../cocos/gi/light-probe/neural/';
 
 async function fixture() {
-    const { buildTriangleProxy } = await import(root + 'geometry.mjs');
+    const { buildTriangleProxy } = await import(root + '../../geometry/triangle-proxy.mjs');
     const { createGeometrySurfaceCache, encodeGeometrySurfaceCache, decodeGeometrySurfaceCache } =
-        await import(root + 'geometry-surface-cache.mjs');
+        await import(root + '../../cache/surface/geometry-surface-cache.mjs');
     const snapshot = {
         positions: Float32Array.of(0, 0, 0, 0, 0, 1, 1, 0, 0),
         albedos: Float32Array.of(0.7, 0.6, 0.5),
@@ -91,7 +91,7 @@ test('compact Workers preserve zero-length hits and accept new sites without rep
 
 test('a Worker decoding a legacy raw cache never pins caller-owned bytes', async () => {
     const { restore, site, payload } = await fixture();
-    const { decompressGeometrySurfaceCachePayload } = await import(root + 'geometry-surface-cache-compression.mjs');
+    const { decompressGeometrySurfaceCachePayload } = await import(root + '../../cache/codec/cache-blocks.mjs');
     const raw = decompressGeometrySurfaceCachePayload(payload, 84, 32 * 1024 * 1024);
     const cache = restore('all', raw);
     new Uint8Array(raw).fill(0);

@@ -1,15 +1,17 @@
-import { buildTriangleProxy } from './geometry.mjs';
+import { equalBytes } from '../../cache/codec/bytes.mjs';
+import { decodeReceiverCache } from '../../cache/receiver/decode.mjs';
+import { constrainProbePrediction } from '../solvers/hybrid-policy.mjs';
+import { buildTriangleProxy } from '../../geometry/triangle-proxy.mjs';
 import {
-    constrainProbePrediction, createProbeGeometryGuideFromProxy, createProbeGeometryGuideSteps,
+    createProbeGeometryGuideFromProxy, createProbeGeometryGuideSteps,
     createReceiverGeometryFromProxy, finishGeometryWork,
-} from './geometry-guide.mjs';
+} from '../../transport/geometry-guide.mjs';
 import {
-    boxReceiverRayCount, coarsePlanarRayCount, createGeometrySurfaceCache, decodeGeometrySurfaceCache,
-    checkedProbeBounceCount, defaultProbeRayCount, encodeGeometrySurfaceCache, planarBounceCount,
-} from './geometry-surface-cache.mjs';
-import { compressedSurfaceCacheRevision, decompressGeometrySurfaceCachePayload } from './geometry-surface-cache-compression.mjs';
-import { learnProbePlacement } from './placement.mjs';
-import { bakeProbeDepthVisibility, bakeProbeDepthVisibilityFromProxy } from './probe-visibility-bake.mjs';
+    boxReceiverRayCount, coarsePlanarRayCount, checkedProbeBounceCount, defaultProbeRayCount, planarBounceCount,
+} from '../../transport/settings.mjs';
+import { createGeometrySurfaceCache, decodeGeometrySurfaceCache, encodeGeometrySurfaceCache } from '../../cache/surface/geometry-surface-cache.mjs';
+import { learnProbePlacement } from '../placement/adaptive.mjs';
+import { bakeProbeDepthVisibility, bakeProbeDepthVisibilityFromProxy } from '../../visibility/probe-visibility-bake.mjs';
 import { samplePilotField, trainSceneModel, workerNow } from './train.mjs';
 
 function reuseProbePlacement(positions, stats, placement) {
@@ -131,17 +133,6 @@ function decodeSnapshot(snapshot, packaged) {
     } : snapshot;
 }
 
-function sameSnapshotBytes(a, b) {
-    if (a?.byteLength !== b?.byteLength) return false;
-    if (!a || !b) return a === b;
-    const first = new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
-    const second = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
-    for (let i = 0; i < first.length; ++i) {
-        if (first[i] !== second[i]) return false;
-    }
-    return true;
-}
-
 function prepareSceneProxy(data, session) {
     const snapshot = decodeSnapshot(data.snapshot, data.packaged);
     const providedCache = data.surfaceCache instanceof ArrayBuffer;
@@ -155,9 +146,9 @@ function prepareSceneProxy(data, session) {
         if (lightDomain?.min?.length === 3 && lightDomain?.max?.length === 3
             && lightDomain.min.every((value, i) => value === previous.lightDomain.min[i])
             && lightDomain.max.every((value, i) => value === previous.lightDomain.max[i])
-            && sameSnapshotBytes(previous.positions, snapshot.positions)
-            && sameSnapshotBytes(previous.albedos, snapshot.albedos)
-            && sameSnapshotBytes(previous.twoSided, snapshot.twoSided)) {
+            && equalBytes(previous.positions, snapshot.positions)
+            && equalBytes(previous.albedos, snapshot.albedos)
+            && equalBytes(previous.twoSided, snapshot.twoSided)) {
             shared = prepared;
             if (prepared.surfaceCache) break;
         }
@@ -361,15 +352,7 @@ function createGeometrySession(session) {
 
 function receive(data, postMessage, session = 0) {
     if (data?.type === 'geometry-guide-decode-receiver-cache') {
-        const { source } = data;
-        const maximumBytes = 8 * 1024 * 1024;
-        let payload;
-        if (source instanceof ArrayBuffer && source.byteLength >= 12 && source.byteLength <= maximumBytes) {
-            const header = new DataView(source);
-            if (header.getUint32(0, true) === 0x5253504e && header.getUint32(4, true) === compressedSurfaceCacheRevision) {
-                payload = decompressGeometrySurfaceCachePayload(source, 44, maximumBytes) ?? undefined;
-            }
-        }
+        const payload = decodeReceiverCache(data.source);
         postMessage({ type: 'geometry-guide-receiver-cache-decoded', id: data.id, payload }, payload ? [payload] : []);
         return;
     }

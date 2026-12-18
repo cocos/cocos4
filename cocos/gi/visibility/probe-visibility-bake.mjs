@@ -1,4 +1,4 @@
-import { buildTriangleProxy } from './geometry.mjs';
+import { buildTriangleProxy } from '../geometry/triangle-proxy.mjs';
 
 export const probeVisibilityFormat = 'cocos-neural-probe-visibility-v1';
 export const probeVisibilityResolution = 32;

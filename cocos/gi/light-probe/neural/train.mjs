@@ -2,15 +2,14 @@ import { radicalInverse } from '../../sampling/low-discrepancy.mjs';
 import { learnLocalKernels, fitLocalReadout } from './fit-local-transport.mjs';
 import { sampleLocalTransport } from './local-refinement.mjs';
 import { localTransportFormat, localStride, validateLocalTransport } from './local-transport-worker.mjs';
-import { createProbeGeometryGuideFromProxy } from './geometry-guide.mjs';
-import { checkedProbeBounceCount, defaultProbeBounceCount } from './geometry-surface-cache.mjs';
+import { createProbeGeometryGuideFromProxy } from '../../transport/geometry-guide.mjs';
+import { checkedProbeBounceCount, lightSofteningSquared, defaultProbeBounceCount } from '../../transport/settings.mjs';
 import {
     cosineBandGain, directionalModelFormat, evaluateSHBasis, layerSizes, modelFormat, normalizeLight, spotModelFormat,
     predictLight, probeStride, shBasisCount, weightCount,
 } from './model-format.mjs';
 
 const reciprocalPi = 1 / Math.PI;
-const lightSofteningSquared = 0.18 ** 2;
 const patchTransport = new WeakMap();
 
 export function workerNow() {

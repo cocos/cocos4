@@ -1,9 +1,9 @@
-import { cosineBandGain, probeStride } from './model-format.mjs';
+import { emitterRadius as radius } from '../../transport/settings.mjs';
+import { cosineBandGain, probeStride } from '../../math/irradiance.mjs';
 import { predictLocalTransport } from './local-transport-worker.mjs';
 import { fitLocalReadout } from './fit-local-transport.mjs';
 
 const offsets = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
-const radius = 0.18; // Unit emitter softening used for training targets.
 
 function admissible(proxy, point) {
     const { min, max } = proxy.lightDomain;

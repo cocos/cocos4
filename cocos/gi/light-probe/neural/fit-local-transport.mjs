@@ -1,5 +1,5 @@
-import { cosineBandGain } from './model-format.mjs';
-import { trainingProbePaths } from './geometry-guide.mjs';
+import { cosineBandGain } from '../../math/irradiance.mjs';
+import { trainingProbePaths } from '../../transport/geometry-guide.mjs';
 import { localBasis, localResponse, localStride, sampleSpotCone } from './local-transport-worker.mjs';
 
 // Each unit is an oriented local scattering kernel. Learn its receptive field

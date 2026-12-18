@@ -1,5 +1,5 @@
-import { buildStaticTriangleBVH } from '../../geometry/static-triangle-bvh.mjs';
-import { radicalInverse } from '../../sampling/low-discrepancy.mjs';
+import { buildStaticTriangleBVH } from './static-triangle-bvh.mjs';
+import { radicalInverse } from '../sampling/low-discrepancy.mjs';
 
 const defaultPatchBudget = 384;
 const maxPatchBudget = 512;

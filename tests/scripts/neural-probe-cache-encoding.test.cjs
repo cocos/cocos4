@@ -3,7 +3,7 @@ const test = require('node:test');
 
 test('surface cache retains ray IDs across match-window and block boundaries', async () => {
     const { compressGeometrySurfaceCachePayload, decompressGeometrySurfaceCachePayload } =
-        await import('../../cocos/gi/light-probe/neural/geometry-surface-cache-compression.mjs');
+        await import('../../cocos/gi/cache/codec/cache-blocks.mjs');
     const raw = new ArrayBuffer(300 * 1024 + 8);
     const view = new DataView(raw);
     // Alternate irregular triangle hits with four repeating sets of hit IDs.
