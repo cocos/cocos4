@@ -24,11 +24,13 @@
 
 import { MeshRenderer } from '../../3d/framework/mesh-renderer';
 import type { Mesh } from '../../3d/assets/mesh';
+import { createMeshPositionReader, getMeshPositionLayout } from '../../3d/assets/mesh-position-reader';
+import type { MeshPositionLayout } from '../../3d/assets/mesh-position-reader';
 import { PixelFormat } from '../../asset/assets/asset-enum';
 import { Texture2D } from '../../asset/assets/texture-2d';
 import type { Material } from '../../asset/assets/material';
-import { Mat4, Vec3, Vec4, clamp01, sys } from '../../core';
-import { AttributeName, CullMode, Format, FormatInfos, PrimitiveMode } from '../../gfx';
+import { Mat4, Vec3, Vec4, clamp01 } from '../../core';
+import { CullMode, PrimitiveMode } from '../../gfx';
 import { MobilityMode } from '../../scene-graph/node-enum';
 import type { Node } from '../../scene-graph/node';
 import { isNeuralProbeTrainingMaterial } from './neural/material';
@@ -72,13 +74,6 @@ interface SurfacePiece {
 interface TextureAverage {
     readonly albedo: ProbePoint;
     readonly blue: number;
-}
-
-interface TrainingPositionLayout {
-    readonly format: Format;
-    readonly offset: number;
-    readonly stride: number;
-    readonly count: number;
 }
 
 // Bound main-thread copies. Transport simplification is a separate Worker step.
@@ -216,49 +211,8 @@ function getTrainingMesh (renderer: MeshRenderer): Mesh | null {
         && renderer.bakeSettings.bakeToLightProbe && !mesh.struct.dynamic && !mesh.struct.morph ? mesh : null;
 }
 
-function getTrainingPositionLayout (mesh: Mesh, primitive: Mesh.IStruct['primitives'][number]): TrainingPositionLayout | null {
-    if (primitive.primitiveMode !== PrimitiveMode.TRIANGLE_LIST) return null;
-    for (const index of primitive.vertexBundelIndices) {
-        const bundle = mesh.struct.vertexBundles[index];
-        if (!bundle) continue;
-        const attribute = bundle.attributes.findIndex(({ name }) => name === AttributeName.ATTR_POSITION);
-        if (attribute < 0) continue;
-        const { format } = bundle.attributes[attribute];
-        if (format !== Format.RGB32F && format !== Format.RGBA32F) return null;
-        const { stride, count } = bundle.view;
-        let { offset } = bundle.view;
-        for (let i = 0; i < attribute; ++i) {
-            const info = FormatInfos[bundle.attributes[i].format];
-            if (!info) return null;
-            offset += info.size;
-        }
-        return { format, stride, count, offset };
-    }
-    return null;
-}
-
-function getTrainingPositionReader (data: Uint8Array, { format, stride, count, offset }: TrainingPositionLayout): (index: number, out: Vec3) => void {
-    const bytesPerFloat = Float32Array.BYTES_PER_ELEMENT;
-    const length = (count - 1) * stride + FormatInfos[format].size;
-    // Use the offsets of Mesh.readAttribute, but read directly in the triangle loop to avoid an uninterruptible full decode.
-    if (offset % bytesPerFloat === 0 && stride % bytesPerFloat === 0) {
-        const values = new Float32Array(data.buffer, offset, length / bytesPerFloat);
-        const elementsPerVertex = stride / bytesPerFloat;
-        return (index, out): void => {
-            const start = index * elementsPerVertex;
-            out.set(values[start], values[start + 1], values[start + 2]);
-        };
-    }
-    const view = new DataView(data.buffer, offset, length);
-    const { isLittleEndian } = sys;
-    return (index, out): void => {
-        const start = index * stride;
-        out.set(
-            view.getFloat32(start, isLittleEndian),
-            view.getFloat32(start + bytesPerFloat, isLittleEndian),
-            view.getFloat32(start + 2 * bytesPerFloat, isLittleEndian),
-        );
-    };
+function getTrianglePositionLayout (mesh: Mesh, primitive: Mesh.IStruct['primitives'][number]): MeshPositionLayout | null {
+    return primitive.primitiveMode === PrimitiveMode.TRIANGLE_LIST ? getMeshPositionLayout(mesh, primitive) : null;
 }
 
 let editorObjectIds: WeakMap<object, number> | undefined;
@@ -301,7 +255,7 @@ export function getEditorTrainingInputRevision (root: Node): string {
 
         const start = revision.length;
         for (const [slot, primitive] of mesh.struct.primitives.entries()) {
-            const layout = getTrainingPositionLayout(mesh, primitive);
+            const layout = getTrianglePositionLayout(mesh, primitive);
             if (!layout) continue;
             const material = renderer.getRenderMaterial(slot) ?? null;
             if (!materialRevisions.has(material)) {
@@ -387,7 +341,7 @@ export async function captureNeuralScene (
         }
         for (const [slot, primitive] of mesh.struct.primitives.entries()) {
             if (performance.now() >= sliceDeadline) await yieldSlice();
-            const layout = getTrainingPositionLayout(mesh, primitive);
+            const layout = getTrianglePositionLayout(mesh, primitive);
             if (!layout) {
                 ++diagnostics.unsupportedGeometry;
                 continue;
@@ -410,10 +364,10 @@ export async function captureNeuralScene (
                 ++diagnostics.unsupportedGeometry;
                 continue;
             }
-            let readPosition: ReturnType<typeof getTrainingPositionReader>;
+            let readPosition: ReturnType<typeof createMeshPositionReader>;
             let indices: Uint8Array | Uint16Array | Uint32Array | null;
             try {
-                readPosition = getTrainingPositionReader(meshData, layout);
+                readPosition = createMeshPositionReader(meshData.buffer, layout);
                 indices = mesh.readIndices(slot);
             } catch {
                 ++diagnostics.unsupportedGeometry;
