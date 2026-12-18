@@ -22,7 +22,9 @@
  THE SOFTWARE.
 */
 
-import { isProbeModel, probeModelWeightCount } from './cache';
+import { probeModelWeightCount } from './model-layout';
+import { probeStride as expectedProbeStride } from './model-schema';
+import { isProbeModel } from './model-validation';
 import { localStride, localTransportFormat } from './local-transport';
 import { decodeProbeFloats, encodeProbeFloats } from './model-float-storage';
 import type { ProbeBounds, ProbeLightKind, ProbeModel, ProbePlacement, ProbePoint } from './types';
@@ -151,7 +153,7 @@ function decodeModel (
         || !sameNumbers(trainedDomain.min, lightDomain.min) || !sameNumbers(trainedDomain.max, lightDomain.max)) {
         throw new Error('The saved neural probe light bounds do not match this volume.');
     }
-    if (output !== 'incident-radiance-sh-rgb' || probeStride !== 27
+    if (output !== 'incident-radiance-sh-rgb' || probeStride !== expectedProbeStride
         || !hasNumbers(layers, 4)
         || !hasNumbers(inputCenter, layers[0]) || !hasNumbers(inputScale, layers[0])
         || !isRecord(trainedPlacement) || !Array.isArray(trainedPlacement.positions)

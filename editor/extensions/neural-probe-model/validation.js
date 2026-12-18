@@ -1,11 +1,7 @@
 'use strict';
 
-const layouts = {
-    omni: { format: 'cocos-neural-probe-radiance-sh-mlp-f32-v2', input: 3, hidden: 18 },
-    spot: { format: 'cocos-neural-probe-spot-radiance-sh-mlp-f32-v1', input: 8, hidden: 48 },
-    directional: { format: 'cocos-neural-probe-directional-radiance-sh-mlp-f32-v1', input: 3, hidden: 32 },
-};
-const localTransportFormat = 'cocos-probe-local-transport-v1';
+const { layouts, localTransportFormat, probeStride } = require('./model-schema');
+const { probeModelWeightCount } = require('./model-layout');
 
 function record(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -76,15 +72,12 @@ function validateModelStructure(value) {
     for (const model of value.models) {
         if (!record(model)) { return false; }
         const { lightKind = 'omni', layers, validation, placement, metrics } = model;
-        const layout = Object.hasOwn(layouts, lightKind) && layouts[lightKind];
         const local = model.format === localTransportFormat;
-        if (!layout || kinds.has(lightKind)
+        if (typeof lightKind !== 'string' || !Object.hasOwn(layouts, lightKind) || kinds.has(lightKind)
             || (model.sourceKey !== undefined && (typeof model.sourceKey !== 'string' || !/^[a-f0-9]{64}$/.test(model.sourceKey)))
             || model.output !== 'incident-radiance-sh-rgb'
-            || model.probeStride !== 27 || model.probeCount !== probeCount
+            || model.probeStride !== probeStride || model.probeCount !== probeCount
             || !numbers(layers, 4) || !layers.every((width) => Number.isSafeInteger(width) && width > 0)
-            || layers[0] !== layout.input
-            || layers[3] !== probeCount * 27
             || !numbers(model.inputCenter, layers[0]) || !numbers(model.inputScale, layers[0])
             || !model.inputScale.every((scale) => scale > 0)
             || !record(placement) || !Array.isArray(placement.positions) || placement.positions.length !== probeCount
@@ -92,11 +85,8 @@ function validateModelStructure(value) {
             || !numbers(model.lightDomain.min, 3) || !numbers(model.lightDomain.max, 3)
             || !model.lightDomain.min.every((point, axis) => point < model.lightDomain.max[axis])) { return false; }
 
-        if (local) {
-            if (lightKind === 'directional' || probeCount > 128 || model.activation !== 'local-transport'
-                || layers[1] > 128 * probeCount || layers[2] !== 32) return false;
-        } else if (model.format !== layout.format || model.activation !== 'tanh'
-            || layers[1] !== layout.hidden || layers[2] !== layout.hidden) return false;
+        const fullCount = probeModelWeightCount(lightKind, probeCount, model.format, model.activation, layers);
+        if (!fullCount) return false;
         const shared = model.sharedTransportFrom !== undefined;
         if (shared) {
             if (!compact || !local || !localBase || model.sharedTransportFrom !== (localBase.lightKind ?? 'omni')
@@ -104,8 +94,7 @@ function validateModelStructure(value) {
                 || !samePoint(model.lightDomain.min, localBase.lightDomain.min)
                 || !samePoint(model.lightDomain.max, localBase.lightDomain.max)) return false;
         } else if (local) localBase = model;
-        const weightCount = local ? layers[1] * (shared ? 1 : layers[2])
-            : layers.slice(1).reduce((count, width, index) => count + width * (layers[index] + 1), 0);
+        const weightCount = shared ? layers[1] : fullCount;
         if (!storedFloats(model.weights, weightCount, compact, local ? (shared ? 1 : layers[2]) : 0)
             || !Array.isArray(validation) || validation.length < 1 || validation.length > 3
             || !validation.every((sample) => record(sample) && numbers(sample.position, layers[0])
