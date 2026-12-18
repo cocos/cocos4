@@ -13,7 +13,8 @@ function main (appDir) {
 
     const destination = join(extensions, extensionName);
     mkdirSync(destination, { recursive: true });
-    for (const file of ['package.json', 'server.js', 'scene.js', 'validation.js', 'builder.js', 'build-hooks.js', 'build-preflight.js']) {
+    for (const file of ['package.json', 'server.js', 'scene.js', 'validation.js', 'model-schema.json', 'model-layout.js',
+        'builder.js', 'build-hooks.js', 'build-preflight.js']) {
         copyFileSync(join(source, file), join(destination, file));
     }
     console.log(`Staged ${extensionName} in ${destination}`);
