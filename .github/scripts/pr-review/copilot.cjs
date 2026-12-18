@@ -3,6 +3,7 @@
 const { execFileSync } = require('node:child_process');
 const { mkdtempSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
+const { category, categories, GENERATED } = require('./classify.cjs');
 
 // Bound the amount of untrusted data and the number of billed CLI calls per revision.
 const BATCH_SIZE = 20;
@@ -46,8 +47,8 @@ function plain (value) {
 
 function explain (files, invoke = ask) {
     const candidates = files.map((file, id) => ({ ...file, id }))
-        .filter(f => f.patch && !/(?:^|\/)(?:[^/]*lock\.(?:json|yaml)|yarn\.lock|.*\.min\.js)$/.test(f.filename))
-        .sort((a, b) => Number(a.filename.startsWith('tests/')) - Number(b.filename.startsWith('tests/')))
+        .filter(f => f.patch && category(f.filename) !== GENERATED)
+        .sort((a, b) => categories.indexOf(category(a.filename)) - categories.indexOf(category(b.filename)))
         .slice(0, BATCH_SIZE * MAX_BATCHES);
     const notes = { files: [] };
     for (let i = 0; i < candidates.length; i += BATCH_SIZE) {

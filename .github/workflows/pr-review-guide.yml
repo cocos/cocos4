@@ -4,16 +4,34 @@ name: PR review guide
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize]
+  # Only refresh existing guides on completion of PR checks. Never listen to this workflow itself.
+  workflow_run:
+    types: [completed]
+    workflows:
+      - '<Web> Check version'
+      - '<Web> Interface check'
+      - '<Web> npm test'
+      - '<Web> Quality'
+      - '<Native> build-native-ts'
+      - '<Native> Compile'
+      - '<Native> Linux'
+      - '<Native> Linter'
+      - '<Native> Run Unit Tests'
+      - '<Native> Simulator'
+      - '<Native> Template Validation'
+      - 'Generate API docs JSON'
+      - 'run test cases'
 
 permissions: {}
 
 concurrency:
-  group: pr-review-guide-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-review-guide-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
   explain:
     if: >-
+      github.event_name == 'pull_request_target' &&
       github.event.pull_request.draft == false &&
       (vars.PR_REVIEW_COPILOT == 'all' ||
        (vars.PR_REVIEW_COPILOT == 'trusted' &&
@@ -56,10 +74,14 @@ jobs:
 
   publish:
     needs: explain
-    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    if: >-
+      !cancelled() &&
+      ((github.event_name == 'pull_request_target' && !github.event.pull_request.draft) ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
+      actions: read
       contents: read
       pull-requests: write
     steps:
@@ -74,4 +96,6 @@ jobs:
           REVIEW_NOTES: ${{ needs.explain.outputs.notes }}
         with:
           script: |
-            await require('./.github/scripts/pr-review/guide.cjs').publish(github, context, process.env.REVIEW_NOTES)
+            const guide = require('./.github/scripts/pr-review/guide.cjs')
+            if (context.eventName === 'workflow_run') await guide.refresh(github, context)
+            else await guide.publish(github, context, process.env.REVIEW_NOTES)

@@ -2,10 +2,12 @@
 
 const { createHash } = require('node:crypto');
 const { plain } = require('./copilot.cjs');
+const { categories, category, questions, GENERATED } = require('./classify.cjs');
+const { MARKER, revision, reasons } = require('./scope.cjs');
+const { escape, repositoryURL } = require('./summary.cjs');
 
-const MARKER = '<!-- cocos4-pr-review-guide:v1 -->';
-// Reserve space for the heading, review questions and links within GitHub's comment limit.
-const TABLE_LIMIT = 54000;
+// Leave room for the CI block, questions, links and headings, including escaped filenames.
+const TABLE_LIMIT = 47000;
 
 function group (path) {
     if (/^(tests?|native\/tests)\//.test(path)) return path.includes('/demo/') ? '示例' : '测试';
@@ -15,16 +17,10 @@ function group (path) {
     return parts[0];
 }
 
-// Never let model output, filenames or source symbols supply Markdown, mentions or commands.
-function escape (text) {
-    return text.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ')
-        .replace(/[\\@#&|<>\x60*_~\[\]()!.:]/g, c => '&#' + c.charCodeAt(0) + ';');
-}
-
-function link (pr, file) {
+function link (url, file, limit = 180) {
     const id = createHash('sha256').update(file.filename).digest('hex');
-    const name = file.filename.length > 180 ? '…' + file.filename.slice(-177) : file.filename;
-    return '[' + escape(name) + '](' + pr.html_url + '/files#diff-' + id + ')';
+    const name = file.filename.length > limit ? '…' + file.filename.slice(1 - limit) : file.filename;
+    return '[' + escape(name) + '](' + url + '#diff-' + id + ')';
 }
 
 function describe (file) {
@@ -44,72 +40,82 @@ function describe (file) {
     return action + '文件，详见差异';
 }
 
-const checks = [
-    [/^(?:exports|@types|cocos\/serialization)\/|\/(?:framework|spec)\//, '公开接口和序列化默认值是否兼容旧项目？'],
-    [/^(?:cc\.config\.json|package(?:-lock)?\.json|native\/external-config\.json|editor\/engine-features\/)/, '旧项目的依赖、功能裁剪或包体会变化吗？'],
-    [/^native\/(?!tests\/)|^cocos\/.*\.jsb\./, '原生平台的行为与脚本接口是否一致？'],
-    [/^\.github\/workflows\//, '工作流是否限制令牌权限，并隔离来自 fork 的输入？'],
-];
-
-function render (pr, files, notes = {}) {
+function render (pr, files, notes = {}, scope = {}) {
+    const all = pr.html_url + '/files';
+    const diff = scope.since ? repositoryURL(pr) + '/compare/' + scope.since + '...' + pr.head.sha : all;
     const byId = new Map();
     for (const item of Array.isArray(notes?.files) ? notes.files : []) {
         if (Number.isInteger(item?.id) && files[item.id]?.patch && plain(item.why)) byId.set(item.id, item);
     }
-    const groups = new Map();
+    const kinds = categories.map(name => ({ name, count: 0, added: 0, removed: 0, groups: new Map() }));
+    const byName = new Map(kinds.map(kind => [kind.name, kind]));
     const focus = [];
     for (const [id, file] of files.entries()) {
+        const kind = byName.get(category(file.filename));
         const key = group(file.filename);
-        if (!groups.has(key)) groups.set(key, []);
+        kind.count++;
+        kind.added += file.additions;
+        kind.removed += file.deletions;
+        if (!kind.groups.has(key)) kind.groups.set(key, []);
         const note = byId.get(id);
         const reason = note ? 'AI · ' + note.why : describe(file);
-        groups.get(key).push('| ' + link(pr, file) + ' | +' + file.additions + ' −' + file.deletions
+        kind.groups.get(key).push('| ' + link(diff, file) + ' | +' + file.additions + ' −' + file.deletions
             + ' | ' + escape(reason) + ' |');
-        if (plain(note?.question)) focus.push('AI · ' + escape(note.question) + ' ' + link(pr, file));
+        if (plain(note?.question)) focus.push('AI · ' + escape(note.question) + ' ' + link(diff, file, 72));
     }
+    focus.push(...questions(files, f => link(diff, f, 72)));
 
-    for (const [pattern, question] of checks) {
-        const file = files.find(f => pattern.test(f.filename));
-        if (file && focus.length < 3) focus.push(question + ' ' + link(pr, file));
-    }
-    if (!focus.length && files.length) {
-        const largest = files.reduce((a, b) => a.changes >= b.changes ? a : b);
-        focus.push('改动行数最多的文件是否覆盖原有使用方式和边界情况？ ' + link(pr, largest));
-    }
     const sections = [];
     let shown = 0;
     let size = 0;
-    for (const [name, rows] of groups) {
-        const heading = '<details>\n<summary>' + escape(name) + ' · ' + rows.length + ' 个文件</summary>\n\n'
-            + '| 文件 | 行数 | 改动说明 |\n| --- | ---: | --- |\n';
-        const visible = [];
-        size += Buffer.byteLength(heading) + 20;
-        for (const row of rows) {
-            const length = Buffer.byteLength(row) + 1;
-            if (size + length > TABLE_LIMIT) break;
-            size += length;
-            visible.push(row);
+    outer: for (const kind of kinds) {
+        if (!kind.count) continue;
+        const title = '#### ' + kind.name + ' · ' + kind.count + ' 个文件 · +' + kind.added + ' −' + kind.removed;
+        size += Buffer.byteLength(title) + 4;
+        let first = true;
+        for (const [name, rows] of kind.groups) {
+            const heading = '<details>\n<summary>' + escape(name) + ' · ' + rows.length + ' 个文件</summary>\n\n'
+                + '| 文件 | 行数 | 改动说明 |\n| --- | ---: | --- |\n';
+            const visible = [];
+            size += Buffer.byteLength(heading) + 20;
+            for (const row of rows) {
+                const length = Buffer.byteLength(row) + 1;
+                if (size + length > TABLE_LIMIT) break;
+                size += length;
+                visible.push(row);
+            }
+            if (!visible.length) break outer;
+            if (first) sections.push(title);
+            first = false;
+            sections.push(heading + visible.join('\n') + '\n\n</details>');
+            shown += visible.length;
+            if (visible.length < rows.length) break outer;
         }
-        if (visible.length) sections.push(heading + visible.join('\n') + '\n\n</details>');
-        shown += visible.length;
-        if (visible.length < rows.length) break;
     }
-    const testCount = groups.get('测试')?.length || 0;
-    const demoCount = groups.get('示例')?.length || 0;
-    const summary = pr.changed_files + ' 个文件 · +' + pr.additions + ' −' + pr.deletions
-        + ' · 涉及 ' + groups.size + ' 个模块或目录，其中测试 ' + testCount + ' 个文件、示例 ' + demoCount + ' 个文件。';
+
+    const total = scope.since ? files.length : pr.changed_files;
+    const full = '[全量 ' + pr.changed_files + ' 个文件](' + all + ') · +' + pr.additions + ' −' + pr.deletions;
+    const additions = scope.since ? files.reduce((s, f) => s + f.additions, 0) : pr.additions;
+    const delta = '[本轮 ' + files.length + ' 个文件](' + diff + ') · +' + additions
+        + ' −' + files.reduce((s, f) => s + f.deletions, 0);
     const status = byId.size ? 'Copilot 解读了 ' + byId.size + ' 个文件的差异片段，AI 建议需人工确认。'
         : '使用规则摘要，未获得 Copilot 解读。';
+    const generated = byName.get(GENERATED);
     return [
-        MARKER,
+        revision(pr, scope),
         '## 审查导览 · ' + pr.head.sha.slice(0, 10),
-        summary,
+        scope.since ? '相对上次导览 ' + scope.since.slice(0, 10) + ' 的增量复审 · ' + delta + ' ／ ' + full : full,
+        scope.reason && '> ' + reasons[scope.reason] + '，本轮展示完整 PR。',
+        kinds.filter(k => k.count).map(k => k.name + ' ' + k.count).join(' · '),
+        generated.added && additions && '本轮快照与生成文件新增 ' + generated.added + ' 行，占本轮新增的 '
+            + (100 * generated.added / additions).toFixed(1) + '%，已单独列在末尾。',
         byId.size && plain(notes.summary) && 'Copilot · ' + escape(notes.summary),
-        '> ' + status + '测试结果请查看 CI。',
+        '> ' + status,
         focus.length && '### 建议先看\n\n' + focus.slice(0, 3).map(q => '- ' + q).join('\n'),
-        shown < pr.changed_files && '**仅展示 ' + shown + ' / ' + pr.changed_files + ' 个文件，请同时查看完整差异。**',
+        scope.ci,
+        shown < total && '**仅展示 ' + shown + ' / ' + total + ' 个文件，请同时查看完整差异。**',
         ...sections,
-        '[完整差异](' + pr.html_url + '/files) · [CI 检查](' + pr.html_url + '/checks)',
+        '[完整差异](' + all + ') · [CI 检查](' + pr.html_url + '/checks)',
     ].filter(Boolean).join('\n\n');
 }
 
