@@ -26,6 +26,7 @@ import { BuiltinShape2D } from './shape-2d';
 import { Vec2, Rect } from '../../../core';
 import { BoxCollider2D } from '../../framework';
 import Intersection2D from '../intersection-2d';
+import { boxAngleInRadians, rotateBoxPoints } from '../../framework/utils/box-collider-geometry';
 
 /** @mangle */
 export class BuiltinBoxShape extends BuiltinShape2D {
@@ -51,6 +52,9 @@ export class BuiltinBoxShape extends BuiltinShape2D {
         const wp2 = wps[2]; const wp3 = wps[3];
 
         aabb.transformMat4ToPoints(collider.node.worldMatrix, wp0, wp1, wp2, wp3);
+        if (collider.angle !== 0) {
+            rotateBoxPoints(wps, boxAngleInRadians(collider));
+        }
 
         const minx = Math.min(wp0.x, wp1.x, wp2.x, wp3.x);
         const miny = Math.min(wp0.y, wp1.y, wp2.y, wp3.y);
