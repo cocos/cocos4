@@ -25,6 +25,33 @@
 import { Enum, Vec2 } from '../../core';
 import { Collider2D } from './components/colliders/collider-2d';
 
+/**
+ * @en Solver options for the current 2D physics backend. Omitted options retain their current values.
+ * @zh 当前 2D 物理后端的求解选项。省略的选项沿用当前值。
+ */
+export interface IPhysics2DSolverOptions {
+    /**
+     * @en Box2D v2 velocity solver iterations.
+     * @zh Box2D v2 速度求解迭代次数。
+     */
+    velocityIterations?: number;
+    /**
+     * @en Box2D v2 position solver iterations.
+     * @zh Box2D v2 位置求解迭代次数。
+     */
+    positionIterations?: number;
+    /**
+     * @en Enable continuous collision detection for fast-moving bodies when supported.
+     * @zh 在后端支持时启用高速运动刚体的连续碰撞检测。
+     */
+    continuousCollision?: boolean;
+    /**
+     * @en Reuse impulses from the previous step as initial values for the solver when supported.
+     * @zh 在后端支持时复用前一步的冲量作为求解初值。
+     */
+    warmStarting?: boolean;
+}
+
 export enum ERigidBody2DType {
     /**
      * @en
@@ -164,3 +191,43 @@ export enum EPhysics2DDrawFlags {
 }
 
 export const PHYSICS_2D_PTM_RATIO = 32;
+
+/**
+ * @en An intersection of two collider boundaries in world coordinates.
+ * @zh 两个碰撞体轮廓在世界坐标中的交点。
+ */
+export interface IColliderIntersectionPoint2D {
+    readonly point: Readonly<Vec2>;
+    /** @en Unit tangents on the first boundary, including both incident edges at a corner. @zh 第一个轮廓的单位切线，拐角处包含两条边。 */
+    readonly tangentsA: readonly Readonly<Vec2>[];
+    /** @en Unit tangents on the second boundary, including both incident edges at a corner. @zh 第二个轮廓的单位切线，拐角处包含两条边。 */
+    readonly tangentsB: readonly Readonly<Vec2>[];
+}
+
+/**
+ * @en A shared section of two straight edges in world coordinates. Endpoints follow the first edge.
+ * @zh 两条直边的世界坐标共边段，起点和终点沿第一条边的方向排列。
+ */
+export interface IColliderIntersectionSegment2D {
+    readonly start: Readonly<Vec2>;
+    readonly end: Readonly<Vec2>;
+    readonly tangentA: Readonly<Vec2>;
+    readonly tangentB: Readonly<Vec2>;
+}
+
+/**
+ * @en An independent snapshot of the geometric overlap of two Builtin colliders.
+ * @zh 两个 Builtin 碰撞体的几何重叠查询结果快照。
+ */
+export interface IColliderIntersection2D {
+    /** @en Includes boundary contact and full containment. @zh 包含边界接触和完全包含的情况。 */
+    readonly overlaps: boolean;
+    /** @en Distinct boundary intersections, including endpoints of shared segments. @zh 去重后的边界交点，包含共边段的端点。 */
+    readonly points: readonly IColliderIntersectionPoint2D[];
+    readonly segments: readonly IColliderIntersectionSegment2D[];
+    /**
+     * @en True for fully coincident circular outlines, whose continuous intersection is represented by this flag.
+     * @zh 圆形轮廓完全重合时为 true，此标记表示整条重合圆周。
+     */
+    readonly coincidentBoundary: boolean;
+}

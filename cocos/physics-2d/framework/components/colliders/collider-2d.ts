@@ -24,11 +24,11 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 
-import { Vec2, Rect, _decorator, Eventify, tooltip, serializable, CCFloat, CCBoolean } from '../../../../core';
+import { Vec2, Rect, _decorator, Eventify, tooltip, serializable, CCFloat, CCBoolean, isValid } from '../../../../core';
 import { PhysicsGroup } from '../../../../physics/framework/physics-enum';
 
 import { RigidBody2D } from '../rigid-body-2d';
-import { createShape } from '../../physics-selector';
+import { createShape, selector } from '../../physics-selector';
 import { ECollider2DType } from '../../physics-types';
 import { IBaseShape } from '../../../spec/i-physics-shape';
 import { Component } from '../../../../scene-graph';
@@ -138,13 +138,54 @@ export class Collider2D extends Eventify(Component) {
     }
 
     /**
-     * @en
-     * Physics collider will find the rigidbody component on the node and set to this property.
-     * @zh
-     * 碰撞体会在初始化时查找节点上是否存在刚体，如果查找成功则赋值到这个属性上。
+     * @en The explicitly attached rigid body, or the same-node rigid body found during initialization
+     * or when clearing an explicit attachment.
+     * @zh 显式绑定的刚体，或在初始化或解除显式绑定时找到的同节点刚体。
      */
     get body (): RigidBody2D | null {
+        const target = this._attachedRigidBody;
+        if (target) {
+            return isValid(target, true) && isValid(target.node, true) && this.node.scene === target.node.scene ? target : null;
+        }
         return this._body;
+    }
+
+    /**
+     * @en Explicit Box2D rigid body in the same scene. A null value uses the rigid body on this node, if present.
+     * The collider's authored world pose is converted into body-local geometry on assignment and on `apply()`.
+     * The shape keeps this pose across disable and re-enable. Its node keeps the original hierarchy and transform.
+     * Attached boxes and polygons retain shear. Circles stay round, using the radius-axis scale.
+     * @zh 显式指定同一场景中的 Box2D 刚体。为空则使用当前节点上的刚体。
+     * 赋值和调用 `apply()` 时，将此碰撞体节点的世界姿态换算为目标刚体的局部几何。
+     * 之后形状随刚体移动，禁用后重新启用会保留绑定姿态。碰撞体节点沿用原有层级与变换。
+     * 绑定的盒形和多边形保留剪切变换。圆形按半径方向的缩放计算半径。
+     */
+    @type(RigidBody2D)
+    get attachedRigidBody (): RigidBody2D | null {
+        return this._attachedRigidBody;
+    }
+
+    set attachedRigidBody (value: RigidBody2D | null) {
+        if (value === this._attachedRigidBody) return;
+        this._validateAttachment(value);
+        if (this._shape) {
+            this._attachedRigidBody?._removeAttachedCollider(this);
+        }
+        this._attachedRigidBody = value;
+        if (this._shape) {
+            if (value) {
+                value._addAttachedCollider(this);
+            } else {
+                this._body = this.getComponent(RigidBody2D);
+            }
+            this._shape.apply();
+        }
+    }
+
+    private _validateAttachment (body: RigidBody2D | null): void {
+        if (body && selector.id === 'builtin') {
+            throw new Error('Collider2D.attachedRigidBody requires a Box2D backend.');
+        }
     }
 
     get impl (): IBaseShape | null {
@@ -157,8 +198,10 @@ export class Collider2D extends Eventify(Component) {
 
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
+            this._validateAttachment(this._attachedRigidBody);
             this._shape = createShape(this.TYPE);
             this._shape.initialize(this);
+            this._attachedRigidBody?._addAttachedCollider(this);
 
             if (this._shape.onLoad) {
                 this._shape.onLoad();
@@ -181,6 +224,7 @@ export class Collider2D extends Eventify(Component) {
     }
 
     protected onDestroy (): void {
+        this._attachedRigidBody?._removeAttachedCollider(this);
         if (this._shape && this._shape.onDestroy) {
             this._shape.onDestroy();
         }
@@ -216,6 +260,9 @@ export class Collider2D extends Eventify(Component) {
 
     protected _shape: IBaseShape | null = null;
     protected _body: RigidBody2D | null = null;
+
+    @serializable
+    private _attachedRigidBody: RigidBody2D | null = null;
 
     @serializable
     protected _group = PhysicsGroup.DEFAULT;
