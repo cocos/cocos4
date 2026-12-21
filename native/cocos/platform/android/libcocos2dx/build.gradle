@@ -49,7 +49,7 @@ android {
 dependencies {
     api fileTree(include: ['*.jar'], dir: '../java/libs')
     if (googleBillingEnabled) {
-        implementation "com.android.billingclient:billing:8.+"
+        implementation "com.android.billingclient:billing:8.3.0"
     }
     if (googlePlayGamesEnabled) {
         implementation "com.google.android.gms:play-services-games-v2:+"
