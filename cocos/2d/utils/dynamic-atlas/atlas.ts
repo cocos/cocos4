@@ -22,33 +22,44 @@
  THE SOFTWARE.
 */
 
+import { OPPO, VIVO } from 'internal:constants';
 import { PixelFormat } from '../../../asset/assets/asset-enum';
 import { ImageAsset } from '../../../asset/assets/image-asset';
+import type { TextureBase } from '../../../asset/assets/texture-base';
 import { Texture2D } from '../../../asset/assets/texture-2d';
-import { BufferTextureCopy } from '../../../gfx';
+import { API, BufferTextureCopy, TextureCopy } from '../../../gfx';
 import { cclegacy, js, warnID } from '../../../core';
 import { SpriteFrame } from '../../assets/sprite-frame';
 
-const space = 2;
+export const space = 2;
 
-function drawTextureAt (texture: DynamicAtlasTexture, image: ImageAsset, x: number, y: number): void {
-    texture.drawTextureAt(image, x, y);
+interface IRegion {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
 }
+
+interface ITextureInfo {
+    region: IRegion;
+    frames: SpriteFrame[];
+}
+
+// 短边在同一个二次幂区间的空位放在一起，插图时可以直接跳过更小的碎片。
+function sizeClass (width: number, height: number): number {
+    return 31 - Math.clz32(Math.min(width, height));
+}
+
+// 依次覆盖四角、四边和中心。根据防渗色设置只取最后 9、5 或 1 项。
+const offsetX = [-1, -1, 1, 1, -1, 1, 0, 0, 0];
+const offsetY = [-1, 1, -1, 1, 0, 0, -1, 1, 0];
 
 export class Atlas {
     private declare _texture: DynamicAtlasTexture;
     private declare _width: number;
     private declare _height: number;
-    private declare _x: number;
-    private declare _y: number;
-    private declare _nextY: number;
-    private _innerTextureInfos: Record<string, {
-            x: number,
-            y: number,
-            texture: Texture2D,
-        }> = {};
-    private _innerSpriteFrames: SpriteFrame[] = [];
-    private _count: number = 0;
+    private _free: IRegion[][] = [];
+    private _innerTextureInfos = new Map<TextureBase, ITextureInfo>();
 
     constructor (width: number, height: number) {
         const texture = new DynamicAtlasTexture();
@@ -58,9 +69,52 @@ export class Atlas {
         this._width = width;
         this._height = height;
 
-        this._x = space;
-        this._y = space;
-        this._nextY = space;
+        this._addFree(space, space, this._width - space, this._height - space);
+    }
+
+    private _addFree (x: number, y: number, width: number, height: number): void {
+        if (width <= space || height <= space) return;
+        const index = sizeClass(width, height);
+        const bucket = this._free[index] || (this._free[index] = []);
+        bucket.push({ x, y, width, height });
+    }
+
+    // 在线直切。空间不足返回 null，上传失败返回 undefined，后者不应换页重试。
+    private _insertTexture (texture: Texture2D): IRegion | null | undefined {
+        const width = texture.width + space;
+        const height = texture.height + space;
+        const free = this._free;
+        for (let i = sizeClass(width, height); i < free.length; ++i) {
+            const bucket = free[i];
+            if (!bucket || !bucket.length) continue;
+
+            // 从最近产生的空位开始，找到第一个放得下的区域就切分。
+            for (let j = bucket.length - 1; j >= 0; --j) {
+                const region = bucket[j];
+                const dw = region.width - width;
+                const dh = region.height - height;
+                if (dw < 0 || dh < 0) continue;
+
+                // 写入成功后才切分空位，上传失败不会留下碎片或改动现有帧的坐标。
+                const bleeding = !!cclegacy.internal.dynamicAtlasManager.textureBleeding;
+                if (!this._texture.drawTextureAt(texture.image, region.x, region.y, bleeding, texture)) return undefined;
+                bucket[j] = bucket[bucket.length - 1];
+                bucket.pop();
+
+                // 沿剩余空间较大的方向保留一整块，另一块只覆盖本次分配的宽或高。
+                this._addFree(region.x + width, region.y, dw, dw > dh ? region.height : height);
+                this._addFree(region.x, region.y + height, dw > dh ? width : region.width, dh);
+                region.width = width;
+                region.height = height;
+                return region;
+            }
+        }
+        return null;
+    }
+
+    /** @engineInternal */
+    public hasTexture (texture: TextureBase): boolean {
+        return this._innerTextureInfos.has(texture);
     }
 
     /**
@@ -77,82 +131,40 @@ export class Atlas {
         x: number;
         y: number;
         texture: DynamicAtlasTexture;
-    } | null {
-        const rect = spriteFrame.rect;
-        // Todo:No renderTexture
+    } | null | undefined {
         const texture = spriteFrame.texture as Texture2D;
-        const info = this._innerTextureInfos[texture.getId()];
-
-        let sx = rect.x;
-        let sy = rect.y;
-
+        let info = this._innerTextureInfos.get(texture);
         if (info) {
-            sx += info.x;
-            sy += info.y;
+            if (!info.frames.includes(spriteFrame)) info.frames.push(spriteFrame);
         } else {
-            const width = texture.width;
-            const height = texture.height;
-
-            if ((this._x + width + space) > this._width) {
-                this._x = space;
-                this._y = this._nextY;
-            }
-
-            if ((this._y + height + space) > this._nextY) {
-                this._nextY = this._y + height + space;
-            }
-
-            if (this._nextY > this._height) {
-                return null;
-            }
-
-            const thisTexture = this._texture;
-            const image = texture.image!;
-
-            if (cclegacy.internal.dynamicAtlasManager.textureBleeding) {
-                // Smaller frame is more likely to be affected by linear filter
-                if (width <= 8 || height <= 8) {
-                    drawTextureAt(thisTexture, image, this._x - 1, this._y - 1);
-                    drawTextureAt(thisTexture, image, this._x - 1, this._y + 1);
-                    drawTextureAt(thisTexture, image, this._x + 1, this._y - 1);
-                    drawTextureAt(thisTexture, image, this._x + 1, this._y + 1);
-                }
-
-                drawTextureAt(thisTexture, image, this._x - 1, this._y);
-                drawTextureAt(thisTexture, image, this._x + 1, this._y);
-                drawTextureAt(thisTexture, image, this._x, this._y - 1);
-                drawTextureAt(thisTexture, image, this._x, this._y + 1);
-            }
-
-            drawTextureAt(thisTexture, image, this._x, this._y);
-
-            this._innerTextureInfos[texture.getId()] = {
-                x: this._x,
-                y: this._y,
-                texture,
-            };
-
-            this._count++;
-
-            sx += this._x;
-            sy += this._y;
-
-            this._x += width + space;
+            if (texture.width <= 0 || texture.height <= 0) return null;
+            const region = this._insertTexture(texture);
+            if (!region) return region;
+            info = { region, frames: [spriteFrame] };
+            this._innerTextureInfos.set(texture, info);
         }
 
-        const frame = {
-            x: sx,
-            y: sy,
+        const rect = spriteFrame.rect;
+        return {
+            x: rect.x + info.region.x,
+            y: rect.y + info.region.y,
             texture: this._texture,
         };
-
-        this._innerSpriteFrames.push(spriteFrame);
-
-        return frame;
     }
 
     public removeSpriteFrame (spriteFrame: SpriteFrame): void {
-        js.array.fastRemove(this._innerSpriteFrames, spriteFrame);
+        const texture = spriteFrame.original?._texture || spriteFrame.texture;
+        const info = this._innerTextureInfos.get(texture);
+        if (!info) return;
+        js.array.fastRemove(info.frames, spriteFrame);
+        if (info.frames.length === 0) this.deleteInnerTexture(texture as Texture2D);
+    }
+
+    private _restoreFrames (frames: SpriteFrame[]): void {
+        for (let i = 0; i < frames.length; ++i) {
+            const frame = frames[i];
+            if (frame.isValid && frame.texture === this._texture) frame._resetDynamicAtlasFrame();
+        }
     }
 
     /**
@@ -166,10 +178,13 @@ export class Atlas {
      * @param texture  the texture that will be removed from the atlas.
      */
     public deleteInnerTexture (texture: Texture2D): void {
-        if (texture && this._innerTextureInfos[texture.getId()]) {
-            delete this._innerTextureInfos[texture.getId()];
-            this._count--;
-        }
+        const info = this._innerTextureInfos.get(texture);
+        if (!info) return;
+        this._innerTextureInfos.delete(texture);
+        this._restoreFrames(info.frames);
+        // 纹理尺寸可能已改变，回收时使用原先分配的范围。
+        const { x, y, width, height } = info.region;
+        this._addFree(x, y, width, height);
     }
 
     /**
@@ -182,7 +197,7 @@ export class Atlas {
      * @method isEmpty
      */
     public isEmpty (): boolean {
-        return this._count <= 0;
+        return this._innerTextureInfos.size === 0;
     }
 
     /**
@@ -195,20 +210,11 @@ export class Atlas {
      * @method reset
     */
     public reset (): void {
-        this._x = space;
-        this._y = space;
-        this._nextY = space;
+        this._free.length = 0;
+        this._addFree(space, space, this._width - space, this._height - space);
 
-        const frames = this._innerSpriteFrames;
-        for (let i = 0, l = frames.length; i < l; i++) {
-            const frame = frames[i];
-            if (!frame.isValid) {
-                continue;
-            }
-            frame._resetDynamicAtlasFrame();
-        }
-        this._innerSpriteFrames.length = 0;
-        this._innerTextureInfos = {};
+        this._innerTextureInfos.forEach((info) => this._restoreFrames(info.frames));
+        this._innerTextureInfos.clear();
     }
 
     /**
@@ -227,6 +233,10 @@ export class Atlas {
 }
 
 export class DynamicAtlasTexture extends Texture2D {
+    private readonly _copies: TextureCopy[] = [];
+    private readonly _regions: BufferTextureCopy[] = [];
+    private readonly _images: (TexImageSource | ArrayBufferView)[] = [];
+
     /**
      * @en
      * Initialize the render texture.
@@ -244,35 +254,81 @@ export class DynamicAtlasTexture extends Texture2D {
         });
     }
 
-    /**
-     * @en
-     * Draw a texture to the specified position.
-     *
-     * @zh
-     * 将指定的图片渲染到指定的位置上。
-     *
-     * @method drawTextureAt
-     * @param {Texture2D} image
-     * @param {Number} x
-     * @param {Number} y
-     */
-    public drawTextureAt (image: ImageAsset, x: number, y: number): void {
+    /** 将原图及可选的防渗色边缘一次提交到图集。 */
+    public drawTextureAt (image: ImageAsset | null, x: number, y: number, bleeding?: boolean, source?: Texture2D): boolean {
         const gfxTexture = this.getGFXTexture();
-        if (!image || !gfxTexture) {
-            return;
-        }
+        if (!image?.isValid || !gfxTexture) return false;
 
         const gfxDevice = this._getGFXDevice();
         if (!gfxDevice) {
             warnID(16363);
-            return;
+            return false;
         }
 
-        const region = new BufferTextureCopy();
-        region.texOffset.x = x;
-        region.texOffset.y = y;
-        region.texExtent.width = image.width;
-        region.texExtent.height = image.height;
-        gfxDevice.copyTexImagesToTexture([image.data as HTMLCanvasElement], gfxTexture, [region]);
+        const { width, height } = image;
+        const count = !bleeding ? 1 : (width <= 8 || height <= 8 ? 9 : 5);
+        // OPPO VIVO 小游戏直接上传原图，规避复制未写入像素但运行时未报告错误的情况。
+        // 刚重建的纹理也可能只有存储空间，帧缓冲完整并不代表已上传图像。
+        if (!OPPO && !VIVO && gfxDevice.copyTextureRegions && source?._hasUploadedMip0) {
+            const src = source.getGFXTexture();
+            if (src && src.width === width && src.height === height) {
+                const copies = this._copies;
+                for (let i = 0; i < count; ++i) {
+                    const copy = copies[i] || (copies[i] = new TextureCopy());
+                    const dx = offsetX[9 - count + i];
+                    const dy = offsetY[9 - count + i];
+                    copy.srcOffset.x = dx > 0 ? width - 1 : 0;
+                    copy.srcOffset.y = dy > 0 ? height - 1 : 0;
+                    copy.dstOffset.x = x + dx + copy.srcOffset.x;
+                    copy.dstOffset.y = y + dy + copy.srcOffset.y;
+                    copy.extent.width = dx ? 1 : width;
+                    copy.extent.height = dy ? 1 : height;
+                }
+                copies.length = count;
+                if (gfxDevice.copyTextureRegions(src, gfxTexture, copies)) return true;
+            }
+        }
+
+        const data = image.data;
+        if (!data) return false;
+        const api = gfxDevice.gfxAPI;
+        // WebGL 的图像重载不接受像素缓冲区。只有 RGBA8 缓冲区可直接写入图集。
+        const buffer = (api === API.WEBGL || api === API.WEBGL2) && ArrayBuffer.isView(data);
+        if (buffer && (image.format !== PixelFormat.RGBA8888 || data.byteLength < width * height * 4)) return false;
+        // GLES 和 Vulkan 支持从 RGBA8 源缓冲区按行跨距取边。WebGL 的图像接口和
+        // Metal 的非连续行路径仍按原顺序偏移整图，最后覆盖中心。
+        const crop = buffer || api === API.GLES2 || api === API.GLES3 || api === API.VULKAN;
+        const regions = this._regions;
+        const images = this._images;
+        for (let i = 0; i < count; ++i) {
+            const region = regions[i] || (regions[i] = new BufferTextureCopy());
+            const dx = offsetX[9 - count + i];
+            const dy = offsetY[9 - count + i];
+            const sx = crop && dx > 0 ? width - 1 : 0;
+            const sy = crop && dy > 0 ? height - 1 : 0;
+            region.buffOffset = (sy * width + sx) * 4;
+            region.buffStride = crop && dx && !dy ? width : 0;
+            region.texOffset.x = x + dx + sx;
+            region.texOffset.y = y + dy + sy;
+            region.texExtent.width = crop && dx ? 1 : width;
+            region.texExtent.height = crop && dy ? 1 : height;
+            images[i] = data;
+        }
+        regions.length = count;
+        try {
+            if (buffer) {
+                gfxDevice.copyBuffersToTexture(images as ArrayBufferView[], gfxTexture, regions);
+            } else {
+                gfxDevice.copyTexImagesToTexture(images as TexImageSource[], gfxTexture, regions);
+            }
+            return gfxDevice.checkTextureUpload?.() ?? true;
+        } catch (error) {
+            // WebGL 原图上传失败时继续使用原纹理，避免把帧切换到空白区域。
+            if (api === API.WEBGL || api === API.WEBGL2) return false;
+            throw error;
+        } finally {
+            // 提交后不额外持有图片或文字画布。
+            images.length = 0;
+        }
     }
 }
