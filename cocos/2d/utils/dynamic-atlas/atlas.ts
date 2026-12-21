@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { OPPO } from 'internal:constants';
+import { OPPO, VIVO } from 'internal:constants';
 import { PixelFormat } from '../../../asset/assets/asset-enum';
 import { ImageAsset } from '../../../asset/assets/image-asset';
 import type { TextureBase } from '../../../asset/assets/texture-base';
@@ -267,9 +267,9 @@ export class DynamicAtlasTexture extends Texture2D {
 
         const { width, height } = image;
         const count = !bleeding ? 1 : (width <= 8 || height <= 8 ? 9 : 5);
-        // OPPO 小游戏直接上传原图，规避复制未写入像素但运行时未报告错误的情况。
+        // OPPO VIVO 小游戏直接上传原图，规避复制未写入像素但运行时未报告错误的情况。
         // 刚重建的纹理也可能只有存储空间，帧缓冲完整并不代表已上传图像。
-        if (!OPPO && gfxDevice.copyTextureRegions && source?._hasUploadedMip0) {
+        if (!OPPO && !VIVO && gfxDevice.copyTextureRegions && source?._hasUploadedMip0) {
             const src = source.getGFXTexture();
             if (src && src.width === width && src.height === height) {
                 const copies = this._copies;
