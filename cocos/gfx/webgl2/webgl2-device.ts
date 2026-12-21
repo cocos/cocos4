@@ -97,7 +97,7 @@ export class WebGL2Device extends Device {
         return this._swapchain!.extensions;
     }
 
-    getStateCache (): WebGL2StateCache {
+    get stateCache (): WebGL2StateCache {
         return this._swapchain!.stateCache;
     }
 

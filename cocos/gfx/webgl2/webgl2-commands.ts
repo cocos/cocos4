@@ -524,8 +524,7 @@ export function WebGL2CmdFuncCreateBuffer (device: WebGL2Device, gpuBuffer: IWeb
 }
 
 export function WebGL2CmdFuncDestroyBuffer (device: WebGL2Device, gpuBuffer: IWebGL2GPUBuffer): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
     const useVAO = device.extensions.useVAO;
 
     if (gpuBuffer.glBuffer) {
@@ -534,31 +533,31 @@ export function WebGL2CmdFuncDestroyBuffer (device: WebGL2Device, gpuBuffer: IWe
         switch (gpuBuffer.glTarget) {
         case WebGLConstants.ARRAY_BUFFER:
             if (useVAO) {
-                if (cache.glVAO) {
+                if (stateCache.glVAO) {
                     gl.bindVertexArray(null);
-                    cache.glVAO = null;
+                    stateCache.glVAO = null;
                 }
             }
             gfxStateCache.gpuInputAssembler = null;
 
             gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, null);
-            cache.glArrayBuffer = null;
+            stateCache.glArrayBuffer = null;
             break;
         case WebGLConstants.ELEMENT_ARRAY_BUFFER:
             if (useVAO) {
-                if (cache.glVAO) {
+                if (stateCache.glVAO) {
                     gl.bindVertexArray(null);
-                    cache.glVAO = null;
+                    stateCache.glVAO = null;
                 }
             }
             gfxStateCache.gpuInputAssembler = null;
 
             gl.bindBuffer(WebGLConstants.ELEMENT_ARRAY_BUFFER, null);
-            cache.glElementArrayBuffer = null;
+            stateCache.glElementArrayBuffer = null;
             break;
         case WebGLConstants.UNIFORM_BUFFER:
             gl.bindBuffer(WebGLConstants.UNIFORM_BUFFER, null);
-            cache.glUniformBuffer = null;
+            stateCache.glUniformBuffer = null;
             break;
         default:
         }
@@ -570,20 +569,19 @@ export function WebGL2CmdFuncDestroyBuffer (device: WebGL2Device, gpuBuffer: IWe
 
 // Only resize needs the actual size immediately. New buffers are checked on demand by isAllocated.
 export function WebGL2CmdFuncResizeBuffer (device: WebGL2Device, gpuBuffer: IWebGL2GPUBuffer, isResize = true): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
     const glUsage: GLenum = gpuBuffer.memUsage & MemoryUsageBit.HOST ? WebGLConstants.DYNAMIC_DRAW : WebGLConstants.STATIC_DRAW;
 
     if (gpuBuffer.usage & BufferUsageBit.VERTEX) {
         if (device.extensions.useVAO) {
-            if (cache.glVAO) {
+            if (stateCache.glVAO) {
                 gl.bindVertexArray(null);
-                cache.glVAO = null;
+                stateCache.glVAO = null;
             }
         }
         gfxStateCache.gpuInputAssembler = null;
 
-        if (cache.glArrayBuffer !== gpuBuffer.glBuffer) {
+        if (stateCache.glArrayBuffer !== gpuBuffer.glBuffer) {
             gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, gpuBuffer.glBuffer);
         }
 
@@ -595,17 +593,17 @@ export function WebGL2CmdFuncResizeBuffer (device: WebGL2Device, gpuBuffer: IWeb
         if (isResize) updateGLBufferSize(gl, gpuBuffer);
 
         gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, null);
-        cache.glArrayBuffer = null;
+        stateCache.glArrayBuffer = null;
     } else if (gpuBuffer.usage & BufferUsageBit.INDEX) {
         if (device.extensions.useVAO) {
-            if (cache.glVAO) {
+            if (stateCache.glVAO) {
                 gl.bindVertexArray(null);
-                cache.glVAO = null;
+                stateCache.glVAO = null;
             }
         }
         gfxStateCache.gpuInputAssembler = null;
 
-        if (cache.glElementArrayBuffer !== gpuBuffer.glBuffer) {
+        if (stateCache.glElementArrayBuffer !== gpuBuffer.glBuffer) {
             gl.bindBuffer(WebGLConstants.ELEMENT_ARRAY_BUFFER, gpuBuffer.glBuffer);
         }
 
@@ -617,9 +615,9 @@ export function WebGL2CmdFuncResizeBuffer (device: WebGL2Device, gpuBuffer: IWeb
         if (isResize) updateGLBufferSize(gl, gpuBuffer);
 
         gl.bindBuffer(WebGLConstants.ELEMENT_ARRAY_BUFFER, null);
-        cache.glElementArrayBuffer = null;
+        stateCache.glElementArrayBuffer = null;
     } else if (gpuBuffer.usage & BufferUsageBit.UNIFORM) {
-        if (cache.glUniformBuffer !== gpuBuffer.glBuffer) {
+        if (stateCache.glUniformBuffer !== gpuBuffer.glBuffer) {
             gl.bindBuffer(WebGLConstants.UNIFORM_BUFFER, gpuBuffer.glBuffer);
         }
 
@@ -627,7 +625,7 @@ export function WebGL2CmdFuncResizeBuffer (device: WebGL2Device, gpuBuffer: IWeb
         if (isResize) updateGLBufferSize(gl, gpuBuffer);
 
         gl.bindBuffer(WebGLConstants.UNIFORM_BUFFER, null);
-        cache.glUniformBuffer = null;
+        stateCache.glUniformBuffer = null;
     } else if ((gpuBuffer.usage & BufferUsageBit.INDIRECT)
             || (gpuBuffer.usage & BufferUsageBit.TRANSFER_DST)
             || (gpuBuffer.usage & BufferUsageBit.TRANSFER_SRC)) {
@@ -654,22 +652,21 @@ export function WebGL2CmdFuncUpdateBuffer (
     } else {
         if (size > gpuBuffer.size) { return; }
         const buff = buffer as ArrayBuffer;
-        const { gl } = device;
-        const cache = device.getStateCache();
+        const { gl, stateCache } = device;
 
         switch (gpuBuffer.glTarget) {
         case WebGLConstants.ARRAY_BUFFER: {
             if (device.extensions.useVAO) {
-                if (cache.glVAO) {
+                if (stateCache.glVAO) {
                     gl.bindVertexArray(null);
-                    cache.glVAO = null;
+                    stateCache.glVAO = null;
                 }
             }
             gfxStateCache.gpuInputAssembler = null;
 
-            if (cache.glArrayBuffer !== gpuBuffer.glBuffer) {
+            if (stateCache.glArrayBuffer !== gpuBuffer.glBuffer) {
                 gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, gpuBuffer.glBuffer);
-                cache.glArrayBuffer = gpuBuffer.glBuffer;
+                stateCache.glArrayBuffer = gpuBuffer.glBuffer;
             }
 
             if (systemInfo.os === OS.IOS && (gpuBuffer.memUsage & MemoryUsageBit.HOST) && offset === 0 && size === buff.byteLength) {
@@ -687,16 +684,16 @@ export function WebGL2CmdFuncUpdateBuffer (
         }
         case WebGLConstants.ELEMENT_ARRAY_BUFFER: {
             if (device.extensions.useVAO) {
-                if (cache.glVAO) {
+                if (stateCache.glVAO) {
                     gl.bindVertexArray(null);
-                    cache.glVAO = null;
+                    stateCache.glVAO = null;
                 }
             }
             gfxStateCache.gpuInputAssembler = null;
 
-            if (cache.glElementArrayBuffer !== gpuBuffer.glBuffer) {
+            if (stateCache.glElementArrayBuffer !== gpuBuffer.glBuffer) {
                 gl.bindBuffer(WebGLConstants.ELEMENT_ARRAY_BUFFER, gpuBuffer.glBuffer);
-                cache.glElementArrayBuffer = gpuBuffer.glBuffer;
+                stateCache.glElementArrayBuffer = gpuBuffer.glBuffer;
             }
 
             if (systemInfo.os === OS.IOS && (gpuBuffer.memUsage & MemoryUsageBit.HOST) && offset === 0 && size === buff.byteLength) {
@@ -713,9 +710,9 @@ export function WebGL2CmdFuncUpdateBuffer (
             break;
         }
         case WebGLConstants.UNIFORM_BUFFER: {
-            if (cache.glUniformBuffer !== gpuBuffer.glBuffer) {
+            if (stateCache.glUniformBuffer !== gpuBuffer.glBuffer) {
                 gl.bindBuffer(WebGLConstants.UNIFORM_BUFFER, gpuBuffer.glBuffer);
-                cache.glUniformBuffer = gpuBuffer.glBuffer;
+                stateCache.glUniformBuffer = gpuBuffer.glBuffer;
             }
 
             if (systemInfo.os === OS.IOS && (gpuBuffer.memUsage & MemoryUsageBit.HOST) && offset === 0 && size === buff.byteLength) {
@@ -739,9 +736,7 @@ export function WebGL2CmdFuncUpdateBuffer (
 }
 
 export function WebGL2CmdFuncCreateTexture (device: WebGL2Device, gpuTexture: IWebGL2GPUTexture): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
-    const capabilities = device.capabilities;
+    const { gl, stateCache, capabilities } = device;
 
     gpuTexture.glInternalFmt = GFXFormatToWebGLInternalFormat(gpuTexture.format, gl);
     gpuTexture.glFormat = GFXFormatToWebGLFormat(gpuTexture.format, gl);
@@ -764,7 +759,7 @@ export function WebGL2CmdFuncCreateTexture (device: WebGL2Device, gpuTexture: IW
         if (gpuTexture.samples === SampleCount.X1) {
             gpuTexture.glTexture = gl.createTexture();
             if (gpuTexture.size > 0) {
-                const glTexUnit = cache.glTexUnits[cache.texUnit];
+                const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
                 if (glTexUnit.glTexture !== gpuTexture.glTexture) {
                     gl.bindTexture(WebGLConstants.TEXTURE_2D, gpuTexture.glTexture);
@@ -788,9 +783,9 @@ export function WebGL2CmdFuncCreateTexture (device: WebGL2Device, gpuTexture: IW
         } else {
             gpuTexture.glRenderbuffer = gl.createRenderbuffer();
             if (gpuTexture.size > 0) {
-                if (cache.glRenderbuffer !== gpuTexture.glRenderbuffer) {
+                if (stateCache.glRenderbuffer !== gpuTexture.glRenderbuffer) {
                     gl.bindRenderbuffer(WebGLConstants.RENDERBUFFER, gpuTexture.glRenderbuffer);
-                    cache.glRenderbuffer = gpuTexture.glRenderbuffer;
+                    stateCache.glRenderbuffer = gpuTexture.glRenderbuffer;
                 }
 
                 gl.renderbufferStorageMultisample(
@@ -817,7 +812,7 @@ export function WebGL2CmdFuncCreateTexture (device: WebGL2Device, gpuTexture: IW
 
         gpuTexture.glTexture = gl.createTexture();
         if (gpuTexture.size > 0) {
-            const glTexUnit = cache.glTexUnits[cache.texUnit];
+            const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
             if (glTexUnit.glTexture !== gpuTexture.glTexture) {
                 gl.bindTexture(WebGLConstants.TEXTURE_2D_ARRAY, gpuTexture.glTexture);
@@ -848,7 +843,7 @@ export function WebGL2CmdFuncCreateTexture (device: WebGL2Device, gpuTexture: IW
 
         gpuTexture.glTexture = gl.createTexture();
         if (gpuTexture.size > 0) {
-            const glTexUnit = cache.glTexUnits[cache.texUnit];
+            const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
             if (glTexUnit.glTexture !== gpuTexture.glTexture) {
                 gl.bindTexture(WebGLConstants.TEXTURE_3D, gpuTexture.glTexture);
@@ -879,7 +874,7 @@ export function WebGL2CmdFuncCreateTexture (device: WebGL2Device, gpuTexture: IW
 
         gpuTexture.glTexture = gl.createTexture();
         if (gpuTexture.size > 0) {
-            const glTexUnit = cache.glTexUnits[cache.texUnit];
+            const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
             if (glTexUnit.glTexture !== gpuTexture.glTexture) {
                 gl.bindTexture(WebGLConstants.TEXTURE_CUBE_MAP, gpuTexture.glTexture);
@@ -911,11 +906,10 @@ export function WebGL2CmdFuncCreateTexture (device: WebGL2Device, gpuTexture: IW
 }
 
 export function WebGL2CmdFuncDestroyTexture (device: WebGL2Device, gpuTexture: IWebGL2GPUTexture): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
     if (gpuTexture.glTexture) {
-        const glTexUnits = cache.glTexUnits;
-        let texUnit = cache.texUnit;
+        const glTexUnits = stateCache.glTexUnits;
+        let texUnit = stateCache.texUnit;
         gl.deleteTexture(gpuTexture.glTexture);
         for (let i = 0; i < glTexUnits.length; ++i) {
             if (glTexUnits[i].glTexture === gpuTexture.glTexture) {
@@ -925,16 +919,16 @@ export function WebGL2CmdFuncDestroyTexture (device: WebGL2Device, gpuTexture: I
                 glTexUnits[i].glTexture = null;
             }
         }
-        cache.texUnit = texUnit;
+        stateCache.texUnit = texUnit;
         gpuTexture.glTexture = null;
     }
 
     if (gpuTexture.glRenderbuffer) {
-        const glRenderbuffer = cache.glRenderbuffer;
+        const glRenderbuffer = stateCache.glRenderbuffer;
         gl.deleteRenderbuffer(gpuTexture.glRenderbuffer);
         if (glRenderbuffer === gpuTexture.glRenderbuffer) {
             gl.bindRenderbuffer(WebGLConstants.RENDERBUFFER, null);
-            cache.glRenderbuffer = null;
+            stateCache.glRenderbuffer = null;
         }
         gpuTexture.glRenderbuffer = null;
     }
@@ -943,9 +937,7 @@ export function WebGL2CmdFuncDestroyTexture (device: WebGL2Device, gpuTexture: I
 export function WebGL2CmdFuncResizeTexture (device: WebGL2Device, gpuTexture: IWebGL2GPUTexture): void {
     if (!gpuTexture.size) return;
 
-    const { gl } = device;
-    const cache = device.getStateCache();
-    const capabilities = device.capabilities;
+    const { gl, stateCache, capabilities } = device;
 
     let w = gpuTexture.width;
     let h = gpuTexture.height;
@@ -962,7 +954,7 @@ export function WebGL2CmdFuncResizeTexture (device: WebGL2Device, gpuTexture: IW
         }
 
         if (gpuTexture.samples === SampleCount.X1) {
-            const glTexUnit = cache.glTexUnits[cache.texUnit];
+            const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
             if (glTexUnit.glTexture !== gpuTexture.glTexture) {
                 gl.bindTexture(WebGLConstants.TEXTURE_2D, gpuTexture.glTexture);
@@ -983,9 +975,9 @@ export function WebGL2CmdFuncResizeTexture (device: WebGL2Device, gpuTexture: IW
                 WebGL2CmdFuncCreateTexture(device, gpuTexture);
             }
         } else if (gpuTexture.glRenderbuffer) {
-            if (cache.glRenderbuffer !== gpuTexture.glRenderbuffer) {
+            if (stateCache.glRenderbuffer !== gpuTexture.glRenderbuffer) {
                 gl.bindRenderbuffer(WebGLConstants.RENDERBUFFER, gpuTexture.glRenderbuffer);
-                cache.glRenderbuffer = gpuTexture.glRenderbuffer;
+                stateCache.glRenderbuffer = gpuTexture.glRenderbuffer;
             }
 
             gl.renderbufferStorageMultisample(
@@ -1011,7 +1003,7 @@ export function WebGL2CmdFuncResizeTexture (device: WebGL2Device, gpuTexture: IW
 
         gpuTexture.glTexture = gl.createTexture();
         if (gpuTexture.size > 0) {
-            const glTexUnit = cache.glTexUnits[cache.texUnit];
+            const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
             if (glTexUnit.glTexture !== gpuTexture.glTexture) {
                 gl.bindTexture(WebGLConstants.TEXTURE_2D_ARRAY, gpuTexture.glTexture);
@@ -1042,7 +1034,7 @@ export function WebGL2CmdFuncResizeTexture (device: WebGL2Device, gpuTexture: IW
 
         gpuTexture.glTexture = gl.createTexture();
         if (gpuTexture.size > 0) {
-            const glTexUnit = cache.glTexUnits[cache.texUnit];
+            const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
             if (glTexUnit.glTexture !== gpuTexture.glTexture) {
                 gl.bindTexture(WebGLConstants.TEXTURE_3D, gpuTexture.glTexture);
@@ -1072,7 +1064,7 @@ export function WebGL2CmdFuncResizeTexture (device: WebGL2Device, gpuTexture: IW
             errorID(9100, maxSize, capabilities.maxTextureSize);
         }
 
-        const glTexUnit = cache.glTexUnits[cache.texUnit];
+        const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
 
         if (glTexUnit.glTexture !== gpuTexture.glTexture) {
             gl.bindTexture(WebGLConstants.TEXTURE_CUBE_MAP, gpuTexture.glTexture);
@@ -1137,14 +1129,14 @@ export function WebGL2CmdFuncPrepareSamplerInfo (device: WebGL2Device, gpuSample
 }
 
 export function WebGL2CmdFuncDestroySampler (device: WebGL2Device, gpuSampler: IWebGL2GPUSampler): void {
-    const { gl } = device;
+    const { gl, stateCache } = device;
     const it = gpuSampler.glSamplers.values();
     const res = it.next();
 
     while (!res.done) {
         gl.deleteSampler(res.value);
 
-        const glSamplerUnits = device.getStateCache().glSamplerUnits;
+        const glSamplerUnits = stateCache.glSamplerUnits;
         for (let i = 0; i < glSamplerUnits.length; ++i) {
             if (glSamplerUnits[i] === res.value) {
                 gl.bindSampler(i, null);
@@ -1157,7 +1149,7 @@ export function WebGL2CmdFuncDestroySampler (device: WebGL2Device, gpuSampler: I
 }
 
 export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebuffer: IWebGL2GPUFramebuffer): boolean {
-    const cache = device.getStateCache();
+    const stateCache = device.stateCache;
     for (let i = 0; i < gpuFramebuffer.gpuColorViews.length; ++i) {
         const tex = gpuFramebuffer.gpuColorViews[i].gpuTexture;
         if (tex.isSwapchainTexture) {
@@ -1173,7 +1165,7 @@ export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebu
     if (glFramebuffer) {
         gpuFramebuffer.glFramebuffer = glFramebuffer;
 
-        if (cache.glFramebuffer !== gpuFramebuffer.glFramebuffer) {
+        if (stateCache.glFramebuffer !== gpuFramebuffer.glFramebuffer) {
             gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, gpuFramebuffer.glFramebuffer);
         }
 
@@ -1253,8 +1245,8 @@ export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebu
             }
         }
 
-        if (cache.glFramebuffer !== gpuFramebuffer.glFramebuffer) {
-            gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, cache.glFramebuffer);
+        if (stateCache.glFramebuffer !== gpuFramebuffer.glFramebuffer) {
+            gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, stateCache.glFramebuffer);
         }
         // Attaching a null renderbuffer silently detaches it, and a color-only FBO can still be complete.
         return status === WebGLConstants.FRAMEBUFFER_COMPLETE
@@ -1265,13 +1257,12 @@ export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebu
 }
 
 export function WebGL2CmdFuncDestroyFramebuffer (device: WebGL2Device, gpuFramebuffer: IWebGL2GPUFramebuffer): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
     if (gpuFramebuffer.glFramebuffer) {
         gl.deleteFramebuffer(gpuFramebuffer.glFramebuffer);
-        if (cache.glFramebuffer === gpuFramebuffer.glFramebuffer) {
+        if (stateCache.glFramebuffer === gpuFramebuffer.glFramebuffer) {
             gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, null);
-            cache.glFramebuffer = null;
+            stateCache.glFramebuffer = null;
         }
         gpuFramebuffer.glFramebuffer = null;
     }
@@ -1282,8 +1273,7 @@ export function WebGL2CmdFuncCreateShader (device: WebGL2Device, gpuShader: IWeb
 }
 
 function initUniforms (device: WebGL2Device, gpuShader: IWebGL2GPUShader, glProgram: WebGLProgram): boolean {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
     const enableEffectImport = !!(cclegacy.rendering && cclegacy.rendering.enableEffectImport);
 
     // create uniform blocks
@@ -1341,7 +1331,7 @@ function initUniforms (device: WebGL2Device, gpuShader: IWebGL2GPUShader, glProg
     return bindGLSamplers(
         gl,
         gpuShader,
-        cache,
+        stateCache,
         device.bindingMappings,
         device.capabilities.maxTextureUnits,
         enableEffectImport,
@@ -1350,13 +1340,12 @@ function initUniforms (device: WebGL2Device, gpuShader: IWebGL2GPUShader, glProg
 }
 
 export function WebGL2CmdFuncDestroyShader (device: WebGL2Device, gpuShader: IWebGL2GPUShader): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
     if (gpuShader.glProgram) {
         gl.deleteProgram(gpuShader.glProgram);
-        if (cache.glProgram === gpuShader.glProgram) {
+        if (stateCache.glProgram === gpuShader.glProgram) {
             gl.useProgram(null);
-            cache.glProgram = null;
+            stateCache.glProgram = null;
         }
         gpuShader.glProgram = null;
     }
@@ -1398,13 +1387,12 @@ export function WebGL2CmdFuncCreateInputAssember (device: WebGL2Device, gpuInput
 }
 
 export function WebGL2CmdFuncDestroyInputAssembler (device: WebGL2Device, gpuInputAssembler: IWebGL2GPUInputAssembler): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
 
     const it = gpuInputAssembler.glVAOs.values();
     let res = it.next();
 
-    let glVAO = cache.glVAO;
+    let glVAO = stateCache.glVAO;
     while (!res.done) {
         gl.deleteVertexArray(res.value);
         if (glVAO === res.value) {
@@ -1413,7 +1401,7 @@ export function WebGL2CmdFuncDestroyInputAssembler (device: WebGL2Device, gpuInp
         }
         res = it.next();
     }
-    cache.glVAO = glVAO;
+    stateCache.glVAO = glVAO;
     gpuInputAssembler.glVAOs.clear();
 }
 
@@ -1442,39 +1430,38 @@ export function WebGL2CmdFuncBeginRenderPass (
     clearDepth: number,
     clearStencil: number,
 ): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
 
     let clears: GLbitfield = 0;
 
     if (gpuFramebuffer && gpuRenderPass) {
-        if (cache.glFramebuffer !== gpuFramebuffer.glFramebuffer) {
+        if (stateCache.glFramebuffer !== gpuFramebuffer.glFramebuffer) {
             gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, gpuFramebuffer.glFramebuffer);
-            cache.glFramebuffer = gpuFramebuffer.glFramebuffer;
+            stateCache.glFramebuffer = gpuFramebuffer.glFramebuffer;
         }
 
-        if (cache.viewport.left !== renderArea.x
-            || cache.viewport.top !== renderArea.y
-            || cache.viewport.width !== renderArea.width
-            || cache.viewport.height !== renderArea.height) {
+        if (stateCache.viewport.left !== renderArea.x
+            || stateCache.viewport.top !== renderArea.y
+            || stateCache.viewport.width !== renderArea.width
+            || stateCache.viewport.height !== renderArea.height) {
             gl.viewport(renderArea.x, renderArea.y, renderArea.width, renderArea.height);
 
-            cache.viewport.left = renderArea.x;
-            cache.viewport.top = renderArea.y;
-            cache.viewport.width = renderArea.width;
-            cache.viewport.height = renderArea.height;
+            stateCache.viewport.left = renderArea.x;
+            stateCache.viewport.top = renderArea.y;
+            stateCache.viewport.width = renderArea.width;
+            stateCache.viewport.height = renderArea.height;
         }
 
-        if (cache.scissorRect.x !== renderArea.x
-            || cache.scissorRect.y !== renderArea.y
-            || cache.scissorRect.width !== renderArea.width
-            || cache.scissorRect.height !== renderArea.height) {
+        if (stateCache.scissorRect.x !== renderArea.x
+            || stateCache.scissorRect.y !== renderArea.y
+            || stateCache.scissorRect.width !== renderArea.width
+            || stateCache.scissorRect.height !== renderArea.height) {
             gl.scissor(renderArea.x, renderArea.y, renderArea.width, renderArea.height);
 
-            cache.scissorRect.x = renderArea.x;
-            cache.scissorRect.y = renderArea.y;
-            cache.scissorRect.width = renderArea.width;
-            cache.scissorRect.height = renderArea.height;
+            stateCache.scissorRect.x = renderArea.x;
+            stateCache.scissorRect.y = renderArea.y;
+            stateCache.scissorRect.width = renderArea.width;
+            stateCache.scissorRect.height = renderArea.height;
         }
 
         gfxStateCache.invalidateAttachments.length = 0;
@@ -1486,7 +1473,7 @@ export function WebGL2CmdFuncBeginRenderPass (
                 switch (colorAttachment.loadOp) {
                 case LoadOp.LOAD: break; // GL default behavior
                 case LoadOp.CLEAR: {
-                    if (cache.bs.targets[0].blendColorMask !== ColorMask.ALL) {
+                    if (stateCache.bs.targets[0].blendColorMask !== ColorMask.ALL) {
                         gl.colorMask(true, true, true, true);
                     }
 
@@ -1519,7 +1506,7 @@ export function WebGL2CmdFuncBeginRenderPass (
                 switch (gpuRenderPass.depthStencilAttachment.depthLoadOp) {
                 case LoadOp.LOAD: break; // GL default behavior
                 case LoadOp.CLEAR: {
-                    if (!cache.dss.depthWrite) {
+                    if (!stateCache.dss.depthWrite) {
                         gl.depthMask(true);
                     }
 
@@ -1540,11 +1527,11 @@ export function WebGL2CmdFuncBeginRenderPass (
                     switch (gpuRenderPass.depthStencilAttachment.stencilLoadOp) {
                     case LoadOp.LOAD: break; // GL default behavior
                     case LoadOp.CLEAR: {
-                        if (!cache.dss.stencilWriteMaskFront) {
+                        if (!stateCache.dss.stencilWriteMaskFront) {
                             gl.stencilMaskSeparate(WebGLConstants.FRONT, 0xffff);
                         }
 
-                        if (!cache.dss.stencilWriteMaskBack) {
+                        if (!stateCache.dss.stencilWriteMaskBack) {
                             gl.stencilMaskSeparate(WebGLConstants.BACK, 0xffff);
                         }
 
@@ -1573,7 +1560,7 @@ export function WebGL2CmdFuncBeginRenderPass (
 
         // restore states
         if (clears & WebGLConstants.COLOR_BUFFER_BIT) {
-            const colorMask = cache.bs.targets[0].blendColorMask;
+            const colorMask = stateCache.bs.targets[0].blendColorMask;
             if (colorMask !== ColorMask.ALL) {
                 const r = (colorMask & ColorMask.R) !== ColorMask.NONE;
                 const g = (colorMask & ColorMask.G) !== ColorMask.NONE;
@@ -1584,16 +1571,16 @@ export function WebGL2CmdFuncBeginRenderPass (
         }
 
         if ((clears & WebGLConstants.DEPTH_BUFFER_BIT)
-            && !cache.dss.depthWrite) {
+            && !stateCache.dss.depthWrite) {
             gl.depthMask(false);
         }
 
         if (clears & WebGLConstants.STENCIL_BUFFER_BIT) {
-            if (!cache.dss.stencilWriteMaskFront) {
+            if (!stateCache.dss.stencilWriteMaskFront) {
                 gl.stencilMaskSeparate(WebGLConstants.FRONT, 0);
             }
 
-            if (!cache.dss.stencilWriteMaskBack) {
+            if (!stateCache.dss.stencilWriteMaskBack) {
                 gl.stencilMaskSeparate(WebGLConstants.BACK, 0);
             }
         }
@@ -1608,12 +1595,10 @@ export function WebGL2CmdFuncBindStates (
     dynamicOffsets: Readonly<number[]>,
     dynamicStates: Readonly<DynamicStates>,
 ): void {
-    const { gl } = device;
-    const capabilities = device.capabilities;
-    const cache = device.getStateCache();
-    const cacheRs = cache.rs;
-    const cacheDss = cache.dss;
-    const cacheBs = cache.bs;
+    const { gl, stateCache, capabilities } = device;
+    const cacheRs = stateCache.rs;
+    const cacheDss = stateCache.dss;
+    const cacheBs = stateCache.bs;
     const cacheBlendColor = cacheBs.blendColor;
     const gpuShader = gpuPipelineState && gpuPipelineState.gpuShader;
 
@@ -1626,9 +1611,9 @@ export function WebGL2CmdFuncBindStates (
 
         if (gpuShader) {
             const { glProgram } = gpuShader;
-            if (cache.glProgram !== glProgram) {
+            if (stateCache.glProgram !== glProgram) {
                 gl.useProgram(glProgram);
-                cache.glProgram = glProgram;
+                stateCache.glProgram = glProgram;
                 isShaderChanged = true;
             }
         }
@@ -1810,7 +1795,7 @@ export function WebGL2CmdFuncBindStates (
             }
 
             const target0 = bs.targets[0];
-            const target0Cache = cache.bs.targets[0];
+            const target0Cache = stateCache.bs.targets[0];
 
             if (target0Cache.blend !== target0.blend) {
                 if (target0.blend) {
@@ -1879,8 +1864,8 @@ export function WebGL2CmdFuncBindStates (
             let offset = gpuDescriptor.gpuBuffer.glOffset;
             if (dynamicOffsetIndex >= 0) { offset += dynamicOffsets[dynamicOffsetIndex]; }
 
-            if (cache.glBindUBOs[glBlock.glBinding] !== gpuDescriptor.gpuBuffer.glBuffer
-                || cache.glBindUBOOffsets[glBlock.glBinding] !== offset) {
+            if (stateCache.glBindUBOs[glBlock.glBinding] !== gpuDescriptor.gpuBuffer.glBuffer
+                || stateCache.glBindUBOOffsets[glBlock.glBinding] !== offset) {
                 if (offset) {
                     gl.bindBufferRange(
                         WebGLConstants.UNIFORM_BUFFER,
@@ -1892,8 +1877,8 @@ export function WebGL2CmdFuncBindStates (
                 } else {
                     gl.bindBufferBase(WebGLConstants.UNIFORM_BUFFER, glBlock.glBinding, gpuDescriptor.gpuBuffer.glBuffer);
                 }
-                cache.glUniformBuffer = cache.glBindUBOs[glBlock.glBinding] = gpuDescriptor.gpuBuffer.glBuffer;
-                cache.glBindUBOOffsets[glBlock.glBinding] = offset;
+                stateCache.glUniformBuffer = stateCache.glBindUBOs[glBlock.glBinding] = gpuDescriptor.gpuBuffer.glBuffer;
+                stateCache.glBindUBOOffsets[glBlock.glBinding] = offset;
             }
         }
 
@@ -1907,7 +1892,7 @@ export function WebGL2CmdFuncBindStates (
             for (let l = 0; l < glSampler.units.length; l++) {
                 const texUnit = glSampler.units[l];
 
-                const glTexUnit = cache.glTexUnits[texUnit];
+                const glTexUnit = stateCache.glTexUnits[texUnit];
 
                 if (!gpuDescriptor || !gpuDescriptor.gpuTextureView || !gpuDescriptor.gpuTextureView.gpuTexture || !gpuDescriptor.gpuSampler) {
                     // error(`Sampler binding '${glSampler.name}' at set ${glSampler.set} binding ${glSampler.binding} index ${l} is not bounded`);
@@ -1921,9 +1906,9 @@ export function WebGL2CmdFuncBindStates (
 
                 if (gpuTexture.size > 0) {
                     if (glTexUnit.glTexture !== gpuTexture.glTexture) {
-                        if (cache.texUnit !== texUnit) {
+                        if (stateCache.texUnit !== texUnit) {
                             gl.activeTexture(WebGLConstants.TEXTURE0 + texUnit);
-                            cache.texUnit = texUnit;
+                            stateCache.texUnit = texUnit;
                         }
                         if (gpuTexture.glTexture) {
                             gl.bindTexture(gpuTexture.glTarget, gpuTexture.glTexture);
@@ -1935,9 +1920,9 @@ export function WebGL2CmdFuncBindStates (
 
                     const { gpuSampler } = gpuDescriptor; // get sampler with different mipmap levels
                     const glSampler = gpuSampler.getGLSampler(device, minLod, maxLod);
-                    if (cache.glSamplerUnits[texUnit] !== glSampler) {
+                    if (stateCache.glSamplerUnits[texUnit] !== glSampler) {
                         gl.bindSampler(texUnit, glSampler);
-                        cache.glSamplerUnits[texUnit] = glSampler;
+                        stateCache.glSamplerUnits[texUnit] = glSampler;
                     }
                 }
 
@@ -1961,8 +1946,8 @@ export function WebGL2CmdFuncBindStates (
                 gl.bindVertexArray(glVAO);
                 gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, null);
                 gl.bindBuffer(WebGLConstants.ELEMENT_ARRAY_BUFFER, null);
-                cache.glArrayBuffer = null;
-                cache.glElementArrayBuffer = null;
+                stateCache.glArrayBuffer = null;
+                stateCache.glElementArrayBuffer = null;
 
                 let glAttrib: IWebGL2Attrib | null;
                 for (let j = 0; j < gpuShader.glInputs.length; j++) {
@@ -1978,9 +1963,9 @@ export function WebGL2CmdFuncBindStates (
                     }
 
                     if (glAttrib) {
-                        if (cache.glArrayBuffer !== glAttrib.glBuffer) {
+                        if (stateCache.glArrayBuffer !== glAttrib.glBuffer) {
                             gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, glAttrib.glBuffer);
-                            cache.glArrayBuffer = glAttrib.glBuffer;
+                            stateCache.glArrayBuffer = glAttrib.glBuffer;
                         }
 
                         for (let c = 0; c < glAttrib.componentCount; ++c) {
@@ -1988,7 +1973,7 @@ export function WebGL2CmdFuncBindStates (
                             const attribOffset = glAttrib.offset + glAttrib.size * c;
 
                             gl.enableVertexAttribArray(glLoc);
-                            cache.glCurrentAttribLocs[glLoc] = true;
+                            stateCache.glCurrentAttribLocs[glLoc] = true;
 
                             gl.vertexAttribPointer(glLoc, glAttrib.count, glAttrib.glType, glAttrib.isNormalized, glAttrib.stride, attribOffset);
                             gl.vertexAttribDivisor(glLoc, glAttrib.isInstanced ? 1 : 0);
@@ -2004,17 +1989,17 @@ export function WebGL2CmdFuncBindStates (
                 gl.bindVertexArray(null);
                 gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, null);
                 gl.bindBuffer(WebGLConstants.ELEMENT_ARRAY_BUFFER, null);
-                cache.glArrayBuffer = null;
-                cache.glElementArrayBuffer = null;
+                stateCache.glArrayBuffer = null;
+                stateCache.glElementArrayBuffer = null;
             }
 
-            if (cache.glVAO !== glVAO) {
+            if (stateCache.glVAO !== glVAO) {
                 gl.bindVertexArray(glVAO);
-                cache.glVAO = glVAO;
+                stateCache.glVAO = glVAO;
             }
         } else {
             for (let a = 0; a < capabilities.maxVertexAttributes; ++a) {
-                cache.glCurrentAttribLocs[a] = false;
+                stateCache.glCurrentAttribLocs[a] = false;
             }
 
             for (let j = 0; j < gpuShader.glInputs.length; j++) {
@@ -2030,20 +2015,20 @@ export function WebGL2CmdFuncBindStates (
                 }
 
                 if (glAttrib) {
-                    if (cache.glArrayBuffer !== glAttrib.glBuffer) {
+                    if (stateCache.glArrayBuffer !== glAttrib.glBuffer) {
                         gl.bindBuffer(WebGLConstants.ARRAY_BUFFER, glAttrib.glBuffer);
-                        cache.glArrayBuffer = glAttrib.glBuffer;
+                        stateCache.glArrayBuffer = glAttrib.glBuffer;
                     }
 
                     for (let c = 0; c < glAttrib.componentCount; ++c) {
                         const glLoc = glInput.glLoc + c;
                         const attribOffset = glAttrib.offset + glAttrib.size * c;
 
-                        if (!cache.glEnabledAttribLocs[glLoc] && glLoc >= 0) {
+                        if (!stateCache.glEnabledAttribLocs[glLoc] && glLoc >= 0) {
                             gl.enableVertexAttribArray(glLoc);
-                            cache.glEnabledAttribLocs[glLoc] = true;
+                            stateCache.glEnabledAttribLocs[glLoc] = true;
                         }
-                        cache.glCurrentAttribLocs[glLoc] = true;
+                        stateCache.glCurrentAttribLocs[glLoc] = true;
 
                         gl.vertexAttribPointer(glLoc, glAttrib.count, glAttrib.glType, glAttrib.isNormalized, glAttrib.stride, attribOffset);
                         gl.vertexAttribDivisor(glLoc, glAttrib.isInstanced ? 1 : 0);
@@ -2053,16 +2038,16 @@ export function WebGL2CmdFuncBindStates (
 
             const gpuBuffer = gpuInputAssembler.gpuIndexBuffer;
             if (gpuBuffer) {
-                if (cache.glElementArrayBuffer !== gpuBuffer.glBuffer) {
+                if (stateCache.glElementArrayBuffer !== gpuBuffer.glBuffer) {
                     gl.bindBuffer(WebGLConstants.ELEMENT_ARRAY_BUFFER, gpuBuffer.glBuffer);
-                    cache.glElementArrayBuffer = gpuBuffer.glBuffer;
+                    stateCache.glElementArrayBuffer = gpuBuffer.glBuffer;
                 }
             }
 
             for (let a = 0; a < capabilities.maxVertexAttributes; ++a) {
-                if (cache.glEnabledAttribLocs[a] !== cache.glCurrentAttribLocs[a]) {
+                if (stateCache.glEnabledAttribLocs[a] !== stateCache.glCurrentAttribLocs[a]) {
                     gl.disableVertexAttribArray(a);
-                    cache.glEnabledAttribLocs[a] = false;
+                    stateCache.glEnabledAttribLocs[a] = false;
                 }
             }
         }
@@ -2083,7 +2068,7 @@ export function WebGL2CmdFuncBindStates (
             }
             case DynamicStateFlagBit.DEPTH_BIAS: {
                 if (cacheRs.depthBias !== dynamicStates.depthBiasConstant
-                    || cache.rs.depthBiasSlop !== dynamicStates.depthBiasSlope) {
+                    || stateCache.rs.depthBiasSlop !== dynamicStates.depthBiasSlope) {
                     gl.polygonOffset(dynamicStates.depthBiasConstant, dynamicStates.depthBiasSlope);
                     cacheRs.depthBias = dynamicStates.depthBiasConstant;
                     cacheRs.depthBiasSlop = dynamicStates.depthBiasSlope;
@@ -2266,9 +2251,8 @@ export function WebGL2CmdFuncCopyTexImagesToTexture (
     gpuTexture: IWebGL2GPUTexture,
     regions: Readonly<BufferTextureCopy[]>,
 ): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
-    const glTexUnit = cache.glTexUnits[cache.texUnit];
+    const { gl, stateCache } = device;
+    const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
     if (glTexUnit.glTexture !== gpuTexture.glTexture) {
         gl.bindTexture(gpuTexture.glTarget, gpuTexture.glTexture);
         glTexUnit.glTexture = gpuTexture.glTexture;
@@ -2382,9 +2366,8 @@ export function WebGL2CmdFuncCopyBuffersToTexture (
     gpuTexture: IWebGL2GPUTexture,
     regions: Readonly<BufferTextureCopy[]>,
 ): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
-    const glTexUnit = cache.glTexUnits[cache.texUnit];
+    const { gl, stateCache } = device;
+    const glTexUnit = stateCache.glTexUnits[stateCache.texUnit];
     if (glTexUnit.glTexture !== gpuTexture.glTexture) {
         gl.bindTexture(gpuTexture.glTarget, gpuTexture.glTexture);
         glTexUnit.glTexture = gpuTexture.glTexture;
@@ -2431,7 +2414,7 @@ export function WebGL2CmdFuncCopyBuffersToTexture (
             if (stride.width === extent.width && stride.height === extent.height) {
                 const length = FormatSize(gpuTexture.format, destWidth, destHeight, 1) / ArrayBufferCtor.BYTES_PER_ELEMENT;
                 assertID(Number.isInteger(length), 9101);
-                pixels = new ArrayBufferCtor(buffer.buffer, buffer.byteOffset + region.buffOffset, length);
+                pixels = new ArrayBufferCtor(buffer.buffer as ArrayBuffer, buffer.byteOffset + region.buffOffset, length);
             } else {
                 pixels = pixelBufferPick(buffer, gpuTexture.format, region.buffOffset, stride, extent);
             }
@@ -2508,7 +2491,7 @@ export function WebGL2CmdFuncCopyBuffersToTexture (
                 if (stride.width === extent.width && stride.height === extent.height) {
                     const length = FormatSize(gpuTexture.format, destWidth, destHeight, 1) / ArrayBufferCtor.BYTES_PER_ELEMENT;
                     assertID(Number.isInteger(length), 9101);
-                    pixels = new ArrayBufferCtor(buffer.buffer, buffer.byteOffset + region.buffOffset, length);
+                    pixels = new ArrayBufferCtor(buffer.buffer as ArrayBuffer, buffer.byteOffset + region.buffOffset, length);
                 } else {
                     pixels = pixelBufferPick(buffer, gpuTexture.format, region.buffOffset, stride, extent);
                 }
@@ -2586,7 +2569,7 @@ export function WebGL2CmdFuncCopyBuffersToTexture (
             if (stride.width === extent.width && stride.height === extent.height) {
                 const length = FormatSize(gpuTexture.format, destWidth, destHeight, extent.depth) / ArrayBufferCtor.BYTES_PER_ELEMENT;
                 assertID(Number.isInteger(length), 9101);
-                pixels = new ArrayBufferCtor(buffer.buffer, buffer.byteOffset + region.buffOffset, length);
+                pixels = new ArrayBufferCtor(buffer.buffer as ArrayBuffer, buffer.byteOffset + region.buffOffset, length);
             } else {
                 pixels = pixelBufferPick(buffer, gpuTexture.format, region.buffOffset, stride, extent);
             }
@@ -2665,7 +2648,7 @@ export function WebGL2CmdFuncCopyBuffersToTexture (
                 if (stride.width === extent.width && stride.height === extent.height) {
                     const length = FormatSize(gpuTexture.format, destWidth, destHeight, 1) / ArrayBufferCtor.BYTES_PER_ELEMENT;
                     assertID(Number.isInteger(length), 9101);
-                    pixels = new ArrayBufferCtor(buffer.buffer, buffer.byteOffset + region.buffOffset, length);
+                    pixels = new ArrayBufferCtor(buffer.buffer as ArrayBuffer, buffer.byteOffset + region.buffOffset, length);
                 } else {
                     pixels = pixelBufferPick(buffer, gpuTexture.format, region.buffOffset, stride, extent);
                 }
@@ -2724,8 +2707,7 @@ export function WebGL2CmdFuncCopyTextureToBuffers (
     buffers: Readonly<ArrayBufferView[]>,
     regions: Readonly<BufferTextureCopy[]>,
 ): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
 
     const framebuffer = gl.createFramebuffer();
     gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, framebuffer);
@@ -2758,7 +2740,7 @@ export function WebGL2CmdFuncCopyTextureToBuffers (
     }
     }
     gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, null);
-    cache.glFramebuffer = null;
+    stateCache.glFramebuffer = null;
     gl.deleteFramebuffer(framebuffer);
 }
 
@@ -2770,15 +2752,14 @@ export function WebGL2CmdFuncBlitFramebuffer (
     dstRect: Readonly<Rect>,
     filter: Filter,
 ): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
+    const { gl, stateCache } = device;
 
-    if (cache.glReadFramebuffer !== src.glFramebuffer) {
+    if (stateCache.glReadFramebuffer !== src.glFramebuffer) {
         gl.bindFramebuffer(WebGLConstants.READ_FRAMEBUFFER, src.glFramebuffer);
-        cache.glReadFramebuffer = src.glFramebuffer;
+        stateCache.glReadFramebuffer = src.glFramebuffer;
     }
 
-    const rebindFBO = (dst.glFramebuffer !== cache.glFramebuffer);
+    const rebindFBO = (dst.glFramebuffer !== stateCache.glFramebuffer);
     if (rebindFBO) {
         gl.bindFramebuffer(WebGLConstants.DRAW_FRAMEBUFFER, dst.glFramebuffer);
     }
@@ -2811,7 +2792,7 @@ export function WebGL2CmdFuncBlitFramebuffer (
     );
 
     if (rebindFBO) {
-        gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, cache.glFramebuffer);
+        gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, stateCache.glFramebuffer);
     }
 }
 function bindDrawFramebuffer (gl: WebGL2RenderingContext, framebuffer: WebGLFramebuffer | null, cache: any): void {
@@ -2825,20 +2806,19 @@ export function WebGL2CmdFuncBlitTexture (
     regions: Readonly<TextureBlit[]>,
     filter: Filter,
 ): void {
-    const { gl } = device;
-    const cache = device.getStateCache();
     const blitManager = device.blitManager;
     if (!blitManager) {
         return;
     }
+    const { gl, stateCache } = device;
 
     // logic different from native, because framebuffer-map is not implemented in webgl2
     const glFilter = (filter === Filter.LINEAR || filter === Filter.ANISOTROPIC) ? WebGLConstants.LINEAR : WebGLConstants.NEAREST;
 
     const srcFramebuffer = blitManager.srcFramebuffer;
     const dstFramebuffer = blitManager.dstFramebuffer;
-    const origReadFBO = cache.glReadFramebuffer;
-    const origDrawFBO = cache.glFramebuffer;
+    const origReadFBO = stateCache.glReadFramebuffer;
+    const origDrawFBO = stateCache.glFramebuffer;
 
     let srcMip = regions[0].srcSubres.mipLevel;
     let dstMip = regions[0].dstSubres.mipLevel;
@@ -2873,9 +2853,9 @@ export function WebGL2CmdFuncBlitTexture (
     const { mask: srcMask, attachment: srcAttachment } = blitInfo(FormatInfos[src.format]);
     const { mask: dstMask, attachment: dstAttachment } = blitInfo(FormatInfos[dst.format]);
 
-    if (cache.glReadFramebuffer !== srcFramebuffer) {
+    if (stateCache.glReadFramebuffer !== srcFramebuffer) {
         gl.bindFramebuffer(WebGLConstants.READ_FRAMEBUFFER, srcFramebuffer);
-        cache.glReadFramebuffer = srcFramebuffer;
+        stateCache.glReadFramebuffer = srcFramebuffer;
     }
 
     if (src.glTexture) {
@@ -2891,10 +2871,10 @@ export function WebGL2CmdFuncBlitTexture (
     const isSwapchain = dst.isSwapchainTexture;
 
     if (isSwapchain) {
-        bindDrawFramebuffer(gl, null, cache);
+        bindDrawFramebuffer(gl, null, stateCache);
     } else {
-        if (cache.glFramebuffer !== dstFramebuffer) {
-            bindDrawFramebuffer(gl, dstFramebuffer, cache);
+        if (stateCache.glFramebuffer !== dstFramebuffer) {
+            bindDrawFramebuffer(gl, dstFramebuffer, stateCache);
         }
         if (dst.glTexture) {
             gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, dstAttachment, dst.glTarget, dst.glTexture, dstMip);
@@ -2930,12 +2910,12 @@ export function WebGL2CmdFuncBlitTexture (
     }
 
     // restore fbo state
-    if (cache.glReadFramebuffer !== origReadFBO) {
+    if (stateCache.glReadFramebuffer !== origReadFBO) {
         gl.bindFramebuffer(WebGLConstants.READ_FRAMEBUFFER, origReadFBO);
-        cache.glReadFramebuffer = origReadFBO;
+        stateCache.glReadFramebuffer = origReadFBO;
     }
-    if (cache.glFramebuffer !== origDrawFBO) {
+    if (stateCache.glFramebuffer !== origDrawFBO) {
         gl.bindFramebuffer(WebGLConstants.DRAW_FRAMEBUFFER, origDrawFBO);
-        cache.glFramebuffer = origDrawFBO;
+        stateCache.glFramebuffer = origDrawFBO;
     }
 }

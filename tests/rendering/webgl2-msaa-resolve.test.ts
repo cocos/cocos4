@@ -10,7 +10,7 @@ describe('WebGL2 implicit MSAA resolve', () => {
         'resolves the original render area %j regardless of the last draw scissor', (area) => {
             const scissor = jest.fn();
             const cache = { scissorRect: new Rect().copy(area) };
-            const device = { gl: { scissor }, getStateCache: () => cache };
+            const device = { gl: { scissor }, stateCache: cache };
             jest.spyOn(WebGL2DeviceManager, 'instance', 'get').mockReturnValue(device as unknown as typeof WebGL2DeviceManager.instance);
             jest.spyOn(commands, 'WebGL2CmdFuncBeginRenderPass').mockImplementation(() => {});
             const resolved: Rect[] = [];
