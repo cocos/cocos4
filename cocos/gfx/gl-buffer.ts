@@ -23,6 +23,13 @@
 */
 
 import { WebGLConstants } from './gl-constants';
+import type { IWebGLGPUBuffer } from './webgl/webgl-gpu-objects';
+import type { IWebGL2GPUBuffer } from './webgl2/webgl2-gpu-objects';
+
+// Read back while still bound. A lost context can return null instead of a byte count.
+export function updateGLBufferSize (gl: WebGLRenderingContext, buffer: IWebGLGPUBuffer | IWebGL2GPUBuffer): void {
+    buffer.size = (gl.getBufferParameter(buffer.glTarget, WebGLConstants.BUFFER_SIZE) as number | null) ?? 0;
+}
 
 // Only query on demand. Ordinary buffer creation must not wait for a GL round trip.
 export function isGLBufferAllocated (
@@ -33,7 +40,8 @@ export function isGLBufferAllocated (
     viewOffset?: number,
 ): boolean {
     if (!target) return true;
-    if (!handle) return false;
+    // A view can outlive its parent. Binding a deleted handle would query the previous binding.
+    if (!handle || (viewOffset !== undefined && !gl.isBuffer(handle))) return false;
     const binding = target === WebGLConstants.ARRAY_BUFFER ? WebGLConstants.ARRAY_BUFFER_BINDING
         : target === WebGLConstants.ELEMENT_ARRAY_BUFFER ? WebGLConstants.ELEMENT_ARRAY_BUFFER_BINDING : WebGLConstants.UNIFORM_BUFFER_BINDING;
     // The element binding belongs to the current VAO. Restore it even if the query fails.
@@ -41,7 +49,7 @@ export function isGLBufferAllocated (
     gl.bindBuffer(target, handle);
     try {
         const bytes = gl.getBufferParameter(target, WebGLConstants.BUFFER_SIZE) as number | null;
-        return viewOffset === undefined ? bytes === size : bytes !== null && bytes >= viewOffset + size;
+        return typeof bytes === 'number' && (viewOffset === undefined ? bytes === size : bytes >= viewOffset + size);
     } finally {
         gl.bindBuffer(target, previous);
     }

@@ -56,8 +56,13 @@ export class WebGLBuffer extends Buffer {
     }
 
     public override get isAllocated (): boolean {
-        const buffer = this._gpuBuffer ?? this._gpuBufferView?.gpuBuffer;
-        return !!buffer && isGLBufferAllocated(WebGLDeviceManager.instance.gl, buffer.glTarget, buffer.glBuffer, buffer.size);
+        const view = this._gpuBufferView;
+        const buffer = this._gpuBuffer ?? view?.gpuBuffer;
+        if (!buffer) return false;
+        if (!buffer.glTarget && (buffer.usage & BufferUsageBit.UNIFORM)) {
+            return (buffer.buffer?.byteLength ?? 0) >= (view?.offset ?? 0) + this._size;
+        }
+        return isGLBufferAllocated(WebGLDeviceManager.instance.gl, buffer.glTarget, buffer.glBuffer, this._size, view?.offset);
     }
 
     public initialize (info: Readonly<BufferInfo> | Readonly<BufferViewInfo>): void {
@@ -114,6 +119,7 @@ export class WebGLBuffer extends Buffer {
     public destroy (): void {
         if (this._gpuBuffer) {
             WebGLCmdFuncDestroyBuffer(WebGLDeviceManager.instance, this._gpuBuffer);
+            this._gpuBuffer.buffer = null;
             WebGLDeviceManager.instance.memoryStatus.bufferSize -= this._size;
             this._gpuBuffer = null;
         }

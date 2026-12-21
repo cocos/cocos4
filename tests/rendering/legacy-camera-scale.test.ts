@@ -2,8 +2,9 @@ import { RenderTexture } from '../../cocos/asset/assets/render-texture';
 import { EffectAsset } from '../../cocos/asset/assets/effect-asset';
 import { Material } from '../../cocos/asset/assets/material';
 import {
-    ClearFlagBit, Format, FormatFeatureBit, LoadOp, Rect, ShaderInfo, ShaderStage, ShaderStageFlagBit, StoreOp, TextureUsageBit,
+    ClearFlagBit, Format, FormatFeatureBit, LoadOp, Rect, ShaderInfo, ShaderStage, ShaderStageFlagBit, StoreOp, SurfaceTransform, TextureUsageBit,
 } from '../../cocos/gfx';
+import { BufferInfo, BufferUsageBit, BufferViewInfo, MemoryUsageBit } from '../../cocos/gfx/base/define';
 import { WebGLBuffer } from '../../cocos/gfx/webgl/webgl-buffer';
 import { WebGLCmdFuncCreateFramebuffer } from '../../cocos/gfx/webgl/webgl-commands';
 import { WebGL2Buffer } from '../../cocos/gfx/webgl2/webgl2-buffer';
@@ -48,6 +49,69 @@ afterEach(() => { jest.restoreAllMocks(); });
 describe('legacy camera scaling', () => {
     it('accepts an empty frame before pipeline activation', () => {
         new ForwardPipeline().render([]);
+    });
+
+    it('skips empty clears and drops camera state after normal and interrupted frames', () => {
+        const { pipe } = createFrameRenderer(false);
+        const clearCameras = jest.spyOn(pipe._scaledCameras, 'clear');
+        const clearWindows = jest.spyOn(pipe._scaledWindows, 'clear');
+        const camera = makeCamera(1);
+        pipe.render([]);
+        pipe.render([camera]);
+        expect(clearCameras).not.toHaveBeenCalled();
+        expect(clearWindows).not.toHaveBeenCalled();
+
+        camera.screenScale = 0.5;
+        pipe.render([camera]);
+        expect(pipe.getCameraScalePass(camera)).toBeNull();
+        expect(pipe.hasScaledCamera(camera.window)).toBe(false);
+        expect(clearCameras).toHaveBeenCalledTimes(1);
+        expect(clearWindows).toHaveBeenCalledTimes(1);
+
+        pipe._device.queue.submit.mockImplementationOnce(() => { throw new Error('submit'); });
+        expect(() => pipe.render([camera])).toThrow('submit');
+        pipe.once(PipelineEventType.RENDER_FRAME_BEGIN, () => {
+            expect(pipe.getCameraScalePass(camera)).toBeNull();
+            expect(pipe.hasScaledCamera(camera.window)).toBe(false);
+        });
+        camera.screenScale = 1;
+        pipe.render([camera]);
+        expect(pipe.getCameraScalePass(camera)).toBeNull();
+        expect(pipe.hasScaledCamera(camera.window)).toBe(false);
+        expect(clearCameras).toHaveBeenCalledTimes(2);
+        expect(clearWindows).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([1, -1])('preserves legacy quad UVs for every surface transform (signY=%s)', (sign) => {
+        const { pipe, device } = createRenderer(true);
+        device.capabilities.screenSpaceSignY = sign;
+        pipe._width = pipe._height = 8;
+        const area = new Rect(1, 2, 4, 5);
+        const left = 1 / 8;
+        const right = 5 / 8;
+        const [bottom, top] = sign > 0 ? [2 / 8, 7 / 8] : [7 / 8, 2 / 8];
+        for (const [rotation, expected] of [
+            [SurfaceTransform.IDENTITY, [left, bottom, right, bottom, left, top, right, top]],
+            [SurfaceTransform.ROTATE_90, [right, bottom, right, top, left, bottom, left, top]],
+            [SurfaceTransform.ROTATE_180, [left, top, right, top, left, bottom, right, bottom]],
+            [SurfaceTransform.ROTATE_270, [left, top, left, bottom, right, top, right, bottom]],
+        ]) {
+            const data: Float32Array = pipe._genQuadVertexData(rotation, area);
+            expect(Array.from(data).filter((_, i) => i % 4 >= 2)).toEqual(expected);
+        }
+    });
+
+    it('keeps the shared quad index buffer alive if the second input assembler fails', () => {
+        const { pipe, device } = createRenderer(true);
+        const first = pipe._createQuadInputAssembler();
+        device.createInputAssembler.mockReturnValueOnce(null);
+        expect(pipe._createQuadInputAssembler(undefined, first.quadIB).quadIA).toBeNull();
+        expect(device.createBuffer).toHaveBeenCalledTimes(3);
+        expect(first.quadIB.destroy).not.toHaveBeenCalled();
+        expect(device.createBuffer.mock.results[2].value.destroy).toHaveBeenCalledTimes(1);
+        const second = pipe._createQuadInputAssembler(undefined, first.quadIB);
+        expect(second.quadIB).toBe(first.quadIB);
+        expect(first.quadIB.update).toHaveBeenCalledTimes(1);
     });
 
     it('leaves invalid scales and cameras that load prior attachments untouched', () => {
@@ -185,6 +249,7 @@ function createRenderer (deferred: boolean) {
         _renderQueues: [queue, queue], _additiveLightQueue: queue, _planarQueue: queue,
     });
     const render = (...cameras) => {
+        pipe._clearCameraScaleState();
         pipe._prepareCameraScalePasses(cameras);
         cameras.forEach((camera) => stage.render(camera));
     };
@@ -611,6 +676,95 @@ describe.each([false, true])('legacy copy allocations (WebGL2=%s)', (webgl2) => 
         render(camera);
         expect(device.createInputAssembler).toHaveBeenCalledTimes(1);
         expect(gl.getBufferParameter).not.toHaveBeenCalled();
+    });
+
+    const gpuUsages = [BufferUsageBit.VERTEX, BufferUsageBit.INDEX];
+    if (webgl2) gpuUsages.push(BufferUsageBit.UNIFORM);
+
+    it.each(gpuUsages)('retains a zero-sized buffer until resize and releases it once (usage %i)', (usage) => {
+        const handle = {};
+        const gl = {
+            createBuffer: jest.fn(() => handle), deleteBuffer: jest.fn(), bindBuffer: jest.fn(), bufferData: jest.fn(),
+            getBufferParameter: jest.fn(() => 4),
+        };
+        const driver = mockDriver(gl);
+        const buffer = webgl2 ? new WebGL2Buffer() : new WebGLBuffer();
+        buffer.initialize(new BufferInfo(usage, MemoryUsageBit.DEVICE, 0));
+        expect(gl.bufferData).not.toHaveBeenCalled();
+        buffer.resize(4);
+        expect(gl.createBuffer).toHaveBeenCalledTimes(1);
+        expect(gl.bindBuffer).toHaveBeenCalledWith(expect.any(Number), handle);
+        expect(driver.memoryStatus.bufferSize).toBe(4);
+        buffer.destroy();
+        expect(gl.deleteBuffer).toHaveBeenCalledTimes(1);
+        expect(gl.deleteBuffer).toHaveBeenCalledWith(handle);
+        expect(driver.memoryStatus.bufferSize).toBe(0);
+    });
+
+    it.each(gpuUsages)('updates the original buffer after creation throws (usage %i)', (usage) => {
+        let bound: { value: number } | null = null;
+        const gl = {
+            createBuffer: jest.fn(() => ({ value: 0 })), deleteBuffer: jest.fn(),
+            bindBuffer: (target, buffer) => { bound = buffer; },
+            bufferData: jest.fn(),
+            bufferSubData: (target, offset, data) => { bound!.value = data[0]; },
+        };
+        const driver = mockDriver(gl);
+        const BufferType = webgl2 ? WebGL2Buffer : WebGLBuffer;
+        const info = new BufferInfo(usage, MemoryUsageBit.DEVICE, 4);
+        const original = new BufferType();
+        original.initialize(info);
+        original.update(new Uint32Array([3]));
+        gl.bufferData.mockImplementationOnce(() => { throw new Error('allocation failed'); });
+        expect(() => new BufferType().initialize(info)).toThrow('allocation failed');
+        original.update(new Uint32Array([7]));
+        expect(gl.createBuffer.mock.results[0].value.value).toBe(7);
+        expect(gl.deleteBuffer.mock.calls[0][0]).toBe(gl.createBuffer.mock.results[1].value);
+        expect(driver.memoryStatus.bufferSize).toBe(4);
+        original.destroy();
+        expect(driver.memoryStatus.bufferSize).toBe(0);
+    });
+
+    it.each([BufferUsageBit.VERTEX, BufferUsageBit.INDEX, BufferUsageBit.UNIFORM])('checks usage %i on demand and on resize', (usage) => {
+        const previous = {};
+        const gl = {
+            createBuffer: () => ({}), deleteBuffer: jest.fn(), bindBuffer: jest.fn(), bufferData: jest.fn(),
+            getParameter: () => previous, getBufferParameter: jest.fn((): number | null => 32), isBuffer: jest.fn(() => true),
+        };
+        const driver = mockDriver(gl);
+        const BufferType = webgl2 ? WebGL2Buffer : WebGLBuffer;
+        const buffer = new BufferType();
+        buffer.initialize(new BufferInfo(usage, MemoryUsageBit.DEVICE, 32));
+        expect(gl.getBufferParameter).not.toHaveBeenCalled();
+        const view = new BufferType();
+        view.initialize(new BufferViewInfo(buffer, 16, 16));
+        expect(view.isAllocated).toBe(true);
+        if (webgl2 || usage !== BufferUsageBit.UNIFORM) {
+            expect(gl.bindBuffer).toHaveBeenLastCalledWith(expect.any(Number), previous);
+            gl.getBufferParameter.mockReturnValueOnce(0);
+            expect(buffer.isAllocated).toBe(false);
+            buffer.resize(64);
+            expect(buffer.size).toBe(32);
+            gl.getBufferParameter.mockReturnValue(16);
+            buffer.resize(16);
+            expect(view.isAllocated).toBe(false);
+            gl.getBufferParameter.mockReturnValue(null);
+            buffer.resize(64);
+            expect(buffer.size).toBe(0);
+            expect(buffer.isAllocated).toBe(false);
+        } else {
+            buffer.resize(16);
+            expect(view.isAllocated).toBe(false);
+            expect(gl.getBufferParameter).not.toHaveBeenCalled();
+        }
+        buffer.destroy();
+        gl.isBuffer.mockReturnValue(false);
+        gl.getBufferParameter.mockReturnValue(64);
+        gl.bindBuffer.mockClear();
+        expect(view.isAllocated).toBe(false);
+        expect(gl.bindBuffer).not.toHaveBeenCalled();
+        view.destroy();
+        expect(driver.memoryStatus.bufferSize).toBe(0);
     });
 
     it('rejects a missing depth attachment even when the driver reports a complete color framebuffer', () => {

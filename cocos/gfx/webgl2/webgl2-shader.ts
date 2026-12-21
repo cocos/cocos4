@@ -22,65 +22,18 @@
  THE SOFTWARE.
 */
 
-import { ShaderInfo } from '../base/define';
-import { Shader } from '../base/shader';
+import { GLShader } from '../gl-shader';
 import { WebGL2CmdFuncCreateShader, WebGL2CmdFuncDestroyShader } from './webgl2-commands';
 import { WebGL2DeviceManager } from './webgl2-define';
-import { IWebGL2GPUShader, IWebGL2GPUShaderStage } from './webgl2-gpu-objects';
+import { IWebGL2GPUShader, IWebGL2GPUUniformBlock } from './webgl2-gpu-objects';
 
 /** @mangle */
-export class WebGL2Shader extends Shader {
-    constructor () {
-        super();
-    }
-
+export class WebGL2Shader extends GLShader<IWebGL2GPUUniformBlock> {
     get gpuShader (): IWebGL2GPUShader {
         if (this._gpuShader!.glProgram === null) {
             WebGL2CmdFuncCreateShader(WebGL2DeviceManager.instance, this._gpuShader!);
         }
-        return  this._gpuShader!;
-    }
-
-    private _gpuShader: IWebGL2GPUShader | null = null;
-
-    private _compileFailed = false;
-
-    public override ensureCompiled (): boolean {
-        if (this._compileFailed || !this._gpuShader) return false;
-        this._compileFailed = !this.gpuShader.glProgram;
-        return !this._compileFailed;
-    }
-
-    public initialize (info: Readonly<ShaderInfo>): void {
-        this._compileFailed = false;
-        this._name = info.name;
-        this._stages = info.stages;
-        this._attributes = info.attributes;
-        this._blocks = info.blocks;
-        this._samplers = info.samplers;
-
-        this._gpuShader = {
-            name: info.name,
-            blocks: info.blocks.slice(),
-            samplerTextures: info.samplerTextures.slice(),
-            subpassInputs: info.subpassInputs.slice(),
-
-            gpuStages: new Array<IWebGL2GPUShaderStage>(info.stages.length),
-            glProgram: null,
-            glInputs: [],
-            glUniforms: [],
-            glBlocks: [],
-            glSamplerTextures: [],
-        };
-
-        for (let i = 0; i < info.stages.length; ++i) {
-            const stage = info.stages[i];
-            this._gpuShader.gpuStages[i] = {
-                type: stage.stage,
-                source: stage.source,
-                glShader: null,
-            };
-        }
+        return this._gpuShader!;
     }
 
     public destroy (): void {
