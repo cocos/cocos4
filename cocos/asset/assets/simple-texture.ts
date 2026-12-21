@@ -69,6 +69,12 @@ export class SimpleTexture extends TextureBase {
      * @mangle
      */
     protected _gfxTextureView: Texture | null = null;
+    /**
+     * 当前底层纹理是否已提交过第 0 级像素。重建纹理后，原有 ImageAsset 可能仍在。
+     * @engineInternal
+     * @mangle
+     */
+    public _hasUploadedMip0 = false;
     private _mipmapLevel = 1;
     // Cache these data to reduce JSB invoking.
     private _textureWidth = 0;
@@ -178,6 +184,7 @@ export class SimpleTexture extends TextureBase {
         } else {
             gfxDevice.copyTexImagesToTexture([source], this._gfxTexture, _regions);
         }
+        if (level === 0) this._hasUploadedMip0 = true;
     }
 
     /**
@@ -377,6 +384,7 @@ export class SimpleTexture extends TextureBase {
      * @mangle
      */
     protected _tryDestroyTexture (): void {
+        this._hasUploadedMip0 = false;
         if (this._gfxTexture) {
             this._gfxTexture.destroy();
             this._gfxTexture = null;

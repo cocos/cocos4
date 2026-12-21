@@ -601,6 +601,11 @@ export class WebGLDevice extends Device {
         );
     }
 
+    public checkTextureUpload (): boolean {
+        const cache = this.stateCache;
+        return this._checkTextureUploadGL(this.gl, cache.glTexUnits[cache.texUnit]);
+    }
+
     public copyTextureRegions (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean {
         const cache = this.stateCache;
         return this._copyTextureRegionsGL(

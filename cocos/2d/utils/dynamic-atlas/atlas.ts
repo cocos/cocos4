@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { OPPO } from 'internal:constants';
 import { PixelFormat } from '../../../asset/assets/asset-enum';
 import { ImageAsset } from '../../../asset/assets/image-asset';
 import type { TextureBase } from '../../../asset/assets/texture-base';
@@ -78,8 +79,10 @@ export class Atlas {
         bucket.push({ x, y, width, height });
     }
 
-    // 在线直切。每次只切分一个空位，已返回的坐标始终不变。宽高包含右侧和下侧的间距。
-    private _allocate (width: number, height: number): IRegion | null {
+    // 在线直切。空间不足返回 null，上传失败返回 undefined，后者不应换页重试。
+    private _insertTexture (texture: Texture2D): IRegion | null | undefined {
+        const width = texture.width + space;
+        const height = texture.height + space;
         const free = this._free;
         for (let i = sizeClass(width, height); i < free.length; ++i) {
             const bucket = free[i];
@@ -91,6 +94,10 @@ export class Atlas {
                 const dw = region.width - width;
                 const dh = region.height - height;
                 if (dw < 0 || dh < 0) continue;
+
+                // 写入成功后才切分空位，上传失败不会留下碎片或改动现有帧的坐标。
+                const bleeding = !!cclegacy.internal.dynamicAtlasManager.textureBleeding;
+                if (!this._texture.drawTextureAt(texture.image, region.x, region.y, bleeding, texture)) return undefined;
                 bucket[j] = bucket[bucket.length - 1];
                 bucket.pop();
 
@@ -124,20 +131,15 @@ export class Atlas {
         x: number;
         y: number;
         texture: DynamicAtlasTexture;
-    } | null {
+    } | null | undefined {
         const texture = spriteFrame.texture as Texture2D;
         let info = this._innerTextureInfos.get(texture);
         if (info) {
             if (!info.frames.includes(spriteFrame)) info.frames.push(spriteFrame);
         } else {
-            const width = texture.width;
-            const height = texture.height;
-
-            if (width <= 0 || height <= 0) return null;
-            const region = this._allocate(width + space, height + space);
-            if (!region) return null;
-
-            this._texture.drawTextureAt(texture.image!, region.x, region.y, !!cclegacy.internal.dynamicAtlasManager.textureBleeding, texture);
+            if (texture.width <= 0 || texture.height <= 0) return null;
+            const region = this._insertTexture(texture);
+            if (!region) return region;
             info = { region, frames: [spriteFrame] };
             this._innerTextureInfos.set(texture, info);
         }
@@ -233,7 +235,7 @@ export class Atlas {
 export class DynamicAtlasTexture extends Texture2D {
     private readonly _copies: TextureCopy[] = [];
     private readonly _regions: BufferTextureCopy[] = [];
-    private readonly _images: TexImageSource[] = [];
+    private readonly _images: (TexImageSource | ArrayBufferView)[] = [];
 
     /**
      * @en
@@ -253,22 +255,21 @@ export class DynamicAtlasTexture extends Texture2D {
     }
 
     /** 将原图及可选的防渗色边缘一次提交到图集。 */
-    public drawTextureAt (image: ImageAsset, x: number, y: number, bleeding?: boolean, source?: Texture2D): void {
+    public drawTextureAt (image: ImageAsset | null, x: number, y: number, bleeding?: boolean, source?: Texture2D): boolean {
         const gfxTexture = this.getGFXTexture();
-        if (!image || !gfxTexture) {
-            return;
-        }
+        if (!image?.isValid || !gfxTexture) return false;
 
         const gfxDevice = this._getGFXDevice();
         if (!gfxDevice) {
             warnID(16363);
-            return;
+            return false;
         }
 
         const { width, height } = image;
         const count = !bleeding ? 1 : (width <= 8 || height <= 8 ? 9 : 5);
-        // WebGL 上源纹理已经上传，优先直接复制显存中的像素。
-        if (gfxDevice.copyTextureRegions && source) {
+        // OPPO 小游戏直接上传原图，规避复制未写入像素但运行时未报告错误的情况。
+        // 刚重建的纹理也可能只有存储空间，帧缓冲完整并不代表已上传图像。
+        if (!OPPO && gfxDevice.copyTextureRegions && source?._hasUploadedMip0) {
             const src = source.getGFXTexture();
             if (src && src.width === width && src.height === height) {
                 const copies = this._copies;
@@ -284,15 +285,19 @@ export class DynamicAtlasTexture extends Texture2D {
                     copy.extent.height = dy ? 1 : height;
                 }
                 copies.length = count;
-                if (gfxDevice.copyTextureRegions(src, gfxTexture, copies)) return;
+                if (gfxDevice.copyTextureRegions(src, gfxTexture, copies)) return true;
             }
         }
 
         const data = image.data;
+        if (!data) return false;
         const api = gfxDevice.gfxAPI;
+        // WebGL 的图像重载不接受像素缓冲区。只有 RGBA8 缓冲区可直接写入图集。
+        const buffer = (api === API.WEBGL || api === API.WEBGL2) && ArrayBuffer.isView(data);
+        if (buffer && (image.format !== PixelFormat.RGBA8888 || data.byteLength < width * height * 4)) return false;
         // GLES 和 Vulkan 支持从 RGBA8 源缓冲区按行跨距取边。WebGL 的图像接口和
         // Metal 的非连续行路径仍按原顺序偏移整图，最后覆盖中心。
-        const crop = api === API.GLES2 || api === API.GLES3 || api === API.VULKAN;
+        const crop = buffer || api === API.GLES2 || api === API.GLES3 || api === API.VULKAN;
         const regions = this._regions;
         const images = this._images;
         for (let i = 0; i < count; ++i) {
@@ -307,11 +312,20 @@ export class DynamicAtlasTexture extends Texture2D {
             region.texOffset.y = y + dy + sy;
             region.texExtent.width = crop && dx ? 1 : width;
             region.texExtent.height = crop && dy ? 1 : height;
-            images[i] = data as TexImageSource;
+            images[i] = data;
         }
         regions.length = count;
         try {
-            gfxDevice.copyTexImagesToTexture(images, gfxTexture, regions);
+            if (buffer) {
+                gfxDevice.copyBuffersToTexture(images as ArrayBufferView[], gfxTexture, regions);
+            } else {
+                gfxDevice.copyTexImagesToTexture(images as TexImageSource[], gfxTexture, regions);
+            }
+            return gfxDevice.checkTextureUpload?.() ?? true;
+        } catch (error) {
+            // WebGL 原图上传失败时继续使用原纹理，避免把帧切换到空白区域。
+            if (api === API.WEBGL || api === API.WEBGL2) return false;
+            throw error;
         } finally {
             // 提交后不额外持有图片或文字画布。
             images.length = 0;

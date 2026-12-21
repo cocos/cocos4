@@ -388,6 +388,22 @@ export abstract class Device {
      */
     public copyTextureRegions? (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean;
 
+    /**
+     * 在需要确认写入结果时检查刚提交的一组纹理操作。
+     * @engineInternal
+     */
+    public checkTextureUpload? (): boolean;
+
+    protected _checkTextureUploadGL (
+        gl: WebGLRenderingContext | WebGL2RenderingContext,
+        unit: { glTexture: WebGLTexture | null },
+    ): boolean {
+        if ((!gl.getError || gl.getError() === gl.NO_ERROR) && !gl.isContextLost?.()) return true;
+        // 绑定本身也可能失败，重传时需要重新绑定目标纹理。
+        unit.glTexture = null;
+        return false;
+    }
+
     /** WebGL 1 和 2 共用的区域复制逻辑，帧缓冲绑定点及其原值由后端提供。 */
     protected _copyTextureRegionsGL (
         gl: WebGLRenderingContext | WebGL2RenderingContext,
@@ -401,29 +417,43 @@ export abstract class Device {
         if (!source?.glTexture || !destination?.glTexture || source.glTexture === destination.glTexture
             || source.format !== Format.RGBA8 || destination.format !== Format.RGBA8
             || source.glTarget !== gl.TEXTURE_2D || destination.glTarget !== gl.TEXTURE_2D
-            || !gl.copyTexSubImage2D) return false;
+            || !gl.copyTexSubImage2D || !gl.checkFramebufferStatus || !gl.getError) return false;
 
-        if (!this._textureCopyFramebuffer) {
-            this._textureCopyFramebuffer = gl.createFramebuffer();
-            if (!this._textureCopyFramebuffer) return false;
-        }
-        gl.bindFramebuffer(target, this._textureCopyFramebuffer);
         try {
-            gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source.glTexture, 0);
-            if (unit.glTexture !== destination.glTexture) {
-                gl.bindTexture(gl.TEXTURE_2D, destination.glTexture);
-                unit.glTexture = destination.glTexture;
+            if (!this._textureCopyFramebuffer) {
+                this._textureCopyFramebuffer = gl.createFramebuffer();
+                if (!this._textureCopyFramebuffer) return false;
             }
-            for (let i = 0; i < regions.length; ++i) {
-                const { srcOffset, dstOffset, extent } = regions[i];
-                gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, dstOffset.x, dstOffset.y, srcOffset.x, srcOffset.y, extent.width, extent.height);
+            gl.bindFramebuffer(target, this._textureCopyFramebuffer);
+            let complete = false;
+            try {
+                gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source.glTexture, 0);
+                complete = gl.checkFramebufferStatus(target) === gl.FRAMEBUFFER_COMPLETE;
+                if (complete) {
+                    if (unit.glTexture !== destination.glTexture) {
+                        gl.bindTexture(gl.TEXTURE_2D, destination.glTexture);
+                        unit.glTexture = destination.glTexture;
+                    }
+                    for (let i = 0; i < regions.length; ++i) {
+                        const { srcOffset, dstOffset, extent } = regions[i];
+                        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, dstOffset.x, dstOffset.y, srcOffset.x, srcOffset.y, extent.width, extent.height);
+                    }
+                }
+            } finally {
+                // 即使运行时解绑源纹理时抛出异常，也要恢复之前的帧缓冲。
+                try {
+                    gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+                } finally {
+                    gl.bindFramebuffer(target, previous);
+                }
             }
-        } finally {
-            // 及时解绑，防止帧缓冲延长源纹理的生命周期。
-            gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-            gl.bindFramebuffer(target, previous);
+            // 挂接和复制都可能只上报 GL 错误。整组只查询一次，任一区域失败都重传原图。
+            return this._checkTextureUploadGL(gl, unit) && complete;
+        } catch {
+            // 运行时抛出异常时也交给调用方回退。
+            unit.glTexture = null;
+            return false;
         }
-        return true;
     }
 
     protected _destroyTextureCopyFramebuffer (gl: WebGLRenderingContext | WebGL2RenderingContext): void {
