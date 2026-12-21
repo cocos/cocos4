@@ -48,9 +48,15 @@ test('startup settings reach the selected Box2D solver', () => {
     expect(startup).toEqual({ backend: 'box2d', velocity: 6, position: 3, continuous: false, warm: false });
 });
 
-test('a fresh world keeps Box2D defaults until configured and ignores omitted options', () => {
-    useBackend('box2d');
+test.each(['box2d', 'box2d-wasm'])('%s keeps defaults and applies each supported solver switch independently', (backend) => {
+    useBackend(backend);
     const world = system.physicsWorld.impl;
+    if (backend === 'box2d-wasm' && !world.SetWarmStarting && !world.SetContinuousPhysics) {
+        // The v4.0.0-10 and -11 external packages predate these bindings.
+        expect(() => system.configureSolver({ warmStarting: false })).toThrow('does not support');
+        expect(() => system.configureSolver({ continuousCollision: false })).toThrow('does not support');
+        return;
+    }
     expect(world.GetContinuousPhysics()).toBe(true);
     expect(world.GetWarmStarting()).toBe(true);
     system.configureSolver({ continuousCollision: false, warmStarting: undefined });
@@ -59,6 +65,9 @@ test('a fresh world keeps Box2D defaults until configured and ignores omitted op
     system.configureSolver({ warmStarting: false });
     expect(world.GetContinuousPhysics()).toBe(false);
     expect(world.GetWarmStarting()).toBe(false);
+    system.configureSolver({ continuousCollision: true, warmStarting: true });
+    expect(world.GetContinuousPhysics()).toBe(true);
+    expect(world.GetWarmStarting()).toBe(true);
 });
 
 test('invalid input is rejected before changing the current world', () => {
@@ -82,9 +91,12 @@ test.each(['builtin', 'box2d-wasm', 'box2d'])('%s reports only available options
     useBackend(backend);
     expect(system.supportsSolverOption('velocityIterations')).toBe(backend !== 'builtin');
     expect(system.supportsSolverOption('positionIterations')).toBe(backend !== 'builtin');
-    expect(system.supportsSolverOption('continuousCollision')).toBe(backend === 'box2d');
-    expect(system.supportsSolverOption('warmStarting')).toBe(backend === 'box2d');
-    if (backend !== 'box2d') {
+    const world = system.physicsWorld.impl;
+    const ccd = backend === 'box2d' || (backend === 'box2d-wasm' && typeof world.SetContinuousPhysics === 'function');
+    const warm = backend === 'box2d' || (backend === 'box2d-wasm' && typeof world.SetWarmStarting === 'function');
+    expect(system.supportsSolverOption('continuousCollision')).toBe(ccd);
+    expect(system.supportsSolverOption('warmStarting')).toBe(warm);
+    if (!ccd) {
         const velocity = system.velocityIterations;
         expect(() => system.configureSolver({ velocityIterations: 2, continuousCollision: true })).toThrow('does not support');
         expect(system.velocityIterations).toBe(velocity);
@@ -108,9 +120,9 @@ function addPlatform (type = ERigidBody2DType.Static): void {
     platform.apply();
 }
 
-test('continuous collision prevents a fast box crossing a static platform in one tick', () => {
-    function drop (continuousCollision: boolean): number {
-        useBackend('box2d');
+test.each(['box2d', 'box2d-wasm'])('%s continuous collision stops a fast box at a static platform', (backend) => {
+    function drop (continuousCollision?: boolean): number {
+        useBackend(backend);
         system.configureSolver({ continuousCollision, velocityIterations: 10, positionIterations: 10 });
         addPlatform();
         const body = addBody(20, ERigidBody2DType.Dynamic);
@@ -122,8 +134,35 @@ test('continuous collision prevents a fast box crossing a static platform in one
         system.step(dt);
         return body.getWorldCenter(new Vec2()).y;
     }
-    expect(drop(false)).toBeLessThan(-8);
-    expect(drop(true)).toBeGreaterThan(8);
+    expect(drop()).toBeGreaterThan(8);
+    if (system.supportsSolverOption('continuousCollision')) {
+        expect(drop(false)).toBeLessThan(-8);
+        expect(drop(true)).toBeGreaterThan(8);
+    }
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s warm starting stabilizes a stack at low iteration counts', (backend) => {
+    function stackHeight (warmStarting?: boolean): number {
+        useBackend(backend);
+        system.configureSolver({ velocityIterations: 1, positionIterations: 1, warmStarting });
+        addPlatform();
+        const bodies: RigidBody2D[] = [];
+        for (let i = 0; i < 10; ++i) {
+            const body = addBody(20 + i * 24, ERigidBody2DType.Dynamic);
+            body.fixedRotation = true;
+            const box = body.node.addComponent(BoxCollider2D);
+            box.size.set(48, 24);
+            box.apply();
+            bodies.push(body);
+        }
+        for (let i = 0; i < 90; ++i) system.step(dt);
+        return bodies[9].getWorldCenter(new Vec2()).y;
+    }
+    const original = stackHeight();
+    if (system.supportsSolverOption('warmStarting')) {
+        expect(stackHeight(false)).toBeLessThan(original - 20);
+        expect(stackHeight(true)).toBeCloseTo(original, 2);
+    }
 });
 
 test.each(['box2d', 'box2d-wasm'])('%s iteration controls affect velocity and position constraints independently', (backend: string) => {
