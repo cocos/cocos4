@@ -132,36 +132,34 @@ export class WebGL2PrimaryCommandBuffer extends WebGL2CommandBuffer {
     }
 
     public setViewport (viewport: Readonly<Viewport>): void {
-        const { gl } = WebGL2DeviceManager.instance;
-        const cache = WebGL2DeviceManager.instance.getStateCache();
+        const { gl, stateCache } = WebGL2DeviceManager.instance;
 
-        if (cache.viewport.left !== viewport.left
-            || cache.viewport.top !== viewport.top
-            || cache.viewport.width !== viewport.width
-            || cache.viewport.height !== viewport.height) {
+        if (stateCache.viewport.left !== viewport.left
+            || stateCache.viewport.top !== viewport.top
+            || stateCache.viewport.width !== viewport.width
+            || stateCache.viewport.height !== viewport.height) {
             gl.viewport(viewport.left, viewport.top, viewport.width, viewport.height);
 
-            cache.viewport.left = viewport.left;
-            cache.viewport.top = viewport.top;
-            cache.viewport.width = viewport.width;
-            cache.viewport.height = viewport.height;
+            stateCache.viewport.left = viewport.left;
+            stateCache.viewport.top = viewport.top;
+            stateCache.viewport.width = viewport.width;
+            stateCache.viewport.height = viewport.height;
         }
     }
 
     public setScissor (scissor: Readonly<Rect>): void {
-        const { gl } = WebGL2DeviceManager.instance;
-        const cache = WebGL2DeviceManager.instance.getStateCache();
+        const { gl, stateCache } = WebGL2DeviceManager.instance;
 
-        if (cache.scissorRect.x !== scissor.x
-            || cache.scissorRect.y !== scissor.y
-            || cache.scissorRect.width !== scissor.width
-            || cache.scissorRect.height !== scissor.height) {
+        if (stateCache.scissorRect.x !== scissor.x
+            || stateCache.scissorRect.y !== scissor.y
+            || stateCache.scissorRect.width !== scissor.width
+            || stateCache.scissorRect.height !== scissor.height) {
             gl.scissor(scissor.x, scissor.y, scissor.width, scissor.height);
 
-            cache.scissorRect.x = scissor.x;
-            cache.scissorRect.y = scissor.y;
-            cache.scissorRect.width = scissor.width;
-            cache.scissorRect.height = scissor.height;
+            stateCache.scissorRect.x = scissor.x;
+            stateCache.scissorRect.y = scissor.y;
+            stateCache.scissorRect.width = scissor.width;
+            stateCache.scissorRect.height = scissor.height;
         }
     }
 

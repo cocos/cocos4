@@ -97,7 +97,7 @@ export class WebGL2Device extends Device {
         return this._swapchain!.extensions;
     }
 
-    getStateCache (): WebGL2StateCache {
+    get stateCache (): WebGL2StateCache {
         return this._swapchain!.stateCache;
     }
 
@@ -671,12 +671,12 @@ export class WebGL2Device extends Device {
     }
 
     public copyTextureRegions (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean {
-        const cache = this.getStateCache();
+        const stateCache = this.stateCache;
         return this._copyTextureRegionsGL(
             this.gl,
             this.gl.READ_FRAMEBUFFER,
-            cache.glReadFramebuffer,
-            cache.glTexUnits[cache.texUnit],
+            stateCache.glReadFramebuffer,
+            stateCache.glTexUnits[stateCache.texUnit],
             (source as WebGL2Texture).gpuTexture,
             (destination as WebGL2Texture).gpuTexture,
             regions,
