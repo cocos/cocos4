@@ -73,6 +73,14 @@ export class DeferredPipeline extends RenderPipeline {
 
     constructor () {
         super();
+        // Window resizing replaces the render data. Listen once and use the current attachments.
+        this.on(PipelineEventType.ATTACHMENT_SCALE_CAHNGED, (val: number): void => {
+            const data = this._pipelineRenderData as DeferredRenderData | null;
+            if (!data) return;
+            data.sampler = val < 1 ? this.globalDSManager.pointSampler : this.globalDSManager.linearSampler;
+            data.gbufferFrameBuffer = this.newFramebufferByRatio(data.gbufferFrameBuffer);
+            data.outputFrameBuffer = this.newFramebufferByRatio(data.outputFrameBuffer);
+        });
     }
 
     public initialize (info: IRenderPipelineInfo): boolean {
@@ -321,12 +329,5 @@ export class DeferredPipeline extends RenderPipeline {
         ));
 
         data.sampler = this.globalDSManager.pointSampler;
-
-        // Listens when the attachment texture is scaled
-        this.on(PipelineEventType.ATTACHMENT_SCALE_CAHNGED, (val: number): void => {
-            data.sampler = val < 1 ? this.globalDSManager.pointSampler : this.globalDSManager.linearSampler;
-            data.gbufferFrameBuffer = this.newFramebufferByRatio(data.gbufferFrameBuffer);
-            data.gbufferFrameBuffer = this.newFramebufferByRatio(data.outputFrameBuffer);
-        });
     }
 }

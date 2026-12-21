@@ -1334,13 +1334,13 @@ export function WebGL2CmdFuncDestroySampler (device: WebGL2Device, gpuSampler: I
     gpuSampler.glSamplers.clear();
 }
 
-export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebuffer: IWebGL2GPUFramebuffer): void {
+export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebuffer: IWebGL2GPUFramebuffer): boolean {
     const cache = device.getStateCache();
     for (let i = 0; i < gpuFramebuffer.gpuColorViews.length; ++i) {
         const tex = gpuFramebuffer.gpuColorViews[i].gpuTexture;
         if (tex.isSwapchainTexture) {
             gpuFramebuffer.isOffscreen = false;
-            return;
+            return true;
         }
     }
 
@@ -1383,8 +1383,8 @@ export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebu
         }
 
         const dstView = gpuFramebuffer.gpuDepthStencilView;
-        if (dstView) {
-            const dst = dstView.gpuTexture;
+        const dst = dstView?.gpuTexture;
+        if (dstView && dst) {
             const glAttachment = FormatInfos[dst.format].hasStencil ? WebGLConstants.DEPTH_STENCIL_ATTACHMENT : WebGLConstants.DEPTH_ATTACHMENT;
             if (dst.glTexture) {
                 gl.framebufferTexture2D(
@@ -1392,7 +1392,7 @@ export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebu
                     glAttachment,
                     dst.glTarget,
                     dst.glTexture,
-                    gpuFramebuffer.gpuDepthStencilView!.baseLevel,
+                    dstView.baseLevel,
                 );
             } else {
                 gl.framebufferRenderbuffer(
@@ -1434,7 +1434,12 @@ export function WebGL2CmdFuncCreateFramebuffer (device: WebGL2Device, gpuFramebu
         if (cache.glFramebuffer !== gpuFramebuffer.glFramebuffer) {
             gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, cache.glFramebuffer);
         }
+        // Attaching a null renderbuffer silently detaches it, and a color-only FBO can still be complete.
+        return status === WebGLConstants.FRAMEBUFFER_COMPLETE
+            && (!dst || !!dst.glTexture || !!dst.glRenderbuffer)
+            && gpuFramebuffer.gpuColorViews.every(({ gpuTexture }) => gpuTexture.glTexture || gpuTexture.glRenderbuffer);
     }
+    return false;
 }
 
 export function WebGL2CmdFuncDestroyFramebuffer (device: WebGL2Device, gpuFramebuffer: IWebGL2GPUFramebuffer): void {
@@ -1447,6 +1452,15 @@ export function WebGL2CmdFuncDestroyFramebuffer (device: WebGL2Device, gpuFrameb
             cache.glFramebuffer = null;
         }
         gpuFramebuffer.glFramebuffer = null;
+    }
+}
+
+function releaseShaderStages (gl: WebGL2Device['gl'], shader: IWebGL2GPUShader): void {
+    for (const stage of shader.gpuStages) {
+        if (!stage.glShader) continue;
+        if (shader.glProgram) gl.detachShader(shader.glProgram, stage.glShader);
+        gl.deleteShader(stage.glShader);
+        stage.glShader = null;
     }
 }
 
@@ -1475,35 +1489,32 @@ export function WebGL2CmdFuncCreateShader (device: WebGL2Device, gpuShader: IWeb
         }
         default: {
             errorID(16322);
+            releaseShaderStages(gl, gpuShader);
             return;
         }
         }
 
         const glShader = gl.createShader(glShaderType);
-        if (glShader) {
-            gpuStage.glShader = glShader;
-            gl.shaderSource(gpuStage.glShader, `#version 300 es\n${gpuStage.source}`);
-            gl.compileShader(gpuStage.glShader);
+        if (!glShader) {
+            releaseShaderStages(gl, gpuShader);
+            return;
+        }
+        gpuStage.glShader = glShader;
+        gl.shaderSource(gpuStage.glShader, `#version 300 es\n${gpuStage.source}`);
+        gl.compileShader(gpuStage.glShader);
 
-            if (!gl.getShaderParameter(gpuStage.glShader, WebGLConstants.COMPILE_STATUS)) {
-                errorID(16323, shaderTypeStr, gpuShader.name);
-                errorID(16324, gpuStage.source.replace(/^|\n/g, (): string => `\n${lineNumber++} `));
-                error(gl.getShaderInfoLog(gpuStage.glShader));
-
-                for (let l = 0; l < gpuShader.gpuStages.length; l++) {
-                    const stage = gpuShader.gpuStages[k];
-                    if (stage.glShader) {
-                        gl.deleteShader(stage.glShader);
-                        stage.glShader = null;
-                    }
-                }
-                return;
-            }
+        if (!gl.getShaderParameter(gpuStage.glShader, WebGLConstants.COMPILE_STATUS)) {
+            errorID(16323, shaderTypeStr, gpuShader.name);
+            errorID(16324, gpuStage.source.replace(/^|\n/g, (): string => `\n${lineNumber++} `));
+            error(gl.getShaderInfoLog(gpuStage.glShader));
+            releaseShaderStages(gl, gpuShader);
+            return;
         }
     }
 
     const glProgram = gl.createProgram();
     if (!glProgram) {
+        releaseShaderStages(gl, gpuShader);
         return;
     }
 
@@ -1520,20 +1531,14 @@ export function WebGL2CmdFuncCreateShader (device: WebGL2Device, gpuShader: IWeb
     gl.linkProgram(gpuShader.glProgram);
 
     // detach & delete immediately
-    for (let k = 0; k < gpuShader.gpuStages.length; k++) {
-        const gpuStage = gpuShader.gpuStages[k];
-        if (gpuStage.glShader) {
-            gl.detachShader(gpuShader.glProgram, gpuStage.glShader);
-            gl.deleteShader(gpuStage.glShader);
-            gpuStage.glShader = null;
-        }
-    }
+    releaseShaderStages(gl, gpuShader);
 
     if (gl.getProgramParameter(gpuShader.glProgram, WebGLConstants.LINK_STATUS)) {
         debugID(16325, gpuShader.name);
     } else {
         errorID(16326, gpuShader.name);
         error(gl.getProgramInfoLog(gpuShader.glProgram));
+        WebGL2CmdFuncDestroyShader(device, gpuShader);
         return;
     }
 

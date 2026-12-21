@@ -24,6 +24,7 @@
 
 import { BufferSource, BufferInfo, BufferViewInfo, BufferUsageBit } from '../base/define';
 import { Buffer } from '../base/buffer';
+import { isGLBufferAllocated } from '../gl-buffer';
 
 import {
     WebGLCmdFuncCreateBuffer,
@@ -52,6 +53,11 @@ export class WebGLBuffer extends Buffer {
 
     constructor () {
         super();
+    }
+
+    public override get isAllocated (): boolean {
+        const buffer = this._gpuBuffer ?? this._gpuBufferView?.gpuBuffer;
+        return !!buffer && isGLBufferAllocated(WebGLDeviceManager.instance.gl, buffer.glTarget, buffer.glBuffer, buffer.size);
     }
 
     public initialize (info: Readonly<BufferInfo> | Readonly<BufferViewInfo>): void {

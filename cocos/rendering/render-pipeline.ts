@@ -35,18 +35,20 @@ import { MacroRecord } from '../render-scene/core/pass-utils';
 import { RenderWindow } from '../render-scene/core/render-window';
 import { Camera, SkyBoxFlagValue } from '../render-scene/scene/camera';
 import { Model } from '../render-scene/scene/model';
+import { Layers } from '../scene-graph/layers';
 import { GlobalDSManager } from './global-descriptor-set-manager';
 import { GeometryRenderer } from './geometry-renderer';
 import { PipelineSceneData } from './pipeline-scene-data';
 import { PipelineUBO } from './pipeline-ubo';
 import { RenderFlow } from './render-flow';
 import { IPipelineEvent, PipelineEventCallback, PipelineEventProcessor, PipelineEventType } from './pipeline-event';
-import { decideProfilerCamera } from './pipeline-funcs';
+import { decideProfilerCamera, getCameraViewport, getScaledCameraArea } from './pipeline-funcs';
 import { OS } from '../../pal/system-info/enum-type';
-import { macro, murmurhash2_32_gc, cclegacy } from '../core';
+import { macro, murmurhash2_32_gc, cclegacy, warn } from '../core';
 import { UBOSkinning } from './define';
 import { PipelineInputAssemblerData } from './render-types';
 import { PipelineRuntime } from './custom/pipeline';
+import { CameraScalePass } from './camera-scale-pass';
 
 /**
  * @en Render pipeline information descriptor
@@ -60,6 +62,7 @@ export interface IRenderPipelineInfo {
 export const MAX_BLOOM_FILTER_PASS_NUM = 6;
 
 const tmpRect = new Rect();
+const scaledDestination = new Rect();
 const tmpViewport = new Viewport();
 
 export class BloomRenderData {
@@ -466,6 +469,89 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
         return true;
     }
 
+    private readonly _cameraScalePasses: CameraScalePass[] = [];
+    private readonly _scaledCameras = new Map<Camera, CameraScalePass | null>();
+    private readonly _scaledWindows = new Set<RenderWindow>();
+    private _cameraScaleQuad: PipelineInputAssemblerData | null = null;
+    private _warnedCameraScale = false;
+
+    private _prepareCameraScalePasses (cameras: Camera[]): void {
+        this._scaledCameras.clear();
+        this._scaledWindows.clear();
+        if (!cameras.length) return;
+        const runtime = Math.fround(this.shadingScale);
+        for (const camera of cameras) {
+            const requested = Math.fround(camera.screenScale);
+            if (camera.scene && requested > 0 && requested < 1) {
+                this._prepareCameraScalePass(camera, runtime === 1 ? requested : runtime);
+            }
+        }
+        // Only mixed windows need a viewport-local copy for the default 3D camera's runtime DRS.
+        if (runtime === 1 || !this._scaledWindows.size) return;
+        for (const camera of cameras) {
+            if (camera.scene && this._scaledWindows.has(camera.window) && Math.fround(camera.screenScale) === 1
+                && (camera.visibility & Layers.Enum.DEFAULT)) {
+                this._prepareCameraScalePass(camera, runtime);
+            }
+        }
+    }
+
+    private _prepareCameraScalePass (camera: Camera, requestedScale: number): void {
+        const scale = getScaledCameraArea(camera, tmpRect, scaledDestination, requestedScale);
+        if (!scale) return;
+        const index = this._scaledCameras.size;
+        let pass = this._cameraScalePasses[index];
+        try {
+            if (!this._cameraScaleQuad) {
+                const y = this._device.capabilities.screenSpaceSignY > 0 ? 0 : 1;
+                const quad = this._createQuadInputAssembler(new Float32Array([
+                    -1, -1, 0, y, 1, -1, 1, y,
+                    -1, 1, 0, 1 - y, 1, 1, 1, 1 - y,
+                ]));
+                if (quad.quadIA) this._cameraScaleQuad = quad;
+            }
+            if (this._cameraScaleQuad) {
+                pass ??= new CameraScalePass(this._cameraScaleQuad);
+                if (pass.setup(this, camera, tmpRect, scaledDestination, scale)) {
+                    this._cameraScalePasses[index] = pass;
+                    this._scaledCameras.set(camera, pass);
+                    this._scaledWindows.add(camera.window);
+                    return;
+                }
+            }
+        } catch (err) {
+            if (!this._warnedCameraScale) warn(err);
+        }
+        pass?.destroy();
+        if (this._cameraScalePasses[index]) this._cameraScalePasses.splice(index, 1);
+        if (!this._warnedCameraScale) {
+            warn('Legacy camera copy unavailable. Rendering directly to the original target.');
+            this._warnedCameraScale = true;
+        }
+    }
+
+    /** @engineInternal */
+    public hasScaledCamera (window: RenderWindow): boolean {
+        return this._scaledWindows.has(window);
+    }
+
+    /** @engineInternal */
+    public getCameraScalePass (camera: Camera, area?: Rect): CameraScalePass | null {
+        const pass = this._scaledCameras.get(camera);
+        if (area) {
+            if (pass) area.copy(pass.area);
+            else if (this._scaledWindows.has(camera.window)) getCameraViewport(camera, area);
+            else this.generateRenderArea(camera, area);
+        }
+        return pass ?? null;
+    }
+
+    private _trimCameraScalePasses (count: number): void {
+        while (this._cameraScalePasses.length > count) {
+            this._cameraScalePasses.pop()!.destroy();
+        }
+    }
+
     protected _ensureEnoughSize (cameras: Camera[]): void {}
 
     /**
@@ -475,6 +561,8 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
      */
     public render (cameras: Camera[]): void {
         if (cameras.length === 0) {
+            this._prepareCameraScalePasses(cameras);
+            this._trimCameraScalePasses(0);
             return;
         }
         this.updateGeometryRenderer(cameras); // for capability
@@ -482,11 +570,17 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
         this.emit(PipelineEventType.RENDER_FRAME_BEGIN, cameras);
         this._ensureEnoughSize(cameras);
         decideProfilerCamera(cameras);
+        this._prepareCameraScalePasses(cameras);
 
         for (let i = 0; i < cameras.length; i++) {
             const camera = cameras[i];
             if (camera.scene) {
                 this.emit(PipelineEventType.RENDER_CAMERA_BEGIN, camera);
+                if (this._scaledCameras.size) {
+                    const pass = this._scaledCameras.get(camera);
+                    // Keep the pool slot and the window's mixed-camera policy for the rest of the frame.
+                    if (pass && !pass.matchesCamera(camera, scaledDestination)) this._scaledCameras.set(camera, null);
+                }
                 validPunctualLightsCulling(this.pipelineSceneData, camera);
                 sceneCulling(this.pipelineSceneData, this.pipelineUBO, camera);
                 this._pipelineUBO.updateGlobalUBO(camera.window);
@@ -500,6 +594,9 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
         this.emit(PipelineEventType.RENDER_FRAME_END, cameras);
         this._commandBuffers[0].end();
         this._device.queue.submit(this._commandBuffers);
+        this._trimCameraScalePasses(this._scaledCameras.size);
+        this._scaledCameras.clear();
+        this._scaledWindows.clear();
     }
 
     /**
@@ -615,7 +712,7 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
      * @zh
      * 创建四边形输入汇集器。
      */
-    protected _createQuadInputAssembler (): PipelineInputAssemblerData {
+    protected _createQuadInputAssembler (vertices?: Float32Array): PipelineInputAssemblerData {
         // create vertex buffer
         const inputAssemblerData = new PipelineInputAssemblerData();
 
@@ -624,7 +721,8 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
 
         const quadVB = this._device.createBuffer(new BufferInfo(
             BufferUsageBit.VERTEX | BufferUsageBit.TRANSFER_DST,
-            MemoryUsageBit.DEVICE | MemoryUsageBit.HOST,
+            // A static copy quad needs one upload. Avoid re-allocating its checked store on iOS.
+            vertices ? MemoryUsageBit.DEVICE : MemoryUsageBit.DEVICE | MemoryUsageBit.HOST,
             vbSize,
             vbStride,
         ));
@@ -633,43 +731,34 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
             return inputAssemblerData;
         }
 
-        // create index buffer
-        const ibStride = Uint8Array.BYTES_PER_ELEMENT;
-        const ibSize = ibStride * 6;
+        let quadIB: Buffer | null = null;
+        try {
+            if (quadVB.isAllocated === false) return inputAssemblerData;
+            if (vertices) quadVB.update(vertices);
+            // WebGPU only accepts uint16 and uint32 index formats.
+            const indices = new Uint16Array([0, 1, 2, 1, 3, 2]);
+            quadIB = this._device.createBuffer(new BufferInfo(
+                BufferUsageBit.INDEX | BufferUsageBit.TRANSFER_DST,
+                MemoryUsageBit.DEVICE,
+                indices.byteLength,
+                indices.BYTES_PER_ELEMENT,
+            ));
+            if (!quadIB || quadIB.isAllocated === false) return inputAssemblerData;
+            quadIB.update(indices);
 
-        const quadIB = this._device.createBuffer(new BufferInfo(
-            BufferUsageBit.INDEX | BufferUsageBit.TRANSFER_DST,
-            MemoryUsageBit.DEVICE,
-            ibSize,
-            ibStride,
-        ));
-
-        if (!quadIB) {
+            const attributes = [new Attribute('a_position', Format.RG32F), new Attribute('a_texCoord', Format.RG32F)];
+            const quadIA = this._device.createInputAssembler(new InputAssemblerInfo(attributes, [quadVB], quadIB));
+            if (!quadIA) return inputAssemblerData;
+            inputAssemblerData.quadIB = quadIB;
+            inputAssemblerData.quadVB = quadVB;
+            inputAssemblerData.quadIA = quadIA;
             return inputAssemblerData;
+        } finally {
+            if (!inputAssemblerData.quadIA) {
+                quadVB.destroy();
+                quadIB?.destroy();
+            }
         }
-
-        const indices = new Uint8Array(6);
-        indices[0] = 0; indices[1] = 1; indices[2] = 2;
-        indices[3] = 1; indices[4] = 3; indices[5] = 2;
-
-        quadIB.update(indices);
-
-        // create input assembler
-
-        const attributes = new Array<Attribute>(2);
-        attributes[0] = new Attribute('a_position', Format.RG32F);
-        attributes[1] = new Attribute('a_texCoord', Format.RG32F);
-
-        const quadIA = this._device.createInputAssembler(new InputAssemblerInfo(
-            attributes,
-            [quadVB],
-            quadIB,
-        ));
-
-        inputAssemblerData.quadIB = quadIB;
-        inputAssemblerData.quadVB = quadVB;
-        inputAssemblerData.quadIA = quadIA;
-        return inputAssemblerData;
     }
 
     public updateQuadVertexData (renderArea: Rect, window: RenderWindow): void {
@@ -694,6 +783,11 @@ export abstract class RenderPipeline extends Asset implements IPipelineEvent, Pi
      * @zh 内部销毁函数。
      */
     public destroy (): boolean {
+        this._trimCameraScalePasses(0);
+        this._cameraScaleQuad?.quadIA?.destroy();
+        this._cameraScaleQuad?.quadVB?.destroy();
+        this._cameraScaleQuad?.quadIB?.destroy();
+        this._cameraScaleQuad = null;
         for (let i = 0; i < this._flows.length; i++) {
             this._flows[i].destroy();
         }

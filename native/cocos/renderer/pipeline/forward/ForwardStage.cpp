@@ -34,6 +34,7 @@
 #include "ForwardPipeline.h"
 #include "gfx-base/GFXCommandBuffer.h"
 #include "gfx-base/GFXFramebuffer.h"
+#include "gfx-base/GFXTexture.h"
 #include "pipeline/UIPhase.h"
 #include "profiler/Profiler.h"
 #include "scene/Camera.h"
@@ -140,8 +141,8 @@ void ForwardStage::render(scene::Camera *camera) {
     auto *pipeline = static_cast<ForwardPipeline *>(_pipeline);
     auto *const sceneData = _pipeline->getPipelineSceneData();
 
-    float shadingScale{sceneData->getShadingScale()};
     _renderArea = RenderPipeline::getRenderArea(camera);
+    const auto &scale = pipeline->getCameraScale(camera);
     // Command 'updateBuffer' must be recorded outside render passes, cannot put them in execute lambda
     dispenseRenderObject2Queues();
     auto *cmdBuff{pipeline->getCommandBuffers()[0]};
@@ -158,62 +159,41 @@ void ForwardStage::render(scene::Camera *camera) {
         }
         _clearColors[0].w = camera->getClearColor().w;
         // color
-// for inserting ar background before forward stage
-#if CC_USE_AR_MODULE
+        const auto colorTexInfo = scale.colorTarget(camera, sceneData->getShadingScale(), sceneData->isHDR() ? gfx::Format::RGBA16F : gfx::Format::RGBA8);
+        const auto clearFlags = static_cast<gfx::ClearFlagBit>(camera->getClearFlag());
         framegraph::RenderTargetAttachment::Descriptor colorAttachmentInfo;
-        colorAttachmentInfo.usage = framegraph::RenderTargetAttachment::Usage::COLOR;
         colorAttachmentInfo.clearColor = _clearColors[0];
-        colorAttachmentInfo.loadOp = gfx::LoadOp::CLEAR;
-        auto clearFlags = static_cast<gfx::ClearFlagBit>(camera->getClearFlag());
-
+        colorAttachmentInfo.beginAccesses = colorAttachmentInfo.endAccesses = gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
+#if CC_USE_AR_MODULE
+        // An AR background already rendered into this attachment must be preserved.
         data.outputTex = framegraph::TextureHandle(builder.readFromBlackboard(RenderPipeline::fgStrHandleOutColorTexture));
-        if (!data.outputTex.isValid()) {
-            framegraph::Texture::Descriptor colorTexInfo;
-            colorTexInfo.format = sceneData->isHDR() ? gfx::Format::RGBA16F : gfx::Format::RGBA8;
-            colorTexInfo.usage = gfx::TextureUsageBit::COLOR_ATTACHMENT;
-            colorTexInfo.width = static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getWidth()) * shadingScale);
-            colorTexInfo.height = static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getHeight()) * shadingScale);
-            if (shadingScale != 1.F) {
-                colorTexInfo.usage |= gfx::TextureUsageBit::TRANSFER_SRC;
-            }
+#endif
+        if (data.outputTex.isValid()) {
+            colorAttachmentInfo.loadOp = gfx::LoadOp::LOAD;
+        } else {
             data.outputTex = builder.create(RenderPipeline::fgStrHandleOutColorTexture, colorTexInfo);
-
-            if (!hasFlag(clearFlags, gfx::ClearFlagBit::COLOR)) {
-                if (hasFlag(clearFlags, static_cast<gfx::ClearFlagBit>(skyboxFlag))) {
-                    colorAttachmentInfo.loadOp = gfx::LoadOp::DISCARD;
-                } else {
+            if (hasFlag(clearFlags, gfx::ClearFlagBit::COLOR)) {
+                colorAttachmentInfo.loadOp = gfx::LoadOp::CLEAR;
+            } else {
+                colorAttachmentInfo.loadOp = hasFlag(clearFlags, static_cast<gfx::ClearFlagBit>(skyboxFlag)) ? gfx::LoadOp::DISCARD : gfx::LoadOp::LOAD;
+            }
+        }
+        if (scale.hasOutputViewport()) {
+            scale.configureColor(colorAttachmentInfo, camera);
+        } else if (auto *window = camera->getWindow(); !window->getSwapchain()) {
+            // Forward writes the RenderTexture directly. A previous scaled copy may have left it sampled.
+            const auto &colors = window->getFramebuffer()->getColorTextures();
+            const auto *target = colors.empty() || !colors.front() ? nullptr : &colors.front()->getInfo();
+            if (target && hasFlag(target->usage, gfx::TextureUsageBit::SAMPLED) && !target->externalRes &&
+                !hasAnyFlags(target->flags, gfx::TextureFlagBit::EXTERNAL_NORMAL | gfx::TextureFlagBit::EXTERNAL_OES)) {
+                colorAttachmentInfo.syncExternalAccess = true;
+                colorAttachmentInfo.endAccesses = gfx::AccessFlagBit::FRAGMENT_SHADER_READ_TEXTURE;
+                const auto &vp = camera->getViewport();
+                if (colorAttachmentInfo.loadOp == gfx::LoadOp::DISCARD && (vp.x != 0.F || vp.y != 0.F || vp.z < 1.F || vp.w < 1.F)) {
                     colorAttachmentInfo.loadOp = gfx::LoadOp::LOAD;
                 }
             }
-        } else {
-            colorAttachmentInfo.loadOp = gfx::LoadOp::LOAD;
         }
-#else
-        framegraph::Texture::Descriptor colorTexInfo;
-        colorTexInfo.format = sceneData->isHDR() ? gfx::Format::RGBA16F : gfx::Format::RGBA8;
-        colorTexInfo.usage = gfx::TextureUsageBit::COLOR_ATTACHMENT;
-        colorTexInfo.width = static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getWidth()) * shadingScale);
-        colorTexInfo.height = static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getHeight()) * shadingScale);
-        if (shadingScale != 1.F) {
-            colorTexInfo.usage |= gfx::TextureUsageBit::TRANSFER_SRC;
-        }
-        data.outputTex = builder.create(RenderPipeline::fgStrHandleOutColorTexture, colorTexInfo);
-        framegraph::RenderTargetAttachment::Descriptor colorAttachmentInfo;
-        colorAttachmentInfo.usage = framegraph::RenderTargetAttachment::Usage::COLOR;
-        colorAttachmentInfo.clearColor = _clearColors[0];
-        colorAttachmentInfo.loadOp = gfx::LoadOp::CLEAR;
-        auto clearFlags = static_cast<gfx::ClearFlagBit>(camera->getClearFlag());
-        if (!hasFlag(clearFlags, gfx::ClearFlagBit::COLOR)) {
-            if (hasFlag(clearFlags, static_cast<gfx::ClearFlagBit>(skyboxFlag))) {
-                colorAttachmentInfo.loadOp = gfx::LoadOp::DISCARD;
-            } else {
-                colorAttachmentInfo.loadOp = gfx::LoadOp::LOAD;
-            }
-        }
-#endif
-
-        colorAttachmentInfo.beginAccesses = colorAttachmentInfo.endAccesses = gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
-
         data.outputTex = builder.write(data.outputTex, colorAttachmentInfo);
         builder.writeToBlackboard(RenderPipeline::fgStrHandleOutColorTexture, data.outputTex);
         // depth
@@ -221,8 +201,8 @@ void ForwardStage::render(scene::Camera *camera) {
             gfx::TextureType::TEX2D,
             gfx::TextureUsageBit::DEPTH_STENCIL_ATTACHMENT,
             gfx::Format::DEPTH_STENCIL,
-            static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getWidth()) * shadingScale),
-            static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getHeight()) * shadingScale),
+            colorTexInfo.width,
+            colorTexInfo.height,
         };
 
         framegraph::RenderTargetAttachment::Descriptor depthAttachmentInfo;
@@ -230,21 +210,27 @@ void ForwardStage::render(scene::Camera *camera) {
         depthAttachmentInfo.loadOp = gfx::LoadOp::CLEAR;
         depthAttachmentInfo.clearDepth = camera->getClearDepth();
         depthAttachmentInfo.clearStencil = camera->getClearStencil();
-        depthAttachmentInfo.beginAccesses = gfx::AccessFlagBit::DEPTH_STENCIL_ATTACHMENT_WRITE;
         depthAttachmentInfo.endAccesses = gfx::AccessFlagBit::DEPTH_STENCIL_ATTACHMENT_WRITE;
 #if !CC_USE_AR_MODULE
-        if (static_cast<gfx::ClearFlagBit>(clearFlags & gfx::ClearFlagBit::DEPTH_STENCIL) != gfx::ClearFlagBit::DEPTH_STENCIL && (!hasFlag(clearFlags, gfx::ClearFlagBit::DEPTH) || !hasFlag(clearFlags, gfx::ClearFlagBit::STENCIL))) {
+        if (!hasAllFlags(clearFlags, gfx::ClearFlagBit::DEPTH_STENCIL)) {
             depthAttachmentInfo.loadOp = gfx::LoadOp::LOAD;
         }
 #endif
+        depthAttachmentInfo.beginAccesses = colorAttachmentInfo.syncExternalAccess && depthAttachmentInfo.loadOp == gfx::LoadOp::CLEAR
+                                                ? gfx::AccessFlagBit::NONE
+                                                : gfx::AccessFlagBit::DEPTH_STENCIL_ATTACHMENT_WRITE;
         data.depth = builder.create(RenderPipeline::fgStrHandleOutDepthTexture, depthTexInfo);
         data.depth = builder.write(data.depth, depthAttachmentInfo);
         builder.writeToBlackboard(RenderPipeline::fgStrHandleOutDepthTexture, data.depth);
-        builder.setViewport(pipeline->getViewport(camera), pipeline->getScissor(camera));
+        if (scale.hasOutputViewport()) {
+            builder.setViewport(scale.area);
+        } else {
+            builder.setViewport(pipeline->getViewport(camera), pipeline->getScissor(camera));
+        }
     };
 
     auto offset = _pipeline->getPipelineUBO()->getCurrentCameraUBOOffset();
-    auto forwardExec = [this, camera, offset, pipeline](const RenderData & /*data*/, const framegraph::DevicePassResourceTable &table) {
+    auto forwardExec = [this, camera, offset, pipeline, scaled = scale.enabled()](const RenderData & /*data*/, const framegraph::DevicePassResourceTable &table) {
         auto *renderPass = table.getRenderPass();
         auto *cmdBuff = _pipeline->getCommandBuffers()[0];
         cmdBuff->bindDescriptorSet(globalSet, _pipeline->getDescriptorSet(), 1, &offset);
@@ -265,7 +251,9 @@ void ForwardStage::render(scene::Camera *camera) {
 #endif
 
         _uiPhase->render(camera, renderPass);
-        renderProfiler(renderPass, cmdBuff, _pipeline->getProfiler(), camera);
+        if (!scaled) {
+            renderProfiler(renderPass, cmdBuff, _pipeline->getProfiler(), camera);
+        }
 #if CC_USE_DEBUG_RENDERER
         if (auto *command = pipeline->getRenderCommand(cc::pipeline::DEBUG_RENDERER_COMMAND)) {
             command->beginRenderCommand({renderPass, cmdBuff, pipeline->getPipelineSceneData(), camera});
@@ -275,7 +263,7 @@ void ForwardStage::render(scene::Camera *camera) {
 
     // add pass
     pipeline->getFrameGraph().addPass<RenderData>(static_cast<uint32_t>(ForwardInsertPoint::IP_FORWARD), ForwardPipeline::fgStrHandleForwardPass, forwardSetup, forwardExec);
-    pipeline->getFrameGraph().presentFromBlackboard(RenderPipeline::fgStrHandleOutColorTexture, camera->getWindow()->getFramebuffer()->getColorTextures()[0], true);
+    pipeline->presentCamera(camera, RenderPipeline::fgStrHandleOutColorTexture, scale, true);
 }
 
 } // namespace pipeline
