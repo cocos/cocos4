@@ -178,11 +178,13 @@ imageAssetProto._syncDataToNative = function () {
         }
     }
     else {
-        if(!this._nativeData._data){
+        const pixels = data._data;
+        if (!pixels) {
             console.error(`[ImageAsset] setData bad argument ${this._nativeData}`);
             return;
         }
-        this.setData(this._nativeData._data);
+        // JSB 的 setData 只识别类型化数组和原始缓冲区，保留 DataView 的起点和长度。
+        this.setData(pixels instanceof DataView ? new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength) : pixels);
         if (this._nativeData.mipmapLevelDataSize) {
             this.setMipmapLevelDataSize(this._nativeData.mipmapLevelDataSize);
         }

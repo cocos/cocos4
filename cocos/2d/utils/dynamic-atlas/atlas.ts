@@ -270,7 +270,7 @@ export class DynamicAtlasTexture extends Texture2D {
         const api = gfxDevice.gfxAPI;
         const webgl = api === API.WEBGL || api === API.WEBGL2;
         const count = !bleeding ? 1 : (width <= 8 || height <= 8 ? 9 : 5);
-        const buffer = webgl && ArrayBuffer.isView(data);
+        const buffer = ArrayBuffer.isView(data);
         if (webgl && source?._mip0Source) {
             // 画布可能已被清空或复用，单独更新显存也不会同步原图。
             const needsGPU = source._mip0Source === 'upload' || 'getContext' in data;
@@ -303,11 +303,13 @@ export class DynamicAtlasTexture extends Texture2D {
             if (needsGPU) return false;
         }
 
-        // WebGL 的图像重载不接受像素缓冲区。只有 RGBA8 缓冲区可直接写入图集。
+        // JSB 的图片接口只接受图片和画布。内存图片直接按图集的 RGBA8 格式上传。
         if (buffer && (image.format !== PixelFormat.RGBA8888 || data.byteLength < width * height * 4)) return false;
+        // JSB 需要类型化数组，DataView 只转换视图，不复制像素。
+        const pixels = buffer && data instanceof DataView ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : data;
         // GLES 和 Vulkan 支持从 RGBA8 源缓冲区按行跨距取边。WebGL 的图像接口和
         // Metal 的非连续行路径仍按原顺序偏移整图，最后覆盖中心。
-        const crop = buffer || api === API.GLES2 || api === API.GLES3 || api === API.VULKAN;
+        const crop = (webgl && buffer) || api === API.GLES2 || api === API.GLES3 || api === API.VULKAN;
         const regions = this._regions;
         const images = this._images;
         for (let i = 0; i < count; ++i) {
@@ -322,7 +324,7 @@ export class DynamicAtlasTexture extends Texture2D {
             region.texOffset.y = y + dy + sy;
             region.texExtent.width = crop && dx ? 1 : width;
             region.texExtent.height = crop && dy ? 1 : height;
-            images[i] = data;
+            images[i] = pixels;
         }
         regions.length = count;
         try {

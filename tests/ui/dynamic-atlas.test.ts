@@ -1,8 +1,8 @@
 import { Label, SpriteFrame } from '../../cocos/2d';
 import { Atlas, DynamicAtlasTexture } from '../../cocos/2d/utils/dynamic-atlas/atlas';
 import { dynamicAtlasManager as manager } from '../../cocos/2d/utils/dynamic-atlas/atlas-manager';
-import { API, BufferTextureCopy, Device, deviceManager, Texture } from '../../cocos/gfx';
-import { Texture2D } from '../../cocos/asset/assets';
+import { API, BufferTextureCopy, Device, deviceManager, Format, Texture } from '../../cocos/gfx';
+import { ImageAsset, Texture2D } from '../../cocos/asset/assets';
 import { makeAtlasImage } from './atlas-image';
 
 function makeFrame (width: number, height: number): SpriteFrame {
@@ -140,6 +140,46 @@ describe('动态图集管理器', () => {
         expect(c.texture === b.texture).toBe(true);
     });
 
+    test('满页后重复提交同一纹理不再读取原图，增加页数后可以重试', () => {
+        manager.maxAtlasCount = 1;
+        manager.packToDynamicAtlas(null, makeFrame(62, 62));
+        const waiting = makeFrame(30, 30);
+        manager.packToDynamicAtlas(null, waiting);
+        expect(waiting.original).toBeNull();
+
+        const image = jest.spyOn(waiting.texture as Texture2D, 'image', 'get');
+        try {
+            manager.packToDynamicAtlas(null, waiting);
+            expect(image).not.toHaveBeenCalled();
+            manager.maxAtlasCount = 2;
+            manager.packToDynamicAtlas(null, waiting);
+            expect(waiting.original).not.toBeNull();
+        } finally {
+            image.mockRestore();
+        }
+    });
+
+    test('移除共享帧不触发满页重试，最后一帧释放空位后可以合入', () => {
+        manager.maxAtlasCount = 1;
+        const first = makeFrame(62, 62);
+        manager.packToDynamicAtlas(null, first);
+        const shared = first.clone();
+        const waiting = makeFrame(30, 30);
+        manager.packToDynamicAtlas(null, waiting);
+        const image = jest.spyOn(waiting.texture as Texture2D, 'image', 'get');
+        try {
+            manager.deleteAtlasSpriteFrame(first);
+            manager.packToDynamicAtlas(null, waiting);
+            expect(image).not.toHaveBeenCalled();
+            expect(waiting.original).toBeNull();
+            manager.deleteAtlasSpriteFrame(shared);
+            manager.packToDynamicAtlas(null, waiting);
+            expect(waiting.original).not.toBeNull();
+        } finally {
+            image.mockRestore();
+        }
+    });
+
     test('连续插入和删除时所有存活帧的防渗色边界始终互不覆盖', () => {
         let seed = 451;
         const next = (limit: number): number => {
@@ -234,15 +274,40 @@ describe('动态图集管理器', () => {
     });
 });
 
-test('原生合图在一次提交中只上传原图和防渗色的边缘像素', () => {
+test.each(['画布', 'Uint8Array', 'DataView'])('原生合图在一次提交中只上传%s和防渗色的边缘像素', (kind) => {
     const atlas = new Atlas(66, 66);
     const frame = makeFrame(8, 15);
+    const texture = frame.texture as Texture2D;
+    const bytes = new Uint8Array(8 * 15 * 4 + 12).subarray(12);
+    if (kind !== '画布') {
+        texture.image = new ImageAsset({
+            width: 8,
+            height: 15,
+            _compressed: false,
+            format: Format.RGBA8,
+            _data: kind === 'Uint8Array' ? bytes : new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+        });
+    }
     const copies: BufferTextureCopy[] = [];
-    const copy = jest.fn((images, texture, regions: BufferTextureCopy[]) => {
+    const copy = jest.fn((images, _target, regions: BufferTextureCopy[]) => {
         expect(images.length).toBe(regions.length);
+        for (const image of images) {
+            if (kind === '画布') {
+                expect(image).toBe(texture.image!.data);
+            } else {
+                expect(image).toBeInstanceOf(Uint8Array);
+                expect(image.buffer).toBe(bytes.buffer);
+                expect(image.byteOffset).toBe(bytes.byteOffset);
+                expect(image.byteLength).toBe(bytes.byteLength);
+            }
+        }
         for (const region of regions) copies.push(new BufferTextureCopy().copy(region));
     });
-    const device = { gfxAPI: API.GLES3, copyTexImagesToTexture: copy } as unknown as Device;
+    const device = {
+        gfxAPI: API.GLES3,
+        copyTexImagesToTexture: kind === '画布' ? copy : jest.fn(),
+        copyBuffersToTexture: kind === '画布' ? jest.fn() : copy,
+    } as unknown as Device;
     const target = jest.spyOn(DynamicAtlasTexture.prototype, 'getGFXTexture').mockReturnValue({} as Texture);
     const gfx = jest.spyOn(deviceManager, 'gfxDevice', 'get').mockReturnValue(device);
     try {

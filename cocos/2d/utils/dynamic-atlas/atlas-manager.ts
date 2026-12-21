@@ -184,14 +184,16 @@ export class DynamicAtlasManager extends System {
         const texture = spriteFrame.texture as Texture2D;
         if (!texture) return null;
         const { width, height } = texture;
+        // 满页且空位没有释放时，同尺寸的被拒纹理无需再读取原图或检查采样器。
+        const limitReached = this._atlases.length >= this._maxAtlasCount;
+        if (limitReached && this._rejected) {
+            const rejected = this._rejected.get(texture);
+            if (rejected && rejected.width === width && rejected.height === height) return null;
+        }
         if (width <= 0 || height <= 0) return null;
         // 图片缓存可能已被释放，文字画布也可能刚改变尺寸。原图不可用时保留原纹理。
         const image = texture.image;
         if (!image?.isValid || image.width !== width || image.height !== height || !image.data) return null;
-        // 页数封顶后，未释放空间时空位只会变小。避免每帧为同一张未合入的图重复扫描。
-        const rejected = this._rejected?.get(texture);
-        if (rejected && rejected.width === width && rejected.height === height
-            && this._atlases.length >= this._maxAtlasCount) return null;
         const sampler = texture.getSamplerInfo();
         if (sampler.minFilter !== Filter.LINEAR || sampler.magFilter !== Filter.LINEAR || sampler.mipFilter !== Filter.NONE) {
             return null;
@@ -205,7 +207,6 @@ export class DynamicAtlasManager extends System {
         }
 
         // 相邻提交的图片优先放在当前页，达到页数上限后才回填旧页。
-        const limitReached = this._atlases.length >= this._maxAtlasCount;
         const first = limitReached ? 0 : Math.max(last, 0);
         for (let i = last; i >= first; --i) {
             const frame = this._atlases[i].insertSpriteFrame(spriteFrame);
@@ -264,11 +265,13 @@ export class DynamicAtlasManager extends System {
     public deleteAtlasSpriteFrame (spriteFrame: SpriteFrame): void {
         if (!spriteFrame.original) return;
 
+        const texture = spriteFrame.original._texture;
         for (let i = this._atlases.length - 1; i >= 0; --i) {
             const atlas = this._atlases[i];
-            if (!atlas.hasTexture(spriteFrame.original._texture)) continue;
+            if (!atlas.hasTexture(texture)) continue;
             atlas.removeSpriteFrame(spriteFrame);
-            this._removeEmptyAtlas(i);
+            // 共享纹理的最后一帧移除后才有新空位，此时再清除满页记录。
+            if (!atlas.hasTexture(texture)) this._removeEmptyAtlas(i);
             spriteFrame._resetDynamicAtlasFrame();
             return;
         }
