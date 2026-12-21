@@ -221,6 +221,18 @@ jobs:
                     const failures = list(row.fail), skipped = list(row.skip), uncovered = list(row.uncovered);
                     if (full) lines.push('', '**' + row.platform + '**');
                     lines.push('- Passed ' + row.pass + ' · Failed ' + row.fail.length + ' · Skipped ' + row.skip.length);
+                    if (row.falsePositives?.length) {
+                      const checks = row.falsePositives;
+                      if (r.rawStatus !== 'FAIL' || r.status !== 'PASS' || !Array.isArray(checks) ||
+                          checks.length > row.pass || checks.some(x => !Number.isSafeInteger(x.pairs) || x.pairs < 1) ||
+                          !r.stages?.some(t => t.platform === row.platform && t.run === 'PASS' && t.rawRun === 'FAIL')) {
+                        throw Error('Invalid screenshot review');
+                      }
+                      const pairs = checks.reduce((sum, x) => sum + x.pairs, 0);
+                      if (pairs > 64) throw Error('Too many screenshot pairs');
+                      lines.push('- Screenshot false positive (CCTest reported FAIL) · ' +
+                        list(checks.map(x => x.name)) + ' · ' + pairs + ' byte-identical PNG pairs');
+                    }
                     if (failures) lines.push('- Failures · ' + failures);
                     if (skipped) lines.push('- Skipped · ' + skipped);
                     if (uncovered) lines.push('- Recommended but not executed · ' + uncovered);
