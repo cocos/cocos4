@@ -553,7 +553,7 @@ struct DescriptorSetVisitorContext {
 
     void collectPerPassDescriptors(const RenderGraph::vertex_descriptor v) {
         CC_EXPECTS(mPassLayoutIdStack.size() >= 1);
-        // Chec if the last two layout names are equal
+        // Check if the last two layout names are equal
         const bool fullRange = mPassLayoutIdStack.size() < 2 ||
                                mPassLayoutIdStack[mPassLayoutIdStack.size() - 1] !=
                                    mPassLayoutIdStack[mPassLayoutIdStack.size() - 2];
@@ -565,8 +565,9 @@ struct DescriptorSetVisitorContext {
                 // Last two layout names are equal, collect from last render data
                 : boost::span<const RenderData* const>(&mRenderDataStack.back(), 1);
 
-        // If collecting full range, include render graph resource
-        const bool includeRenderGraphResource = fullRange;
+        // An unnamed MSAA subpass inherits the pass layout but owns its resource
+        // index. Skipping it leaves inputs such as SSR color and depth unbound.
+        const bool includeRenderGraphResource = fullRange || v == mSubpassID;
 
         mPerPassDeviceRenderDataStack.emplace_back(
             collectDescriptors(
