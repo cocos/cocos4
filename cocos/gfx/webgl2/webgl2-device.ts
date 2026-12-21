@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { DEBUG } from 'internal:constants';
 import { systemInfo } from 'pal/system-info';
 import { DescriptorSet } from '../base/descriptor-set';
 import { DescriptorSetLayout } from '../base/descriptor-set-layout';
@@ -668,6 +669,54 @@ export class WebGL2Device extends Device {
             buffers,
             regions,
         );
+    }
+
+    public checkTextureUpload (): boolean {
+        const cache = this.stateCache;
+        return this._checkTextureUploadGL(this.gl, cache.glTexUnits[cache.texUnit]);
+    }
+
+    public blitTextureRegions (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean {
+        const { gl, blitManager, stateCache } = this;
+        const src = (source as WebGL2Texture).gpuTexture;
+        const dst = (destination as WebGL2Texture).gpuTexture;
+        if (!blitManager?.srcFramebuffer || !blitManager.dstFramebuffer || !gl.blitFramebuffer
+            || !this._canCopyTextureGL(gl, src, dst)) return false;
+
+        // 只复制第 0 级。临时放开相机的裁剪范围，避免图集落在视口以外的部分漏写。
+        const scissor = stateCache.scissorRect;
+        try {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, blitManager.srcFramebuffer);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, blitManager.dstFramebuffer);
+            try {
+                gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, src.glTexture, 0);
+                gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, dst.glTexture, 0);
+                gl.scissor(0, 0, dst.width, dst.height);
+                for (let i = 0; i < regions.length; ++i) {
+                    const { srcOffset: from, dstOffset: to, extent: size } = regions[i];
+                    gl.blitFramebuffer(
+                        from.x,
+                        from.y,
+                        from.x + size.width,
+                        from.y + size.height,
+                        to.x,
+                        to.y,
+                        to.x + size.width,
+                        to.y + size.height,
+                        gl.COLOR_BUFFER_BIT,
+                        gl.NEAREST,
+                    );
+                }
+            } finally {
+                gl.framebufferTexture2D(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+                gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+            }
+        } finally {
+            gl.bindFramebuffer(gl.READ_FRAMEBUFFER, stateCache.glReadFramebuffer);
+            gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, stateCache.glFramebuffer);
+            gl.scissor(scissor.x, scissor.y, scissor.width, scissor.height);
+        }
+        return !DEBUG || this.checkTextureUpload();
     }
 
     public copyTextureRegions (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean {

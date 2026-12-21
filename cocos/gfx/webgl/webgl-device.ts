@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { DEBUG } from 'internal:constants';
 import { DescriptorSet } from '../base/descriptor-set';
 import { DescriptorSetLayout } from '../base/descriptor-set-layout';
 import { PipelineLayout } from '../base/pipeline-layout';
@@ -55,7 +56,7 @@ import {
     CommandBufferType, ShaderInfo,
     QueueInfo, CommandBufferInfo, DescriptorSetInfo, DescriptorSetLayoutInfo, FramebufferInfo, InputAssemblerInfo, PipelineLayoutInfo,
     RenderPassInfo, SamplerInfo, TextureInfo, TextureViewInfo, BufferInfo, BufferViewInfo, DeviceInfo, TextureBarrierInfo, GeneralBarrierInfo,
-    BufferBarrierInfo, QueueType, API, Feature, BufferTextureCopy, TextureCopy, SwapchainInfo, FormatFeature, FormatFeatureBit, Format,
+    BufferBarrierInfo, QueueType, API, Feature, BufferTextureCopy, TextureCopy, SwapchainInfo, FormatFeature, FormatFeatureBit, Format, Filter,
 } from '../base/define';
 import { WebGLCmdFuncCopyBuffersToTexture, WebGLCmdFuncCopyTextureToBuffers, WebGLCmdFuncCopyTexImagesToTexture } from './webgl-commands';
 import { GeneralBarrier } from '../base/states/general-barrier';
@@ -599,6 +600,18 @@ export class WebGLDevice extends Device {
             buffers,
             regions,
         );
+    }
+
+    public checkTextureUpload (): boolean {
+        const cache = this.stateCache;
+        return this._checkTextureUploadGL(this.gl, cache.glTexUnits[cache.texUnit]);
+    }
+
+    public blitTextureRegions (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean {
+        const src = (source as WebGLTexture).gpuTexture;
+        const dst = (destination as WebGLTexture).gpuTexture;
+        if (!this._canCopyTextureGL(this.gl, src, dst)) return false;
+        return this.blitManager.draw(src, dst, regions, Filter.POINT) && (!DEBUG || this.checkTextureUpload());
     }
 
     public copyTextureRegions (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean {

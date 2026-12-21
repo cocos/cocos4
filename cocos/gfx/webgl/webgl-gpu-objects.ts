@@ -28,7 +28,7 @@ import {
     Attribute, ColorAttachment, DepthStencilAttachment,
     UniformBlock, UniformSamplerTexture, DescriptorSetLayoutBinding,
     DrawInfo, UniformInputAttachment, Uniform, BufferUsageBit, MemoryUsageBit,
-    TextureBlit, Filter, FormatInfos,
+    TextureBlit, TextureCopy, Filter, FormatInfos,
 } from '../base/define';
 import { BlendState, DepthStencilState, RasterizerState } from '../base/pipeline-state';
 import { WebGLCmdFuncBindStates, WebGLCmdFuncCreateBuffer, WebGLCmdFuncCreateInputAssember,
@@ -366,8 +366,6 @@ export class IWebGLBlitManager {
     private _drawInfo: DrawInfo | null = null;
     private _glFramebuffer: WebGLFramebuffer | null = null;
 
-    private _uniformBuffer: Float32Array | null = null;
-
     constructor () {
         const device = WebGLDeviceManager.instance;
         const samplerOffset = device.bindingMappingInfo.maxBlockCounts[0];
@@ -448,9 +446,10 @@ void main() {
             glPrimitive: WebGLConstants.TRIANGLE_STRIP,
             gpuShader: this._gpuShader,
             gpuPipelineLayout: this._gpuPipelineLayout,
-            rs: null!,
+            // 拷贝不应继承上一批绘制的剔除、混合或颜色写入掩码。
+            rs: new RasterizerState(),
             dss: new DepthStencilState(false, false),
-            bs: null!,
+            bs: new BlendState(),
             dynamicStates: [],
             gpuRenderPass: null,
         };
@@ -468,13 +467,13 @@ void main() {
         };
         WebGLCmdFuncCreateBuffer(WebGLDeviceManager.instance, this._gpuVertexBuffer);
         WebGLDeviceManager.instance.memoryStatus.bufferSize += this._gpuVertexBuffer.size;
-        const data  = new Float32Array(
+        const data = new Float32Array(
             [-1.0, -1.0, 0.0, 0.0,
                 1.0, -1.0, 1.0, 0.0,
                 -1.0, 1.0, 0.0, 1.0,
                 1.0, 1.0, 1.0, 1.0],
         );
-        WebGLCmdFuncUpdateBuffer(WebGLDeviceManager.instance, this._gpuVertexBuffer, data, 0, data.length);
+        WebGLCmdFuncUpdateBuffer(WebGLDeviceManager.instance, this._gpuVertexBuffer, data.buffer, 0, data.byteLength);
 
         this._gpuInputAssembler = {
             attributes: [new Attribute(`a_position`, Format.RG32F), new Attribute(`a_texCoord`, Format.RG32F)],
@@ -504,13 +503,13 @@ void main() {
             glWrapR: 0x2901, // WebGLRenderingContext.REPEAT,
         };
 
-        this._uniformBuffer = new Float32Array(8);
+        const uniformBuffer = new Float32Array(8);
         this._gpuUniformBuffer = {
             usage: BufferUsageBit.UNIFORM,
             memUsage: MemoryUsageBit.DEVICE,
-            size: 8 * Float32Array.BYTES_PER_ELEMENT,
-            stride: 8 * Float32Array.BYTES_PER_ELEMENT,
-            buffer: this._uniformBuffer,
+            size: uniformBuffer.byteLength,
+            stride: uniformBuffer.byteLength,
+            buffer: uniformBuffer,
             vf32: null,
             indirects: new WebGLIndirectDrawInfos(),
             glTarget: 0,
@@ -551,18 +550,52 @@ void main() {
         }
     }
 
-    public draw (gpuTextureSrc: IWebGLGPUTexture, gpuTextureDst: IWebGLGPUTexture, regions: TextureBlit[], filter: Filter): void {
+    public draw (
+        gpuTextureSrc: IWebGLGPUTexture,
+        gpuTextureDst: IWebGLGPUTexture,
+        regions: readonly TextureBlit[] | readonly TextureCopy[],
+        filter: Filter,
+    ): boolean {
+        if (!regions.length || !this._glFramebuffer || !this._gpuShader?.glProgram || !this._gpuDescriptorSet) return false;
         const device = WebGLDeviceManager.instance;
-        const { gl } = device;
-        const stateCache = device.stateCache;
+        const { gl, stateCache } = device;
         const origFramebuffer = stateCache.glFramebuffer;
+        const viewport = stateCache.viewport;
+        const scissor = stateCache.scissorRect;
+        try {
+            gl.viewport(0, 0, gpuTextureDst.width, gpuTextureDst.height);
+            gl.scissor(0, 0, gpuTextureDst.width, gpuTextureDst.height);
+            return this._draw(gpuTextureSrc, gpuTextureDst, regions, filter);
+        } finally {
+            this._gpuDescriptorSet.gpuDescriptors[1].gpuTexture = null;
+            try {
+                if (regions[0] instanceof TextureCopy && stateCache.glFramebuffer === this._glFramebuffer) {
+                    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+                }
+            } finally {
+                if (stateCache.glFramebuffer !== origFramebuffer) {
+                    gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, origFramebuffer);
+                    stateCache.glFramebuffer = origFramebuffer;
+                }
+                gl.viewport(viewport.left, viewport.top, viewport.width, viewport.height);
+                gl.scissor(scissor.x, scissor.y, scissor.width, scissor.height);
+            }
+        }
+    }
 
-        gl.viewport(0, 0, gpuTextureDst.width, gpuTextureDst.height);
-        gl.scissor(0, 0, gpuTextureDst.width, gpuTextureDst.height);
-
-        if (!this._uniformBuffer || !this._gpuUniformBuffer || !this._gpuPipelineState
+    private _draw (
+        gpuTextureSrc: IWebGLGPUTexture,
+        gpuTextureDst: IWebGLGPUTexture,
+        regions: readonly (TextureBlit | TextureCopy)[],
+        filter: Filter,
+    ): boolean {
+        const device = WebGLDeviceManager.instance;
+        const { gl, stateCache } = device;
+        // WebGL 1 绑定状态时直接读取 vf32，无需再复制一次 uniform 数据。
+        const uniformBuffer = this._gpuUniformBuffer?.vf32;
+        if (!uniformBuffer || !this._gpuPipelineState
             || !this._gpuInputAssembler || !this._gpuDescriptorSet || !this._drawInfo) {
-            return;
+            return false;
         }
 
         const descriptor = this._gpuDescriptorSet.gpuDescriptors[1];
@@ -577,8 +610,8 @@ void main() {
             attachment = WebGLConstants.DEPTH_ATTACHMENT;
         }
 
-        const regionIndices = regions.map((_, i): number => i);
-        regionIndices.sort((a, b): number => regions[a].srcSubres.mipLevel - regions[b].srcSubres.mipLevel);
+        // 同尺寸的区域复制只使用第 0 级，按传入顺序绘制即可。
+        const sorted = regions[0] instanceof TextureCopy ? regions : regions.slice().sort((a, b) => a.srcSubres.mipLevel - b.srcSubres.mipLevel);
 
         if (stateCache.glFramebuffer !== this._glFramebuffer) {
             gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, this._glFramebuffer);
@@ -592,8 +625,8 @@ void main() {
             gl.framebufferRenderbuffer(WebGLConstants.FRAMEBUFFER, attachment, WebGLConstants.RENDERBUFFER, gpuTextureDst.glRenderbuffer);
         }
 
-        for (let i = 0; i < regionIndices.length; ++i) {
-            const region = regions[regionIndices[i]];
+        for (let i = 0; i < sorted.length; ++i) {
+            const region = sorted[i];
 
             if (gpuTextureSrc.glTexture && mipLevel !== region.srcSubres.mipLevel) {
                 mipLevel = region.srcSubres.mipLevel;
@@ -605,36 +638,21 @@ void main() {
             const dstWidth = gpuTextureDst.width;
             const dstHeight = gpuTextureDst.height;
 
-            this._uniformBuffer[0] = region.srcExtent.width / srcWidth;
-            this._uniformBuffer[1] = region.srcExtent.height / srcHeight;
-            this._uniformBuffer[2] = region.srcOffset.x / srcWidth;
-            this._uniformBuffer[3] = region.srcOffset.y / srcHeight;
-            this._uniformBuffer[4] = region.dstExtent.width / dstWidth;
-            this._uniformBuffer[5] = region.dstExtent.height / dstHeight;
-            this._uniformBuffer[6] = region.dstOffset.x / dstWidth;
-            this._uniformBuffer[7] = region.dstOffset.y / dstHeight;
+            const srcExtent = region instanceof TextureCopy ? region.extent : region.srcExtent;
+            const dstExtent = region instanceof TextureCopy ? region.extent : region.dstExtent;
+            uniformBuffer[0] = srcExtent.width / srcWidth;
+            uniformBuffer[1] = srcExtent.height / srcHeight;
+            uniformBuffer[2] = region.srcOffset.x / srcWidth;
+            uniformBuffer[3] = region.srcOffset.y / srcHeight;
+            uniformBuffer[4] = dstExtent.width / dstWidth;
+            uniformBuffer[5] = dstExtent.height / dstHeight;
+            uniformBuffer[6] = region.dstOffset.x / dstWidth;
+            uniformBuffer[7] = region.dstOffset.y / dstHeight;
 
-            WebGLCmdFuncUpdateBuffer(
-                device,
-                this._gpuUniformBuffer,
-                this._uniformBuffer,
-                0,
-                this._uniformBuffer.length * Float32Array.BYTES_PER_ELEMENT,
-            );
             WebGLCmdFuncBindStates(device, this._gpuPipelineState, this._gpuInputAssembler, [this._gpuDescriptorSet], [], null!);
             WebGLCmdFuncDraw(device, this._drawInfo);
         }
 
-        // restore fbo
-        if (stateCache.glFramebuffer !== origFramebuffer) {
-            gl.bindFramebuffer(WebGLConstants.FRAMEBUFFER, origFramebuffer);
-            stateCache.glFramebuffer = origFramebuffer;
-        }
-        // restore viewport
-        const origViewport = stateCache.viewport;
-        gl.viewport(origViewport.left, origViewport.top, origViewport.width, origViewport.height);
-        // restore scissor
-        const origScissor = stateCache.scissorRect;
-        gl.scissor(origScissor.x, origScissor.y, origScissor.width, origScissor.height);
+        return true;
     }
 }

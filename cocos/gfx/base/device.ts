@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { DEBUG } from 'internal:constants';
 import {
     API, Feature, MemoryStatus,
     CommandBufferInfo, BufferInfo, BufferViewInfo, TextureInfo, TextureViewInfo, SamplerInfo, DescriptorSetInfo,
@@ -388,6 +389,34 @@ export abstract class Device {
      */
     public copyTextureRegions? (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean;
 
+    /**
+     * 无法使用直接复制时，以点采样将当前纹理的指定区域写入目标纹理。
+     * @engineInternal
+     */
+    public blitTextureRegions? (source: Texture, destination: Texture, regions: readonly TextureCopy[]): boolean;
+
+    /**
+     * 在需要确认写入结果时检查刚提交的一组纹理操作。
+     * @engineInternal
+     */
+    public checkTextureUpload? (): boolean;
+
+    protected _checkTextureUploadGL (
+        gl: WebGLRenderingContext | WebGL2RenderingContext,
+        unit: { glTexture: WebGLTexture | null },
+    ): boolean {
+        if ((!gl.getError || gl.getError() === gl.NO_ERROR) && !gl.isContextLost?.()) return true;
+        // 绑定本身也可能失败，重传时需要重新绑定目标纹理。
+        unit.glTexture = null;
+        return false;
+    }
+
+    protected _canCopyTextureGL (gl: WebGLRenderingContext, source: IWebGLCopyTexture, destination: IWebGLCopyTexture): boolean {
+        return !!source?.glTexture && !!destination?.glTexture && source.glTexture !== destination.glTexture
+            && source.format === Format.RGBA8 && destination.format === Format.RGBA8
+            && source.glTarget === gl.TEXTURE_2D && destination.glTarget === gl.TEXTURE_2D;
+    }
+
     /** WebGL 1 和 2 共用的区域复制逻辑，帧缓冲绑定点及其原值由后端提供。 */
     protected _copyTextureRegionsGL (
         gl: WebGLRenderingContext | WebGL2RenderingContext,
@@ -398,32 +427,43 @@ export abstract class Device {
         destination: IWebGLCopyTexture,
         regions: readonly TextureCopy[],
     ): boolean {
-        if (!source?.glTexture || !destination?.glTexture || source.glTexture === destination.glTexture
-            || source.format !== Format.RGBA8 || destination.format !== Format.RGBA8
-            || source.glTarget !== gl.TEXTURE_2D || destination.glTarget !== gl.TEXTURE_2D
-            || !gl.copyTexSubImage2D) return false;
+        if (!this._canCopyTextureGL(gl, source, destination) || !gl.copyTexSubImage2D) return false;
+        if (DEBUG && (!gl.checkFramebufferStatus || !gl.getError)) return false;
 
-        if (!this._textureCopyFramebuffer) {
-            this._textureCopyFramebuffer = gl.createFramebuffer();
-            if (!this._textureCopyFramebuffer) return false;
-        }
-        gl.bindFramebuffer(target, this._textureCopyFramebuffer);
         try {
-            gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source.glTexture, 0);
-            if (unit.glTexture !== destination.glTexture) {
-                gl.bindTexture(gl.TEXTURE_2D, destination.glTexture);
-                unit.glTexture = destination.glTexture;
+            if (!this._textureCopyFramebuffer) {
+                this._textureCopyFramebuffer = gl.createFramebuffer();
+                if (!this._textureCopyFramebuffer) return false;
             }
-            for (let i = 0; i < regions.length; ++i) {
-                const { srcOffset, dstOffset, extent } = regions[i];
-                gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, dstOffset.x, dstOffset.y, srcOffset.x, srcOffset.y, extent.width, extent.height);
+            gl.bindFramebuffer(target, this._textureCopyFramebuffer);
+            let complete: boolean;
+            try {
+                gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, source.glTexture, 0);
+                complete = !DEBUG || gl.checkFramebufferStatus(target) === gl.FRAMEBUFFER_COMPLETE;
+                if (complete) {
+                    if (unit.glTexture !== destination.glTexture) {
+                        gl.bindTexture(gl.TEXTURE_2D, destination.glTexture);
+                        unit.glTexture = destination.glTexture;
+                    }
+                    for (let i = 0; i < regions.length; ++i) {
+                        const { srcOffset, dstOffset, extent } = regions[i];
+                        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, dstOffset.x, dstOffset.y, srcOffset.x, srcOffset.y, extent.width, extent.height);
+                    }
+                }
+            } finally {
+                // 解绑源纹理时即使抛出异常，也要恢复之前的帧缓冲。
+                try {
+                    gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
+                } finally {
+                    gl.bindFramebuffer(target, previous);
+                }
             }
-        } finally {
-            // 及时解绑，防止帧缓冲延长源纹理的生命周期。
-            gl.framebufferTexture2D(target, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, null, 0);
-            gl.bindFramebuffer(target, previous);
+            // 调试版整组只查询一次。帧缓冲不完整时也要取走挂接错误，避免影响回退上传。
+            return !DEBUG || (this._checkTextureUploadGL(gl, unit) && complete);
+        } catch {
+            unit.glTexture = null;
+            return false;
         }
-        return true;
     }
 
     protected _destroyTextureCopyFramebuffer (gl: WebGLRenderingContext | WebGL2RenderingContext): void {

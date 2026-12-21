@@ -2,12 +2,13 @@ import { Label, SpriteFrame } from '../../cocos/2d';
 import { Atlas, DynamicAtlasTexture } from '../../cocos/2d/utils/dynamic-atlas/atlas';
 import { dynamicAtlasManager as manager } from '../../cocos/2d/utils/dynamic-atlas/atlas-manager';
 import { API, BufferTextureCopy, Device, deviceManager, Texture } from '../../cocos/gfx';
-import { ImageAsset, Texture2D } from '../../cocos/asset/assets';
+import { Texture2D } from '../../cocos/asset/assets';
+import { makeAtlasImage } from './atlas-image';
 
 function makeFrame (width: number, height: number): SpriteFrame {
     const frame = new SpriteFrame();
     const texture = new Texture2D();
-    texture.create(width, height);
+    texture.image = makeAtlasImage(width, height);
     frame.texture = texture;
     frame.packable = true;
     return frame;
@@ -58,16 +59,55 @@ describe('动态图集管理器', () => {
 
     test('可变画布的实际尺寸超出纹理时不覆盖相邻区域', () => {
         const frame = makeFrame(30, 30);
-        const canvas = document.createElement('canvas');
-        canvas.width = 62;
-        canvas.height = 30;
-        const image = jest.spyOn(frame.texture as Texture2D, 'image', 'get').mockReturnValue(new ImageAsset(canvas));
+        const image = jest.spyOn(frame.texture as Texture2D, 'image', 'get').mockReturnValue(makeAtlasImage(62, 30));
         try {
             expect(manager.insertSpriteFrame(frame)).toBeNull();
             expect(manager.atlasCount).toBe(0);
         } finally {
             image.mockRestore();
         }
+    });
+
+    test('上传失败不额外开页，也不按空间不足缓存拒绝结果', () => {
+        const first = makeFrame(30, 62);
+        const next = makeFrame(30, 62);
+        const upload = jest.spyOn(DynamicAtlasTexture.prototype, 'drawTextureAt');
+        try {
+            upload.mockReturnValueOnce(false);
+            manager.packToDynamicAtlas(null, first);
+            expect(manager.atlasCount).toBe(0);
+            expect(first.original).toBeNull();
+            manager.packToDynamicAtlas(null, first);
+            expect(manager.atlasCount).toBe(1);
+
+            for (const limit of [2, 1]) {
+                manager.maxAtlasCount = limit;
+                upload.mockReturnValueOnce(false);
+                manager.packToDynamicAtlas(null, next);
+                expect(next.original).toBeNull();
+                expect(manager.atlasCount).toBe(1);
+            }
+            manager.packToDynamicAtlas(null, next);
+            expect(next.texture).toBe(first.texture);
+            expect(next.original).not.toBeNull();
+        } finally {
+            upload.mockRestore();
+        }
+    });
+
+    test('原图数据丢失时保留原纹理，恢复数据后可以重新合图', () => {
+        const frame = makeFrame(8, 15);
+        const texture = frame.texture as Texture2D;
+        const image = texture.image!;
+        const canvas = image.data as HTMLCanvasElement;
+        image.reset({ width: 8, height: 15, _data: null, _compressed: false, format: image.format });
+        manager.packToDynamicAtlas(null, frame);
+        expect(manager.atlasCount).toBe(0);
+        expect(frame.original).toBeNull();
+        expect(frame.texture).toBe(texture);
+        image.reset(canvas);
+        manager.packToDynamicAtlas(null, frame);
+        expect(frame.original).not.toBeNull();
     });
 
     test('未达到页数上限时优先开新页，让后续相邻帧留在同一页', () => {
@@ -89,7 +129,7 @@ describe('动态图集管理器', () => {
         const c = makeFrame(30, 62);
         expect(manager.insertSpriteFrame(b)).toBeNull();
         expect(manager.insertSpriteFrame(b)).toBeNull();
-        (b.texture as Texture2D).create(30, 62);
+        (b.texture as Texture2D).image = makeAtlasImage(30, 62);
         manager.packToDynamicAtlas(null, b);
         expect(b.original).not.toBeNull();
         expect(manager.insertSpriteFrame(c)).toBeNull();
@@ -197,17 +237,12 @@ describe('动态图集管理器', () => {
 test('原生合图在一次提交中只上传原图和防渗色的边缘像素', () => {
     const atlas = new Atlas(66, 66);
     const frame = makeFrame(8, 15);
-    const canvas = document.createElement('canvas');
-    canvas.width = 8;
-    canvas.height = 15;
-    const source = new ImageAsset(canvas);
     const copies: BufferTextureCopy[] = [];
     const copy = jest.fn((images, texture, regions: BufferTextureCopy[]) => {
         expect(images.length).toBe(regions.length);
         for (const region of regions) copies.push(new BufferTextureCopy().copy(region));
     });
     const device = { gfxAPI: API.GLES3, copyTexImagesToTexture: copy } as unknown as Device;
-    const image = jest.spyOn(frame.texture as Texture2D, 'image', 'get').mockReturnValue(source);
     const target = jest.spyOn(DynamicAtlasTexture.prototype, 'getGFXTexture').mockReturnValue({} as Texture);
     const gfx = jest.spyOn(deviceManager, 'gfxDevice', 'get').mockReturnValue(device);
     try {
@@ -233,7 +268,6 @@ test('原生合图在一次提交中只上传原图和防渗色的边缘像素',
     } finally {
         gfx.mockRestore();
         target.mockRestore();
-        image.mockRestore();
         atlas.destroy();
     }
 });

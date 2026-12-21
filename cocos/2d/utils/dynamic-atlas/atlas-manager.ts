@@ -183,9 +183,11 @@ export class DynamicAtlasManager extends System {
 
         const texture = spriteFrame.texture as Texture2D;
         if (!texture) return null;
-        const { width, height, image } = texture;
-        // 文字画布可能刚刚改变尺寸。等纹理同步后再合入，避免实际写入超过预留区域。
-        if (width <= 0 || height <= 0 || (image && (image.width !== width || image.height !== height))) return null;
+        const { width, height } = texture;
+        if (width <= 0 || height <= 0) return null;
+        // 图片缓存可能已被释放，文字画布也可能刚改变尺寸。原图不可用时保留原纹理。
+        const image = texture.image;
+        if (!image?.isValid || image.width !== width || image.height !== height || !image.data) return null;
         // 页数封顶后，未释放空间时空位只会变小。避免每帧为同一张未合入的图重复扫描。
         const rejected = this._rejected?.get(texture);
         if (rejected && rejected.width === width && rejected.height === height
@@ -199,7 +201,7 @@ export class DynamicAtlasManager extends System {
         const last = this._atlases.length - 1;
         for (let i = last - 1; i >= 0; --i) {
             const atlas = this._atlases[i];
-            if (atlas.hasTexture(texture)) return atlas.insertSpriteFrame(spriteFrame);
+            if (atlas.hasTexture(texture)) return atlas.insertSpriteFrame(spriteFrame) ?? null;
         }
 
         // 相邻提交的图片优先放在当前页，达到页数上限后才回填旧页。
@@ -207,6 +209,8 @@ export class DynamicAtlasManager extends System {
         const first = limitReached ? 0 : Math.max(last, 0);
         for (let i = last; i >= first; --i) {
             const frame = this._atlases[i].insertSpriteFrame(spriteFrame);
+            // 上传失败与空间无关，保留原图，允许下一次提交重试。
+            if (frame === undefined) return null;
             if (frame) return frame;
         }
 
@@ -220,9 +224,14 @@ export class DynamicAtlasManager extends System {
         if (width > limit || height > limit) return null;
 
         const atlas = new Atlas(this._textureSize, this._textureSize);
+        const frame = atlas.insertSpriteFrame(spriteFrame);
+        if (!frame) {
+            atlas.destroy();
+            return null;
+        }
         this._rejected = null;
         this._atlases.push(atlas);
-        return atlas.insertSpriteFrame(spriteFrame);
+        return frame;
     }
 
     /**

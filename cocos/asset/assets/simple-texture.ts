@@ -69,6 +69,12 @@ export class SimpleTexture extends TextureBase {
      * @mangle
      */
     protected _gfxTextureView: Texture | null = null;
+    /**
+     * 第 0 级像素的来源。重建纹理不会清空原图，单独调用 uploadData 也不会更新原图。
+     * @engineInternal
+     * @mangle
+     */
+    public _mip0Source: 'image' | 'upload' | null = null;
     private _mipmapLevel = 1;
     // Cache these data to reduce JSB invoking.
     private _textureWidth = 0;
@@ -178,6 +184,7 @@ export class SimpleTexture extends TextureBase {
         } else {
             gfxDevice.copyTexImagesToTexture([source], this._gfxTexture, _regions);
         }
+        if (level === 0) this._mip0Source = 'upload';
     }
 
     /**
@@ -190,6 +197,7 @@ export class SimpleTexture extends TextureBase {
             return;
         }
         this.uploadData(data, level, arrayIndex);
+        if (level === 0 && this._mip0Source) this._mip0Source = 'image';
         this._checkTextureLoaded();
 
         if (macro.CLEANUP_IMAGE_CACHE) {
@@ -377,6 +385,7 @@ export class SimpleTexture extends TextureBase {
      * @mangle
      */
     protected _tryDestroyTexture (): void {
+        this._mip0Source = null;
         if (this._gfxTexture) {
             this._gfxTexture.destroy();
             this._gfxTexture = null;
