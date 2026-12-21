@@ -902,6 +902,15 @@ jobs:
                       ' · PASS ' + row.pass + ' · FAIL ' + row.fail.length +
                       ' · SKIP ' + row.skip.length + ' · new ' + (row.baseline ? row.added.join(', ') || '0' : 'unclassified'));
                     if (row.status === 'FAIL' && !row.fail.length) summary.addRaw(' · platform failed without a failing script');
+                    if (Array.isArray(row.falsePositives)) {
+                      for (const item of row.falsePositives.slice(0, 64)) {
+                        if (typeof item?.name === 'string' && /^[\w.&-]{1,128}$/.test(item.name) &&
+                            Number.isSafeInteger(item.pairs) && item.pairs > 0 && item.pairs <= 64) {
+                          summary.addRaw('\n  - Screenshot false positive (CCTest reported FAIL) · ' +
+                            item.name + ' · ' + item.pairs + ' byte-identical PNG pairs');
+                        }
+                      }
+                    }
                   }
                 }
               }
@@ -1402,12 +1411,15 @@ jobs:
               runner, job: valid ? env.JOB_ID : '', status: 'INFRA', rows: [], incomplete: [] };
             // Reporter stages help distinguish a build/boot failure from a failed image comparison.
             report.stages = [];
+            const reportedScenes = new Map();
             for (const line of (env.REPORT || '').split(/\r?\n/)) {
               if (!line.trim().startsWith('|')) continue;
-              const [platform, build, boot, run] = line.split('|').slice(1).map(s => s.trim());
+              const cells = line.trim().replace(/\|$/, '').split('|').slice(1).map(s => s.trim());
+              const [platform, build, boot, run, crash, fail] = cells;
               if (['windows','android','wechatgame','web-mobile','ios','mac'].includes(platform) &&
                   [build, boot, run].every(value => /^(PASS|FAIL|SKIP|SKIPPED|NA|RUNNING)?$/.test(value))) {
                 report.stages.push({platform, build, boot, run});
+                if (cells.length === 6) reportedScenes.set(platform, { crash, fail });
               }
             }
             const get = async path => {
@@ -1453,10 +1465,108 @@ jobs:
               return { p, byName, fail, skip, pass, expected };
             };
 
+            const missingCoverage = row => (s.mode === 'smoke' && row.skip.length > 0) ||
+              row.uncovered.some(name => s.rules.includes(name));
+
+            // Only clear a group if every failure is explained. Recovery without reporter stages stays FAIL.
+            const reviewScreenshots = async ({ job, config }, platforms) => {
+              if (env.STATUS !== 'FAIL' || job.status !== 'FAIL' || (s.cutoff && env.PENDING_ID !== job.id) ||
+                  job.projectName !== 'test-cases' || config.projectName !== job.projectName ||
+                  report.stages.length !== indexes.length || !/^[\w-]{1,64}$/.test(job.planId) ||
+                  !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(job.createTime)) return;
+              const started = Date.parse(job.createTime.replace(' ', 'T') + '+08:00');
+              const root = 'https://cctest.cocos.org/autotest/';
+              const pairs = [];
+              const reviews = [];
+              for (const { p, expected, byName, row } of platforms) {
+                const stage = report.stages.find(t => t.platform === row.platform);
+                const scenes = reportedScenes.get(row.platform);
+                const failed = row.fail.length > 0;
+                if (!stage || !scenes || scenes.crash || stage.build !== 'PASS' || stage.boot !== 'PASS' ||
+                    stage.run !== p.status || p.status !== (failed ? 'FAIL' : 'PASS') ||
+                    (!failed && scenes.fail) || row.pass + row.fail.length === 0 || missingCoverage(row)) return;
+                if (!failed) continue;
+
+                const target = expected.needScreenshot;
+                if (p.logErrorNum !== 0 || !p.runnedResultId || !Number.isSafeInteger(p.platformIndex) ||
+                    !/^https:\/\/cctest\.cocos\.org\/autotest\/files\/upload\/master\/PR-TEST\/\d+\/$/.test(target)) return;
+                const actual = root + 'jobImage/' + job.planId + '/' + job.id + '/' + p.platformIndex + '/screenshot/';
+                const sceneNames = new Set(scenes.fail.split(',').map(v => v.trim()));
+                const names = new Set();
+                const checks = [];
+                let errors = 0;
+                for (const name of row.fail) {
+                  const r = byName.get(name);
+                  if (typeof name !== 'string' || !/^[\w.&-]{1,128}$/.test(name) || !r.scene || !sceneNames.delete(r.scene) ||
+                      r.logErrorNum !== 0 || r.logErrorPath || !Number.isSafeInteger(r.imgErrorNum) || r.imgErrorNum < 1 ||
+                      r.targetJobPlatform !== target || !r.imageUrl || !r.targetImageUrl) return;
+                  // The service can return different orders (e.g. play_10 before play_2).
+                  const files = r.imageUrl.split(',');
+                  const targets = r.targetImageUrl.split(',');
+                  const refs = new Set(targets);
+                  if (files.length !== refs.size || files.length !== targets.length ||
+                      r.imgErrorNum > files.length || pairs.length + files.length > 64) return;
+                  for (const file of files) {
+                    if (!/^[\w-]{1,180}\.png$/.test(file) || !file.startsWith(r.classNames + '_') ||
+                        names.has(file) || !refs.has(file)) return;
+                    names.add(file);
+                    pairs.push([actual + file, target + file]);
+                  }
+                  checks.push({ name, pairs: files.length });
+                  errors += r.imgErrorNum;
+                }
+                if (sceneNames.size || errors !== p.imgErrorNum) return;
+                reviews.push({ row, stage, checks });
+              }
+              if (!pairs.length) return;
+
+              // Fetch only bounded PNGs from CCTest. A replaced or undated baseline cannot prove a false positive.
+              const signal = AbortSignal.timeout(60000);
+              const png = async (url, baseline) => {
+                const res = await fetch(url, { signal, redirect: 'error' });
+                const length = Number(res.headers.get('content-length'));
+                const modified = Date.parse(res.headers.get('last-modified'));
+                if (res.status !== 200 || res.headers.get('content-type') !== 'image/png' ||
+                    !Number.isSafeInteger(length) || length < 57 || length > 8 * 1024 * 1024 ||
+                    !(baseline ? modified < started : modified >= started)) throw Error('Unverified image');
+                const bytes = Buffer.alloc(length);
+                let offset = 0;
+                for await (const chunk of res.body) {
+                  bytes.set(chunk, offset);
+                  offset += chunk.length;
+                }
+                if (offset !== length || bytes.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452' ||
+                    bytes.toString('hex', length - 12) !== '0000000049454e44ae426082') throw Error('Invalid PNG');
+                return bytes;
+              };
+              core.info('Rechecking ' + pairs.length + ' CCTest screenshot pairs by filename.');
+              for (const [actual, target] of pairs) {
+                const [image, reference] = await Promise.all([png(actual, false), png(target, true)]);
+                if (!image.equals(reference)) {
+                  core.info('Screenshot bytes differ for ' + actual.split('/').pop() + '. Keeping the CCTest failure.');
+                  return;
+                }
+              }
+
+              report.rawStatus = report.status;
+              report.status = 'PASS';
+              for (const { row, stage, checks } of reviews) {
+                row.falsePositives = checks;
+                row.pass += checks.length;
+                row.fail = [];
+                row.recurring = [];
+                row.added = [];
+                stage.rawRun = stage.run;
+                stage.run = 'PASS';
+              }
+              core.notice('CCTest reported FAIL · screenshot false positive · ' + pairs.length + ' byte-identical PNG pairs');
+            };
+
             if (valid && env.OUTCOME === 'success') {
               report.status = 'INCOMPLETE';
               try {
                 const current = await read(report.job, s.plan);
+                const platforms = [];
                 let baseline;
                 try {
                   const pinned = !s.nightly && JSON.parse(env.BASELINES || '{}')[s.ref]?.[runner];
@@ -1481,6 +1591,7 @@ jobs:
                       return { name, imgErrorNum, logErrorNum };
                     });
                     report.rows.push(row);
+                    platforms.push({ p, expected, byName, row });
                     if (p.completeNum !== p.totalNum) {
                       report.incomplete.push({platform: p.platformName, completed: p.completeNum, total: p.totalNum});
                       continue;
@@ -1516,10 +1627,13 @@ jobs:
                 const failed = env.STATUS === 'FAIL' || current.job.status === 'FAIL' ||
                   report.stages.some(t => [t.build, t.boot, t.run].includes('FAIL')) ||
                   current.job.platforms.some(p => p.status === 'FAIL') || report.rows.some(r => r.fail.length);
-                const incomplete = env.STATUS !== 'PASS' || report.rows.some(r =>
-                  r.pass === 0 || (s.mode === 'smoke' && r.skip.length > 0) || r.uncovered.some(name => s.rules.includes(name)));
+                const incomplete = env.STATUS !== 'PASS' || report.rows.some(r => r.pass === 0 || missingCoverage(r));
                 report.status = report.incomplete.length || current.job.platforms.length !== indexes.length
                   ? 'INCOMPLETE' : failed ? 'FAIL' : incomplete ? 'INCOMPLETE' : 'PASS';
+                if (report.status === 'FAIL') {
+                  try { await reviewScreenshots(current, platforms); }
+                  catch { core.warning('Screenshot review could not verify every PNG. Keeping the CCTest failure.'); }
+                }
               } catch (e) { core.warning('Could not verify the full CCTest report: ' + e.message); }
             }
             if (report.status !== 'PASS' && env.STATUS === 'FAIL') report.reportedFailure = true;
@@ -1530,6 +1644,10 @@ jobs:
             if (report.job) core.summary.addLink('CCTest report', 'https://cctest.cocos.org/#/reportview/PR-TEST/' + report.job + '/-1');
             for (const row of report.rows) {
               core.summary.addRaw('\n\n' + row.platform + ' · PASS ' + row.pass + ' · FAIL ' + row.fail.length + ' · SKIP ' + row.skip.length);
+              for (const item of row.falsePositives || []) {
+                core.summary.addRaw('\n\n- Screenshot false positive (CCTest reported FAIL) · ' +
+                  item.name + ' · ' + item.pairs + ' byte-identical PNG pairs');
+              }
               if (!s.nightly) continue;
               if (row.baseline) core.summary.addRaw(' · ').addLink('Previous report',
                 'https://cctest.cocos.org/#/reportview/PR-TEST/' + row.baseline + '/-1');
