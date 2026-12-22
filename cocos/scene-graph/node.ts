@@ -217,6 +217,62 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
     }
 
     /**
+     * @en
+     * Controls Batcher2D rendering and pointer input (mouse and touch) for this node and its descendants.
+     * It has no effect on 3D model rendering (MeshRenderer, SpriteRenderer), VideoPlayer or WebView.
+     * Use [[visibleInHierarchy]] to account for ancestor visibility.
+     * Changing visibility leaves [[active]] and component lifecycles unchanged.
+     * Component updates, animations, layout and custom events continue while hidden.
+     * @zh
+     * 控制当前节点及其子树的 Batcher2D 渲染和鼠标、触摸输入。
+     * 不影响 3D 模型渲染（MeshRenderer、SpriteRenderer）、VideoPlayer 和 WebView。
+     * 使用 [[visibleInHierarchy]] 可查询受祖先节点影响后的实际可见性。
+     * 改变可见性不会改变 [[active]] 或触发组件生命周期回调。
+     * 隐藏期间，组件更新、动画、布局和自定义事件仍会继续运行。
+     * @default true
+     */
+    @editable
+    get visible (): boolean {
+        return this._visible;
+    }
+    set visible (value: boolean) {
+        value = !!value;
+        if (this._visible !== value) {
+            this._visible = value;
+            this._invalidateVisibility();
+        }
+    }
+
+    /**
+     * @en Effective visibility for Batcher2D rendering and pointer input (mouse and touch).
+     * Returns true when [[visible]] is true for this node and all its ancestors.
+     * @zh 当前节点在 Batcher2D 渲染和鼠标、触摸输入中的实际可见性。
+     * 当节点自身及所有祖先节点的 [[visible]] 均为 true 时返回 true。
+     */
+    @editable
+    get visibleInHierarchy (): boolean {
+        if (this._visibilityDirty) {
+            this._updateVisibility();
+        }
+        return this._visibleInHierarchy;
+    }
+
+    private _updateVisibility (): void {
+        const parent = this._parent;
+        this._visibleInHierarchy = this._visible && (!parent || parent.visibleInHierarchy);
+        // PARENT_CHANGED runs before insertion. Only cache once invalidation can reach us.
+        this._visibilityDirty = this._visible && !!parent && (parent._visibilityDirty || parent._children[this._siblingIndex] !== this);
+    }
+
+    protected _invalidateVisibility (): void {
+        if (this._visibilityDirty) return;
+        this._visibilityDirty = true;
+        for (const child of this._children) {
+            if (child._visible) child._invalidateVisibility();
+        }
+    }
+
+    /**
      * @en Indicates whether this node is active in the scene.
      * @zh 表示此节点是否在场景中激活。
      */
@@ -380,6 +436,9 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
     @serializable
     protected _active = true;
 
+    @serializable
+    protected _visible = true;
+
     /**
      * NOTE: components getter is typeof ReadonlyArray
      * @engineInternal
@@ -403,6 +462,9 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
     protected _scene: Scene = null!;
 
     protected _activeInHierarchy = false;
+
+    protected _visibleInHierarchy = true;
+    private _visibilityDirty = true;
 
     /**
      * @engineInternal
@@ -483,6 +545,7 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
      */
     public modifyParent (parent: this | null): void {
         this._parent = parent;
+        this._invalidateVisibility();
     }
 
     /**
@@ -505,7 +568,7 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
             errorID(3821);
         }
 
-        this._parent = newParent;
+        this.modifyParent(newParent);
         // Reset sibling index
         this._siblingIndex = 0;
 

@@ -187,10 +187,15 @@ void Batcher2d::fillBuffersAndMergeBatches() {
 }
 
 void Batcher2d::handleUIRenderer(RenderEntity* entity) { // NOLINT(misc-no-recursion)
+    auto* node = entity->getNode();
     uint32_t size = entity->getRenderDrawInfosSize();
     for (uint32_t i = 0; i < size; i++) {
         auto* drawInfo = entity->getRenderDrawInfoAt(i);
-        handleDrawInfo(entity, drawInfo, entity->getNode());
+        handleDrawInfo(entity, drawInfo, node);
+    }
+    // All draw infos must see the previous version until their vertices are updated.
+    if (node && size > 0) {
+        entity->_lastTransformVersion = node->getFlagChangedVersion();
     }
     entity->setVBColorDirty(false);
 }
@@ -223,6 +228,12 @@ void Batcher2d::flushRecordedUIRenderers() { // NOLINT(misc-no-recursion)
 
 void Batcher2d::walk(Node* node, float parentOpacity, bool parentColorDirty) { // NOLINT(misc-no-recursion)
     if (!node->isActiveInHierarchy()) {
+        return;
+    }
+    if (!node->isVisibleInHierarchy()) {
+        if (parentColorDirty) {
+            node->_setColorDirty(true);
+        }
         return;
     }
     bool breakWalk = false;
@@ -344,7 +355,9 @@ CC_FORCE_INLINE void Batcher2d::handleComponentDraw(RenderEntity* entity, Render
 
     if (!drawInfo->getIsMeshBuffer()) {
         if (!drawInfo->isVertexPositionInWorld()) {
-            if (node->getChangedFlags() || node->isTransformDirty() || drawInfo->getVertDirty()) {
+            // A world matrix read while hidden can clear the dirty flags before the next draw.
+            if (node->getChangedFlags() || node->isTransformDirty() || drawInfo->getVertDirty() ||
+                entity->_lastTransformVersion != node->getFlagChangedVersion()) {
                 fillVertexBuffers(entity, drawInfo);
                 drawInfo->setVertDirty(false);
             }
@@ -443,8 +456,9 @@ CC_FORCE_INLINE void Batcher2d::handleMiddlewareDraw(RenderEntity* entity, Rende
 }
 
 CC_FORCE_INLINE void Batcher2d::handleSubNode(RenderEntity* entity, RenderDrawInfo* drawInfo) { // NOLINT
-    if (drawInfo->getSubNode()) {
-        walk(drawInfo->getSubNode(), entity->getOpacity(), false);
+    auto* subNode = drawInfo->getSubNode();
+    if (subNode) {
+        walk(subNode, entity->getOpacity(), false);
     }
 }
 
@@ -658,7 +672,6 @@ void Batcher2d::uploadBuffers() {
     for (auto& map : _meshBuffersMap) {
         for (auto& buffer : map.second) {
             buffer->uploadBuffers();
-            buffer->reset();
         }
     }
     updateDescriptorSet();
@@ -676,10 +689,11 @@ void Batcher2d::reset() {
     }
     _meshRenderDrawInfo.clear();
 
-    // meshDataArray
+    // Middleware can append indices even if no batches reach uploadBuffers().
     for (auto& map : _meshBuffersMap) {
         for (auto& buffer : map.second) {
             if (buffer) {
+                buffer->reset();
                 buffer->resetIA();
             }
         }

@@ -20,7 +20,7 @@
  that ancestor's color alpha). `premultipliedAlpha` declares the data format:
  alpha-byte-only vs RGBA + dark RGB fading.
 
- The batcher resets the shared index tail after every upload (vertex bytes
+ The batcher resets the shared index tail at the end of each frame (vertex bytes
  survive), so indices are re-submitted EVERY frame (appendIndexBuffer) and only
  the vertex refresh is _vertexDirty-gated. A dirty-gated submission would leave
  a static mesh's draw range aliasing whichever sibling appends after the reset
@@ -29,16 +29,17 @@
 
 import { JSB } from 'internal:constants';
 import { ccclass, editable, serializable } from 'cc.decorator';
-import { errorID } from '../../core';
+import { errorID, js } from '../../core';
 import { Mat4 } from '../../core/math';
 import { UIRenderer } from '../framework/ui-renderer';
+import { uiRendererManager } from '../framework/ui-renderer-manager';
 import { RenderData } from '../renderer/render-data';
 import { RenderDrawInfo, RenderDrawInfoType } from '../renderer/render-draw-info';
 import { StaticVBAccessor } from '../renderer/static-vb-accessor';
 import type { Batcher2D } from '../renderer/batcher-2d';
 import { vfmtPosUvColor4B, vfmtPosUvTwoColor4B, getAttributeStride } from '../renderer/vertex-format';
 import { RenderEntity, RenderEntityType } from '../renderer/render-entity';
-import { director, DirectorEvent } from '../../game';
+import { director } from '../../game';
 import { Texture2D } from '../../asset/assets';
 import { builtinResMgr } from '../../asset/asset-manager';
 import { BlendFactor } from '../../gfx';
@@ -99,6 +100,9 @@ const MESH_STRIDE_TINT_BYTES = getAttributeStride(vfmtPosUvTwoColor4B);
  */
 @ccclass('cc.UIMesh')
 export class UIMesh extends UIRenderer {
+    private static _nextNativeOrder = 0;
+    private declare _nativeOrder: number;
+
     @serializable
     protected _enableBatch = false;
 
@@ -116,13 +120,13 @@ export class UIMesh extends UIRenderer {
     protected _useTint = false;
     private _drawInfoList: RenderDrawInfo[] = [];
 
-    // Poll cache (see _onBeforeDraw): inputs captured by the last
+    // Poll cache (see _submitNative): inputs captured by the last
     // updateVertexBuffer run; drift means the baked transform / folded opacity
     // no longer match. The full matrix is tracked — the bake applies all of it.
     private _pollOpacity = 1;
     private _pollWorldMatrix = new Mat4();
 
-    // Vertex-staleness latch, consumed by _onBeforeDraw to pick a full refresh
+    // Vertex-staleness latch, consumed by _submitNative to pick a full refresh
     // vs an index-only resubmit. Starts dirty so the first frame prepares.
     private _vertexDirty = true;
 
@@ -254,59 +258,48 @@ export class UIMesh extends UIRenderer {
         super._updateColor();
         // The opacity fold in updateVertexBuffer reads this._color, so a
         // change must re-prepare. Visibility (color.a 0 <-> !0) is recomputed
-        // fresh by _onBeforeDraw.
+        // fresh by _submitNative.
         this._vertexDirty = true;
     }
 
     protected _onMaterialModified (idx: number, material: Material | null): void {
         super._onMaterialModified(idx, material);
         // Draw infos cache the material reference; a swap must rebuild them.
-        // The base mark only re-syncs visibility (no updateRenderer override
-        // anymore), and the passDirty self-heal path needs an assembler.
         this._vertexDirty = true;
     }
 
     public onEnable (): void {
         super.onEnable();
-        // BEFORE_DRAW fires between the update and render phases, outside the
-        // director.pause() gate — the render loop still redraws (and resets
-        // shared buffers) while paused, so submission must keep running.
-        if (JSB) director.on(DirectorEvent.BEFORE_DRAW, this._onBeforeDraw, this);
+        if (!JSB) return;
+
+        // New meshes append. Re-enabled meshes keep their original place in the batch.
+        this._nativeOrder ??= UIMesh._nextNativeOrder++;
+        const meshes = uiRendererManager.nativeMeshes;
+        let i = meshes.length;
+        while (i > 0 && meshes[i - 1]._nativeOrder >= this._nativeOrder) --i;
+        if (meshes[i] !== this) meshes.splice(i, 0, this);
     }
 
     public onDisable (): void {
-        if (JSB) director.off(DirectorEvent.BEFORE_DRAW, this._onBeforeDraw, this);
+        if (JSB) js.array.remove(uiRendererManager.nativeMeshes, this);
         super.onDisable();
     }
 
-    /**
-     * JSB per-frame driver (director BEFORE_DRAW); web is driven by fillBuffers
-     * instead. Three jobs:
-     *  * poll — transforms / UIOpacity never mark a middleware renderer, so
-     *    compare the live values against the last updateVertexBuffer capture;
-     *  * visibility — recomputed fresh (the base class' synchronous
-     *    _updateColor recompute is assembler-gated, dead here); an invisible
-     *    mesh submits nothing and its draw infos are cleared;
-     *  * data — full refresh when the latch is set or the mesh just became
-     *    visible again, else the frame-scoped appendIndexBuffer only.
-     */
-    private _onBeforeDraw (): void {
-        if (!JSB || !this._renderData || !this._meshData) return;
-        if (this._enableBatch && !this.node.worldMatrix.strictEquals(this._pollWorldMatrix)) {
-            this._vertexDirty = true;
-        }
-        if (this._computeCascadedOpacity() !== this._pollOpacity) {
-            this._vertexDirty = true;
-        }
+    /** @engineInternal */
+    public _submitNative (): void {
+        if (!this._renderData || !this._meshData) return;
         const wasRenderable = this._renderFlag;
-        const canRender = this._canRender();
+        const canRender = this.node.visibleInHierarchy && this._canRender();
         this._renderFlag = canRender;
         this._renderEntity.enabled = canRender;
         if (!canRender) {
             if (wasRenderable) this._renderEntity.clearDynamicRenderDrawInfos();
+            this._vertexDirty = true;
             return;
         }
-        if (this._vertexDirty || !wasRenderable) {
+        if (this._vertexDirty || !wasRenderable
+            || (this._enableBatch && !this.node.worldMatrix.strictEquals(this._pollWorldMatrix))
+            || this._computeCascadedOpacity() !== this._pollOpacity) {
             this._prepareNativeDrawInfos();
             this._vertexDirty = false;
         } else {
@@ -318,6 +311,7 @@ export class UIMesh extends UIRenderer {
         if (this._renderData === null) {
             const accessor = this.ensureAccessor(this._useTint);
             this._renderData = RenderData.add(this._useTint ? vfmtPosUvTwoColor4B : vfmtPosUvColor4B, accessor);
+            this._vertexDirty = true;
         }
     }
 
@@ -404,7 +398,7 @@ export class UIMesh extends UIRenderer {
             this._applyOpacity(vU8, vc, data.vertexStride, opacity);
         }
 
-        // Capture the poll inputs (compared in _onBeforeDraw).
+        // Capture the poll inputs (compared in _submitNative).
         this._pollOpacity = opacity;
         if (this._enableBatch) {
             this._pollWorldMatrix.set(this.node.worldMatrix);
@@ -428,8 +422,7 @@ export class UIMesh extends UIRenderer {
             return null;
         }
         const meshBuffer = rd.getMeshBuffer()!;
-        // The native batcher resets indexOffset through shared memory after
-        // uploading — sync the JS-side cache before appending.
+        // The native batcher resets indexOffset in shared memory at frame end.
         if (JSB) meshBuffer.indexOffset = meshBuffer.sharedBuffer[2];
         const startIndex = meshBuffer.indexOffset;
         const ic = data.indexCount;

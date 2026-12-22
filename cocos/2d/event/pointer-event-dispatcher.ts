@@ -107,6 +107,7 @@ class PointerEventDispatcher implements IEventDispatcher {
         for (let i = 0; i < length; ++i) {
             const pointerEventProcessor = pointerEventProcessorList[i];
             if (pointerEventProcessor.isEnabled && pointerEventProcessor.shouldHandleEventMouse
+                && pointerEventProcessor.node.visibleInHierarchy
                 && pointerEventProcessor._handleEventMouse(eventMouse)) {
                 dispatchToNextEventDispatcher = false;
                 if (!eventMouse.preventSwallow) {
@@ -131,7 +132,8 @@ class PointerEventDispatcher implements IEventDispatcher {
         let dispatchToNextEventDispatcher = true;
         for (let i = 0; i < length; ++i) {
             const pointerEventProcessor = pointerEventProcessorList[i];
-            if (pointerEventProcessor.isEnabled && pointerEventProcessor.shouldHandleEventTouch) {
+            if (pointerEventProcessor.isEnabled && pointerEventProcessor.shouldHandleEventTouch
+                && pointerEventProcessor.node.visibleInHierarchy) {
                 if (eventTouch.type === InputEventType.TOUCH_START as string) {
                     if (pointerEventProcessor._handleEventTouch(eventTouch)) {
                         // pointerEventProcessor may be disabled in handling touch event above.
