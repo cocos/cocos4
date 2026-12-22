@@ -358,6 +358,12 @@ export class PhysicsSystem2D extends Eventify(System) {
         this._accumulator += deltaTime;
         let substepIndex = 0;
         while (substepIndex++ < this._maxSubSteps && this._accumulator > fixedTimeStep) {
+            if (director._compScheduler.hasFixedUpdates) {
+                // The world is unlocked here. Bodies created in the callback must be ready for this step.
+                this._steping = false;
+                director._compScheduler.fixedUpdatePhase(fixedTimeStep);
+                this._steping = true;
+            }
             this.physicsWorld.step(fixedTimeStep, velocityIterations, positionIterations);
             this._accumulator -= fixedTimeStep;
         }

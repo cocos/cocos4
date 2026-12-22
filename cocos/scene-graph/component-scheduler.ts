@@ -192,10 +192,14 @@ class ReusableInvoker extends LifeCycleInvoker {
         }
     }
 
-    public remove (comp: Component): void {
+    public remove (comp: Component, preserveOrder = false): void {
         const order = (comp.constructor as typeof Component)._executionOrder;
         if (order === 0) {
-            this._zero.fastRemove(comp);
+            if (preserveOrder) {
+                this._zero.remove(comp);
+            } else {
+                this._zero.fastRemove(comp);
+            }
         } else {
             const iterator = order < 0 ? this._neg : this._pos;
             const i = sortedIndex(iterator.array, comp);
@@ -301,6 +305,26 @@ const invokeUpdate = SUPPORT_JIT ? createInvokeImplJit('c.update(dt)', true)
         },
     );
 
+// Only explicitly registered methods participate. Existing scripts may use fixedUpdate for unrelated work.
+export const fixedUpdateKey = Symbol('fixedUpdate');
+interface FixedUpdateComponent extends Component {
+    [fixedUpdateKey]?: (dt: number) => void;
+}
+
+function callFixedUpdate (comp: FixedUpdateComponent, dt: number): void {
+    // Components enabled after the frame's start phase may still be waiting for start().
+    if (!comp.internalStart || (comp._objFlags & IsStartCalled)) {
+        comp[fixedUpdateKey]!(dt);
+    }
+}
+
+const invokeFixedUpdate = createInvokeImpl(callFixedUpdate, (iterator: js.array.MutableForwardIterator<Component>, dt: number): void => {
+    const array = iterator.array;
+    for (iterator.i = 0; iterator.i < array.length; ++iterator.i) {
+        callFixedUpdate(array[iterator.i], dt);
+    }
+});
+
 const invokeLateUpdate = SUPPORT_JIT ? createInvokeImplJit('c.lateUpdate(dt)', true)
     : createInvokeImpl(
         (c, dt: number): void => {
@@ -364,6 +388,7 @@ export class ComponentScheduler {
      * @zh `lateUpdate` 回调的调度器
      */
     public declare lateUpdateInvoker: ReusableInvoker;
+    private _fixedUpdateInvoker?: ReusableInvoker;
     // components deferred to schedule
     private _deferredComps: any[] = [];
     private declare _updating: boolean;
@@ -373,14 +398,15 @@ export class ComponentScheduler {
     }
 
     /**
-     * @en Cancel all future callbacks, including `start`, `update` and `lateUpdate`
-     * @zh 取消所有未来的函数调度，包括 `start`，`update` 和 `lateUpdate`
+     * @en Cancel all future callbacks, including `start`, `update`, `fixedUpdate` and `lateUpdate`
+     * @zh 取消所有未来的函数调度，包括 `start`，`update`，`fixedUpdate` 和 `lateUpdate`
      */
     public unscheduleAll (): void {
         // invokers
         this.startInvoker = new OneOffInvoker(invokeStart);
         this.updateInvoker = new ReusableInvoker(invokeUpdate);
         this.lateUpdateInvoker = new ReusableInvoker(invokeLateUpdate);
+        this._fixedUpdateInvoker = undefined;
 
         // during a loop
         this._updating = false;
@@ -424,6 +450,10 @@ export class ComponentScheduler {
         }
         if (comp.internalLateUpdate) {
             this.lateUpdateInvoker.remove(comp);
+        }
+        if ((comp as FixedUpdateComponent)[fixedUpdateKey]) {
+            // Swapping in the last component can skip it if the removed component already ran.
+            this._fixedUpdateInvoker?.remove(comp, true);
         }
     }
 
@@ -504,6 +534,26 @@ export class ComponentScheduler {
         this.updateInvoker.invoke(dt);
     }
 
+    /** @engineInternal */
+    public get hasFixedUpdates (): boolean {
+        const invoker = this._fixedUpdateInvoker;
+        return !!invoker && (invoker.zero.array.length > 0 || invoker.neg.array.length > 0 || invoker.pos.array.length > 0);
+    }
+
+    /** @engineInternal Called once per automatic 2D physics step. */
+    public fixedUpdatePhase (dt: number): void {
+        if (!this._fixedUpdateInvoker) return;
+
+        // Defer additions so re-enabling a component cannot invoke it twice in this step.
+        this._updating = true;
+        try {
+            this._fixedUpdateInvoker.invoke(dt);
+        } finally {
+            this._updating = false;
+            this._deferredSchedule();
+        }
+    }
+
     /**
      * @en Process late update phase for registered components
      * @zh 为当前注册的组件执行 late update 阶段任务
@@ -538,6 +588,9 @@ export class ComponentScheduler {
         }
         if (typeof comp.internalLateUpdate === 'function') {
             this.lateUpdateInvoker.add(comp);
+        }
+        if (typeof (comp as FixedUpdateComponent)[fixedUpdateKey] === 'function') {
+            (this._fixedUpdateInvoker ??= new ReusableInvoker(invokeFixedUpdate)).add(comp);
         }
     }
 
