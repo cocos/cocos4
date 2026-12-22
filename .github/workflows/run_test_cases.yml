@@ -34,7 +34,8 @@ jobs:
     if: >-
       !cancelled() && (
         (github.event_name == 'pull_request' &&
-         contains(github.event.pull_request.body, '[X] needs automatic test cases check')) ||
+         (contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
+          contains(github.event.pull_request.body, '[X] needs automatic test case checks'))) ||
         (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
          (contains(github.event.comment.body, '@cocos-robot run test cases') ||
           contains(github.event.comment.body, '@cocos-robot run-test-cases-custom') ||

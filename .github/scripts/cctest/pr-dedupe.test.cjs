@@ -87,6 +87,27 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
     return { ...run, run_attempt: attempt, name, outputs, notices, reads, status: 'queued' };
 }
 
+test('only checked CCTest labels in the PR body request automatic tests', () => {
+    const evaluate = new Function('github', 'needs', 'cancelled', 'contains',
+        'return (' + gate.if.replace(/needs\.([\w-]+)/g, 'needs["$1"]') + ')');
+    const contains = (text, value) => (text ?? '').toLowerCase().includes(value.toLowerCase());
+    const accepts = (body, eventName = 'pull_request') => evaluate({
+        event_name: eventName,
+        event: eventName === 'pull_request' ? { pull_request: { body } } : { issue: { pull_request: {} }, comment: { body } },
+    }, { 'Select-CCTest-Plan': { result: 'skipped' } }, () => false, contains);
+
+    for (const label of ['needs automatic test cases check.', 'Needs automatic test case checks.']) {
+        assert.equal(accepts('* [x] ' + label), true, label);
+        assert.equal(accepts('- [X] ' + label), true, label);
+        assert.equal(accepts('* [ ] ' + label), false);
+        assert.equal(accepts(label), false);
+        assert.equal(accepts('* [x] ' + label, 'issue_comment'), false);
+    }
+    assert.equal(accepts('* [x] Needs automatic test case review.'), false);
+    assert.equal(accepts('* [x] Does not change runtime code or build configuration.'), false);
+    assert.equal(accepts(null), false);
+});
+
 test('serialize only PR reservations and gate every PR runner', () => {
     assert.match(gate.concurrency.group, /pull_request.number.*issue.number/);
     assert.equal(gate.concurrency.queue, 'max');
