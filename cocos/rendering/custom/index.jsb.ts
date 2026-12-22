@@ -23,10 +23,13 @@
 */
 
 declare const render: any;
+declare const nr: any;
 
 import zlib from '../../../external/compression/zlib.min';
 import { Pipeline, PipelineBuilder, RenderingModule } from './pipeline';
 import { Device } from '../../gfx';
+import type { MacroRecord } from '../../render-scene/core/pass-utils';
+import type { ComputeProgram } from './compute-program';
 import { forceResizeAllWindows } from './framework';
 
 export * from './types';
@@ -42,6 +45,21 @@ export const enableEffectImport = true;
 const LAYOUT_HEADER_SIZE = 8;
 
 let _renderModule: RenderingModule;
+
+/** @engineInternal Resolve the compiled variant and its remapped resource bindings together. */
+export function getComputeProgram (_device: Device, phaseID: number, name: string, defines: MacroRecord): ComputeProgram | null {
+    if (!Number.isSafeInteger(phaseID) || phaseID < 0 || phaseID >= INVALID_ID) return null;
+
+    const pipeline = nr.PipelineStateManager.getComputePipelineState(phaseID, name, defines);
+    const layout = pipeline?.getPipelineLayout();
+    if (!pipeline?.shader || !layout) return null;
+
+    return {
+        pipeline,
+        shaderInfo: { blocks: pipeline.shader.blocks, buffers: pipeline.shader.getBuffers() },
+        setLayouts: layout.getSetLayouts(),
+    };
+}
 
 export function createCustomPipeline (): Pipeline {
     _pipeline = render.Factory.createPipeline() as Pipeline;

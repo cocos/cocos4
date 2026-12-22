@@ -31,6 +31,7 @@
 #include "renderer/pipeline/Define.h"
 #include "renderer/pipeline/PipelineStateManager.h"
 #include "renderer/pipeline/RenderPipeline.h"
+#include "renderer/pipeline/custom/RenderingModule.h"
 
 static bool JSB_getOrCreatePipelineState(se::State &s) { // NOLINT(readability-identifier-naming)
     const auto &args = s.args();
@@ -49,6 +50,21 @@ static bool JSB_getOrCreatePipelineState(se::State &s) { // NOLINT(readability-i
 }
 SE_BIND_FUNC(JSB_getOrCreatePipelineState);
 
+static bool jsGetComputePipelineState(se::State &s) {
+    const auto &args = s.args();
+    uint32_t phase = 0;
+    ccstd::string name;
+    cc::MacroRecord defines;
+    SE_PRECONDITION2(args.size() == 3 && sevalue_to_native(args[0], &phase, nullptr) &&
+                     sevalue_to_native(args[1], &name, nullptr) && sevalue_to_native(args[2], &defines, nullptr),
+                     false, "Expected phase, program name and macros");
+    auto *library = cc::render::getProgramLibrary();
+    auto *device = cc::gfx::Device::getInstance();
+    auto *pipeline = library && device ? library->getComputePipelineState(device, phase, name, defines) : nullptr;
+    return nativevalue_to_se(pipeline, s.rval(), nullptr);
+}
+SE_BIND_FUNC(jsGetComputePipelineState)
+
 bool register_all_pipeline_manual(se::Object *obj) { // NOLINT(readability-identifier-naming)
     // Get the ns
     se::Value nrVal;
@@ -64,6 +80,7 @@ bool register_all_pipeline_manual(se::Object *obj) { // NOLINT(readability-ident
     psmVal.setObject(jsobj);
     nr->setProperty("PipelineStateManager", psmVal);
     psmVal.toObject()->defineFunction("getOrCreatePipelineState", _SE(JSB_getOrCreatePipelineState));
+    psmVal.toObject()->defineFunction("getComputePipelineState", _SE(jsGetComputePipelineState));
 
     return true;
 }

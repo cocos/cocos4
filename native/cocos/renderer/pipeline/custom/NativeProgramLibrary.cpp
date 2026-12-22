@@ -1534,6 +1534,9 @@ gfx::PipelineState *NativeProgramLibrary::getComputePipelineState(
     gfx::Device *device, uint32_t phaseID, const ccstd::string &name,
     MacroRecord &defines, const ccstd::pmr::string *key) {
     auto *program = getProgramVariant(device, phaseID, name, defines, key);
+    if (!program) {
+        return nullptr;
+    }
     auto *native = static_cast<NativeProgramProxy *>(program);
     CC_EXPECTS(native->shader->getStages().size() == 1);
     CC_EXPECTS(native->shader->getStages().at(0).stage == gfx::ShaderStageFlagBit::COMPUTE);
