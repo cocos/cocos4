@@ -89,6 +89,7 @@ class Node : public CCObject {
     TARGET_EVENT_ARG1(SiblingIndexChanged, index_t)
     TARGET_EVENT_ARG0(ActiveInHierarchyChanged)
     TARGET_EVENT_ARG0(Reattach)
+    TARGET_EVENT_ARG0(SubtreeHidden)
     TARGET_EVENT_ARG0(RemovePersistRootNode)
     TARGET_EVENT_ARG0(UITransformDirty)
     TARGET_EVENT_ARG1(ActiveNode, bool)

@@ -1,5 +1,6 @@
 import { Node } from '../../cocos/scene-graph/node';
 import { NodeEventType } from '../../cocos/scene-graph/node-event';
+import { DispatcherEventType, NodeEventProcessor } from '../../cocos/scene-graph/node-event-processor';
 import { Scene } from '../../cocos/scene-graph/scene';
 import { deserialize, instantiate } from '../../cocos/serialization';
 
@@ -204,6 +205,34 @@ describe('Node visibility', () => {
         hiddenRoot.visible = true;
         expect(leaf.visibleInHierarchy).toBe(true);
         leafUpdate.mockRestore();
+    });
+
+    test('SUBTREE_HIDDEN event reports the hidden subtree root', () => {
+        const hiddenRoots: Node[] = [];
+        const listener = (node: Node): void => {
+            hiddenRoots.push(node);
+        };
+        NodeEventProcessor.callbacksInvoker.on(DispatcherEventType.SUBTREE_HIDDEN, listener);
+        try {
+            const parent = new Node('parent');
+            const child = new Node('child');
+            parent.addChild(child);
+            parent.visible = false;
+            expect(hiddenRoots).toEqual([parent]);
+
+            parent.visible = true;
+            child.visible = false;
+            expect(hiddenRoots).toEqual([parent, child]);
+
+            child.visible = true;
+            const hiddenParent = new Node('hiddenParent');
+            hiddenParent.visible = false;
+            expect(hiddenRoots).toEqual([parent, child, hiddenParent]);
+            hiddenParent.addChild(child);
+            expect(hiddenRoots).toEqual([parent, child, hiddenParent, child]);
+        } finally {
+            NodeEventProcessor.callbacksInvoker.off(DispatcherEventType.SUBTREE_HIDDEN, listener);
+        }
     });
 
     test('visibility changed in PARENT_CHANGED callback is reconciled after mounting', () => {

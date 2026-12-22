@@ -1181,6 +1181,10 @@ const NODE_VISIBLE_IN_HIERARCHY_MASK = 0x10;
 const NODE_VISIBLE_MASK = 0x20;
 const NODE_VISIBILITY_DIRTY_MASK = 0x40;
 
+nodeProto._onSubtreeHidden = function _onSubtreeHidden(this: Node): void {
+    NodeEventProcessor.callbacksInvoker.emit(DispatcherEventType.SUBTREE_HIDDEN, this);
+};
+
 Object.defineProperty(nodeProto, 'visibleInHierarchy', {
     configurable: true,
     enumerable: true,

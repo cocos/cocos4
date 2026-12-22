@@ -238,8 +238,12 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
     set visible (value: boolean) {
         value = !!value;
         if (this._visible !== value) {
+            const hiding = !value && (!this._parent || this._parent.visibleInHierarchy);
             this._visible = value;
             this._invalidateVisibility();
+            if (hiding) {
+                NodeEventProcessor.callbacksInvoker.emit(DispatcherEventType.SUBTREE_HIDDEN, this);
+            }
         }
     }
 
@@ -562,6 +566,7 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
         }
         const oldParent = this._parent;
         const newParent = value as this;
+        const wasVisible = this.visibleInHierarchy;
         if (DEBUG && oldParent
             // Change parent when old parent deactivating or activating
             && (oldParent._objFlags & Deactivating)) {
@@ -605,6 +610,10 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
         }
 
         this._onHierarchyChanged(oldParent);
+        // Callbacks fired above may have changed the visibility of either parent.
+        if (wasVisible && !this.visibleInHierarchy) {
+            NodeEventProcessor.callbacksInvoker.emit(DispatcherEventType.SUBTREE_HIDDEN, this);
+        }
     }
 
     /**

@@ -23,6 +23,7 @@
 */
 
 import { Node } from '../../scene-graph/node';
+import { NodeEventType } from '../../scene-graph/node-event';
 import { Input, input } from '../../input';
 import { Event, EventMouse, EventTouch } from '../../input/types';
 import { DispatcherEventType, NodeEventProcessor } from '../../scene-graph/node-event-processor';
@@ -45,14 +46,23 @@ const touchEvents = [
     InputEventType.TOUCH_CANCEL,
 ];
 const isDestroy = (node: Node): boolean => !!((node._objFlags & CCObjectFlags.Destroying) || (node._objFlags & CCObjectFlags.Destroyed));
+
+interface PendingEvent {
+    processor: NodeEventProcessor | null;
+    event: EventTouch | EventMouse;
+}
+
 class PointerEventDispatcher implements IEventDispatcher {
     public priority: EventDispatcherPriority = EventDispatcherPriority.UI;
 
     private _isListDirty = false;
     private _inDispatchCount = 0;
-    private _pointerEventProcessorList: NodeEventProcessor[] = [];
-    private _processorListToAdd: NodeEventProcessor[] = [];
-    private _processorListToRemove: NodeEventProcessor[] = [];
+    private readonly _pointerEventProcessorList: NodeEventProcessor[] = [];
+    private readonly _processorListToAdd: NodeEventProcessor[] = [];
+    private readonly _processorListToRemove: NodeEventProcessor[] = [];
+    private readonly _touchTargets = NodeEventProcessor.touchTargets;
+    private readonly _pendingEvents: PendingEvent[] = [];
+    private _flushing = false;
 
     constructor () {
         input._registerEventDispatcher(this);
@@ -60,169 +70,204 @@ class PointerEventDispatcher implements IEventDispatcher {
         callbacksInvoker.on(DispatcherEventType.ADD_POINTER_EVENT_PROCESSOR, this.addPointerEventProcessor, this);
         callbacksInvoker.on(DispatcherEventType.REMOVE_POINTER_EVENT_PROCESSOR, this.removePointerEventProcessor, this);
         callbacksInvoker.on(DispatcherEventType.MARK_LIST_DIRTY, this._markListDirty, this);
+        callbacksInvoker.on(DispatcherEventType.SUBTREE_HIDDEN, this._onSubtreeHidden, this);
+        callbacksInvoker.on(DispatcherEventType.SUBTREE_ACTIVATION_CHANGING, this._onSubtreeActivationChanging, this);
     }
 
+    // #region Event dispatch
+
     onThrowException (): void {
-        this._inDispatchCount = 0;
+        // dispatchEvent unwinds nested dispatches in its finally block.
     }
 
     public dispatchEvent (event: Event): boolean {
-        const eventType = event.type as Input.EventType;
-        if (touchEvents.includes(eventType)) {
-            return this.dispatchEventTouch(event as EventTouch);
-        } else if (mouseEvents.includes(eventType)) {
-            return this.dispatchEventMouse(event as EventMouse);
-        }
-        return true;
-    }
-
-    private addPointerEventProcessor (pointerEventProcessor: NodeEventProcessor): void {
-        if (this._inDispatchCount === 0) {
-            if (!this._pointerEventProcessorList.includes(pointerEventProcessor)) {
-                this._pointerEventProcessorList.push(pointerEventProcessor);
-                this._isListDirty = true;
+        const type = event.type as Input.EventType;
+        this._inDispatchCount++;
+        try {
+            if (touchEvents.includes(type)) return this.dispatchEventTouch(event as EventTouch);
+            if (mouseEvents.includes(type)) return this.dispatchEventMouse(event as EventMouse);
+            return true;
+        } finally {
+            if (--this._inDispatchCount === 0) {
+                this._updatePointerEventProcessorList();
+                this._flushPendingEvents();
             }
-        } else if (!this._processorListToAdd.includes(pointerEventProcessor)) {
-            this._processorListToAdd.push(pointerEventProcessor);
         }
-        js.array.remove(this._processorListToRemove, pointerEventProcessor);
     }
 
-    private removePointerEventProcessor (pointerEventProcessor: NodeEventProcessor): void {
-        if (this._inDispatchCount === 0) {
-            js.array.remove(this._pointerEventProcessorList, pointerEventProcessor);
+    private dispatchEventMouse (event: EventMouse): boolean {
+        this._sortPointerEventProcessorList();
+        const isWindowEvent = event.type === InputEventType.MOUSE_LEAVE || event.type === InputEventType.MOUSE_ENTER;
+        let propagate = true;
+        const list = this._pointerEventProcessorList;
+        const length = list.length;
+        for (let i = 0; i < length; ++i) {
+            const processor = list[i];
+            if (processor.isEnabled && processor.shouldHandleEventMouse
+                && (isWindowEvent || processor.node.visibleInHierarchy)
+                && processor._handleEventMouse(event)) {
+                propagate = false;
+                if (!event.preventSwallow) break;
+                event.preventSwallow = false;
+            }
+        }
+        return propagate;
+    }
+
+    private dispatchEventTouch (event: EventTouch): boolean {
+        const type = event.type;
+        const start = type === InputEventType.TOUCH_START;
+        if (!start && !this._touchTargets.size) return true;
+        this._sortPointerEventProcessorList();
+
+        const id = event.touch!.getID();
+        const ending = type === InputEventType.TOUCH_END || type === InputEventType.TOUCH_CANCEL
+            ? this._collectEndingTargets(id) : null;
+
+        let propagate = true;
+        const list = this._pointerEventProcessorList;
+        try {
+            for (let i = 0; i < list.length; ++i) {
+                const processor = list[i];
+                if (ending) {
+                    if (!ending.size) break;
+                    if (!ending.delete(processor) || !processor._finishTouch(id)) continue;
+                } else if (!start && processor._getTouch(id)?.state !== 'active') continue;
+                if (!processor.isEnabled || !processor.shouldHandleEventTouch || !processor.node.visibleInHierarchy) continue;
+                const handled = processor._handleEventTouch(event);
+                // An end outside one target is a cancel only for that target.
+                event.type = type;
+                if (start && !handled) continue;
+                propagate = false;
+                if (!event.preventSwallow) break;
+                event.preventSwallow = false;
+            }
+        } finally {
+            event.type = type;
+            // Swallowed events and removed listeners can leave claims undispatched.
+            if (ending) {
+                for (const target of ending) target._finishTouch(id);
+            }
+        }
+        return propagate;
+    }
+
+    private _collectEndingTargets (id: number): Set<NodeEventProcessor> {
+        // Keep a nested END/CANCEL or a new START with the same ID separate from this dispatch.
+        const ending = new Set<NodeEventProcessor>();
+        for (const target of this._touchTargets) {
+            const claim = target._getTouch(id);
+            if (claim?.state === 'active') {
+                claim.state = 'ending';
+                ending.add(target);
+            }
+        }
+        return ending;
+    }
+
+    // #endregion Event dispatch
+
+    // #region Pointer listeners
+
+    private addPointerEventProcessor (processor: NodeEventProcessor): void {
+        const list = this._inDispatchCount ? this._processorListToAdd : this._pointerEventProcessorList;
+        if (!list.includes(processor)) {
+            list.push(processor);
             this._isListDirty = true;
-        } else if (!this._processorListToRemove.includes(pointerEventProcessor)) {
-            this._processorListToRemove.push(pointerEventProcessor);
         }
-        js.array.remove(this._processorListToAdd, pointerEventProcessor);
     }
 
-    private dispatchEventMouse (eventMouse: EventMouse): boolean {
-        this._inDispatchCount++;
-        this._sortPointerEventProcessorList();
-        const pointerEventProcessorList = this._pointerEventProcessorList;
-        const length = pointerEventProcessorList.length;
-        let dispatchToNextEventDispatcher = true;
-        for (let i = 0; i < length; ++i) {
-            const pointerEventProcessor = pointerEventProcessorList[i];
-            if (pointerEventProcessor.isEnabled && pointerEventProcessor.shouldHandleEventMouse
-                && pointerEventProcessor.node.visibleInHierarchy
-                && pointerEventProcessor._handleEventMouse(eventMouse)) {
-                dispatchToNextEventDispatcher = false;
-                if (!eventMouse.preventSwallow) {
-                    break;
-                } else {
-                    eventMouse.preventSwallow = false;  // reset swallow state
-                }
-            }
+    private removePointerEventProcessor (processor: NodeEventProcessor): void {
+        if (this._inDispatchCount) {
+            if (!this._processorListToRemove.includes(processor)) this._processorListToRemove.push(processor);
+            return;
         }
-        if (--this._inDispatchCount <= 0) {
-            this._updatePointerEventProcessorList();
-        }
-        return dispatchToNextEventDispatcher;
-    }
 
-    private dispatchEventTouch (eventTouch: EventTouch): boolean {
-        this._inDispatchCount++;
-        this._sortPointerEventProcessorList();
-        const pointerEventProcessorList = this._pointerEventProcessorList;
-        const length = pointerEventProcessorList.length;
-        const touch = eventTouch.touch!;
-        let dispatchToNextEventDispatcher = true;
-        for (let i = 0; i < length; ++i) {
-            const pointerEventProcessor = pointerEventProcessorList[i];
-            if (pointerEventProcessor.isEnabled && pointerEventProcessor.shouldHandleEventTouch
-                && pointerEventProcessor.node.visibleInHierarchy) {
-                if (eventTouch.type === InputEventType.TOUCH_START as string) {
-                    if (pointerEventProcessor._handleEventTouch(eventTouch)) {
-                        // pointerEventProcessor may be disabled in handling touch event above.
-                        if (pointerEventProcessor.isEnabled) {
-                            pointerEventProcessor.claimedTouchIdList.push(touch.getID());
-                        } else {
-                            const cancelEvent = new EventTouch([eventTouch.touch!], true, InputEventType.TOUCH_CANCEL);
-                            cancelEvent.touch = eventTouch.touch!;
-                            pointerEventProcessor.dispatchEvent(cancelEvent);
-                            pointerEventProcessor.claimedTouchIdList.length = 0;
-                        }
-
-                        dispatchToNextEventDispatcher = false;
-                        if (!eventTouch.preventSwallow) {
-                            break;
-                        } else {
-                            eventTouch.preventSwallow = false;  // reset swallow state
-                        }
-                    }
-                } else if (pointerEventProcessor.claimedTouchIdList.length > 0) {
-                    const index = pointerEventProcessor.claimedTouchIdList.indexOf(touch.getID());
-                    if (index !== -1) {
-                        pointerEventProcessor._handleEventTouch(eventTouch);
-                        if (eventTouch.type === (InputEventType.TOUCH_END as string) || eventTouch.type === (InputEventType.TOUCH_CANCEL as string)) {
-                            js.array.removeAt(pointerEventProcessor.claimedTouchIdList, index);
-                            // The event is handled, and the event can be swallowed, so should remove other EventProcessor's claimedTouchIdList.
-                            if (!eventTouch.preventSwallow) {
-                                this._removeClaimedTouch(i + 1, touch.getID());
-                            }
-                        }
-                        dispatchToNextEventDispatcher = false;
-                        if (!eventTouch.preventSwallow) {
-                            break;
-                        } else {
-                            eventTouch.preventSwallow = false;  // reset swallow state
-                        }
-                    }
-                }
-            }
-        }
-        if (--this._inDispatchCount <= 0) {
-            this._updatePointerEventProcessorList();
-        }
-        return dispatchToNextEventDispatcher;
-    }
-
-    private _removeClaimedTouch (eventProcessorIndex: number, touchID: number): void {
-        const pointerEventProcessorList = this._pointerEventProcessorList;
-        const length = pointerEventProcessorList.length;
-        for (let i = eventProcessorIndex; i < length; ++i) {
-            const pointerEventProcessor = pointerEventProcessorList[i];
-            const touchIndex = pointerEventProcessor.claimedTouchIdList.indexOf(touchID);
-            if (touchIndex !== -1) {
-                js.array.removeAt(pointerEventProcessor.claimedTouchIdList, touchIndex);
-            }
+        // once() may have installed a replacement before the outer dispatch finished.
+        if (!processor.shouldHandleEventMouse) processor._resetMouseHover();
+        if (!processor.shouldHandleEventTouch && !processor.shouldHandleEventMouse) {
+            js.array.remove(this._pointerEventProcessorList, processor);
+            this._isListDirty = true;
         }
     }
 
     private _updatePointerEventProcessorList (): void {
-        const listToAdd = this._processorListToAdd;
-        const addLength = listToAdd.length;
-        for (let i = 0; i < addLength; ++i) {
-            this.addPointerEventProcessor(listToAdd[i]);
-        }
-        listToAdd.length = 0;
-
-        const listToRemove = this._processorListToRemove;
-        const removeLength = listToRemove.length;
-        for (let i = 0; i < removeLength; ++i) {
-            this.removePointerEventProcessor(listToRemove[i]);
-        }
-        listToRemove.length = 0;
+        if (!this._processorListToAdd.length && !this._processorListToRemove.length) return;
+        for (const processor of this._processorListToAdd) this.addPointerEventProcessor(processor);
+        for (const processor of this._processorListToRemove) this.removePointerEventProcessor(processor);
+        this._processorListToAdd.length = this._processorListToRemove.length = 0;
     }
 
-    private _sortPointerEventProcessorList (): void {
-        if (!this._isListDirty) {
-            return;
+    // #endregion Pointer listeners
+
+    // #region Node lifecycle
+
+    private _onSubtreeHidden (): void {
+        const hovered = NodeEventProcessor.currentHovered;
+        if (!hovered && !this._touchTargets.size) return;
+
+        // Detach hidden targets in claim order before any cancel callbacks run.
+        for (const target of this._touchTargets) {
+            if (!target.node.visibleInHierarchy) this._queueCancels(target);
         }
-        const pointerEventProcessorList = this._pointerEventProcessorList;
-        const length = pointerEventProcessorList.length;
-        for (let i = 0; i < length; ++i) {
-            const pointerEventProcessor = pointerEventProcessorList[i];
-            const node = pointerEventProcessor.node;
-            if (node._uiProps) {
-                const trans = node._getUITransformComp();
-                pointerEventProcessor.cachedCameraPriority = trans!.cameraPriority;
+        if (hovered && !hovered.node.visibleInHierarchy) {
+            hovered._resetMouseHover();
+            this._pendingEvents.push({ processor: hovered, event: new EventMouse(NodeEventType.MOUSE_LEAVE, false) });
+        }
+        this._flushPendingEvents();
+    }
+
+    private _queueCancels (processor: NodeEventProcessor): void {
+        for (const claim of processor._takeTouches()!) {
+            this._pendingEvents.push({ processor, event: processor._createTouchCancel(claim) });
+        }
+    }
+
+    private _flushPendingEvents (): void {
+        const pending = this._pendingEvents;
+        if (!pending.length || this._inDispatchCount || this._flushing) return;
+
+        // Callbacks can hide more targets. Append to this queue instead of recursing.
+        this._flushing = true;
+        try {
+            for (const { processor, event } of pending) processor?.dispatchEvent(event);
+        } finally {
+            pending.length = 0;
+            this._flushing = false;
+        }
+    }
+
+    private _onSubtreeActivationChanging (root: Node, active: boolean): void {
+        if (active) {
+            // A recycled node must not receive the previous owner's queued events.
+            for (const item of this._pendingEvents) {
+                if (item.processor?.node.isChildOf(root)) item.processor = null;
+            }
+        } else {
+            const hovered = NodeEventProcessor.currentHovered;
+            if (!hovered && !this._touchTargets.size) return;
+            // Reparenting into a hidden subtree still needs its LEAVE and CANCEL.
+            if (!root.visibleInHierarchy) return;
+            if (hovered?.node.isChildOf(root)) hovered._resetMouseHover();
+
+            // Keep the local touch records for destroy().
+            for (const target of this._touchTargets) {
+                if (target.node.isChildOf(root)) this._touchTargets.delete(target);
             }
         }
-        pointerEventProcessorList.sort(this._sortByPriority);
+    }
+
+    // #endregion Node lifecycle
+
+    // #region Dispatch priority
+
+    private _sortPointerEventProcessorList (): void {
+        // Nested dispatch must not reorder the list being iterated by its caller.
+        if (!this._isListDirty || this._inDispatchCount > 1) return;
+        for (const processor of this._pointerEventProcessorList) {
+            processor.cachedCameraPriority = processor.node._getUITransformComp()?.cameraPriority ?? 0;
+        }
+        this._pointerEventProcessorList.sort(this._sortByPriority);
         this._isListDirty = false;
     }
 
@@ -264,6 +309,8 @@ class PointerEventDispatcher implements IEventDispatcher {
     private _markListDirty (): void {
         this._isListDirty = true;
     }
+
+    // #endregion Dispatch priority
 }
 
 export const pointerEventDispatcher = new PointerEventDispatcher();

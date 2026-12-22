@@ -390,6 +390,31 @@ TEST(NodeTest, setWorldScaleSignChangeRefreshesWorldRotation) {
     EXPECT_TRUE(child->getWorldRotation().approxEquals(Quaternion::identity()));
 }
 
+TEST(NodeTest, visibilityNotificationAfterPropagation) {
+    cc::IntrusivePtr<Node> parent(new Node());
+    cc::IntrusivePtr<Node> child(new Node());
+    cc::IntrusivePtr<Node> leaf(new Node());
+    leaf->setParent(child);
+    parent->setVisible(false);
+    int notifications = 0;
+    child->on<Node::ParentChanged>([&](Node *node, Node *) {
+        EXPECT_FALSE(node->isVisibleInHierarchy());
+        EXPECT_FALSE(leaf->isVisibleInHierarchy());
+    });
+    child->on<Node::SubtreeHidden>([&](Node *node) {
+        EXPECT_FALSE(leaf->isVisibleInHierarchy());
+        EXPECT_EQ(parent->getChildren().front().get(), node);
+        ++notifications;
+    });
+    child->setParent(parent);
+    child->setVisible(false);
+    child->setVisible(true);
+    EXPECT_EQ(notifications, 1);
+    parent->setVisible(true);
+    child->setVisible(false);
+    EXPECT_EQ(notifications, 2);
+}
+
 TEST(NodeTest, visibilityAfterReparentWithCachedDescendants) {
     cc::IntrusivePtr<Node> parent(new Node());
     cc::IntrusivePtr<Node> child(new Node());

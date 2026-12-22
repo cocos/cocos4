@@ -170,8 +170,12 @@ void Node::setActive(bool isActive) {
 void Node::setVisible(bool isVisible) {
     const uint8_t isVisibleU8 = isVisible ? 1 : 0;
     if (_visible != isVisibleU8) {
+        const bool hiding = !isVisible && (!_parent || _parent->isVisibleInHierarchy());
         _visible = isVisibleU8;
         invalidateVisibility();
+        if (hiding) {
+            emit<SubtreeHidden>();
+        }
     }
 }
 
@@ -209,6 +213,7 @@ void Node::setParent(Node *parent, bool isKeepWorld /* = false */) {
 
     Node *oldParent = _parent;
     Node *newParent = parent;
+    const bool wasVisible = isVisibleInHierarchy();
 #if CC_DEBUG > 0
     if (oldParent && (oldParent->_objFlags & Flags::DEACTIVATING) == Flags::DEACTIVATING) {
         debug::errorID(3821);
@@ -245,6 +250,10 @@ void Node::setParent(Node *parent, bool isKeepWorld /* = false */) {
         newParent->emit<ChildAdded>(this);
     }
     onHierarchyChanged(oldParent);
+    // Callbacks fired above may have changed the visibility of either parent.
+    if (wasVisible && !isVisibleInHierarchy()) {
+        emit<SubtreeHidden>();
+    }
 }
 
 void Node::walk(const WalkCallback &preFunc) {
