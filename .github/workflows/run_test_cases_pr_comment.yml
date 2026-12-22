@@ -46,7 +46,7 @@ jobs:
           path: ./smart-selections
 
       - name: Set PR environment variable
-        # Only the new command is allowed to succeed without the legacy PR number.
+        # A smart command has no legacy TXT output.
         if: >-
           github.event.workflow_run.event != 'issue_comment' ||
           !startsWith(github.event.workflow_run.display_title, 'CCTest smart PR #') ||
@@ -55,6 +55,10 @@ jobs:
         with:
           script: |
             const fs = require('fs');
+            // A previous attempt can still have pr.txt and comment files in this run.
+            if (fs.existsSync('./artifacts/skip-' + context.payload.workflow_run.run_attempt + '.txt')) {
+              return core.notice('Duplicate CCTest request. The original run owns PR feedback.');
+            }
             const pr = Number(fs.readFileSync('./artifacts/pr.txt', 'utf8'));
             core.exportVariable('PR_NUMBER', pr);
 
@@ -137,6 +141,10 @@ jobs:
                 const r = read(os, 'cctest-result', run.run_attempt);
                 if (r) results.set(os, r);
               } catch { core.warning('Unreadable CCTest artifact for ' + os); }
+            }
+            // The authorized smart selector may have published a plan before deduplication.
+            if (!results.size && fs.existsSync(dir + '/cctest-duplicate-' + run.run_attempt + '.txt/skip-' + run.run_attempt + '.txt')) {
+              return core.notice('Duplicate CCTest request. The original run owns PR feedback.');
             }
             let s = read('selection', 'selection', run.run_attempt);
             for (let n = run.run_attempt - 1; results.size && !s && n >= 1; --n) s = read('selection', 'selection', n);

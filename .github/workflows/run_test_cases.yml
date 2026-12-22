@@ -23,20 +23,139 @@ on:
 
 permissions: read-all
 
-# github.head_ref is only defined on pull_request events
-concurrency:
-  group: ${{ github.workflow }}-${{ github.actor }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
-
 env:
   PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
 
 jobs:
-  Win-RunTestCases:
-    if: |
-      contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
-      contains(github.event.comment.body, '@cocos-robot run test cases')
+  # Resolve the PR identity before queueing either self-hosted job. A smart request
+  # first passes the existing authorization checks and picks its actual plan.
+  Reserve-PR-Tests:
+    needs: Select-CCTest-Plan
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'pull_request' &&
+         contains(github.event.pull_request.body, '[X] needs automatic test cases check')) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+         (contains(github.event.comment.body, '@cocos-robot run test cases') ||
+          contains(github.event.comment.body, '@cocos-robot run-test-cases-custom') ||
+          (needs.Select-CCTest-Plan.result == 'success' && needs.Select-CCTest-Plan.outputs.windows == 'true'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+    # Serialize lookup + publication only. Do not cancel the owner or queue the
+    # duplicate behind a device job that might run for hours.
+    concurrency:
+      group: cctest-reserve-pr-${{ github.event.pull_request.number || github.event.issue.number }}
+      queue: max
+    outputs:
+      head: ${{ steps.reserve.outputs.head }}
+      standard: ${{ steps.reserve.outputs.standard }}
+      custom: ${{ steps.reserve.outputs.custom }}
+      smart: ${{ steps.reserve.outputs.smart }}
+    steps:
+      - name: Check active CCTest requests
+        id: reserve
+        uses: actions/github-script@v7
+        env:
+          STANDARD: ${{ github.event_name == 'pull_request' || contains(github.event.comment.body, '@cocos-robot run test cases') }}
+          CUSTOM: ${{ contains(github.event.comment.body, '@cocos-robot run-test-cases-custom') }}
+          SELECTION: ${{ needs.Select-CCTest-Plan.outputs.selection }}
+        with:
+          script: |
+            const { repo, runId } = context;
+            const number = context.issue.number;
+            const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number });
+            // issue_comment runs on the default branch. Never key it by github.sha.
+            const head = pr.head.sha;
+            const selected = process.env.SELECTION ? JSON.parse(process.env.SELECTION) : null;
+            if (pr.number !== number || !/^[a-f0-9]{40}$/.test(head) ||
+                (context.eventName === 'pull_request' && context.payload.pull_request.head.sha !== head) ||
+                (selected && (selected.pr !== number || selected.head !== head))) {
+              throw Error('PR revision changed before CCTest reservation.');
+            }
+            core.setOutput('head', head);
+            const actions = github.rest.actions;
+            // A comment may wait for a hosted runner or smart selection until the
+            // original finishes. Use the edit time for edited commands.
+            const { comment, pull_request } = context.payload;
+            const requested = process.env.GITHUB_RUN_ATTEMPT === '1'
+              ? Date.parse(comment?.updated_at || comment?.created_at || pull_request?.updated_at) : NaN;
+            const claim = async (kind, plan) => {
+              if (typeof plan !== 'string' || !/^[\w-]{1,64}$/.test(plan)) throw Error('Invalid CCTest plan');
+              const name = 'cctest-pr-' + number + '-' + head + '-' + plan;
+              // Artifact names identify candidates only. Check the owning run live,
+              // without downloading or executing any files from a fork.
+              const pages = github.paginate.iterator(actions.listArtifactsForRepo, { ...repo, name, per_page: 100 });
+              for await (const { data } of pages) {
+                for (const artifact of data) {
+                  const id = artifact.workflow_run?.id;
+                  if (artifact.expired || artifact.name !== name || !id || id === runId) continue;
+                  const { data: owner } = await actions.getWorkflowRun({ ...repo, run_id: id });
+                  if (owner.path !== '.github/workflows/run_test_cases.yml' ||
+                      !['pull_request', 'issue_comment'].includes(owner.event) ||
+                      (owner.event === 'pull_request' && owner.head_sha !== head)) continue;
+                  if (owner.status === 'completed' &&
+                      !(Date.parse(owner.created_at) <= requested && requested < Date.parse(owner.updated_at))) continue;
+                  const link = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + id;
+                  const message = plan + ' for PR #' + number + ' at ' + head.slice(0, 10) +
+                    ' already has a matching request. Skipping duplicate device jobs.';
+                  core.notice(message + ' ' + link);
+                  core.summary.addRaw(message + ' ').addLink('View original run', link).addEOL();
+                  return;
+                }
+              }
+              core.setOutput(kind, name);
+              return true;
+            };
+            const standard = process.env.STANDARD === 'true' && await claim('standard', 'PR-TEST');
+            const custom = process.env.CUSTOM === 'true' && await claim('custom', 'PR-TEST-DEFERRED');
+            const smart = selected && await claim('smart', selected.plan);
+            const accepted = standard || custom || smart;
+            if (!accepted) core.setOutput('duplicate', 'true');
+            const file = accepted ? 'request.txt' : 'skip-' + process.env.GITHUB_RUN_ATTEMPT + '.txt';
+            require('node:fs').writeFileSync(process.env.RUNNER_TEMP + '/' + file, head);
+            await core.summary.write();
 
+      - name: Register active PR test
+        if: steps.reserve.outputs.standard || steps.reserve.outputs.smart
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reserve.outputs.standard || steps.reserve.outputs.smart }}
+          path: ${{ runner.temp }}/request.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+
+      - name: Register active custom test
+        if: steps.reserve.outputs.custom
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reserve.outputs.custom }}
+          path: ${{ runner.temp }}/request.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+
+      - name: Identify a skipped request for PR feedback
+        if: steps.reserve.outputs.duplicate == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cctest-duplicate-${{ github.run_attempt }}.txt
+          path: ${{ runner.temp }}/skip-${{ github.run_attempt }}.txt
+          if-no-files-found: error
+          retention-days: 2
+
+  Win-RunTestCases:
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.standard != ''
+    # Only an admitted PR update can supersede an older automatic test.
+    concurrency:
+      group: cctest-win-${{ github.actor }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: self-hosted-win
 
     steps:
@@ -44,12 +163,17 @@ jobs:
         name: Parse Pull Request
         id: parse_pr
         uses: actions/github-script@v7
+        env:
+          REQUEST_HEAD: ${{ needs.Reserve-PR-Tests.outputs.head }}
         with:
           script: |
             const { data: pr } = await github.rest.pulls.get({
               ...context.repo,
               pull_number: context.issue.number,
             });
+            if (pr.head.sha !== process.env.REQUEST_HEAD) {
+              throw Error('PR revision changed while waiting for the CCTest runner.');
+            }
             const triggerTimestamp = context.payload.comment?.created_at || context.payload.pull_request?.updated_at;
             const triggerTime = Date.parse(triggerTimestamp);
             const prUpdatedTime = Date.parse(pr.updated_at);
@@ -198,9 +322,13 @@ jobs:
             commentwin.txt
 
   macOS-RunTestCases:
-    if: |
-      contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
-      contains(github.event.comment.body, '@cocos-robot run test cases')
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.standard != ''
+    concurrency:
+      group: cctest-mac-${{ github.actor }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: self-hosted-mac
 
     steps:
@@ -333,9 +461,10 @@ jobs:
 
 
   Win-RunTestCasesCustom:
-    if: |
-      contains(github.event.comment.body, '@cocos-robot run-test-cases-custom')
-
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.custom != ''
     runs-on: self-hosted-win
 
     steps:
@@ -442,8 +571,10 @@ jobs:
             commentwin.txt
 
   macOS-RunTestCasesCustom:
-    if: |
-      contains(github.event.comment.body, '@cocos-robot run-test-cases-custom')
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.custom != ''
     runs-on: self-hosted-mac
 
     steps:
@@ -553,7 +684,7 @@ jobs:
           path: |
             comment.txt
 
-  # Nightly, manual and @cocos-robot cctest only. The four original jobs above remain independent.
+  # Nightly, manual and @cocos-robot cctest only. Legacy requests skip plan selection.
   # CCTEST_WINDOWS_SMOKE_PLANS=["PLAN-A","PLAN-B"] lists published Windows plans.
   # An authorized comment requests both PR-TEST groups unless a compatible smoke plan covers the change.
   # CCTEST_COPILOT_ENABLED=true opts in to recommendations and failure triage.
@@ -1739,8 +1870,9 @@ jobs:
           exit 1
 
   CCTest-Smart-Test:
-    needs: Select-CCTest-Plan
+    needs: [Select-CCTest-Plan, Reserve-PR-Tests]
     if: >-
+      needs.Reserve-PR-Tests.outputs.smart != '' &&
       github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.windows == 'true' &&
       (needs.Select-CCTest-Plan.outputs.mode == 'smoke' || needs.Select-CCTest-Plan.outputs.mode == 'full')
     runs-on: self-hosted-win
@@ -1749,8 +1881,10 @@ jobs:
     steps: *windows_steps
 
   CCTest-Smart-macOS:
-    needs: Select-CCTest-Plan
-    if: github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.mode == 'full' && needs.Select-CCTest-Plan.outputs.macos == 'true'
+    needs: [Select-CCTest-Plan, Reserve-PR-Tests]
+    if: >-
+      needs.Reserve-PR-Tests.outputs.smart != '' &&
+      github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.mode == 'full' && needs.Select-CCTest-Plan.outputs.macos == 'true'
     runs-on: self-hosted-mac
     permissions: *test_permissions
     env: *case_env
