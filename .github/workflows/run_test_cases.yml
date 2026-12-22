@@ -54,6 +54,7 @@ jobs:
       head: ${{ steps.reserve.outputs.head }}
       base: ${{ steps.reserve.outputs.base }}
       ref: ${{ steps.reserve.outputs.ref }}
+      test_sha: ${{ steps.reserve.outputs.test_sha }}
       attempt: ${{ steps.reserve.outputs.attempt }}
       standard: ${{ steps.reserve.outputs.standard }}
       custom: ${{ steps.reserve.outputs.custom }}
@@ -86,14 +87,32 @@ jobs:
             core.setOutput('head', head);
             core.setOutput('base', base);
             core.setOutput('ref', ref);
+            // Smart selection already pinned the test repository. Resolve it once
+            // for legacy requests, before either platform can queue.
+            const testSha = selected ? selected.testSha : (await exec.getExecOutput('git', [
+              'ls-remote', '--exit-code', 'https://github.com/cocos/cocos-test-projects.git', 'refs/heads/' + ref,
+            ])).stdout.split(/\s/)[0];
+            if (typeof testSha !== 'string' || !sha.test(testSha)) throw Error('Invalid test project revision');
+            core.setOutput('test_sha', testSha);
+
+            // Match the verifier's smoke inputs, independent of script order or AI recommendations.
+            // Standard and smart full runs share PR-TEST only for the same test revision.
+            let smoke = null;
+            if (selected?.mode === 'smoke') {
+              const { index, platformId, expected, settings } = selected;
+              if (!index || platformId == null || !expected?.length || !settings) throw Error('Incomplete smoke selection');
+              const { buildJsonPath, needScreenshot, tag } = settings;
+              const scripts = [...expected].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+              smoke = [index, platformId, scripts, buildJsonPath, needScreenshot, tag];
+            }
             const attempt = process.env.GITHUB_RUN_ATTEMPT;
             core.setOutput('attempt', attempt);
             const actions = github.rest.actions;
             // Repository artifact searches require an exact name. Use one index per
-            // PR revision to find runs, then read immutable plan/attempt names only.
-            // Two target branches can share a SHA but use different scheduler versions.
-            // Keep slashes and other branch characters out of artifact names.
-            const target = require('node:crypto').createHash('sha256').update(JSON.stringify([base, ref])).digest('hex');
+            // set of frozen inputs to find runs, then read immutable plan/attempt names only.
+            // Hash the branch and plan details to keep artifact names safe and bounded.
+            const target = require('node:crypto').createHash('sha256')
+              .update(JSON.stringify([base, ref, testSha, smoke])).digest('hex');
             const key = 'cctest-pr-' + number + '-' + head + '-' + target;
             const index = key + '.txt';
             const runs = new Set();
@@ -324,20 +343,31 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - &checkout_test_projects_windows
+      - &checkout_test_projects
         name: Checkout test-projects
         env:
           PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          PINNED_TEST_SHA: ${{ needs.Reserve-PR-Tests.outputs.test_sha }}
         shell: bash
-        run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
-          CCTEST_PLUGINS="E:/pr-test/TestPlugin"
-          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
+        run: &checkout_pinned_project |
+          set -e
+          if [[ ! "$PINNED_TEST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Missing or invalid test project revision"
+            exit 1
           fi
-          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
+          if [ "$RUNNER_OS" = Windows ]; then
+            TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
+            CCTEST_PLUGINS="E:/pr-test/TestPlugin"
+          else
+            TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
+            CCTEST_PLUGINS="../../TestPlugin"
+          fi
+          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
+            git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
+          fi
+          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "$PINNED_TEST_SHA"
           TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
+          test "$TEST_PROJECTS_SHA" = "$PINNED_TEST_SHA"
           git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
           # Remove untracked assets left by previous test runs before switching commits.
           git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
@@ -345,7 +375,11 @@ jobs:
           echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
           rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
           mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          else
+            unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          fi
 
       - name: Run test cases
         timeout-minutes: 100
@@ -438,29 +472,8 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - &checkout_test_projects_macos
-        name: Checkout test-projects
-        env:
-          PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
-        shell: bash
-        run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
-          CCTEST_PLUGINS="../../TestPlugin"
-          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
-          fi
-          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
-          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
-          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
-          # Remove untracked assets left by previous test runs before switching commits.
-          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
-          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
-          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
-          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-      
+      - *checkout_test_projects
+
       - name: Run test cases
         timeout-minutes: 100
         id: run_test_cases
@@ -554,7 +567,7 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - *checkout_test_projects_windows
+      - *checkout_test_projects
 
       - name: Run test cases
         timeout-minutes: 100
@@ -644,7 +657,7 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - *checkout_test_projects_macos
+      - *checkout_test_projects
       
       - name: Run test cases
         timeout-minutes: 100
@@ -1125,6 +1138,7 @@ jobs:
               rules: [], ai: [], selected: [], gaps: [], suggested: '',
             };
             const save = async reason => {
+              result.testSha = await testRevision(pr.base.ref);
               // Prefer the latest complete nightly result for each requested group.
               if (result.ref === ref) {
                 try {
@@ -1154,10 +1168,9 @@ jobs:
               await core.summary.write();
             };
             // After authorization, an inconclusive selection must not leave the PR untested.
-            // Pin the same test project for both groups and recheck the PR in save().
+            // save() pins the same test project for both groups and rechecks the PR.
             const runFull = async reason => {
-              Object.assign(result, { mode: 'full', targets: ['windows', 'macos'], plan: 'PR-TEST',
-                index: '1,3,5', testSha: await testRevision(pr.base.ref) });
+              Object.assign(result, { mode: 'full', targets: ['windows', 'macos'], plan: 'PR-TEST', index: '1,3,5' });
               core.info('Running both PR-TEST groups for the selected PR revision (' + reason + ').');
               return save(reason);
             };
@@ -1267,7 +1280,8 @@ jobs:
             if (!result.rules.length || result.gaps.length) return runFull('gaps');
             const candidates = await Promise.all(plans.map(async id => {
               const p = await config(id).catch(() => null);
-              if (!p || p.platformId !== catalog.platformId || p.testScripts.length >= byName.size) return;
+              if (!p || p.platformId == null || p.platformId === '' ||
+                  p.platformId !== catalog.platformId || p.testScripts.length >= byName.size) return;
               const { buildJsonPath, needScreenshot, tag } = p;
               if (![buildJsonPath, needScreenshot].every(v => typeof v === 'string' && v.trim()) ||
                   typeof tag !== 'string') return;
@@ -1430,31 +1444,7 @@ jobs:
           PR_BASE_REF: ${{ fromJSON(env.SELECTION).ref }}
           PINNED_TEST_SHA: ${{ fromJSON(env.SELECTION).testSha }}
         shell: bash
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
-            CCTEST_PLUGINS="E:/pr-test/TestPlugin"
-          else
-            TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
-            CCTEST_PLUGINS="../../TestPlugin"
-          fi
-          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-            git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
-          fi
-          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "${PINNED_TEST_SHA:-refs/heads/$PR_BASE_REF}"
-          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
-          test -z "$PINNED_TEST_SHA" || test "$TEST_PROJECTS_SHA" = "$PINNED_TEST_SHA"
-          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
-          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
-          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
-          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
-          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          else
-            unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          fi
+        run: *checkout_pinned_project
 
       - &run_cases
         name: Run test cases

@@ -13,7 +13,7 @@ const main = jobs(workflow);
 const feedback = jobs('.github/workflows/run_test_cases_pr_comment.yml');
 const gate = main['Reserve-PR-Tests'];
 const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-const compile = step => new AsyncFunction('github', 'context', 'core', 'process', 'require', step.with.script);
+const compile = step => new AsyncFunction('github', 'context', 'core', 'process', 'require', 'exec', 'fetch', step.with.script);
 const reserve = compile(gate.steps.find(step => step.id === 'reserve'));
 
 // PR #531. Both devices checked out the same SHA, even though GitHub reports the
@@ -28,9 +28,23 @@ const after = '2026-12-22T05:56:01Z';
 const b1 = { sha: '1'.repeat(40), ref: 'v4.0.0' };
 const b2 = { ...b1, sha: '2'.repeat(40) };
 const retargeted = { ...b1, ref: 'release/v4' };
+const t1 = '3'.repeat(40), t2 = '4'.repeat(40);
+const smoke = {
+    mode: 'smoke', targets: ['windows'], index: '1', platformId: 'win',
+    expected: [['camera.test.ts', 'Camera', 0.01], ['camera-layout.test.ts', 'Layout', 0.02]],
+    settings: { buildJsonPath: 'win.json', needScreenshot: 'baseline', tag: 'release' },
+};
+
+function projectGit (ref, revision) {
+    return { async getExecOutput (command, args) {
+        assert.equal(command, 'git');
+        assert.deepEqual(args, ['ls-remote', '--exit-code', 'https://github.com/cocos/cocos-test-projects.git', 'refs/heads/' + ref]);
+        return { stdout: revision + '\trefs/heads/' + ref + '\n' };
+    } };
+}
 
 async function request (run, { owners = [], number = 531, sha = head, edited, plan, fail = false,
-    base = b1, selected = base, beforePublish = base } = {}) {
+    base = b1, selected = base, beforePublish = base, testSha = t1, inputs = {} } = {}) {
     const pr = { number, head: { sha }, base };
     let prReads = 0;
     const attempt = run.run_attempt || 1;
@@ -39,9 +53,10 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
         : { comment: { created_at: run.created_at, updated_at: edited } };
     const context = { repo: { owner: 'cocos', repo: 'cocos4' }, issue: { number }, runId: run.id,
         eventName: run.event, payload };
+    const config = plan === 'PR-TEST' ? { mode: 'full', targets: ['windows', 'macos'], index: '1,3,5' } : smoke;
     const env = { STANDARD: String(!plan), CUSTOM: String(plan === 'PR-TEST-DEFERRED'),
         SELECTION: plan && plan !== 'PR-TEST-DEFERRED'
-            ? JSON.stringify({ pr: number, head: sha, base: selected.sha, ref: selected.ref, plan }) : '',
+            ? JSON.stringify({ pr: number, head: sha, base: selected.sha, ref: selected.ref, plan, testSha, ...config, ...inputs }) : '',
         GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'cocos/cocos4',
         GITHUB_RUN_ATTEMPT: String(attempt), RUNNER_TEMP: '/mock' };
     const outputs = {}, files = {}, notices = [], reads = [];
@@ -78,7 +93,7 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
         if (id === 'node:crypto') return require(id);
         assert.equal(id, 'node:fs');
         return { writeFileSync (f, body) { files[f] = body; } };
-    });
+    }, env.SELECTION ? undefined : projectGit(base.ref, testSha));
     const name = outputs.standard || outputs.custom || outputs.smart;
     assert.equal(outputs.attempt, String(attempt));
     assert.equal(outputs.base, base.sha);
@@ -164,6 +179,88 @@ test('deduplicate identical plans, never suppress another PR, commit or plan', a
     assert.ok((await request(auto, { owners })).name);
 });
 
+test('smart full and smoke selections pin test-projects before reserving devices', async () => {
+    const select = compile(main['Select-CCTest-Plan'].steps.find(s => s.id === 'select'));
+    const pr = { number: 531, state: 'open', changed_files: 1, user: { login: 'author' },
+        head: { sha: head, repo: { id: 1 } }, base: { ...b1, repo: { id: 1 } } };
+    const context = { issue: { number: pr.number }, eventName: 'issue_comment', payload: {
+        action: 'created', issue: { pull_request: {} }, comment: { body: '@cocos-robot cctest', user: { login: 'reviewer' } },
+    } };
+    const github = {
+        rest: { pulls: { get: async () => ({ data: pr }) },
+            repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: 'write' } }) } },
+        paginate: async () => [{ filename: 'cocos/scene/camera.ts' }],
+    };
+    const config = platformId => async url => {
+        const planId = url.split('/').at(-2);
+        const testScripts = smoke.expected.map(([scriptName, cls, difference]) => ({ scriptName, classNames: [cls], difference }));
+        if (planId === 'PR-TEST') testScripts.push({ scriptName: 'other.test.ts', classNames: ['Other'], difference: 0 });
+        const platform = { platformName: 'windows', platformId, platformIndex: 1, testScripts, ...smoke.settings };
+        return { ok: true, json: async () => ({ planId, projectName: 'test-cases', platforms: [platform] }) };
+    };
+    for (const [plans, platformId, mode] of [
+        [[], 'win', 'full'], [['SMOKE'], 'win', 'smoke'], [['SMOKE'], undefined, 'full'],
+    ]) {
+        const outputs = {};
+        const core = { info () {}, setOutput: (key, value) => { outputs[key] = value; },
+            summary: { addHeading () { return this; }, addList () {}, write () {} } };
+        const env = { PLANS: JSON.stringify(plans), RUNNER_TEMP: '/mock' };
+        await select(github, context, core, { env }, () => ({ writeFileSync () {} }), projectGit(b1.ref, t2), config(platformId));
+        const selection = JSON.parse(outputs.selection);
+        assert.equal(selection.mode, mode);
+        assert.equal(selection.testSha, t2);
+        const reserved = await request(comment, { plan: selection.plan, inputs: selection });
+        assert.equal(reserved.outputs.test_sha, t2);
+    }
+});
+
+test('a new test-projects revision runs once across standard, smart and custom requests', async () => {
+    const second = { ...comment, id: comment.id + 1 };
+    const third = { ...comment, id: comment.id + 2 };
+    for (const plan of [undefined, 'PR-TEST', 'PR-TEST-DEFERRED', 'SMOKE']) {
+        const owner = await request(comment, { plan, testSha: t1 });
+        const fresh = await request(second, { plan, testSha: t2, owners: [owner] });
+        assert.ok(fresh.name, plan || 'standard');
+        assert.equal(fresh.outputs.test_sha, t2);
+        const repeat = await request(third, { plan, testSha: t2, owners: [owner, fresh] });
+        assert.equal(repeat.outputs.duplicate, 'true');
+        assert.deepEqual(repeat.reads, [[second.id, 1]]);
+    }
+    const legacy = await request(auto, { testSha: t1 });
+    const smart = await request(second, { plan: 'PR-TEST', testSha: t2, owners: [legacy] });
+    assert.ok(smart.outputs.smart);
+    assert.equal((await request(third, { testSha: t2, owners: [smart] })).outputs.duplicate, 'true');
+    assert.ok((await request(third, { testSha: t1, owners: [smart] })).outputs.standard);
+});
+
+test('smoke reservations compare the executed platform, scripts and settings, not recommendation metadata', async () => {
+    const owner = await request(comment, { plan: 'SMOKE' });
+    const again = inputs => request({ ...comment, id: comment.id + 1 }, { owners: [owner], plan: 'SMOKE', inputs });
+    const [camera, layout] = smoke.expected;
+    const { buildJsonPath, needScreenshot, tag } = smoke.settings;
+    const same = await again({ expected: [layout, camera], settings: { tag, needScreenshot, buildJsonPath },
+        aiStatus: 'fallback', reason: 'different recommendation' });
+    assert.equal(same.outputs.duplicate, 'true');
+    for (const change of [
+        { index: '2' }, { platformId: 'other' },
+        { expected: [...smoke.expected, ['sprite.test.ts', 'Sprite', 0]] },
+        { expected: [['new.test.ts', 'Camera', 0.01], layout] },
+        { expected: [['camera.test.ts', 'Other', 0.01], layout] },
+        { expected: [['camera.test.ts', 'Camera', 0.03], layout] },
+        ...Object.keys(smoke.settings).map(key => ({ settings: { ...smoke.settings, [key]: 'changed' } })),
+    ]) {
+        assert.ok((await again(change)).outputs.smart, JSON.stringify(change));
+    }
+});
+
+test('missing or malformed test-projects revisions cannot reserve device jobs', async () => {
+    for (const plan of [undefined, 'PR-TEST-DEFERRED', 'PR-TEST', 'SMOKE']) {
+        for (const testSha of ['', 'refs/heads/main']) {
+            await assert.rejects(request(comment, { plan, testSha }), /Invalid test project revision/);
+        }
+    }
+});
+
 test('a queued H+B1 admits H+B2 once, including across automatic and smart full requests', async () => {
     for (const plan of ['PR-TEST', 'SMOKE', undefined, 'PR-TEST-DEFERRED']) {
         const queued = await request(comment, { plan, base: b1 });
@@ -193,6 +290,22 @@ test('reject a stale smart selection or a target change during reservation', asy
             await assert.rejects(request(comment, { plan, beforePublish: target }), /changed during/);
         }
     }
+});
+
+test('all six PR jobs fetch the pinned test-projects revision without a moving branch fallback', () => {
+    assert.equal(gate.outputs.test_sha, '${{ steps.reserve.outputs.test_sha }}');
+    let checked = 0;
+    for (const [name, job] of Object.entries(main)) {
+        if (![job.needs].flat().includes('Reserve-PR-Tests')) continue;
+        const step = job.steps.find(s => s.name === 'Checkout test-projects');
+        assert.equal(step.env.PINNED_TEST_SHA, name.startsWith('CCTest-Smart-')
+            ? '${{ fromJSON(env.SELECTION).testSha }}' : '${{ needs.Reserve-PR-Tests.outputs.test_sha }}');
+        assert.ok(step.run.includes('fetch --no-tags origin "$PINNED_TEST_SHA"'));
+        assert.ok(step.run.includes('test "$TEST_PROJECTS_SHA" = "$PINNED_TEST_SHA"'));
+        assert.ok(!step.run.includes('refs/heads/'));
+        checked++;
+    }
+    assert.equal(checked, 6);
 });
 
 test('all six PR jobs reject a moved base while queued and check out the admitted SHA', async () => {
