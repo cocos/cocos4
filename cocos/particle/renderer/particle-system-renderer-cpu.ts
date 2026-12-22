@@ -501,7 +501,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         const trailModule = ps._trailModule;
         const trailEnable = trailModule && trailModule.enable;
         if (trailEnable) {
-            trailModule.update();
+            trailModule.update(dt, mat);
         }
 
         const collision = ps.collisionModule;
@@ -656,10 +656,13 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     }
 
     public override updateWorldTransform (pass?: Pass): void {
-        super.updateWorldTransform(pass);
-        // The component refreshes eligibility after late transforms, even while playback is paused.
-        if (!USE_PARTICLE_BATCH || pass || !this._model || !this._particleSystem) return;
         const ps = this._particleSystem;
+        const trail = ps?._trailModule;
+        // A world-space birth uses the current emitter inverse, even after simulation.
+        const transform = !pass && trail?.enable ? trail.updateRenderTransform(this._eventOrigins.size === 0) : undefined;
+        super.updateWorldTransform(pass, transform);
+        // The component refreshes eligibility after late transforms, even while playback is paused.
+        if (!USE_PARTICLE_BATCH || pass || !this._model || !ps) return;
         const group = ps.drawBatchGroup;
         const material = group && (ps.getMaterialInstance(0) || this._defaultMat);
         const builtin = material && builtinResMgr.get<Material>('default-particle-material');

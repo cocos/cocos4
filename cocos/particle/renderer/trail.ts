@@ -26,6 +26,8 @@ import { ccclass, tooltip, displayOrder, type, serializable, range } from 'cc.de
 import { Material } from '../../asset/assets/material';
 import { RenderingSubMesh } from '../../asset/assets/rendering-sub-mesh';
 import { director } from '../../game/director';
+import type { Animation } from '../../animation/animation-component';
+import type { AnimationManager } from '../../animation/animation-manager';
 import { AttributeName, BufferUsageBit, Format, FormatInfos, MemoryUsageBit, PrimitiveMode,
     Device, Attribute, BufferInfo } from '../../gfx';
 import { Color, Mat4, toRadian, Vec3, Pool, warnID, cclegacy } from '../../core';
@@ -44,6 +46,7 @@ const DIRECTION_THRESHOLD = Math.cos(toRadian(100));
 
 const _temp_trailEle = { position: new Vec3(), velocity: new Vec3() } as ITrailElement;
 const _tempTransform = new Mat4();
+const _noArgs: never[] = [];
 const _temp_vec3 = new Vec3();
 const _temp_vec3_1 = new Vec3();
 const _temp_color = new Color();
@@ -348,6 +351,9 @@ export default class TrailModule {
     private _needTransform = false;
     private _material: Material | null = null;
     private _psTransform = new Mat4();
+    private _orbitPending = false;
+    private _orbitFrame = -1;
+    private _orbitTransform: Mat4 | null = null;
     private _headTransform = new Mat4();
     private _headTransformDirty = false;
     private _iaVertCount = 0;
@@ -458,6 +464,8 @@ export default class TrailModule {
             this._trailSegments?.free(trail);
         }
         this._particleTrail.clear();
+        this._orbitPending = false;
+        this._orbitFrame = -1;
         this._headTransformDirty = false;
         this.vbOffset = 0;
         this.ibOffset = 0;
@@ -474,30 +482,81 @@ export default class TrailModule {
         }
     }
 
-    public update (): void {
-        this._trailLifetime = this.lifeTime.evaluate(this._particleSystem!.time, 1)!;
-        if (this.space === ParticleSpace.World && this._particleSystem!.simulationSpace === ParticleSpace.Local) {
-            this._needTransform = true;
-            this._particleSystem!.getParticleWorldMatrix(this._psTransform);
-        } else {
-            this._needTransform = false;
+    private _usesParticleMatrix (material?: Material | null): boolean {
+        // Legacy passes use cc_matWorld, including the scale of every ancestor.
+        const ps = this._particleSystem!;
+        if (ps.scaleSpace !== ParticleSpace.Local) return false;
+        const passes = (material ?? ps.getMaterialInstance(0) ?? ps.processor.getDefaultMaterial())?.passes;
+        if (!passes?.length) return false;
+        for (const pass of passes) {
+            if (!pass.getHandle('particleWorldMatrix') || !pass.getHandle('particleTransformParams')) return false;
         }
+        return true;
     }
 
-    public updateRenderTransform (): void {
-        if (!this._needTransform || !this._particleTrail.size) return;
-        // Only the live head follows the emitter after animation. History keeps its simulation-time positions.
-        const transform = this._particleSystem!.getParticleWorldMatrix(_tempTransform);
+    public update (dt = 0, material: Material | null = null): void {
+        const ps = this._particleSystem!;
+        this._trailLifetime = this.lifeTime.evaluate(ps.time, 1)!;
+        this._needTransform = this.space === ParticleSpace.World && ps.simulationSpace === ParticleSpace.Local;
+        this._orbitPending = false;
+        this._orbitFrame = -1;
+        if (!this._needTransform) return;
+        if (!this._usesParticleMatrix(material)) {
+            ps.node.getWorldMatrix(this._psTransform);
+            return;
+        }
+        ps.getParticleWorldMatrix(this._psTransform);
+        // A particle fixed at an offset emitter traces the parent's rotation.
+        // Extending this arc to the next animation pose adds an unsampled chord.
+        const node = ps.node;
+        if (dt <= 0 || ps.drawBatchGroup || !ps.getParticleCount() || Vec3.strictEquals(node.position, Vec3.ZERO)) return;
+        // Animation is optional in builds with feature stripping.
+        const animationType = cclegacy.Animation as typeof Animation | undefined;
+        const pivot = animationType && node.parent?.getComponent(animationType);
+        if (!pivot?.enabledInHierarchy) return;
+        const animation = director.getSystem(cclegacy.AnimationManager.ID as string) as AnimationManager | undefined;
+        if (!animation?.animationStates.some((state) => state._timeScaleSource === pivot && !state.isMotionless)) return;
+        Mat4.fromRTS(this._orbitTransform ??= new Mat4(), node.rotation, node.position, node.scale);
+        this._orbitPending = true;
+        animation.pushDelayEvent(this._recordOrbit, this, _noArgs);
+    }
+
+    private _recordOrbit (): void {
+        if (!this._orbitPending) return;
+        this._orbitPending = false;
+        const ps = this._particleSystem!;
+        const node = ps.node;
+        if (node.parent?.hasChangedFlags !== TransformBit.ROTATION) return;
+        // Only the pivot may rotate. The emitter can also have its own tracks.
+        Mat4.fromRTS(_tempTransform, node.rotation, node.position, node.scale);
+        if (!Mat4.strictEquals(this._orbitTransform!, _tempTransform)) return;
+        ps.getParticleWorldMatrix(this._orbitTransform!);
+        this._orbitFrame = director.getTotalFrames();
+    }
+
+    /** @engineInternal */
+    public updateRenderTransform (allowOrbit = true): Mat4 | undefined {
+        if (!this._needTransform) return undefined;
+        const ps = this._particleSystem!;
+        const useParticleMatrix = this._usesParticleMatrix();
+        let transform = useParticleMatrix ? ps.getParticleWorldMatrix(_tempTransform) : ps.node.getWorldMatrix(_tempTransform);
+        // Any later script or physics movement takes precedence over the orbit.
+        if (this._orbitFrame === director.getTotalFrames() && allowOrbit && useParticleMatrix
+            && !ps.drawBatchGroup && ps.isPlaying && Mat4.strictEquals(transform, this._orbitTransform!)) {
+            transform = this._psTransform;
+        }
         if (!Mat4.strictEquals(this._headTransform, transform)) {
             Mat4.copy(this._headTransform, transform);
             this._headTransformDirty = true;
         }
+        return useParticleMatrix ? this._headTransform : undefined;
     }
 
     public animate (p: Particle, scaledDt: number): void {
         if (!this._trailSegments) {
             return;
         }
+        if (this._orbitPending && !Vec3.strictEquals(p.position, Vec3.ZERO)) this._orbitPending = false;
 
         if (p.loopCount > p.lastLoop) {
             if (p.trailDelay > 1) {

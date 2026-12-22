@@ -821,8 +821,13 @@ export class ParticleSystem extends ModelRenderer {
     }
 
     public set trailModule (val) {
-        if (!val) return;
+        if (!val || val === this._trailModule) return;
+        this._trailModule?.onDisable();
         this._trailModule = val;
+        if (this.processor && val.inited && val.enable && !this.renderer.useGPU) {
+            this.processor.updateTrailMaterial();
+            if (this.enabledInHierarchy && !this._isCulled) val.onEnable();
+        }
     }
 
     // particle system renderer
@@ -1387,7 +1392,6 @@ export class ParticleSystem extends ModelRenderer {
     private _updateRenderTransform (): void {
         // Animation and lateUpdate have finished, and the scene has yet to upload material uniforms.
         this.processor.updateWorldTransform();
-        if (this._trailModule?.enable) this._trailModule.updateRenderTransform();
     }
 
     protected beforeRender (): void {
