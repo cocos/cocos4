@@ -657,10 +657,11 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
 
     public override updateWorldTransform (pass?: Pass): void {
         const ps = this._particleSystem;
-        const trail = ps?._trailModule;
-        // A world-space birth uses the current emitter inverse, even after simulation.
-        const transform = !pass && trail?.enable ? trail.updateRenderTransform(this._eventOrigins.size === 0) : undefined;
+        // Only BEFORE_DRAW supplies the final transform. Simulation updates individual passes earlier.
+        const trail = pass ? null : ps?._trailModule;
+        const transform = trail?.enable && ps?.scaleSpace === ParticleSpace.Local ? ps.getParticleWorldMatrix(_tempWorldTrans) : undefined;
         super.updateWorldTransform(pass, transform);
+        if (trail?.enable) trail.updateRenderTransform(transform);
         // The component refreshes eligibility after late transforms, even while playback is paused.
         if (!USE_PARTICLE_BATCH || pass || !this._model || !ps) return;
         const group = ps.drawBatchGroup;
