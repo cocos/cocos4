@@ -499,11 +499,11 @@ void Batcher2d::generateBatch(RenderEntity* entity, RenderDrawInfo* drawInfo) {
             _currMeshBuffer = nullptr;
             return;
         }
-        indexCount = currMeshBuffer->getIndexOffset() - _indexStart;
 
         currMeshBuffer->setDirty(true);
 
         ia = currMeshBuffer->requireFreeIA(getDevice());
+        indexCount = currMeshBuffer->getIndexOffset() - _indexStart;
         if (ia == nullptr) {
             _currMeshBuffer = nullptr;
             return;
