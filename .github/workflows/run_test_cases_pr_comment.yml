@@ -56,8 +56,12 @@ jobs:
           script: |
             const fs = require('fs');
             // A previous attempt can still have pr.txt and comment files in this run.
-            if (fs.existsSync('./artifacts/skip-' + context.payload.workflow_run.run_attempt + '.txt')) {
+            const attempt = context.payload.workflow_run.run_attempt;
+            if (fs.existsSync('./artifacts/skip-' + attempt + '.txt')) {
               return core.notice('Duplicate CCTest request. The original run owns PR feedback.');
+            }
+            if (attempt > 1 && !fs.existsSync('./artifacts/reserved-' + attempt + '.txt')) {
+              return core.notice('No current CCTest reservation. Rerun from Reserve-PR-Tests or post a fresh PR command.');
             }
             const pr = Number(fs.readFileSync('./artifacts/pr.txt', 'utf8'));
             core.exportVariable('PR_NUMBER', pr);
@@ -147,6 +151,9 @@ jobs:
               return core.notice('Duplicate CCTest request. The original run owns PR feedback.');
             }
             let s = read('selection', 'selection', run.run_attempt);
+            if (!s && !results.size && run.run_attempt > 1) {
+              return core.notice('No current CCTest results. Post a fresh CCTest command on the PR.');
+            }
             for (let n = run.run_attempt - 1; results.size && !s && n >= 1; --n) s = read('selection', 'selection', n);
             const full = s?.mode === 'full';
             const reason = new Map([

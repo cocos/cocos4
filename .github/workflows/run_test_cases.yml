@@ -51,6 +51,7 @@ jobs:
       queue: max
     outputs:
       head: ${{ steps.reserve.outputs.head }}
+      attempt: ${{ steps.reserve.outputs.attempt }}
       standard: ${{ steps.reserve.outputs.standard }}
       custom: ${{ steps.reserve.outputs.custom }}
       smart: ${{ steps.reserve.outputs.smart }}
@@ -76,45 +77,74 @@ jobs:
               throw Error('PR revision changed before CCTest reservation.');
             }
             core.setOutput('head', head);
+            const attempt = process.env.GITHUB_RUN_ATTEMPT;
+            core.setOutput('attempt', attempt);
             const actions = github.rest.actions;
+            // Repository artifact searches require an exact name. Use one index per
+            // PR revision to find runs, then read immutable plan/attempt names only.
+            const key = 'cctest-pr-' + number + '-' + head;
+            const index = key + '.txt';
+            const runs = new Set();
+            const pages = github.paginate.iterator(actions.listArtifactsForRepo, { ...repo, name: index, per_page: 100 });
+            for await (const { data } of pages) {
+              for (const artifact of data) {
+                const id = artifact.workflow_run?.id;
+                if (!artifact.expired && artifact.name === index && id && id !== runId) runs.add(id);
+              }
+            }
             // A comment may wait for a hosted runner or smart selection until the
             // original finishes. Use the edit time for edited commands.
             const { comment, pull_request } = context.payload;
-            const requested = process.env.GITHUB_RUN_ATTEMPT === '1'
+            const requested = attempt === '1'
               ? Date.parse(comment?.updated_at || comment?.created_at || pull_request?.updated_at) : NaN;
-            const claim = async (kind, plan) => {
-              if (typeof plan !== 'string' || !/^[\w-]{1,64}$/.test(plan)) throw Error('Invalid CCTest plan');
-              const name = 'cctest-pr-' + number + '-' + head + '-' + plan;
-              // Artifact names identify candidates only. Check the owning run live,
-              // without downloading or executing any files from a fork.
-              const pages = github.paginate.iterator(actions.listArtifactsForRepo, { ...repo, name, per_page: 100 });
-              for await (const { data } of pages) {
-                for (const artifact of data) {
-                  const id = artifact.workflow_run?.id;
-                  if (artifact.expired || artifact.name !== name || !id || id === runId) continue;
-                  const { data: owner } = await actions.getWorkflowRun({ ...repo, run_id: id });
-                  if (owner.path !== '.github/workflows/run_test_cases.yml' ||
-                      !['pull_request', 'issue_comment'].includes(owner.event) ||
-                      (owner.event === 'pull_request' && owner.head_sha !== head)) continue;
-                  if (owner.status === 'completed' &&
-                      !(Date.parse(owner.created_at) <= requested && requested < Date.parse(owner.updated_at))) continue;
-                  const link = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY + '/actions/runs/' + id;
-                  const message = plan + ' for PR #' + number + ' at ' + head.slice(0, 10) +
-                    ' already has a matching request. Skipping duplicate device jobs.';
-                  core.notice(message + ' ' + link);
-                  core.summary.addRaw(message + ' ').addLink('View original run', link).addEOL();
-                  return;
+            async function* reservations(plan) {
+              const prefix = key + '-' + plan + '.';
+              for (const id of runs) {
+                const params = { ...repo, run_id: id };
+                const artifacts = github.paginate.iterator(actions.listWorkflowRunArtifacts, { ...params, per_page: 100 });
+                for await (const { data } of artifacts) {
+                  for (const artifact of data) {
+                    if (artifact.expired || !artifact.name.startsWith(prefix)) continue;
+                    const suffix = artifact.name.slice(prefix.length);
+                    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(Number(suffix))) continue;
+                    // A rerun may have selected a different plan. Never apply the
+                    // latest run status to a marker published by an older attempt.
+                    const { data: owner } = await actions.getWorkflowRunAttempt({ ...params, attempt_number: Number(suffix) });
+                    if (owner.run_attempt !== Number(suffix) || owner.path !== '.github/workflows/run_test_cases.yml' ||
+                        !['pull_request', 'issue_comment'].includes(owner.event) ||
+                        (owner.event === 'pull_request' && owner.head_sha !== head)) continue;
+                    yield owner;
+                  }
                 }
               }
-              core.setOutput(kind, name);
+            }
+            const claim = async (kind, plan) => {
+              if (typeof plan !== 'string' || !/^[\w-]{1,64}$/.test(plan)) throw Error('Invalid CCTest plan');
+              for await (const owner of reservations(plan)) {
+                const start = owner.run_attempt === 1 ? owner.created_at : owner.run_started_at || owner.created_at;
+                if (owner.status === 'completed' &&
+                    !(Date.parse(start) <= requested && requested < Date.parse(owner.updated_at))) continue;
+                const link = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY +
+                  '/actions/runs/' + owner.id + '/attempts/' + owner.run_attempt;
+                const message = plan + ' for PR #' + number + ' at ' + head.slice(0, 10) +
+                  ' already has a matching request. Skipping duplicate device jobs.';
+                core.notice(message + ' ' + link);
+                core.summary.addRaw(message + ' ').addLink('View original attempt', link).addEOL();
+                return;
+              }
+              core.setOutput(kind, key + '-' + plan + '.' + attempt);
               return true;
             };
             const standard = process.env.STANDARD === 'true' && await claim('standard', 'PR-TEST');
             const custom = process.env.CUSTOM === 'true' && await claim('custom', 'PR-TEST-DEFERRED');
             const smart = selected && await claim('smart', selected.plan);
             const accepted = standard || custom || smart;
-            if (!accepted) core.setOutput('duplicate', 'true');
-            const file = accepted ? 'request.txt' : 'skip-' + process.env.GITHUB_RUN_ATTEMPT + '.txt';
+            if (accepted) {
+              core.setOutput('index', index);
+              core.summary.addRaw('Device jobs require a reservation from this attempt. To retry, post a fresh PR command ' +
+                'or rerun from Reserve-PR-Tests. Fork smart tests require a fresh comment.');
+            } else core.setOutput('duplicate', 'true');
+            const file = (accepted ? 'reserved-' : 'skip-') + attempt + '.txt';
             require('node:fs').writeFileSync(process.env.RUNNER_TEMP + '/' + file, head);
             await core.summary.write();
 
@@ -123,9 +153,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.reserve.outputs.standard || steps.reserve.outputs.smart }}
-          path: ${{ runner.temp }}/request.txt
+          path: ${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt
           if-no-files-found: error
-          overwrite: true
           retention-days: 2
 
       - name: Register active custom test
@@ -133,7 +162,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.reserve.outputs.custom }}
-          path: ${{ runner.temp }}/request.txt
+          path: ${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Publish PR revision index after registering plans
+        if: steps.reserve.outputs.index
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reserve.outputs.index }}
+          path: ${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt
           if-no-files-found: error
           overwrite: true
           retention-days: 2
@@ -151,6 +189,7 @@ jobs:
     needs: Reserve-PR-Tests
     if: >-
       !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
       needs.Reserve-PR-Tests.outputs.standard != ''
     # Only an admitted PR update can supersede an older automatic test.
     concurrency:
@@ -165,8 +204,12 @@ jobs:
         uses: actions/github-script@v7
         env:
           REQUEST_HEAD: ${{ needs.Reserve-PR-Tests.outputs.head }}
+          REQUEST_ATTEMPT: ${{ needs.Reserve-PR-Tests.outputs.attempt }}
         with:
           script: |
+            if (!process.env.REQUEST_ATTEMPT || process.env.REQUEST_ATTEMPT !== process.env.GITHUB_RUN_ATTEMPT) {
+              throw Error('Stale CCTest reservation. Rerun from Reserve-PR-Tests or post a fresh PR command.');
+            }
             const { data: pr } = await github.rest.pulls.get({
               ...context.repo,
               pull_number: context.issue.number,
@@ -325,6 +368,7 @@ jobs:
     needs: Reserve-PR-Tests
     if: >-
       !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
       needs.Reserve-PR-Tests.outputs.standard != ''
     concurrency:
       group: cctest-mac-${{ github.actor }}-${{ github.event.pull_request.number || github.run_id }}
@@ -464,6 +508,7 @@ jobs:
     needs: Reserve-PR-Tests
     if: >-
       !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
       needs.Reserve-PR-Tests.outputs.custom != ''
     runs-on: self-hosted-win
 
@@ -574,6 +619,7 @@ jobs:
     needs: Reserve-PR-Tests
     if: >-
       !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
       needs.Reserve-PR-Tests.outputs.custom != ''
     runs-on: self-hosted-mac
 
@@ -1376,6 +1422,9 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
+            if (!process.env.REQUEST_ATTEMPT || process.env.REQUEST_ATTEMPT !== process.env.GITHUB_RUN_ATTEMPT) {
+              throw Error('Stale CCTest reservation. Post a fresh CCTest command on the PR.');
+            }
             const s = JSON.parse(process.env.SELECTION);
             const { comment } = context.payload;
             const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
@@ -1872,20 +1921,24 @@ jobs:
   CCTest-Smart-Test:
     needs: [Select-CCTest-Plan, Reserve-PR-Tests]
     if: >-
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
       needs.Reserve-PR-Tests.outputs.smart != '' &&
       github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.windows == 'true' &&
       (needs.Select-CCTest-Plan.outputs.mode == 'smoke' || needs.Select-CCTest-Plan.outputs.mode == 'full')
     runs-on: self-hosted-win
     permissions: *test_permissions
-    env: *case_env
+    env: &smart_env
+      SELECTION: ${{ needs.Select-CCTest-Plan.outputs.selection }}
+      REQUEST_ATTEMPT: ${{ needs.Reserve-PR-Tests.outputs.attempt }}
     steps: *windows_steps
 
   CCTest-Smart-macOS:
     needs: [Select-CCTest-Plan, Reserve-PR-Tests]
     if: >-
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
       needs.Reserve-PR-Tests.outputs.smart != '' &&
       github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.mode == 'full' && needs.Select-CCTest-Plan.outputs.macos == 'true'
     runs-on: self-hosted-mac
     permissions: *test_permissions
-    env: *case_env
+    env: *smart_env
     steps: *macos_steps

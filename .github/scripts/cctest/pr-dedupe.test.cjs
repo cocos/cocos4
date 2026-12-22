@@ -28,6 +28,7 @@ const after = '2026-12-22T05:56:01Z';
 
 async function request (run, { owners = [], number = 531, sha = head, edited, plan, fail = false } = {}) {
     const pr = { number, head: { sha } };
+    const attempt = run.run_attempt || 1;
     const payload = run.event === 'pull_request'
         ? { pull_request: { head: { sha: run.head_sha }, updated_at: run.created_at } }
         : { comment: { created_at: run.created_at, updated_at: edited } };
@@ -36,30 +37,42 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
     const env = { STANDARD: String(!plan), CUSTOM: String(plan === 'PR-TEST-DEFERRED'),
         SELECTION: plan && plan !== 'PR-TEST-DEFERRED' ? JSON.stringify({ pr: number, head: sha, plan }) : '',
         GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'cocos/cocos4',
-        GITHUB_RUN_ATTEMPT: '1', RUNNER_TEMP: '/mock' };
-    const outputs = {}, files = {}, notices = [];
+        GITHUB_RUN_ATTEMPT: String(attempt), RUNNER_TEMP: '/mock' };
+    const outputs = {}, files = {}, notices = [], reads = [];
     const summary = { addRaw () { return this; }, addLink () { return this; }, addEOL () {}, write () {} };
     const core = { summary, notice: msg => notices.push(msg), setOutput: (key, value) => { outputs[key] = value; } };
     const actions = {
         listArtifactsForRepo () {},
-        getWorkflowRun: async params => ({ data: owners.find(o => o.id === params.run_id) }),
+        listWorkflowRunArtifacts () {},
+        async getWorkflowRunAttempt ({ run_id, attempt_number }) {
+            reads.push([run_id, attempt_number]);
+            const data = owners.find(o => o.id === run_id && o.run_attempt === attempt_number);
+            assert.ok(data, 'No reservation for this attempt');
+            return { data };
+        },
     };
     const github = {
         rest: { pulls: { get: async () => ({ data: pr }) }, actions },
-        paginate: { async *iterator (method, { name }) {
-            assert.equal(method, actions.listArtifactsForRepo);
+        paginate: { async *iterator (method, { name, run_id }) {
             if (fail) throw Error('Actions unavailable');
             // Exercise pagination, including an empty page before a matching owner.
             yield { data: [] };
-            for (const owner of owners.filter(o => o.name === name)) {
-                yield { data: [{ name, workflow_run: { id: owner.id } }] };
+            if (method === actions.listArtifactsForRepo) {
+                const ids = new Set(owners.filter(o => o.outputs.index === name).map(o => o.id));
+                for (const id of ids) yield { data: [{ name, workflow_run: { id } }] };
+            } else {
+                assert.equal(method, actions.listWorkflowRunArtifacts);
+                for (const o of owners.filter(o => o.id === run_id && o.name)) {
+                    yield { data: [{ name: o.name, expired: o.expired }] };
+                }
             }
         } },
     };
     await reserve(github, context, core, { env }, () => ({ writeFileSync (f, body) { files[f] = body; } }));
     const name = outputs.standard || outputs.custom || outputs.smart;
-    assert.equal(files[name ? '/mock/request.txt' : '/mock/skip-1.txt'], sha);
-    return { ...run, name, outputs, notices, status: 'queued' };
+    assert.equal(outputs.attempt, String(attempt));
+    assert.equal(files['/mock/' + (name ? 'reserved-' : 'skip-') + attempt + '.txt'], sha);
+    return { ...run, run_attempt: attempt, name, outputs, notices, reads, status: 'queued' };
 }
 
 test('serialize only PR reservations and gate every PR runner', () => {
@@ -80,7 +93,8 @@ test('serialize only PR reservations and gate every PR runner', () => {
 
 test('#1616 owns both platforms, #1617 points back to it even during a partial queue', async () => {
     const owner = await request(auto);
-    assert.equal(owner.name, 'cctest-pr-531-' + head + '-PR-TEST');
+    assert.equal(owner.outputs.index, 'cctest-pr-531-' + head + '.txt');
+    assert.equal(owner.name, 'cctest-pr-531-' + head + '-PR-TEST.1');
     for (const status of ['queued', 'in_progress', 'waiting', 'pending']) {
         const second = await request(comment, { owners: [{ ...owner, status }] });
         assert.equal(second.name, undefined);
@@ -108,7 +122,7 @@ test('deduplicate identical plans, never suppress another PR, commit or plan', a
     assert.equal((await request(comment, { owners, plan: 'PR-TEST' })).outputs.duplicate, 'true');
     for (const plan of ['PR-TEST-DEFERRED', 'SMOKE']) {
         const other = await request(comment, { owners, plan });
-        assert.ok(other.name.endsWith('-' + plan));
+        assert.ok(other.name.endsWith('-' + plan + '.1'));
         assert.equal((await request({ ...comment, id: comment.id + 1 }, { owners: [other], plan })).name, undefined);
     }
     assert.ok((await request(comment, { owners, number: 532 })).name);
@@ -117,12 +131,98 @@ test('deduplicate identical plans, never suppress another PR, commit or plan', a
     assert.ok((await request(auto, { owners })).name);
 });
 
+test('reruns replace only the lookup index and preserve plan markers for earlier attempts', () => {
+    const uploads = gate.steps.filter(s => s.uses.startsWith('actions/upload-artifact'));
+    const index = uploads.find(s => s.with.name === '${{ steps.reserve.outputs.index }}');
+    assert.equal(index.with.overwrite, true);
+    const markers = uploads.filter(s => /outputs\.(standard|smart|custom)/.test(s.with.name));
+    assert.equal(markers.length, 2);
+    for (const step of markers) {
+        assert.ok(uploads.indexOf(step) < uploads.indexOf(index));
+        assert.ok(!step.with.overwrite);
+        assert.equal(step.with.path, index.with.path);
+    }
+    assert.equal(index.with.path, '${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt');
+});
+
+test('a failed-job rerun cannot reuse a previous reservation on any of the six PR jobs', async () => {
+    assert.equal(gate.outputs.attempt, '${{ steps.reserve.outputs.attempt }}');
+    let checked = 0;
+    for (const [name, job] of Object.entries(main)) {
+        if (![job.needs].flat().includes('Reserve-PR-Tests')) continue;
+        const smart = name.startsWith('CCTest-Smart-');
+        const plan = smart ? 'PR-TEST' : name.endsWith('Custom') ? 'PR-TEST-DEFERRED' : undefined;
+        const a = await request(comment, { plan });
+        const b = await request({ ...comment, id: comment.id + 1, created_at: after }, { plan,
+            owners: [{ ...a, status: 'completed', conclusion: 'failure', updated_at: auto.updated_at }] });
+        assert.ok(b.name);
+        const rerun = { ...comment, run_attempt: 2 };
+        const retry = await request(rerun, { plan, owners: [b] });
+        assert.equal(retry.outputs.duplicate, 'true', 'rerunning the reservation must detect B');
+
+        // A partial rerun retains the successful upstream outputs of attempt 1.
+        const evaluate = new Function('github', 'needs', 'cancelled',
+            'return (' + job.if.replace(/needs\.([\w-]+)/g, 'needs["$1"]') + ')');
+        const eligible = outputs => evaluate({ run_attempt: '2', event_name: 'issue_comment' }, {
+            'Reserve-PR-Tests': { result: 'success', outputs: { standard: '', smart: '', custom: '', ...outputs } },
+            'Select-CCTest-Plan': { outputs: { mode: 'full', windows: 'true', macos: 'true' } },
+        }, () => false);
+        assert.equal(eligible(a.outputs), false, name);
+        assert.equal(eligible(retry.outputs), false, name);
+        const fresh = await request(rerun, { plan, owners: [{ ...b, status: 'completed' }] });
+        assert.equal(eligible(fresh.outputs), true, name);
+        const step = job.steps.find(s => s.id === 'parse_pr' || s.name === 'Check the requested PR revision');
+        assert.equal((smart ? job : step).env.REQUEST_ATTEMPT, '${{ needs.Reserve-PR-Tests.outputs.attempt }}');
+        for (const REQUEST_ATTEMPT of ['1', '']) {
+            const env = { REQUEST_ATTEMPT, GITHUB_RUN_ATTEMPT: '2' };
+            await assert.rejects(compile(step)({}, {}, {}, { env }), /Stale CCTest reservation.*fresh/);
+        }
+        checked++;
+    }
+    assert.equal(checked, 6);
+});
+
+test('a full-to-smoke rerun blocks only smoke while the first attempt is complete', async () => {
+    const full = { ...await request(comment, { plan: 'PR-TEST' }), status: 'completed', updated_at: auto.updated_at };
+    const smoke = await request({ ...comment, run_attempt: 2 }, { plan: 'SMOKE', owners: [full] });
+    const owners = [full, { ...smoke, status: 'in_progress' }];
+    const fresh = { ...comment, id: comment.id + 1, created_at: after };
+    const regular = await request(fresh, { owners });
+    assert.equal(regular.outputs.standard, full.name);
+    assert.deepEqual(regular.reads, [[comment.id, 1]]);
+    const duplicate = await request(fresh, { owners, plan: 'SMOKE' });
+    assert.equal(duplicate.outputs.duplicate, 'true');
+    assert.deepEqual(duplicate.reads, [[comment.id, 2]]);
+    assert.match(duplicate.notices[0], /\/attempts\/2$/);
+});
+
+test('a delayed comment matches only the time window of the attempt that ran its plan', async () => {
+    const first = { ...await request(auto), status: 'completed' };
+    const second = { ...await request({ ...auto, run_attempt: 2 }), status: 'completed',
+        run_started_at: '2026-12-22T06:00:00Z', updated_at: '2026-12-22T07:00:00Z' };
+    const check = created_at => request({ ...comment, created_at }, { owners: [first, second] });
+    assert.ok((await check(after)).name, 'between attempts');
+    assert.match((await check(second.run_started_at)).notices[0], /\/attempts\/2$/);
+    assert.ok((await check(second.updated_at)).name, 'after the rerun');
+    assert.match((await check(comment.created_at)).notices[0], /\/attempts\/1$/);
+});
+
+test('expired or malformed attempt markers cannot reserve a plan', async () => {
+    const owner = await request(auto);
+    const owners = [{ ...owner, expired: true }, { ...owner, name: owner.name + '.txt' },
+        { ...owner, name: owner.name.slice(0, -1) + '0' }];
+    const fresh = await request(comment, { owners });
+    assert.ok(fresh.name);
+    assert.deepEqual(fresh.reads, []);
+});
+
 test('unavailable Actions data and stale PR heads cannot dispatch', async () => {
     await assert.rejects(request(comment, { fail: true }), /Actions unavailable/);
     await assert.rejects(request(auto, { sha: next }), /revision changed/);
     const parse = compile(main['Win-RunTestCases'].steps.find(s => s.id === 'parse_pr'));
     const github = { rest: { pulls: { get: async () => ({ data: { head: { sha: next } } }) } } };
-    await assert.rejects(parse(github, { issue: { number: 531 } }, {}, { env: { REQUEST_HEAD: head } }), /revision changed/);
+    const env = { REQUEST_HEAD: head, REQUEST_ATTEMPT: '1', GITHUB_RUN_ATTEMPT: '1' };
+    await assert.rejects(parse(github, { issue: { number: 531 } }, {}, { env }), /revision changed/);
 });
 
 test('skip only this attempt’s feedback, including stale TXT and smart selection artifacts', async () => {
@@ -137,7 +237,13 @@ test('skip only this attempt’s feedback, including stale TXT and smart selecti
     assert.equal(notices.length, 2);
     run.run_attempt = 3;
     let posted;
-    await legacy({}, context, { exportVariable: (k, v) => { posted = [k, v]; } }, {},
-        () => ({ ...mock(), readFileSync: () => '531' }));
+    const report = { notice: msg => notices.push(msg), exportVariable: (k, v) => { posted = [k, v]; } };
+    await legacy({}, context, report, {}, () => ({ ...mock(), readFileSync: () => '531' }));
+    assert.equal(posted, undefined);
+    assert.match(notices.at(-1), /Reserve-PR-Tests/);
+    await smart({}, context, report, { env: { RUNNER_TEMP: '/mock' } }, mock);
+    assert.match(notices.at(-1), /fresh CCTest command/);
+    await legacy({}, context, report, {},
+        () => ({ existsSync: file => file.endsWith('/reserved-3.txt'), readFileSync: () => '531' }));
     assert.deepEqual(posted, ['PR_NUMBER', 531]);
 });
