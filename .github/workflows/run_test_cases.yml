@@ -51,6 +51,8 @@ jobs:
       queue: max
     outputs:
       head: ${{ steps.reserve.outputs.head }}
+      base: ${{ steps.reserve.outputs.base }}
+      ref: ${{ steps.reserve.outputs.ref }}
       attempt: ${{ steps.reserve.outputs.attempt }}
       standard: ${{ steps.reserve.outputs.standard }}
       custom: ${{ steps.reserve.outputs.custom }}
@@ -67,22 +69,31 @@ jobs:
           script: |
             const { repo, runId } = context;
             const number = context.issue.number;
-            const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number });
+            const prParams = { ...repo, pull_number: number };
+            const { data: pr } = await github.rest.pulls.get(prParams);
             // issue_comment runs on the default branch. Never key it by github.sha.
             const head = pr.head.sha;
+            const { sha: base, ref } = pr.base;
+            const sha = /^[a-f0-9]{40}$/;
             const selected = process.env.SELECTION ? JSON.parse(process.env.SELECTION) : null;
-            if (pr.number !== number || !/^[a-f0-9]{40}$/.test(head) ||
+            if (pr.number !== number || !sha.test(head) || !sha.test(base) || !ref ||
                 (context.eventName === 'pull_request' && context.payload.pull_request.head.sha !== head) ||
-                (selected && (selected.pr !== number || selected.head !== head))) {
+                (selected && (selected.pr !== number || selected.head !== head ||
+                  selected.base !== base || selected.ref !== ref))) {
               throw Error('PR revision changed before CCTest reservation.');
             }
             core.setOutput('head', head);
+            core.setOutput('base', base);
+            core.setOutput('ref', ref);
             const attempt = process.env.GITHUB_RUN_ATTEMPT;
             core.setOutput('attempt', attempt);
             const actions = github.rest.actions;
             // Repository artifact searches require an exact name. Use one index per
             // PR revision to find runs, then read immutable plan/attempt names only.
-            const key = 'cctest-pr-' + number + '-' + head;
+            // Two target branches can share a SHA but use different scheduler versions.
+            // Keep slashes and other branch characters out of artifact names.
+            const target = require('node:crypto').createHash('sha256').update(JSON.stringify([base, ref])).digest('hex');
+            const key = 'cctest-pr-' + number + '-' + head + '-' + target;
             const index = key + '.txt';
             const runs = new Set();
             const pages = github.paginate.iterator(actions.listArtifactsForRepo, { ...repo, name: index, per_page: 100 });
@@ -118,7 +129,7 @@ jobs:
                 }
               }
             }
-            const claim = async (kind, plan) => {
+            const claim = async plan => {
               if (typeof plan !== 'string' || !/^[\w-]{1,64}$/.test(plan)) throw Error('Invalid CCTest plan');
               for await (const owner of reservations(plan)) {
                 const start = owner.run_attempt === 1 ? owner.created_at : owner.run_started_at || owner.created_at;
@@ -126,20 +137,27 @@ jobs:
                     !(Date.parse(start) <= requested && requested < Date.parse(owner.updated_at))) continue;
                 const link = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY +
                   '/actions/runs/' + owner.id + '/attempts/' + owner.run_attempt;
-                const message = plan + ' for PR #' + number + ' at ' + head.slice(0, 10) +
+                const message = plan + ' for PR #' + number + ' at ' + head.slice(0, 10) + ' on ' + base.slice(0, 10) +
                   ' already has a matching request. Skipping duplicate device jobs.';
                 core.notice(message + ' ' + link);
                 core.summary.addRaw(message + ' ').addLink('View original attempt', link).addEOL();
                 return;
               }
-              core.setOutput(kind, key + '-' + plan + '.' + attempt);
-              return true;
+              return key + '-' + plan + '.' + attempt;
             };
-            const standard = process.env.STANDARD === 'true' && await claim('standard', 'PR-TEST');
-            const custom = process.env.CUSTOM === 'true' && await claim('custom', 'PR-TEST-DEFERRED');
-            const smart = selected && await claim('smart', selected.plan);
+            const standard = process.env.STANDARD === 'true' && await claim('PR-TEST');
+            const custom = process.env.CUSTOM === 'true' && await claim('PR-TEST-DEFERRED');
+            const smart = selected && await claim(selected.plan);
             const accepted = standard || custom || smart;
             if (accepted) {
+              // The target may advance during the paginated reservation lookup.
+              const { data: current } = await github.rest.pulls.get(prParams);
+              if (current.head.sha !== head || current.base.sha !== base || current.base.ref !== ref) {
+                throw Error('PR revision changed during CCTest reservation. Post a fresh PR command.');
+              }
+              if (standard) core.setOutput('standard', standard);
+              if (custom) core.setOutput('custom', custom);
+              if (smart) core.setOutput('smart', smart);
               core.setOutput('index', index);
               core.summary.addRaw('Device jobs require a reservation from this attempt. To retry, post a fresh PR command ' +
                 'or rerun from Reserve-PR-Tests. Fork smart tests require a fresh comment.');
@@ -204,6 +222,8 @@ jobs:
         uses: actions/github-script@v7
         env:
           REQUEST_HEAD: ${{ needs.Reserve-PR-Tests.outputs.head }}
+          REQUEST_BASE: ${{ needs.Reserve-PR-Tests.outputs.base }}
+          REQUEST_REF: ${{ needs.Reserve-PR-Tests.outputs.ref }}
           REQUEST_ATTEMPT: ${{ needs.Reserve-PR-Tests.outputs.attempt }}
         with:
           script: |
@@ -214,8 +234,9 @@ jobs:
               ...context.repo,
               pull_number: context.issue.number,
             });
-            if (pr.head.sha !== process.env.REQUEST_HEAD) {
-              throw Error('PR revision changed while waiting for the CCTest runner.');
+            if (pr.head.sha !== process.env.REQUEST_HEAD || pr.base.sha !== process.env.REQUEST_BASE ||
+                pr.base.ref !== process.env.REQUEST_REF) {
+              throw Error('PR revision changed while waiting for the CCTest runner. Post a fresh PR command.');
             }
             const triggerTimestamp = context.payload.comment?.created_at || context.payload.pull_request?.updated_at;
             const triggerTime = Date.parse(triggerTimestamp);
@@ -236,33 +257,32 @@ jobs:
             core.setOutput('pr_base_ref', pr.base.ref);
             core.setOutput('pr_base_sha', pr.base.sha);
 
-      - name: Checkout engine
+      - &checkout_pr_base
+        name: Checkout reserved engine revision
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          ref: ${{ steps.parse_pr.outputs.pr_base_sha }}
 
-      - name: Checkout rebase
+      - &merge_pr_head
+        name: Merge reserved PR revision
         env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
+          BASE_SHA: ${{ steps.parse_pr.outputs.pr_base_sha }}
+          HEAD_SHA: ${{ steps.parse_pr.outputs.pr_head_sha }}
         shell: bash
-        run: |
-          set -x
-          echo "before whoami"
-          whoami
-          git fetch origin
-          git reset --hard
-          echo "Branch name required: $BASE" 
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE 
-          git branch $BASE
-          echo "PR_NUMBER: $PR_NUMBER"
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
+        run: &merge_reserved_revisions |
+          set -euo pipefail
+          if [ "$(git rev-parse --verify HEAD)" != "$BASE_SHA" ]; then
+            echo "::error::Engine checkout does not match the reserved base."
+            exit 1
+          fi
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          if [ "$(git rev-parse --verify FETCH_HEAD)" != "$HEAD_SHA" ]; then
+            echo "::error::PR head changed before merge. Post a fresh PR command."
+            exit 1
+          fi
+          git merge --ff -s recursive --no-verify -m "PR Test" "$HEAD_SHA"
+
       - &setup_node
         name: Set up Node.js
         uses: actions/setup-node@v4
@@ -378,27 +398,9 @@ jobs:
     steps:
       - *parse_pull_request
 
-      - name: Checkout engine
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+      - *checkout_pr_base
+      - *merge_pr_head
 
-      - name: Checkout rebase
-        env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
-        run: |
-          git fetch origin
-          git reset --hard   
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE
-          git branch $BASE
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
       - *setup_node
 
       - name: Download external libraries
@@ -515,33 +517,9 @@ jobs:
     steps:
       - *parse_pull_request
 
-      - name: Checkout engine
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+      - *checkout_pr_base
+      - *merge_pr_head
 
-      - name: Checkout rebase
-        env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
-        shell: bash
-        run: |
-          set -x
-          echo "before whoami"
-          whoami
-          git fetch origin
-          git reset --hard
-          echo "Branch name required: $BASE" 
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE 
-          git branch $BASE
-          echo "PR_NUMBER: $PR_NUMBER"
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
       - *setup_node
 
       - name: Download external libraries
@@ -626,27 +604,9 @@ jobs:
     steps:
       - *parse_pull_request
 
-      - name: Checkout engine
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+      - *checkout_pr_base
+      - *merge_pr_head
 
-      - name: Checkout rebase
-        env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
-        run: |
-          git fetch origin
-          git reset --hard   
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE
-          git branch $BASE
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
       - *setup_node
 
       - name: Download external libraries
@@ -1453,12 +1413,10 @@ jobs:
         name: Merge selected PR revision
         if: github.event_name == 'issue_comment'
         env:
+          BASE_SHA: ${{ fromJSON(env.SELECTION).base }}
           HEAD_SHA: ${{ fromJSON(env.SELECTION).head }}
         shell: bash
-        run: |
-          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
-          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
-          git merge --ff -s recursive --no-verify -m "PR Test" "$HEAD_SHA"
+        run: *merge_reserved_revisions
 
       - *setup_node
       - *windows_external

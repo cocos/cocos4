@@ -25,9 +25,14 @@ const auto = { id: 50970481194, event: 'pull_request', path: workflow, head_sha:
 const comment = { id: 50973508719, event: 'issue_comment', path: workflow, pull_requests: [],
     head_sha: 'a6321af38bcfbd8026e7663c3fde2faaa7876eec', created_at: '2026-12-22T04:36:37Z' };
 const after = '2026-12-22T05:56:01Z';
+const b1 = { sha: '1'.repeat(40), ref: 'v4.0.0' };
+const b2 = { ...b1, sha: '2'.repeat(40) };
+const retargeted = { ...b1, ref: 'release/v4' };
 
-async function request (run, { owners = [], number = 531, sha = head, edited, plan, fail = false } = {}) {
-    const pr = { number, head: { sha } };
+async function request (run, { owners = [], number = 531, sha = head, edited, plan, fail = false,
+    base = b1, selected = base, beforePublish = base } = {}) {
+    const pr = { number, head: { sha }, base };
+    let prReads = 0;
     const attempt = run.run_attempt || 1;
     const payload = run.event === 'pull_request'
         ? { pull_request: { head: { sha: run.head_sha }, updated_at: run.created_at } }
@@ -35,7 +40,8 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
     const context = { repo: { owner: 'cocos', repo: 'cocos4' }, issue: { number }, runId: run.id,
         eventName: run.event, payload };
     const env = { STANDARD: String(!plan), CUSTOM: String(plan === 'PR-TEST-DEFERRED'),
-        SELECTION: plan && plan !== 'PR-TEST-DEFERRED' ? JSON.stringify({ pr: number, head: sha, plan }) : '',
+        SELECTION: plan && plan !== 'PR-TEST-DEFERRED'
+            ? JSON.stringify({ pr: number, head: sha, base: selected.sha, ref: selected.ref, plan }) : '',
         GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'cocos/cocos4',
         GITHUB_RUN_ATTEMPT: String(attempt), RUNNER_TEMP: '/mock' };
     const outputs = {}, files = {}, notices = [], reads = [];
@@ -52,7 +58,7 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
         },
     };
     const github = {
-        rest: { pulls: { get: async () => ({ data: pr }) }, actions },
+        rest: { pulls: { get: async () => ({ data: ++prReads === 1 ? pr : { ...pr, base: beforePublish } }) }, actions },
         paginate: { async *iterator (method, { name, run_id }) {
             if (fail) throw Error('Actions unavailable');
             // Exercise pagination, including an empty page before a matching owner.
@@ -68,9 +74,15 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
             }
         } },
     };
-    await reserve(github, context, core, { env }, () => ({ writeFileSync (f, body) { files[f] = body; } }));
+    await reserve(github, context, core, { env }, id => {
+        if (id === 'node:crypto') return require(id);
+        assert.equal(id, 'node:fs');
+        return { writeFileSync (f, body) { files[f] = body; } };
+    });
     const name = outputs.standard || outputs.custom || outputs.smart;
     assert.equal(outputs.attempt, String(attempt));
+    assert.equal(outputs.base, base.sha);
+    assert.equal(outputs.ref, base.ref);
     assert.equal(files['/mock/' + (name ? 'reserved-' : 'skip-') + attempt + '.txt'], sha);
     return { ...run, run_attempt: attempt, name, outputs, notices, reads, status: 'queued' };
 }
@@ -93,8 +105,8 @@ test('serialize only PR reservations and gate every PR runner', () => {
 
 test('#1616 owns both platforms, #1617 points back to it even during a partial queue', async () => {
     const owner = await request(auto);
-    assert.equal(owner.outputs.index, 'cctest-pr-531-' + head + '.txt');
-    assert.equal(owner.name, 'cctest-pr-531-' + head + '-PR-TEST.1');
+    assert.match(owner.outputs.index, /^cctest-pr-531-[a-f0-9]{40}-[a-f0-9]{64}\.txt$/);
+    assert.equal(owner.name, owner.outputs.index.slice(0, -4) + '-PR-TEST.1');
     for (const status of ['queued', 'in_progress', 'waiting', 'pending']) {
         const second = await request(comment, { owners: [{ ...owner, status }] });
         assert.equal(second.name, undefined);
@@ -129,6 +141,114 @@ test('deduplicate identical plans, never suppress another PR, commit or plan', a
     assert.ok((await request(comment, { owners, sha: next })).name);
     assert.ok((await request(comment, { owners: [{ ...owner, path: 'other.yml' }] })).name);
     assert.ok((await request(auto, { owners })).name);
+});
+
+test('a queued H+B1 admits H+B2 once, including across automatic and smart full requests', async () => {
+    for (const plan of ['PR-TEST', 'SMOKE', undefined, 'PR-TEST-DEFERRED']) {
+        const queued = await request(comment, { plan, base: b1 });
+        const second = { ...comment, id: comment.id + 1 };
+        const fresh = await request(second, { plan, base: b2, owners: [queued] });
+        assert.ok(fresh.name);
+        assert.notEqual(fresh.name, queued.name);
+        assert.notEqual(fresh.outputs.index, queued.outputs.index);
+        const owners = [queued, fresh];
+        const repeat = await request({ ...second, id: second.id + 1 }, { plan, base: b2, owners });
+        assert.equal(repeat.outputs.duplicate, 'true');
+        assert.deepEqual(repeat.reads, [[second.id, 1]]);
+        const other = await request(second, { plan, base: retargeted, owners: [queued] });
+        assert.ok(other.name, 'retargeting a PR at the same SHA changes the scheduler branch');
+        assert.ok(!other.name.includes('/'));
+    }
+    const queued = await request(auto, { base: b1 });
+    const smart = await request(comment, { plan: 'PR-TEST', base: b2, owners: [queued] });
+    assert.ok(smart.outputs.smart);
+    assert.equal((await request(auto, { base: b2, owners: [smart] })).outputs.duplicate, 'true');
+});
+
+test('reject a stale smart selection or a target change during reservation', async () => {
+    for (const target of [b2, retargeted]) {
+        await assert.rejects(request(comment, { plan: 'PR-TEST', base: target, selected: b1 }), /changed before/);
+        for (const plan of ['PR-TEST', undefined, 'PR-TEST-DEFERRED']) {
+            await assert.rejects(request(comment, { plan, beforePublish: target }), /changed during/);
+        }
+    }
+});
+
+test('all six PR jobs reject a moved base while queued and check out the admitted SHA', async () => {
+    const context = { issue: { number: 531 }, payload: { comment: { created_at: comment.created_at, user: { login: 'user' } } } };
+    const pr = { number: 531, state: 'open', updated_at: after, user: { login: 'author' },
+        head: { sha: head, repo: { id: 1 } }, base: { ...b1, repo: { id: 1 } } };
+    const github = { rest: { pulls: { get: async () => ({ data: pr }) },
+        repos: { getCollaboratorPermissionLevel: async () => ({ data: { permission: 'write' } }) } } };
+    const env = { REQUEST_HEAD: head, REQUEST_BASE: b1.sha, REQUEST_REF: b1.ref, REQUEST_ATTEMPT: '1', GITHUB_RUN_ATTEMPT: '1',
+        SELECTION: JSON.stringify({ pr: 531, head, headRepoId: 1, base: b1.sha, ref: b1.ref }) };
+    let checked = 0;
+    for (const [name, job] of Object.entries(main)) {
+        if (![job.needs].flat().includes('Reserve-PR-Tests')) continue;
+        const smart = name.startsWith('CCTest-Smart-');
+        const check = job.steps.find(s => s.id === 'parse_pr' || s.name === 'Check the requested PR revision');
+        const checkout = job.steps.find(s => s.uses === 'actions/checkout@v4');
+        const merge = job.steps.find(s => s.env?.HEAD_SHA);
+        const outputs = {};
+        const core = { setOutput: (key, value) => { outputs[key] = value; } };
+        const validate = compile(check);
+        for (const base of [b2, retargeted]) {
+            Object.assign(pr.base, base);
+            await assert.rejects(validate(github, context, core, { env }), /changed while waiting/);
+        }
+        Object.assign(pr.base, b1);
+        await validate(github, context, core, { env });
+        if (!smart) {
+            assert.equal(check.env.REQUEST_BASE, '${{ needs.Reserve-PR-Tests.outputs.base }}');
+            assert.equal(check.env.REQUEST_REF, '${{ needs.Reserve-PR-Tests.outputs.ref }}');
+            assert.equal(outputs.pr_base_sha, b1.sha);
+            assert.equal(outputs.pr_base_ref, b1.ref);
+        }
+        assert.equal(checkout.with.ref, smart ? '${{ fromJSON(env.SELECTION).base }}' : '${{ steps.parse_pr.outputs.pr_base_sha }}');
+        assert.equal(merge.env.BASE_SHA, checkout.with.ref);
+        assert.equal(merge.env.HEAD_SHA, smart ? '${{ fromJSON(env.SELECTION).head }}' : '${{ steps.parse_pr.outputs.pr_head_sha }}');
+        assert.equal(merge.run, main['Win-RunTestCases'].steps.find(s => s.env?.HEAD_SHA).run);
+        checked++;
+    }
+    assert.equal(checked, 6);
+});
+
+test('the shared merge script uses the reserved base even after the target branch advances', t => {
+    const { execFileSync } = require('node:child_process');
+    const cwd = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cctest-pr-merge-'));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const env = { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file', PR_NUMBER: '531' };
+    const run = (bin, ...args) => execFileSync(bin, args, { cwd, env, encoding: 'utf8', stdio: 'pipe' }).trim();
+    const git = (...args) => run('git', ...args);
+    git('init', '-q', '-b', 'target');
+    git('config', 'user.name', 'CCTest');
+    git('config', 'user.email', 'cctest@example.invalid');
+    git('remote', 'add', 'origin', '.');
+    git('commit', '-qm', 'common', '--allow-empty');
+    git('switch', '-qc', 'topic');
+    fs.writeFileSync(path.join(cwd, 'feature'), 'PR');
+    git('add', 'feature');
+    git('commit', '-qm', 'feature');
+    env.HEAD_SHA = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/pull/531/head', env.HEAD_SHA);
+    git('switch', '-q', 'target');
+    fs.writeFileSync(path.join(cwd, 'engine'), 'B1');
+    git('add', 'engine');
+    git('commit', '-qm', 'reserved');
+    env.BASE_SHA = git('rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(cwd, 'engine'), 'B2');
+    git('commit', '-qam', 'advanced');
+    const script = main['Win-RunTestCases'].steps.find(s => s.env?.HEAD_SHA).run;
+    const merge = () => run('bash', '-c', script);
+    assert.throws(merge, err => err.status === 1 && err.stdout.includes('reserved base'));
+    git('checkout', '-q', '--detach', env.BASE_SHA);
+    merge();
+    assert.equal(git('show', '-s', '--format=%P'), env.BASE_SHA + ' ' + env.HEAD_SHA);
+    assert.equal(git('show', 'HEAD:engine'), 'B1');
+    git('checkout', '-q', '--detach', env.BASE_SHA);
+    git('update-ref', 'refs/pull/531/head', 'target');
+    assert.throws(merge, err => err.status === 1 && err.stdout.includes('PR head changed'));
+    assert.equal(git('rev-parse', 'HEAD'), env.BASE_SHA);
 });
 
 test('reruns replace only the lookup index and preserve plan markers for earlier attempts', () => {
