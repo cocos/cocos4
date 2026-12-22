@@ -161,7 +161,11 @@ export class WebGPUDescriptorSet extends DescriptorSet {
                 const descType = descriptors[i].type;
                 if (descType & DESCRIPTOR_BUFFER_TYPE) {
                     const defaultBuffer = device.defaultResource.buffer;
-                    let buffer = (this._buffers[i] || defaultBuffer) as WebGPUBuffer;
+                    let buffer = this._buffers[i] as WebGPUBuffer;
+                    if (!buffer?.gpuBuffer) {
+                        this._buffers[i] = null!;
+                        buffer = defaultBuffer;
+                    }
                     if (buffer === defaultBuffer
                         && (descType & DESCRIPTOR_STORAGE_BUFFER_TYPE)) {
                         buffer =  device.defaultResource.getStorageBuffer(bindIdx);
@@ -221,8 +225,16 @@ export class WebGPUDescriptorSet extends DescriptorSet {
         }
         return layout.gpuDescriptorSetLayout!.bindings.some((bind) => {
             const binding = bind.binding;
-            const resource = this._buffers[binding] as WebGPUBuffer || this._textures[binding] || this._samplers[binding];
-            return this._hasResourceChange(resource);
+            const index = this._gpuDescriptorSet!.descriptorIndices[binding];
+            const buffer = this._buffers[index] as WebGPUBuffer | null;
+            if (buffer) {
+                const cached = this._bindGroupEntries.get(binding)?.resource as GPUBufferBinding | undefined;
+                const defaults = WebGPUDeviceManager.instance.defaultResource;
+                const expected = buffer === defaults.buffer && (bind.descriptorType & DESCRIPTOR_STORAGE_BUFFER_TYPE)
+                    ? defaults.getStorageBuffer(binding).gpuBuffer : buffer.gpuBuffer;
+                return !expected || cached?.buffer !== expected.gpuBuffer || cached?.offset !== expected.gpuOffset || cached?.size !== expected.size;
+            }
+            return this._hasResourceChange((this._textures[index] || this._samplers[index]) as WebGPUTexture | WebGPUSampler);
         });
     }
 

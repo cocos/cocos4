@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <functional>
 #include "GFXBuffer.h"
 #include "GFXCommandBuffer.h"
 #include "GFXDescriptorSet.h"
@@ -41,6 +42,7 @@
 #include "GFXTexture.h"
 #include "base/RefCounted.h"
 #include "base/std/container/array.h"
+#include "base/std/container/vector.h"
 #include "states/GFXBufferBarrier.h"
 #include "states/GFXGeneralBarrier.h"
 #include "states/GFXSampler.h"
@@ -98,6 +100,11 @@ public:
     virtual void copyTextureToBuffers(Texture *src, uint8_t *const *buffers, const BufferTextureCopy *region, uint32_t count) = 0;
     virtual void getQueryPoolResults(QueryPool *queryPool) = 0;
 
+    // Read an aligned byte range relative to a TRANSFER_SRC buffer or view.
+    // Completion receives success and owned bytes, and may run on the device thread.
+    using ReadBufferCallback = std::function<void(bool, ccstd::vector<uint8_t>)>;
+    void readBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback);
+
     inline void copyTextureToBuffers(Texture *src, BufferSrcList &buffers, const BufferTextureCopyList &regions);
     inline void copyBuffersToTexture(const BufferDataList &buffers, Texture *dst, const BufferTextureCopyList &regions);
     inline void flushCommands(const ccstd::vector<CommandBuffer *> &cmdBuffs);
@@ -141,6 +148,7 @@ protected:
 
     virtual bool doInit(const DeviceInfo &info) = 0;
     virtual void doDestroy() = 0;
+    virtual void doReadBuffer(Buffer * /*src*/, uint32_t /*offset*/, uint32_t /*size*/, const ReadBufferCallback &callback) { callback(false, {}); }
 
     virtual CommandBuffer *createCommandBuffer(const CommandBufferInfo &info, bool hasAgent) = 0;
     virtual Queue *createQueue() = 0;

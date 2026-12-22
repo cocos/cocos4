@@ -138,7 +138,7 @@ void BufferValidator::update(const void *buffer, uint32_t size) {
     CC_ASSERT(size && size <= _size);
     CC_ASSERT(buffer);
 
-    if (hasFlag(_usage, BufferUsageBit::INDIRECT)) {
+    if (hasFlag(_usage, BufferUsageBit::INDIRECT) && !isStorageIndirect(_usage)) {
         const auto *drawInfo = static_cast<const DrawInfo *>(buffer);
         const size_t drawInfoCount = size / sizeof(DrawInfo);
         const bool isIndexed = drawInfoCount > 0 && drawInfo->indexCount > 0;

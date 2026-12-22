@@ -1236,7 +1236,7 @@ void cmdFuncCCVKUpdateBuffer(CCVKDevice *device, CCVKGPUBuffer *gpuBuffer, const
     const void *dataToUpload = nullptr;
     size_t sizeToUpload = 0U;
 
-    if (hasFlag(gpuBuffer->usage, BufferUsageBit::INDIRECT)) {
+    if (hasFlag(gpuBuffer->usage, BufferUsageBit::INDIRECT) && !isStorageIndirect(gpuBuffer->usage)) {
         size_t drawInfoCount = size / sizeof(DrawInfo);
         const auto *drawInfo = static_cast<const DrawInfo *>(buffer);
         if (drawInfoCount > 0) {

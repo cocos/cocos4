@@ -43,6 +43,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace cc {
 namespace gfx {
@@ -314,6 +315,15 @@ void DeviceValidator::copyTextureToBuffers(Texture *src, uint8_t *const *buffers
     /////////// execute ///////////
 
     _actor->copyTextureToBuffers(textureValidator->getActor(), buffers, regions, count);
+}
+
+void DeviceValidator::doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) {
+    auto *buffer = static_cast<BufferValidator *>(src);
+    if (!buffer->isInited() || !buffer->isValid()) {
+        callback(false, {});
+        return;
+    }
+    _actor->doReadBuffer(buffer->getActor(), offset, size, callback);
 }
 
 void DeviceValidator::flushCommands(CommandBuffer *const *cmdBuffs, uint32_t count) {

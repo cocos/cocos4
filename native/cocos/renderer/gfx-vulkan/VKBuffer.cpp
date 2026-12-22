@@ -101,7 +101,7 @@ void CCVKGPUBuffer::shutdown() {
 }
 
 void CCVKGPUBuffer::init() {
-    if (hasFlag(usage, BufferUsageBit::INDIRECT)) {
+    if (hasFlag(usage, BufferUsageBit::INDIRECT) && !isStorageIndirect(usage)) {
         const size_t drawInfoCount = size / sizeof(DrawInfo);
         indexedIndirectCmds.resize(drawInfoCount);
         indirectCmds.resize(drawInfoCount);

@@ -66,7 +66,7 @@ public:
     using Device::createTexture;
     using Device::createTextureBarrier;
 
-    void frameSync() override{};
+    void frameSync() override;
     void acquire(Swapchain *const *swapchains, uint32_t count) override;
     void present() override;
 
@@ -127,11 +127,14 @@ protected:
 
     void copyBuffersToTexture(const uint8_t *const *buffers, Texture *dst, const BufferTextureCopy *regions, uint32_t count) override;
     void copyTextureToBuffers(Texture *src, uint8_t *const *buffers, const BufferTextureCopy *region, uint32_t count) override;
+    void doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) override;
     void getQueryPoolResults(QueryPool *queryPool) override;
 
     void bindContext(bool bound) override;
 
     void initFormatFeature();
+
+    ccstd::vector<std::function<bool(bool)>> _pendingReads;
 
     GLES3GPUContext *_gpuContext{nullptr};
     GLES3GPUStateCache *_gpuStateCache{nullptr};

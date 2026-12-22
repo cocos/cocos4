@@ -118,6 +118,7 @@ protected:
 
     bool doInit(const DeviceInfo &info) override;
     void doDestroy() override;
+    void doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) override;
 
     bool _multithreaded{false};
     MessageQueue *_mainMessageQueue{nullptr};

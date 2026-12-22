@@ -101,6 +101,10 @@ void GLES3PrimaryCommandBuffer::draw(const DrawInfo &info) {
     cmdFuncGLES3Draw(GLES3Device::getInstance(), info);
 
     ++_numDrawCalls;
+    const auto *indirectBuffer = _curGPUInputAssember ? _curGPUInputAssember->gpuIndirectBuffer : nullptr;
+    if (indirectBuffer && isStorageIndirect(indirectBuffer->usage)) {
+        return; // The GPU owns the instance count.
+    }
     _numInstances += info.instanceCount;
     if (_curGPUPipelineState) {
         uint32_t indexCount = info.indexCount ? info.indexCount : info.vertexCount;

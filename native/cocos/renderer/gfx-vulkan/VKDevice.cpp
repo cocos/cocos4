@@ -315,7 +315,7 @@ bool CCVKDevice::doInit(const DeviceInfo & /*info*/) {
     _caps.maxUniformBufferBindings = limits.maxDescriptorSetUniformBuffers;
     _caps.maxUniformBlockSize = limits.maxUniformBufferRange;
     _caps.maxShaderStorageBlockSize = limits.maxStorageBufferRange;
-    _caps.maxShaderStorageBufferBindings = limits.maxDescriptorSetStorageBuffers;
+    _caps.maxShaderStorageBufferBindings = std::min(limits.maxPerStageDescriptorStorageBuffers, limits.maxDescriptorSetStorageBuffers);
     _caps.maxTextureUnits = limits.maxDescriptorSetSampledImages;
     _caps.maxVertexTextureUnits = limits.maxPerStageDescriptorSampledImages;
     _caps.maxColorRenderTargets = limits.maxColorAttachments;
@@ -508,6 +508,10 @@ bool CCVKDevice::doInit(const DeviceInfo & /*info*/) {
 }
 
 void CCVKDevice::doDestroy() {
+    for (const auto &poll : _pendingReads) {
+        poll(true);
+    }
+    _pendingReads.clear();
     waitAllFences();
 
     SPIRVUtils::getInstance()->destroy();
@@ -709,6 +713,8 @@ void CCVKDevice::present() {
         }
     }
 
+    // The present operation consumed these waits. Offscreen submissions have no acquire semaphore.
+    queue->gpuQueue()->lastSignaledSemaphores.clear();
     _gpuDevice->curBackBufferIndex = (_gpuDevice->curBackBufferIndex + 1) % _gpuDevice->backBufferCount;
 
     uint32_t fenceCount = gpuFencePool()->size();
@@ -717,6 +723,7 @@ void CCVKDevice::present() {
                                  gpuFencePool()->data(), VK_TRUE, DEFAULT_TIMEOUT));
     }
 
+    frameSync();
     gpuFencePool()->reset();
     gpuRecycleBin()->clear();
     gpuStagingBufferPool()->reset();
@@ -727,6 +734,9 @@ void CCVKDevice::present() {
 }
 
 void CCVKDevice::frameSync() {
+    // Poll before recycling any fence or staging offset used by a readback.
+    const auto end = std::remove_if(_pendingReads.begin(), _pendingReads.end(), [](const auto &poll) { return poll(false); });
+    _pendingReads.erase(end, _pendingReads.end());
 }
 
 CCVKGPUFencePool *CCVKDevice::gpuFencePool() { return _gpuFencePools[_gpuDevice->curBackBufferIndex].get(); }
@@ -744,6 +754,7 @@ void CCVKDevice::waitAllFences() {
     if (!fences.empty()) {
         VK_CHECK(vkWaitForFences(_gpuDevice->vkDevice, utils::toUint(fences.size()), fences.data(), VK_TRUE, DEFAULT_TIMEOUT));
 
+        frameSync();
         for (auto &fencePool : _gpuFencePools) {
             fencePool->reset();
         }
@@ -768,6 +779,7 @@ void CCVKDevice::initDeviceFeature() {
     _features[toNumber(Feature::MULTIPLE_RENDER_TARGETS)] = true;
     _features[toNumber(Feature::BLEND_MINMAX)] = true;
     _features[toNumber(Feature::COMPUTE_SHADER)] = true;
+    _features[toNumber(Feature::DRAW_INDEXED_INDIRECT)] = true;
     _features[toNumber(Feature::INPUT_ATTACHMENT_BENEFIT)] = true;
     _features[toNumber(Feature::SUBPASS_COLOR_INPUT)] = true;
     _features[toNumber(Feature::SUBPASS_DEPTH_STENCIL_INPUT)] = true;
@@ -953,6 +965,75 @@ void CCVKDevice::copyTextureToBuffers(Texture *srcTexture, uint8_t *const *buffe
         std::tie(regionOffset, regionSize) = regionOffsetSizes[i];
         memcpy(buffers[i], stagingBuffer->mappedData() + regionOffset, regionSize);
     }
+}
+
+void CCVKDevice::doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) {
+    const auto *view = static_cast<CCVKBuffer *>(src)->gpuBufferView();
+    if (!view || !view->gpuBuffer || !view->gpuBuffer->vkBuffer ||
+        static_cast<VkDeviceSize>(view->offset) + offset + size > view->gpuBuffer->size) {
+        callback(false, {});
+        return;
+    }
+
+    const VkDeviceSize start = view->getStartOffset(_gpuDevice->curBackBufferIndex) + offset;
+    ccstd::vector<IntrusivePtr<CCVKGPUBufferView>> chunks;
+    const auto recordCopy = [&](CCVKGPUCommandBuffer *cmd) {
+        VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd->vkCommandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+
+        uint32_t copied = 0U;
+        while (copied < size) {
+            const auto length = std::min<uint32_t>(size - copied, CCVKGPUStagingBufferPool::CHUNK_SIZE);
+            auto dst = gpuStagingBufferPool()->alloc(length, 4U);
+            dst->range = length;
+            const VkBufferCopy region{start + copied, dst->offset, length};
+            vkCmdCopyBuffer(cmd->vkCommandBuffer, view->gpuBuffer->vkBuffer, dst->gpuBuffer->vkBuffer, 1, &region);
+            chunks.emplace_back(std::move(dst));
+            copied += length;
+        }
+
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd->vkCommandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             0, 1, &barrier, 0, nullptr, 0, nullptr);
+    };
+
+    // Use the late command buffer so pending uploads and back-buffer updates run first.
+    _gpuTransportHub->checkIn(recordCopy, false, true);
+    auto *pool = gpuFencePool();
+    const uint32_t previousCount = pool->size();
+    _queue->submit(nullptr, 0);
+    if (pool->size() <= previousCount) {
+        callback(false, {});
+        return;
+    }
+
+    VkFence fence = pool->data()[pool->size() - 1];
+    _pendingReads.emplace_back([this, fence, size, chunks = std::move(chunks), callback](bool cancel) {
+        const auto status = cancel ? VK_ERROR_UNKNOWN : vkGetFenceStatus(_gpuDevice->vkDevice, fence);
+        if (status == VK_NOT_READY) return false;
+        if (status != VK_SUCCESS) {
+            callback(false, {});
+            return true;
+        }
+
+        ccstd::vector<uint8_t> bytes(size);
+        auto *out = bytes.data();
+        for (const auto &chunk : chunks) {
+            if (vmaInvalidateAllocation(_gpuDevice->memoryAllocator, chunk->gpuBuffer->vmaAllocation, chunk->offset, chunk->range) != VK_SUCCESS) {
+                callback(false, {});
+                return true;
+            }
+            memcpy(out, chunk->mappedData(), chunk->range);
+            out += chunk->range;
+        }
+        callback(true, std::move(bytes));
+        return true;
+    });
 }
 
 void CCVKDevice::getQueryPoolResults(QueryPool *queryPool) {

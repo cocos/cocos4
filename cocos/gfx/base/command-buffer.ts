@@ -36,7 +36,7 @@ import {
     StencilFace,
     CommandBufferType,
     CommandBufferInfo,
-    BufferTextureCopy, Color, Rect, Viewport, DrawInfo, Filter, TextureBlit,
+    BufferTextureCopy, Color, Rect, Viewport, DrawInfo, DispatchInfo, Filter, TextureBlit,
 } from './define';
 import { GeneralBarrier } from './states/general-barrier';
 import { TextureBarrier } from './states/texture-barrier';
@@ -243,6 +243,16 @@ export abstract class CommandBuffer extends GFXObject {
      * @param infoOrAssembler The draw call information.
      */
     public abstract draw (infoOrAssembler: Readonly<DrawInfo> | Readonly<InputAssembler>): void;
+
+    /** Record a compute dispatch. Check backend capabilities before use. */
+    public dispatch (info: DispatchInfo): void {
+        throw new Error('Compute dispatch is not supported by this backend.');
+    }
+
+    /** Submit recorded compute work before commands which consume its output. */
+    public submitComputePass (): void {
+        throw new Error('Compute pass submission is not supported by this backend.');
+    }
 
     /**
      * @en Update buffer.

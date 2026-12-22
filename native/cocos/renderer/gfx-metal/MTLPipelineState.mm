@@ -120,11 +120,12 @@ bool CCMTLPipelineState::createGPUPipelineState() {
             initRenderPipeline();
         }
     } else if (_bindPoint == PipelineBindPoint::COMPUTE) {
-        if (!createMTLComputePipelineState()) {
+        // Metal functions are compiled lazily, before creating the pipeline.
+        _GPUPipelineState->gpuShader = static_cast<CCMTLShader *>(_shader)->gpuShader(nullptr, 0);
+        if (!_GPUPipelineState->gpuShader || !createMTLComputePipelineState()) {
             return false;
         }
         _GPUPipelineState->mtlComputePipelineState = _mtlComputePipeline;
-        _GPUPipelineState->gpuShader = static_cast<CCMTLShader *>(_shader)->gpuShader(nullptr, 0);
         if (_pipelineLayout)
             _GPUPipelineState->gpuPipelineLayout = static_cast<CCMTLPipelineLayout *>(_pipelineLayout)->gpuPipelineLayout();
     }
