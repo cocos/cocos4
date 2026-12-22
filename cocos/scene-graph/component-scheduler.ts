@@ -245,7 +245,10 @@ export function createInvokeImplJit (code: string, useDt?, ensureFlag?): (iterat
                 + 'var c=a[it.i];'}${
         code
     }}`;
+    // The JIT path compiles engine-defined lifecycle calls for the loop and the per-component fallback.
+    // eslint-disable-next-line no-new-func, @typescript-eslint/no-implied-eval
     const fastPath = useDt ? Function('it', 'dt', body) : Function('it', body);
+    // eslint-disable-next-line no-new-func, @typescript-eslint/no-implied-eval
     const singleInvoke = Function('c', 'dt', code);
     return createInvokeImpl(singleInvoke, fastPath, ensureFlag);
 }
@@ -390,7 +393,7 @@ export class ComponentScheduler {
     public declare lateUpdateInvoker: ReusableInvoker;
     private _fixedUpdateInvoker?: ReusableInvoker;
     // components deferred to schedule
-    private _deferredComps: any[] = [];
+    private _deferredComps: Component[] = [];
     private declare _updating: boolean;
 
     constructor () {

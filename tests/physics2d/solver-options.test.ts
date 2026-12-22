@@ -52,7 +52,7 @@ test.each(['box2d', 'box2d-wasm'])('%s keeps defaults and applies each supported
     useBackend(backend);
     const world = system.physicsWorld.impl;
     if (backend === 'box2d-wasm' && !world.SetWarmStarting && !world.SetContinuousPhysics) {
-        // The v4.0.0-10 and -11 external packages predate these bindings.
+        // Older packages, including cached v4.0.0-11 builds before external #529, lack both bindings.
         expect(() => system.configureSolver({ warmStarting: false })).toThrow('does not support');
         expect(() => system.configureSolver({ continuousCollision: false })).toThrow('does not support');
         return;
