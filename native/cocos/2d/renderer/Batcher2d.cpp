@@ -176,6 +176,7 @@ void Batcher2d::fillBuffersAndMergeBatches() {
         }
 
         generateBatch(_currEntity, _currDrawInfo);
+        resetRenderStates();
 
         auto* scene = rootNode->getScene()->getRenderScene();
         size_t const count = _batches.size();
@@ -494,12 +495,17 @@ void Batcher2d::generateBatch(RenderEntity* entity, RenderDrawInfo* drawInfo) {
         _meshRenderDrawInfo.emplace_back(drawInfo);
     } else {
         UIMeshBuffer* currMeshBuffer = drawInfo->getMeshBuffer();
+        if (currMeshBuffer == nullptr || currMeshBuffer->getIndexOffset() <= _indexStart) {
+            _currMeshBuffer = nullptr;
+            return;
+        }
 
         currMeshBuffer->setDirty(true);
 
         ia = currMeshBuffer->requireFreeIA(getDevice());
         indexCount = currMeshBuffer->getIndexOffset() - _indexStart;
         if (ia == nullptr) {
+            _currMeshBuffer = nullptr;
             return;
         }
         indexOffset = _indexStart;
@@ -585,6 +591,9 @@ void Batcher2d::resetRenderStates() {
     _currEntity = nullptr;
     _currMiddlewareIbCount = 0;
     _currDrawInfo = nullptr;
+    _currHash = 0;
+    _currMeshBuffer = nullptr;
+    _currStencilStage = StencilStage::DISABLED;
 }
 
 gfx::DescriptorSet* Batcher2d::getDescriptorSet(gfx::Texture* texture, gfx::Sampler* sampler, const gfx::DescriptorSetLayout* dsLayout) {
