@@ -26,9 +26,9 @@ import { ccclass, tooltip, displayOrder, type, serializable, range } from 'cc.de
 import { Material } from '../../asset/assets/material';
 import { RenderingSubMesh } from '../../asset/assets/rendering-sub-mesh';
 import { director } from '../../game/director';
-import { AttributeName, BufferUsageBit, Feature, Format, FormatInfos, MemoryUsageBit, PrimitiveMode,
+import { API, AttributeName, BufferUsageBit, Feature, Format, FormatInfos, MemoryUsageBit, PrimitiveMode,
     Device, Attribute, BufferInfo } from '../../gfx';
-import { Color, Mat4, toRadian, Vec3, Pool, warnID, cclegacy } from '../../core';
+import { Color, Mat4, toRadian, Vec3, Pool, warnID } from '../../core';
 import { scene } from '../../render-scene';
 import CurveRange from '../animator/curve-range';
 import GradientRange from '../animator/gradient-range';
@@ -36,12 +36,14 @@ import { ParticleSpace, ParticleTextureMode, ParticleTrailMode } from '../enum';
 import { Particle } from '../particle';
 import { TransformBit } from '../../scene-graph/node-enum';
 import type { ParticleSystem } from '../particle-system';
-import type { Root } from '../../root';
 
 const PRE_TRIANGLE_INDEX = 1;
 const NEXT_TRIANGLE_INDEX = 1 << 2;
 const DIRECTION_THRESHOLD = Math.cos(toRadian(100));
-const MAX_RIBBON_VERTICES = 65536; // Preserve the original Uint16 budget for sampled ribbons.
+const MAX_RIBBON_VERTICES = 65536; // Preserve the original budget for sampled ribbons.
+const MAX_UINT16_VERTICES = 0xffff; // WebGL2 reserves index 0xffff for primitive restart.
+// A separate edge needs at least two samples and a live head (six vertices).
+const MAX_VERTICES_WITH_EDGES = MAX_RIBBON_VERTICES + Math.floor(MAX_RIBBON_VERTICES / 6) * 2;
 
 const _tempTransform = new Mat4();
 const _temp_vec3 = new Vec3();
@@ -190,30 +192,14 @@ export default class TrailModule {
         if (val === this._enable && this._trailModel) {
             return;
         }
-        if (val && !this._enable) {
-            this._enable = val;
-            if (this._particleSystem?.processor) this._particleSystem.processor.updateTrailMaterial();
-        }
-        if (!this._particleSystem) {
-            this._enable = val;
-            return;
-        }
-        if (val && !this._trailModel) {
-            this._createModel();
-            if (!this.rebuild()) {
-                director.root!.destroyModel(this._trailModel!);
-                this._trailModel = null;
-                this._enable = false;
-                return;
-            }
-        }
         this._enable = val;
-        if (this._trailModel) {
-            this._trailModel.enabled = val;
+        if (!this._particleSystem) return;
+        if (!val) {
+            this.onDisable();
+        } else {
+            this._initModel();
+            this._attachToScene();
         }
-
-        if (val) this.onEnable();
-        else this.onDisable();
     }
 
     /**
@@ -409,10 +395,22 @@ export default class TrailModule {
             Math.ceil(psRate * duration),
             (obj: TrailSegment): void => { obj.trailElements.length = 0; },
         );
-        if (this._enable) {
-            this.enable = this._enable;
-        }
         this._inited = true;
+    }
+
+    /** @engineInternal */
+    public _initModel (): void {
+        const ps = this._particleSystem;
+        if (!ps?.processor || ps._trailModule !== this || ps.renderer.useGPU) return;
+        ps.processor.updateTrailMaterial();
+        if (this._trailModel) return;
+        const root = director.root!;
+        this._trailModel = root.createModel(scene.Model);
+        if (!this.rebuild()) {
+            root.destroyModel(this._trailModel);
+            this._trailModel = null;
+            this._enable = false;
+        }
     }
 
     public onEnable (): void {
@@ -428,12 +426,12 @@ export default class TrailModule {
      * @deprecated since v3.5.0, this is an engine private interface that will be removed in the future.
      */
     public _attachToScene (): void {
-        if (this._trailModel) {
-            if (this._trailModel.scene) {
-                this._detachFromScene();
-            }
-            this._particleSystem!._getRenderScene().addModel(this._trailModel);
-        }
+        const model = this._trailModel;
+        if (!model || !this._enable) return;
+        const renderScene = this._particleSystem!._getTrailRenderScene(this);
+        if (model.scene === renderScene) return;
+        this._detachFromScene();
+        renderScene?.addModel(model);
     }
 
     /**
@@ -519,6 +517,7 @@ export default class TrailModule {
                 const element = segment.getElement(segment.start + i)!;
                 Vec3.transformMat4(element.position, element.position, matrix);
                 Vec3.transformMat4Normal(element.velocity, element.velocity, matrix);
+                Vec3.normalize(element.velocity, element.velocity);
             }
         }
         this._headTransformDirty = true;
@@ -809,22 +808,13 @@ export default class TrailModule {
         this._headTransformDirty = false;
     }
 
-    private _createModel (): void {
-        if (this._trailModel) {
-            return;
-        }
-
-        this._trailModel = (cclegacy.director.root as Root).createModel(scene.Model);
-    }
-
     private _ensureBufferCapacity (vertexCount: number): boolean {
-        if (vertexCount <= this._iaVertCount) return true;
-        if (!this._subMeshData) return false;
-        if (vertexCount > MAX_RIBBON_VERTICES) {
-            // Only a ribbon with at least two samples and a live head (six vertices)
-            // can require a separate edge. Promote once, without displacing another ribbon.
-            return this.rebuild(MAX_RIBBON_VERTICES + Math.floor(MAX_RIBBON_VERTICES / 6) * 2);
+        if (!this._subMeshData || vertexCount > MAX_VERTICES_WITH_EDGES) return false;
+        // A preallocated buffer can fit 65536 vertices even though its indices cannot.
+        if (vertexCount > MAX_UINT16_VERTICES && this._iBuffer instanceof Uint16Array) {
+            return this.rebuild(MAX_VERTICES_WITH_EDGES, true);
         }
+        if (vertexCount <= this._iaVertCount) return true;
         const capacity = Math.min(MAX_RIBBON_VERTICES, Math.max(vertexCount, this._iaVertCount * 2));
         const vertexBytes = capacity * this._vertSize;
         const indexBytes = capacity * 3 * Uint16Array.BYTES_PER_ELEMENT;
@@ -844,31 +834,39 @@ export default class TrailModule {
         return true;
     }
 
-    private rebuild (capacity = Math.min((this._trailNum + 1) * 2, MAX_RIBBON_VERTICES)): boolean {
+    private rebuild (capacity = Math.min((this._trailNum + 1) * 2, MAX_RIBBON_VERTICES), wide = false): boolean {
         const self = this;
         const device: Device = director.root!.device;
-        const wide = capacity > MAX_RIBBON_VERTICES;
         const indexed = !wide || device.hasFeature(Feature.ELEMENT_INDEX_UINT);
         const IndexArray = wide ? Uint32Array : Uint16Array;
         // Each vertex pair writes up to six indices before the final triangle is trimmed.
         const indexCount = capacity * 3;
         const vertexBytes = (indexed ? capacity : indexCount) * self._vertSize;
         const indexBytes = indexCount * IndexArray.BYTES_PER_ELEMENT;
+        // WebGL createBuffer records the requested size. Allocate via resize instead,
+        // which queries BUFFER_SIZE and reports the actual backing store.
+        const webGL = device.gfxAPI === API.WEBGL || device.gfxAPI === API.WEBGL2;
         const vertexBuffer = device.createBuffer(new BufferInfo(
             BufferUsageBit.VERTEX | BufferUsageBit.TRANSFER_DST,
             MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
-            vertexBytes,
+            webGL ? 0 : vertexBytes,
             self._vertSize,
         ));
+        if (webGL) vertexBuffer.resize(vertexBytes);
+        if (vertexBuffer.size < vertexBytes) {
+            vertexBuffer.destroy();
+            return false;
+        }
         const indexBuffer = indexed ? device.createBuffer(new BufferInfo(
             BufferUsageBit.INDEX | BufferUsageBit.TRANSFER_DST,
             MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
-            indexBytes,
+            webGL ? 0 : indexBytes,
             IndexArray.BYTES_PER_ELEMENT,
         )) : null;
-        if (vertexBuffer.size < vertexBytes || (indexBuffer && indexBuffer.size < indexBytes)) {
+        if (webGL) indexBuffer?.resize(indexBytes);
+        if (indexBuffer && indexBuffer.size < indexBytes) {
             vertexBuffer.destroy();
-            indexBuffer?.destroy();
+            indexBuffer.destroy();
             return false;
         }
         const vBuffer = new ArrayBuffer(self._vertSize * capacity);

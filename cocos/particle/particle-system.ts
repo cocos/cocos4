@@ -29,7 +29,7 @@ import { Renderer } from '../misc/renderer';
 import { ModelRenderer } from '../misc/model-renderer';
 import { Material } from '../asset/assets/material';
 import { Mat4, pseudoRandom, Quat, random, randomRangeInt, Vec2, Vec3, CCBoolean, CCFloat, bits, geometry, cclegacy, warn } from '../core';
-import { scene } from '../render-scene';
+import { RenderScene, scene } from '../render-scene';
 import ColorOverLifetimeModule from './animator/color-overtime';
 import CurveRange, { Mode } from './animator/curve-range';
 import ForceOvertimeModule from './animator/force-overtime';
@@ -834,17 +834,16 @@ export class ParticleSystem extends ModelRenderer {
             trail._detachFromScene();
             return;
         }
-        if (!trail.inited) {
-            // Bind the system before enabling the trail so its material is ready when the model is built.
-            trail.enable = false;
-            if (trail.getModel()) trail.destroy();
-            trail.onInit(this);
-            trail.enable = true;
-        } else {
-            this.processor.updateTrailMaterial();
-        }
-        if (!this.enabledInHierarchy || this._isCulled) trail._detachFromScene();
-        else if (!trail.getModel()?.scene) trail.onEnable();
+        if (!trail.inited) trail.onInit(this);
+        trail._initModel();
+        trail._attachToScene();
+    }
+
+    /** @engineInternal */
+    public _getTrailRenderScene (trail: TrailModule): RenderScene | null {
+        if (trail !== this._trailModule || !this.enabledInHierarchy || this._isCulled
+            || !this.processor || this.renderer.useGPU) return null;
+        return this._getRenderScene();
     }
 
     // particle system renderer
@@ -1268,6 +1267,10 @@ export class ParticleSystem extends ModelRenderer {
         const scaledDeltaTime = dt * self.simulationSpeed * ParticleSystem.globalTimeScale;
 
         if (!self.renderCulling) {
+            if (self._isCulled) {
+                self._isCulled = false;
+                self._attachToScene();
+            }
             if (self._boundingBox) {
                 self._boundingBox = null;
             }
@@ -1346,8 +1349,8 @@ export class ParticleSystem extends ModelRenderer {
                 }
             } else {
                 if (self._isCulled) {
-                    self._attachToScene();
                     self._isCulled = false;
+                    self._attachToScene();
                 }
                 if (!self._isSimulating) {
                     self._isSimulating = true;
