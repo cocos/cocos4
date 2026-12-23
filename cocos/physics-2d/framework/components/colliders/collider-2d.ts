@@ -29,7 +29,7 @@ import { PhysicsGroup } from '../../../../physics/framework/physics-enum';
 
 import { RigidBody2D } from '../rigid-body-2d';
 import { HAS_BOX2D_V3 } from '../../box2d-v3-support';
-import { createShape, selector } from '../../physics-selector';
+import { createShape, createShapeKey, selector } from '../../physics-selector';
 import { ECollider2DType, EPhysicsMaterialCombine2D } from '../../physics-types';
 import { PhysicsSystem2D } from '../../physics-system';
 import { IBaseShape } from '../../../spec/i-physics-shape';
@@ -253,6 +253,9 @@ export class Collider2D extends Eventify(Component) {
 
     readonly TYPE: ECollider2DType = ECollider2DType.None;
 
+    /** @engineInternal */
+    protected [createShapeKey]? (): IBaseShape;
+
     /// COMPONENT LIFECYCLE ///
 
     protected onLoad (): void {
@@ -260,7 +263,7 @@ export class Collider2D extends Eventify(Component) {
             this._validateAttachment(this._attachedRigidBody);
             this._validateSurfaceMaterial();
             if (this._enableHitEvents) this._validateHitEvents();
-            this._shape = createShape(this.TYPE);
+            this._shape = HAS_BOX2D_V3 && this[createShapeKey] ? this[createShapeKey]() : createShape(this.TYPE);
             this._shape.initialize(this);
             this._attachedRigidBody?._addAttachedCollider(this);
 

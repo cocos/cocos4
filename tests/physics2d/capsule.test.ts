@@ -1,9 +1,8 @@
-import { Rect, Vec2 } from '../../cocos/core';
+import { Enum, Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { deserialize } from '../../cocos/serialization';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
-import { createShape } from '../../cocos/physics-2d/framework/physics-selector';
 import {
     CapsuleCollider2D, ECapsuleDirection2D, ECollider2DType, PhysicsSystem2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
@@ -37,6 +36,7 @@ test('deserializes the capsule type, geometry and defaults', () => {
     expect(defaultCapsule.height).toBe(2);
     expect(defaultCapsule.direction).toBe(ECapsuleDirection2D.VERTICAL);
     expect(capsule).toBeInstanceOf(CapsuleCollider2D);
+    expect(capsule.TYPE).toBe(ECollider2DType.None);
     expect(capsule.radius).toBe(8);
     expect(capsule.height).toBe(40);
     expect(capsule.direction).toBe(ECapsuleDirection2D.HORIZONTAL);
@@ -106,7 +106,19 @@ test('uses one capsule mass and falls back to a circle when height equals the di
     expect(PhysicsSystem2D.instance.testPoint(new Vec2(0, 17))).not.toContain(capsule);
 });
 
+test('capsules do not extend the shared collider enum, even after creating a v3 shape', () => {
+    const node = new Node('Capsule');
+    scene.addChild(node);
+    expect(node.addComponent(CapsuleCollider2D).impl).toBeTruthy();
+    expect(Enum.getList(ECollider2DType).map(({ name, value }) => [name, value])).toEqual([
+        ['None', 0], ['BOX', 1], ['CIRCLE', 2], ['POLYGON', 3],
+    ]);
+    expect(ECollider2DType).not.toHaveProperty('CAPSULE');
+    expect(ECollider2DType[4]).toBeUndefined();
+});
+
 test('reports the backend requirement before creating a shape on Box2D v2', () => {
     selector.switchTo('box2d');
-    expect(() => createShape(ECollider2DType.CAPSULE)).toThrow('CapsuleCollider2D requires the Box2D v3 backend.');
+    const capsule = new Node().addComponent(CapsuleCollider2D);
+    expect(() => capsule['onLoad']()).toThrow('CapsuleCollider2D requires the Box2D v3 backend.');
 });

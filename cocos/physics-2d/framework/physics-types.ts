@@ -156,7 +156,6 @@ export enum ECollider2DType {
     BOX,
     CIRCLE,
     POLYGON,
-    CAPSULE,
 }
 Enum(ECollider2DType);
 

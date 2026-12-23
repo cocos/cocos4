@@ -43,7 +43,7 @@ interface IPhysicsWrapperObject {
     BoxShape?: any,
     CircleShape?: any,
     PolygonShape?: any,
-    CapsuleShape?: any,
+    CapsuleShape?: new () => IBaseShape,
 
     DistanceJoint?: any,
     FixedJoint?: any,
@@ -273,6 +273,9 @@ export function createRigidBody (): IRigidBody2D {
 }
 
 // shapes
+// Backend-specific shapes must not extend the shared ECollider2DType in cc.d.ts.
+export const createShapeKey = /* @__PURE__ */ Symbol('createPhysicsShape2D');
+
 const CREATE_COLLIDER_PROXY = { INITED: false };
 
 interface IEntireShape extends IBoxShape, ICircleShape, IPolygonShape { }
@@ -317,15 +320,6 @@ function initColliderProxy (): void {
         if (DEBUG && checkPhysicsModule(selector.wrapper.PolygonShape)) { return ENTIRE_SHAPE; }
         return new selector.wrapper.PolygonShape();
     };
-
-    if (HAS_BOX2D_V3) {
-        CREATE_COLLIDER_PROXY[ECollider2DType.CAPSULE] = function createCapsuleShape (): IBaseShape {
-            if (!selector.wrapper.CapsuleShape) {
-                throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
-            }
-            return new selector.wrapper.CapsuleShape();
-        };
-    }
 }
 
 // joints

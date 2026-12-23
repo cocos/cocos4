@@ -65,6 +65,8 @@ test('invalid or unsupported 2D solver options fail before modifying the current
 test('v2-only builds preserve serialized joints without capsule or break event code', () => {
     expect(framework).not.toHaveProperty('CapsuleCollider2D');
     expect(framework).not.toHaveProperty('ECapsuleDirection2D');
+    expect(framework.ECollider2DType).not.toHaveProperty('CAPSULE');
+    expect(framework.ECollider2DType[4]).toBeUndefined();
     expect(PhysicsSystem2D.instance.supportsJointBreakEvents).toBe(false);
     expect(Object.getPrototypeOf(Joint2D.prototype)).toBe(Component.prototype);
     const joint = deserialize({

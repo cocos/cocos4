@@ -24,7 +24,8 @@
 
 import { CCFloat, Enum, _decorator } from '../../../../core';
 import { serializable, tooltip, type } from '../../../../core/data/decorators';
-import { ECollider2DType } from '../../physics-types';
+import type { IBaseShape } from '../../../spec/i-physics-shape';
+import { createShapeKey, selector } from '../../physics-selector';
 import { Collider2D } from './collider-2d';
 
 const { ccclass, menu } = _decorator;
@@ -41,8 +42,10 @@ Enum(ECapsuleDirection2D);
 
 /**
  * @en A capsule collider supported by Box2D v3. Call `apply()` after editing its geometry at runtime.
+ * Use `instanceof CapsuleCollider2D` to identify a capsule. Its inherited `TYPE` is `ECollider2DType.None`.
  * With non-uniform scale, the axis scales the segment between the end centers and the perpendicular axis scales the radius.
  * @zh Box2D v3 支持的胶囊碰撞体。运行时修改几何属性后请调用 `apply()`。
+ * 使用 `instanceof CapsuleCollider2D` 识别胶囊。继承的 `TYPE` 为 `ECollider2DType.None`。
  * 非均匀缩放时，沿胶囊轴向缩放两个端部圆心之间的线段，沿垂直方向缩放圆弧半径。
  */
 @ccclass('cc.CapsuleCollider2D')
@@ -100,5 +103,12 @@ export class CapsuleCollider2D extends Collider2D {
         }
     }
 
-    readonly TYPE = ECollider2DType.CAPSULE;
+    /** @engineInternal */
+    protected [createShapeKey] (): IBaseShape {
+        const { CapsuleShape } = selector.wrapper;
+        if (!CapsuleShape) {
+            throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
+        }
+        return new CapsuleShape();
+    }
 }
