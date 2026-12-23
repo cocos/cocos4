@@ -45,6 +45,12 @@ import { Texture2D } from '../../../asset/assets';
 export class DynamicAtlasManager extends System {
     public static instance: DynamicAtlasManager;
 
+    /**
+     * @engineInternal Called before restoring packed frames or enabling this atlas.
+     * @mangle
+     */
+    public declare _onAtlasChange?: (enabling: boolean) => void;
+
     private _atlases: Atlas[] = [];
 
     private _maxAtlasCount = 5;
@@ -73,6 +79,7 @@ export class DynamicAtlasManager extends System {
 
         if (value) {
             this.reset();
+            this._onAtlasChange?.(true);
             director.on(DirectorEvent.BEFORE_SCENE_LAUNCH, this.beforeSceneLoad, this);
         } else {
             this.reset();
@@ -210,6 +217,8 @@ export class DynamicAtlasManager extends System {
      * @method reset
     */
     public reset (): void {
+        if (!this._atlases.length) return;
+        this._onAtlasChange?.(false);
         for (let i = 0, l = this._atlases.length; i < l; i++) {
             this._atlases[i].destroy();
         }
