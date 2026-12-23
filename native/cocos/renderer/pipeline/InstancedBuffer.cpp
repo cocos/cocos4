@@ -32,6 +32,7 @@
 #include "gfx-base/GFXDescriptorSet.h"
 #include "gfx-base/GFXDevice.h"
 #include "gfx-base/GFXInputAssembler.h"
+#include "gfx-base/GFXShader.h"
 
 namespace cc {
 namespace pipeline {
@@ -85,7 +86,8 @@ void InstancedBuffer::merge(scene::SubModel *subModel, uint32_t passIdx, gfx::Sh
     _sortRender.hash = hash;
     _sortRender.shaderID = shaderId;
     _sortRender.passIndex = passIdx;
-    const ccstd::string key = StringUtil::format("%u/%u/%u/%u/%u/%u/%u",
+    const ccstd::string key = StringUtil::format("%u/%u/%u/%u/%u/%u/%u/%u",
+                                                 shader->getObjectID(),
                                                  sourceIA->getIndexBuffer() ? sourceIA->getIndexBuffer()->getObjectID() : 0,
                                                  lightingMap ? lightingMap->getObjectID() : 0,
                                                  reflectionProbeType,

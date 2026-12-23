@@ -62,11 +62,9 @@ export class B2CircleShape extends B2Shape2D implements ICircleShape {
         const comp = this.collider as CircleCollider2D;
 
         const pose = this._attachedPose;
-        const center = pose
-            ? pose.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y)
-            : bodyCenter.set(relativePositionX + comp.offset.x * scaleX, relativePositionY + comp.offset.y * scaleY);
-        const offsetX = center.x / PHYSICS_2D_PTM_RATIO;
-        const offsetY = center.y / PHYSICS_2D_PTM_RATIO;
+        const center = pose?.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y);
+        const offsetX = (center ? center.x : relativePositionX + comp.offset.x * scaleX) / PHYSICS_2D_PTM_RATIO;
+        const offsetY = (center ? center.y : relativePositionY + comp.offset.y * scaleY) / PHYSICS_2D_PTM_RATIO;
 
         const shape = B2.CircleShapeNew() as number;
         B2.ShapeSetRadius(shape, comp.radius / PHYSICS_2D_PTM_RATIO * scaleX);

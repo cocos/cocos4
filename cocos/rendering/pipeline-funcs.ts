@@ -23,15 +23,49 @@
 */
 
 import { EDITOR, EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
-import { CommandBuffer, Device, Rect, RenderPass, Viewport } from '../gfx';
+import { ClearFlagBit, CommandBuffer, Device, Rect, RenderPass, Viewport } from '../gfx';
 import { IVec4Like } from '../core';
 import { PipelineStateManager } from './pipeline-state-manager';
 import { isEnableEffect, SetIndex } from './define';
+import { SkyBoxFlagValue } from '../render-scene/scene/camera';
 import { Camera, Model } from '../render-scene/scene';
 import { Layers } from '../scene-graph/layers';
 
 const profilerViewport = new Viewport();
 const profilerScissor = new Rect();
+
+// Match the float viewport and product used by Native, including at half-pixel boundaries.
+function pixelEdge (origin: number, extent: number, size: number): number {
+    const edge = Math.fround(Math.fround(origin) + Math.fround(extent));
+    return Math.round(Math.fround(edge * size));
+}
+
+/** Round shared edges once, including direct draws next to a scaled viewport. */
+export function getCameraViewport (camera: Camera, out: Rect): void {
+    const { viewport, window } = camera;
+    out.x = pixelEdge(viewport.x, 0, window.width);
+    out.y = pixelEdge(viewport.y, 0, window.height);
+    out.width = pixelEdge(viewport.x, viewport.width, window.width) - out.x;
+    out.height = pixelEdge(viewport.y, viewport.height, window.height) - out.y;
+}
+
+/** Returns the effective scale, or zero when the camera must draw directly. */
+export function getScaledCameraArea (camera: Camera, area: Rect, destination?: Rect, requestedScale = camera.screenScale): number {
+    const scale = Math.fround(requestedScale);
+    if (!(scale > 0 && scale < 1)) return 0;
+    const flags = camera.clearFlag;
+    if (!(flags & (ClearFlagBit.COLOR | SkyBoxFlagValue.VALUE))
+        || (flags & ClearFlagBit.DEPTH_STENCIL) !== ClearFlagBit.DEPTH_STENCIL) return 0;
+
+    const dst = destination ?? area;
+    getCameraViewport(camera, dst);
+    const { width, height } = dst;
+    if (width <= 0 || height <= 0) return 0;
+    area.x = area.y = 0;
+    area.width = Math.max(1, Math.floor(Math.fround(width * scale)));
+    area.height = Math.max(1, Math.floor(Math.fround(height * scale)));
+    return scale;
+}
 
 /**
  * @en Convert color in SRGB space to linear space

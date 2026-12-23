@@ -22,15 +22,16 @@
  THE SOFTWARE.
 */
 
-import { Vec2 } from '../../../core';
+import { Quat, toRadian, Vec2, Vec3 } from '../../../core';
 import type { IVec2Like } from '../../../core';
 import type { Node } from '../../../scene-graph';
 import type { BoxCollider2D } from '../components/colliders/box-collider-2d';
 import type { Collider2D } from '../components/colliders/collider-2d';
 import type { RigidBody2D } from '../components/rigid-body-2d';
 import { PHYSICS_2D_PTM_RATIO } from '../physics-types';
-import { boxAngleInRadians, getWorldAngle2D, rotateBoxPoints } from './box-collider-geometry';
+import { boxAngleInRadians, rotateBoxPoints } from './box-collider-geometry';
 
+const euler = new Vec3();
 const boxVertices = [new Vec2(), new Vec2(), new Vec2(), new Vec2()];
 
 /** A snapshot of the collider's affine transform in the rigid body's unscaled coordinates. */
@@ -48,13 +49,14 @@ export class AttachedColliderPose {
 
     /** Refresh on assignment or apply(). Disabling a collider only removes its fixtures. */
     static capture (collider: Collider2D): AttachedColliderPose | null {
-        const body = collider.attachedRigidBody && collider.body;
+        const body = collider.body;
         return body?.impl?.impl && body.node !== collider.node ? new AttachedColliderPose(collider.node, body) : null;
     }
 
     private constructor (colliderNode: Node, private readonly _body: RigidBody2D) {
         const ownerNode = _body.node;
-        const bodyAngle = getWorldAngle2D(ownerNode);
+        Quat.toEulerInYXZOrder(euler, ownerNode.worldRotation);
+        const bodyAngle = toRadian(euler.z);
         const m = colliderNode.worldMatrix;
         const deltaX = m.m12 - ownerNode.worldPosition.x;
         const deltaY = m.m13 - ownerNode.worldPosition.y;

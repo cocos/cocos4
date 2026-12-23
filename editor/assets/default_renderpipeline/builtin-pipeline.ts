@@ -132,11 +132,29 @@ export interface PipelineSettings2 extends PipelineSettings {
 
 const defaultSettings = makePipelineSettings();
 
+// 每个槽位只缓存当前尺寸和格式的临时附件。替换槽位时，后处理描述符一并失效。
+class CameraTargets {
+    constructor(
+        readonly pipeline: rendering.BasicPipeline,
+        readonly width: number,
+        readonly height: number,
+        readonly format: gfx.Format,
+    ) {}
+    msaaSamples = 0;
+    kawaseIterations = -1;
+    mipmap?: { prefilter: RenderTextureDesc; down: RenderTextureDesc[]; up: RenderTextureDesc[] };
+    dof = '';
+    uiDepth = '';
+}
+
 export class CameraConfigs {
     settings: PipelineSettings = defaultSettings;
     // Window
     isMainGameWindow = false;
     renderWindowId = 0;
+    // 同窗相机共享最终输出，缩放附件和依赖其尺寸的临时资源需要独立命名。
+    renderTargetId: number | string = 0;
+    targets!: CameraTargets;
     // Camera
     colorName = '';
     depthStencilName = '';
@@ -147,12 +165,24 @@ export class CameraConfigs {
     // Shading Scale
     enableShadingScale = false;
     shadingScale = 1.0;
+    // 相机显式开启缩放时，UI 随场景一起缩放；全局动态分辨率仍沿用原有的 UI 绘制路径。
+    get scaleUIWithScene(): boolean {
+        return this.enableShadingScale && this.settings.enableShadingScale;
+    }
+    // 默认 2D 材质直接输出显示颜色，不能再对其应用 HDR 色调映射和 LinearToSRGB。
+    get drawUIAfterToneMapping(): boolean {
+        return this.scaleUIWithScene && this.enableHDR;
+    }
     nativeWidth = 1;
     nativeHeight = 1;
     width = 1; // Scaled width
     height = 1; // Scaled height
     readonly viewport = new Viewport();
+    readonly renderViewport = new Viewport();
+    // 自定义 Pass 在配置阶段就可能读取原生窗口视口，最终复制不能覆盖它。
     readonly uvRect = new Vec4(1.0, 1.0, 0.0, 0.0);
+    readonly copyUVRect = new Vec4();
+    readonly uvClamp = new Vec4();
     // Radiance
     enableHDR = false;
     radianceFormat = gfx.Format.RGBA8;
@@ -177,13 +207,19 @@ function sortPipelinePassBuildersByRenderOrder(passBuilders: rendering.PipelineP
     });
 }
 
-function addCopyToScreenPass(
+export function addCopyToScreenPass(
     ppl: rendering.BasicPipeline,
     pplConfigs: Readonly<PipelineConfigs>,
     cameraConfigs: CameraConfigs,
     input: string,
+    nativeInput = false,
 ): rendering.BasicRenderPassBuilder {
     assert(!!cameraConfigs.copyAndTonemapMaterial);
+    // FSR 已输出原生尺寸。其他输入使用实际渲染尺寸，包括取整后的子视口。
+    const src = nativeInput ? cameraConfigs.viewport : cameraConfigs.renderViewport;
+    const w = nativeInput ? cameraConfigs.nativeWidth : cameraConfigs.width;
+    const h = nativeInput ? cameraConfigs.nativeHeight : cameraConfigs.height;
+    cameraConfigs.copyUVRect.set(src.width / w, src.height / h, src.left / w, src.top / h);
     const pass = ppl.addRenderPass(
         cameraConfigs.nativeWidth,
         cameraConfigs.nativeHeight,
@@ -194,13 +230,30 @@ function addCopyToScreenPass(
         LoadOp.CLEAR, StoreOp.STORE,
         sClearColorTransparentBlack);
     pass.addTexture(input, 'inputTexture');
-    pass.setVec4('uvRect', cameraConfigs.uvRect);
+    pass.setVec4('uvRect', cameraConfigs.copyUVRect);
+    // 保持材质 Pass 1 只需 uvRect 的旧约定。只有分屏复制使用限制采样范围的 Pass 2。
+    const clampUV = src.left !== 0 || src.top !== 0 || src.width !== w || src.height !== h;
+    if (clampUV) {
+        cameraConfigs.uvClamp.set((src.left + 0.5) / w, (src.top + 0.5) / h,
+            (src.left + src.width - 0.5) / w, (src.top + src.height - 0.5) / h);
+        pass.setVec4('uvClamp', cameraConfigs.uvClamp);
+    }
     pass.addQueue(rendering.QueueHint.OPAQUE)
-        .addFullscreenQuad(cameraConfigs.copyAndTonemapMaterial, 1);
+        .addFullscreenQuad(cameraConfigs.copyAndTonemapMaterial, clampUV ? 2 : 1);
     return pass;
 }
 
-function isFullViewport(cameraConfigs: Readonly<CameraConfigs>): boolean {
+function setCameraViewport(out: gfx.Viewport, camera: renderer.scene.Camera, width: number, height: number): void {
+    // Native 的 viewport 使用 width/height，不能读取 z/w。
+    const viewport = camera.viewport;
+    // 相邻视口共用同一条取整后的边界，避免奇数尺寸下重叠或越界。
+    out.left = Math.min(Math.round(viewport.x * width), width - 1);
+    out.top = Math.min(Math.round(viewport.y * height), height - 1);
+    out.width = Math.max(Math.round((viewport.x + viewport.width) * width) - out.left, 1);
+    out.height = Math.max(Math.round((viewport.y + viewport.height) * height) - out.top, 1);
+}
+
+export function isFullViewport(cameraConfigs: Readonly<CameraConfigs>): boolean {
     const viewport = cameraConfigs.viewport;
     return viewport.left === 0
         && viewport.top === 0
@@ -208,7 +261,7 @@ function isFullViewport(cameraConfigs: Readonly<CameraConfigs>): boolean {
         && viewport.height >= cameraConfigs.nativeHeight;
 }
 
-export function getPingPongRenderTarget(prevName: string, prefix: string, id: number): string {
+export function getPingPongRenderTarget(prevName: string, prefix: string, id: number | string): string {
     if (prevName.startsWith(prefix)) {
         return `${prefix}${1 - Number(prevName.charAt(prefix.length))}_${id}`;
     } else {
@@ -222,6 +275,16 @@ export interface PipelineContext {
 }
 
 class ForwardLighting {
+    // 对分屏缩放相机，在整张临时 RT 上执行 CLEAR，只在相机视口内绘制。
+    // 否则 Bloom 等全图采样会读到此槽位上一次使用者在视口外留下的内容。
+    drawViewport: gfx.Viewport | null = null;
+
+    addQueue(pass: rendering.BasicRenderPassBuilder, hint: rendering.QueueHint, phase = 'default'): rendering.RenderQueueBuilder {
+        const queue = pass.addQueue(hint, phase);
+        if (this.drawViewport) queue.setViewport(this.drawViewport);
+        return queue;
+    }
+
     // Active lights
     private readonly lights: renderer.scene.Light[] = [];
     // Active spot lights with shadows (Mutually exclusive with `lights`)
@@ -289,7 +352,7 @@ class ForwardLighting {
     }
     private _addLightQueues(camera: renderer.scene.Camera, pass: rendering.BasicRenderPassBuilder): void {
         for (const light of this.lights) {
-            const queue = pass.addQueue(rendering.QueueHint.BLEND, 'forward-add');
+            const queue = this.addQueue(pass, rendering.QueueHint.BLEND, 'forward-add');
             switch (light.type) {
                 case LightType.SPHERE:
                     queue.name = 'sphere-light';
@@ -343,7 +406,7 @@ class ForwardLighting {
             // Save last RenderPass to the `pass` variable
             // TODO(zhouzhenglong): Fix per queue addTexture
             pass.addTexture(`SpotShadowMap${i}`, 'cc_spotShadowMap');
-            const queue = pass.addQueue(rendering.QueueHint.BLEND, 'forward-add');
+            const queue = this.addQueue(pass, rendering.QueueHint.BLEND, 'forward-add');
             queue.addScene(camera, rendering.SceneFlags.BLEND, light);
             ++i;
             if (i >= maxNumShadowMaps) {
@@ -394,7 +457,7 @@ class ForwardLighting {
             pass.addRenderTarget(colorName, LoadOp.LOAD);
             pass.addDepthStencil(depthStencilName, LoadOp.LOAD, storeOp);
             pass.addTexture(`ShadowMap${id}`, 'cc_spotShadowMap');
-            const queue = pass.addQueue(rendering.QueueHint.BLEND, 'forward-add');
+            const queue = this.addQueue(pass, rendering.QueueHint.BLEND, 'forward-add');
             queue.addScene(
                 camera,
                 rendering.SceneFlags.BLEND,
@@ -461,42 +524,8 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
 
         ++cameraConfigs.remainingPasses;
     }
-    windowResize(
-        ppl: rendering.BasicPipeline,
-        pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: Readonly<CameraConfigs & ForwardPassConfigs>,
-        window: renderer.RenderWindow,
-        camera: renderer.scene.Camera,
-        nativeWidth: number,
-        nativeHeight: number): void {
-        const ResourceFlags = rendering.ResourceFlags;
-        const ResourceResidency = rendering.ResourceResidency;
+    setupShadowMaps(ppl: rendering.BasicPipeline, pplConfigs: Readonly<PipelineConfigs>, window: renderer.RenderWindow): void {
         const id = window.renderWindowId;
-        const settings = cameraConfigs.settings;
-
-        const width = cameraConfigs.enableShadingScale
-            ? Math.max(Math.floor(nativeWidth * cameraConfigs.shadingScale), 1)
-            : nativeWidth;
-        const height = cameraConfigs.enableShadingScale
-            ? Math.max(Math.floor(nativeHeight * cameraConfigs.shadingScale), 1)
-            : nativeHeight;
-
-        // MsaaRadiance
-        if (cameraConfigs.enableMSAA) {
-            // Notice: We never store multisample results.
-            // These samples are always resolved and discarded at the end of the render pass.
-            // So the ResourceResidency should be MEMORYLESS.
-            if (cameraConfigs.enableHDR) {
-                ppl.addTexture(`MsaaRadiance${id}`, TextureType.TEX2D, cameraConfigs.radianceFormat, width, height, 1, 1, 1,
-                    settings.msaa.sampleCount, ResourceFlags.COLOR_ATTACHMENT, ResourceResidency.MEMORYLESS);
-            } else {
-                ppl.addTexture(`MsaaRadiance${id}`, TextureType.TEX2D, Format.RGBA8, width, height, 1, 1, 1,
-                    settings.msaa.sampleCount, ResourceFlags.COLOR_ATTACHMENT, ResourceResidency.MEMORYLESS);
-            }
-            ppl.addTexture(`MsaaDepthStencil${id}`, TextureType.TEX2D, Format.DEPTH_STENCIL, width, height, 1, 1, 1,
-                settings.msaa.sampleCount, ResourceFlags.DEPTH_STENCIL_ATTACHMENT, ResourceResidency.MEMORYLESS);
-        }
-
         // Mainlight ShadowMap
         ppl.addRenderTarget(
             `ShadowMap${id}`,
@@ -511,23 +540,11 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
             pplConfigs.shadowMapSize.y,
         );
 
-        // Spot-light shadow maps
-        if (cameraConfigs.enableSingleForwardPass) {
-            const count = pplConfigs.mobileMaxSpotLightShadowMaps;
-            for (let i = 0; i !== count; ++i) {
-                ppl.addRenderTarget(
-                    `SpotShadowMap${i}`,
-                    pplConfigs.shadowMapFormat,
-                    pplConfigs.shadowMapSize.x,
-                    pplConfigs.shadowMapSize.y,
-                );
-                ppl.addDepthStencil(
-                    `SpotShadowDepth${i}`,
-                    Format.DEPTH_STENCIL,
-                    pplConfigs.shadowMapSize.x,
-                    pplConfigs.shadowMapSize.y,
-                );
-            }
+        // MSAA 可在窗口尺寸不变时启用，预注册单 Pass 可能引用的聚光灯阴影描述符。
+        const { shadowMapSize, shadowMapFormat, mobileMaxSpotLightShadowMaps } = pplConfigs;
+        for (let i = 0; i < mobileMaxSpotLightShadowMaps; ++i) {
+            ppl.addRenderTarget(`SpotShadowMap${i}`, shadowMapFormat, shadowMapSize.x, shadowMapSize.y);
+            ppl.addDepthStencil(`SpotShadowDepth${i}`, Format.DEPTH_STENCIL, shadowMapSize.x, shadowMapSize.y);
         }
     }
     setup(
@@ -568,10 +585,10 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
 
         if (cameraConfigs.remainingPasses > 0 || cameraConfigs.enableShadingScale) {
             context.colorName = cameraConfigs.enableShadingScale
-                ? `ScaledRadiance0_${id}`
+                ? `ScaledRadiance0_${cameraConfigs.renderTargetId}`
                 : `Radiance0_${id}`;
             context.depthStencilName = cameraConfigs.enableShadingScale
-                ? `ScaledSceneDepth_${id}`
+                ? `ScaledSceneDepth_${cameraConfigs.renderTargetId}`
                 : `SceneDepth_${id}`;
         } else {
             context.colorName = cameraConfigs.colorName;
@@ -669,6 +686,16 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                 if (EDITOR && sourceCamera.cameraUsage === CameraUsage.PREVIEW) {
                     reflectionCamera = probe.renderPreviewPlanarReflection(sourceCamera);
                 }
+
+                // Native scene queues require the capture camera to reference the rendered scene.
+                // Preserve its enabled state since attachToScene() implicitly enables the camera.
+                if (reflectionCamera.scene !== scene) {
+                    const enabled = reflectionCamera.enabled;
+                    reflectionCamera.attachToScene(scene);
+                    reflectionCamera.enabled = enabled;
+                }
+
+
                 const window: renderer.RenderWindow = probe.realtimePlanarTexture!.window!;
                 const colorName = `PlanarProbeRT${probeID}`;
                 const depthStencilName = `PlanarProbeDS${probeID}`;
@@ -793,14 +820,8 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         this._clearColor.z = clearColor.z;
         this._clearColor.w = clearColor.w;
 
-        // Prepare camera viewport
-        const viewport = camera.viewport; // Reduce C++/TS interop
-        this._viewport.left = Math.round(viewport.x * width);
-        this._viewport.top = Math.round(viewport.y * height);
-        // Here we must use camera.viewport.width instead of camera.viewport.z, which
-        // is undefined on native platform. The same as camera.viewport.height.
-        this._viewport.width = Math.max(Math.round(viewport.width * width), 1);
-        this._viewport.height = Math.max(Math.round(viewport.height * height), 1);
+        this.forwardLighting.drawViewport = cameraConfigs.enableShadingScale && !isFullViewport(cameraConfigs)
+            ? cameraConfigs.renderViewport : null;
 
         // MSAA
         const enableMSAA = !disableMSAA && cameraConfigs.enableMSAA;
@@ -828,12 +849,12 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // Add transparent queue
 
         const sceneFlags = SceneFlags.BLEND |
+            (cameraConfigs.scaleUIWithScene && !cameraConfigs.drawUIAfterToneMapping ? SceneFlags.UI : SceneFlags.NONE) |
             (camera.geometryRenderer
                 ? SceneFlags.GEOMETRY
                 : SceneFlags.NONE);
 
-        pass
-            .addQueue(QueueHint.BLEND)
+        this.forwardLighting.addQueue(pass, QueueHint.BLEND)
             .addScene(camera, sceneFlags, mainLight || undefined);
 
         return pass;
@@ -858,9 +879,20 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // ----------------------------------------------------------------
         let pass: rendering.BasicRenderPassBuilder;
         if (enableMSAA) {
-            const msaaRadianceName = `MsaaRadiance${id}`;
-            const msaaDepthStencilName = `MsaaDepthStencil${id}`;
+            // 一些后端不会在尺寸不变时重建多采样纹理，按采样数区分附件。
             const sampleCount = cameraConfigs.settings.msaa.sampleCount;
+            const suffix = `${cameraConfigs.renderTargetId}_x${sampleCount}`;
+            const msaaRadianceName = `MsaaRadiance${suffix}`;
+            const msaaDepthStencilName = `MsaaDepthStencil${suffix}`;
+            const targets = cameraConfigs.targets;
+            if (targets.msaaSamples !== sampleCount) {
+                const { ResourceFlags, ResourceResidency } = rendering;
+                ppl.addTexture(msaaRadianceName, TextureType.TEX2D, cameraConfigs.radianceFormat, width, height, 1, 1, 1,
+                    sampleCount, ResourceFlags.COLOR_ATTACHMENT, ResourceResidency.MEMORYLESS);
+                ppl.addTexture(msaaDepthStencilName, TextureType.TEX2D, Format.DEPTH_STENCIL, width, height, 1, 1, 1,
+                    sampleCount, ResourceFlags.DEPTH_STENCIL_ATTACHMENT, ResourceResidency.MEMORYLESS);
+                targets.msaaSamples = sampleCount;
+            }
 
             const msPass = ppl.addMultisampleRenderPass(width, height, sampleCount, 0, 'default');
             msPass.name = 'MsaaForwardPass';
@@ -918,7 +950,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // Forward Lighting (Additive Lights)
         pass = this.forwardLighting
             .addLightPasses(colorName, depthStencilName, depthStencilStoreOp,
-                id, width, height, camera, this._viewport, ppl, pass);
+                id, width, height, camera, cameraConfigs.renderViewport, ppl, pass);
 
         return pass;
     }
@@ -935,8 +967,9 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
     ): void {
         const QueueHint = rendering.QueueHint;
         const SceneFlags = rendering.SceneFlags;
-        // set viewport
-        pass.setViewport(this._viewport);
+        if (!this.forwardLighting.drawViewport) {
+            pass.setViewport(cameraConfigs.renderViewport);
+        }
 
         const colorStoreOp = cameraConfigs.enableMSAA ? StoreOp.DISCARD : StoreOp.STORE;
 
@@ -976,7 +1009,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
         // TODO(zhouzhenglong): Separate OPAQUE and MASK queue
 
         // add opaque and mask queue
-        pass.addQueue(QueueHint.NONE) // Currently we put OPAQUE and MASK into one queue, so QueueHint is NONE
+        this.forwardLighting.addQueue(pass, QueueHint.NONE)
             .addScene(camera,
                 SceneFlags.OPAQUE | SceneFlags.MASK,
                 mainLight || undefined,
@@ -989,7 +1022,7 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
     ) {
         const QueueHint = rendering.QueueHint;
         const SceneFlags = rendering.SceneFlags;
-        pass.addQueue(QueueHint.BLEND, 'planar-shadow')
+        this.forwardLighting.addQueue(pass, QueueHint.BLEND, 'planar-shadow')
             .addScene(
                 camera,
                 SceneFlags.SHADOW_CASTER | SceneFlags.PLANAR_SHADOW | SceneFlags.BLEND,
@@ -1038,54 +1071,42 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
             ++cameraConfigs.remainingPasses;
         }
     }
-    windowResize(
-        ppl: rendering.BasicPipeline,
-        pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: CameraConfigs & BloomPassConfigs,
-        window: renderer.RenderWindow): void {
-        if (!cameraConfigs.enableBloom) {
-            return;
-        }
-
+    private _ensureBloomTargets(ppl: rendering.BasicPipeline, cameraConfigs: Readonly<CameraConfigs>): void {
+        const { targets } = cameraConfigs;
         const { width, height, settings: { bloom } } = cameraConfigs;
-        const id = window.renderWindowId;
+        const id = cameraConfigs.renderTargetId;
         const format = cameraConfigs.radianceFormat;
 
         if (bloom.type === BloomType.KawaseDualFilter) {
-            let bloomWidth = cameraConfigs.width;
-            let bloomHeight = cameraConfigs.height;
+            if (targets.kawaseIterations === bloom.iterations) return;
+            let bloomWidth = width;
+            let bloomHeight = height;
             for (let i = 0; i !== bloom.iterations + 1; ++i) {
                 bloomWidth = Math.max(Math.floor(bloomWidth / 2), 1);
                 bloomHeight = Math.max(Math.floor(bloomHeight / 2), 1);
                 ppl.addRenderTarget(`BloomTex${id}_${i}`, format, bloomWidth, bloomHeight);
             }
+            targets.kawaseIterations = bloom.iterations;
         } else if (bloom.type === BloomType.MipmapFilter) {
+            if (targets.mipmap?.down.length === bloom.iterations) return;
+            // 按实际层级命名。同窗原生尺寸相机可能使用不同的迭代次数。
+            const down: RenderTextureDesc[] = [];
+            const up: RenderTextureDesc[] = [];
             const iterations = bloom.iterations;
-            for (let i = 0; i !== iterations + 1; ++i) {
-                // DownSample
-                if (i < iterations) {
-                    const scale = Math.pow(0.5, i + 2);
-                    this._bloomDownSampleTexDescs[i] = this.createTexture(
-                        ppl,
-                        `DownSampleColor${id}${i}`,
-                        downSize(width, scale),
-                        downSize(height, scale),
-                        format);
-                }
-                // UpSample
-                if (i < iterations - 1) {
-                    const scale = Math.pow(0.5, iterations - i - 1);
-                    this._bloomUpSampleTexDescs[i] = this.createTexture(
-                        ppl,
-                        `UpSampleColor${id}${i}`,
-                        downSize(width, scale),
-                        downSize(height, scale),
-                        format);
+            for (let i = 0; i < iterations; ++i) {
+                const downScale = Math.pow(0.5, i + 2);
+                down[i] = this.createTexture(ppl, `DownSampleColor${id}_${i}`,
+                    downSize(width, downScale), downSize(height, downScale), format);
+                const level = iterations - i - 1;
+                if (level > 0) {
+                    const upScale = Math.pow(0.5, level);
+                    up[i] = this.createTexture(ppl, `UpSampleColor${id}_${level}`,
+                        downSize(width, upScale), downSize(height, upScale), format);
                 }
             }
-            this._originalColorDesc = this.createTexture(ppl, `OriginalColor${id}`, width, height, format);
-            this._prefilterTexDesc = this.createTexture(ppl, `PrefilterColor${id}`,
+            const prefilter = this.createTexture(ppl, `PrefilterColor${id}`,
                 downSize(width, 0.5), downSize(height, 0.5), format);
+            targets.mipmap = { prefilter, down, up };
         }
     }
     private createTexture(
@@ -1111,8 +1132,10 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
 
+        // 材质可能在窗口大小不变时才就绪，始终在首次使用采样链之前检查。
+        this._ensureBloomTargets(ppl, cameraConfigs);
         const bloom = cameraConfigs.settings.bloom;
-        const id = camera.window.renderWindowId;
+        const id = cameraConfigs.renderTargetId;
 
         switch (bloom.type) {
             case BloomType.KawaseDualFilter: {
@@ -1136,7 +1159,6 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
                     cameraConfigs,
                     cameraConfigs.settings,
                     material,
-                    id,
                     cameraConfigs.width,
                     cameraConfigs.height,
                     context.colorName);
@@ -1151,7 +1173,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         cameraConfigs: CameraConfigs & Readonly<BloomPassConfigs>,
         settings: PipelineSettings,
         bloomMaterial: Material,
-        id: number,
+        id: number | string,
         width: number,
         height: number,
         radianceName: string,
@@ -1264,7 +1286,6 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         cameraConfigs: CameraConfigs & Readonly<BloomPassConfigs>,
         settings: PipelineSettings,
         bloomMaterial: Material,
-        id: number,
         width: number,
         height: number,
         radianceName: string,
@@ -1274,7 +1295,7 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         this._bloomParams.x = 0; // unused
         this._bloomParams.z = settings.bloom.threshold;
         this._bloomParams.w = settings.bloom.intensity;
-        const prefilterInfo = this._prefilterTexDesc;
+        const { prefilter: prefilterInfo, down: downSampleInfos, up: upSampleInfos } = cameraConfigs.targets.mipmap!;
 
         // Prefilter pass
         let currSamplePass = this._addPass(
@@ -1289,7 +1310,6 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
         currSamplePass.addTexture(radianceName, 'mainTexture');
         currSamplePass.setVec4('bloomParams', this._bloomParams);
 
-        const downSampleInfos = this._bloomDownSampleTexDescs;
         // Downsample passes
         for (let i = 0; i < downSampleInfos.length; ++i) {
             const currInfo = downSampleInfos[i];
@@ -1310,7 +1330,6 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
             currSamplePass.setVec4('bloomParams', this._bloomTexSize);
         }
         const lastIndex = downSampleInfos.length - 1;
-        const upSampleInfos = this._bloomUpSampleTexDescs;
         // Upsample passes
         for (let i = 0; i < upSampleInfos.length; i++) {
             const currInfo = upSampleInfos[i];
@@ -1343,7 +1362,8 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
             3,
             LoadOp.LOAD,
         );
-        combinePass.addTexture(upSampleInfos[upSampleInfos.length - 1].name, 'bloomTexture');
+        const result = upSampleInfos.length ? upSampleInfos[upSampleInfos.length - 1] : downSampleInfos[lastIndex];
+        combinePass.addTexture(result.name, 'bloomTexture');
         combinePass.setVec4('bloomParams', this._bloomParams);
         if (cameraConfigs.remainingPasses === 0) {
             return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, radianceName);
@@ -1359,12 +1379,15 @@ export class BuiltinBloomPassBuilder implements rendering.PipelinePassBuilder {
     private readonly _bloomWidths: Array<number> = [];
     private readonly _bloomHeights: Array<number> = [];
     private readonly _bloomTexNames: Array<string> = [];
+}
 
-    // Mipmap Bloom
-    private readonly _bloomUpSampleTexDescs: Array<RenderTextureDesc> = [];
-    private readonly _bloomDownSampleTexDescs: Array<RenderTextureDesc> = [];
-    private _prefilterTexDesc: RenderTextureDesc = { name: '', width: 0, height: 0 };
-    private _originalColorDesc: RenderTextureDesc = { name: '', width: 0, height: 0 };
+function hasVisibleUI(camera: renderer.scene.Camera): boolean {
+    const batches = camera.scene!.batches;
+    const visibility = camera.visibility;
+    for (const batch of batches) {
+        if (batch.visFlags & visibility) return true;
+    }
+    return false;
 }
 
 export interface ToneMappingPassConfigs {
@@ -1398,17 +1421,6 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
             ++cameraConfigs.remainingPasses;
         }
     }
-    windowResize(
-        ppl: rendering.BasicPipeline,
-        pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: CameraConfigs & ToneMappingPassConfigs): void {
-        if (cameraConfigs.enableColorGrading) {
-            assert(!!cameraConfigs.settings.colorGrading.material);
-            cameraConfigs.settings.colorGrading.material.setProperty(
-                'colorGradingMap',
-                cameraConfigs.settings.colorGrading.colorGradingMap);
-        }
-    }
     setup(
         ppl: rendering.BasicPipeline,
         pplConfigs: Readonly<PipelineConfigs>,
@@ -1423,43 +1435,52 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
 
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
-        if (cameraConfigs.remainingPasses === 0) {
-            if (!isFullViewport(cameraConfigs)) {
-                // Sub-viewport camera: custom tone-mapping materials don't know uvRect, so
-                // tone-map the whole RT first and then copy its viewport rect to the screen.
-                const id = cameraConfigs.renderWindowId;
-                const ldrColorPrefix = cameraConfigs.enableShadingScale
-                    ? `ScaledLdrColor`
-                    : `LdrColor`;
-                const radianceName = context.colorName;
-                const ldrColorName = getPingPongRenderTarget(radianceName, ldrColorPrefix, id);
-                this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
-                    cameraConfigs.width, cameraConfigs.height,
-                    radianceName, ldrColorName);
-                return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, ldrColorName);
-            }
-            // This pass writes the window, so build it at native size: addRenderPass() sets the
-            // pass viewport from it, and the quad upscales the scaled radiance on the way out.
+        const last = cameraConfigs.remainingPasses === 0;
+        // 色调映射和放大的先后顺序由相机配置决定，不能随 UI 批次显隐而切换。
+        const scaledUI = cameraConfigs.drawUIAfterToneMapping;
+        const fullscreen = isFullViewport(cameraConfigs);
+        if (last && fullscreen && !scaledUI) {
+            // The final fullscreen quad can tone-map and upscale directly into the window.
             const pass = this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
                 cameraConfigs.nativeWidth, cameraConfigs.nativeHeight,
                 context.colorName, cameraConfigs.colorName);
-            // Clamp the write to the camera viewport, consistent with addCopyToScreenPass().
             pass.setViewport(cameraConfigs.viewport);
             return pass;
-        } else {
-            const id = cameraConfigs.renderWindowId;
-            const ldrColorPrefix = cameraConfigs.enableShadingScale
-                ? `ScaledLdrColor`
-                : `LdrColor`;
-
-            const ldrColorName = getPingPongRenderTarget(context.colorName, ldrColorPrefix, id);
-            const radianceName = context.colorName;
-            context.colorName = ldrColorName;
-
-            return this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs,
-                cameraConfigs.width, cameraConfigs.height,
-                radianceName, ldrColorName);
         }
+
+        // 分屏、后续处理或缩放 UI 都需要先输出到相机尺寸的 LDR 目标。
+        const { width, height, renderTargetId } = cameraConfigs;
+        const prefix = cameraConfigs.enableShadingScale ? 'ScaledLdrColor' : 'LdrColor';
+        const input = context.colorName;
+        const ldr = getPingPongRenderTarget(input, prefix, renderTargetId);
+        let pass = this._addCopyAndTonemapPass(ppl, pplConfigs, cameraConfigs, width, height, input, ldr);
+        if (scaledUI && (!pplConfigs.isWeb || hasVisibleUI(camera))) {
+            // Native 的 DRAW_2D 队列使用 default 阶段。全屏时可直接接在色调映射后，
+            // 不必为可能为空的 UI 再创建一个 RenderPass。分屏仍需独立的缩放视口。
+            if (pplConfigs.isWeb || !fullscreen) {
+                pass = ppl.addRenderPass(width, height, 'default');
+                pass.setViewport(cameraConfigs.renderViewport);
+                pass.addRenderTarget(ldr, LoadOp.LOAD, StoreOp.STORE);
+            }
+            let depth = `ScaledSceneDepth_${renderTargetId}`;
+            if (cameraConfigs.enableStoreSceneDepth) {
+                // Mask 需要干净的模板。禁止清除后续 Pass 通过 context 引用的场景深度。
+                const { targets } = cameraConfigs;
+                if (!targets.uiDepth) {
+                    targets.uiDepth = `ScaledUiDepth_${renderTargetId}`;
+                    ppl.addDepthStencil(targets.uiDepth, Format.DEPTH_STENCIL, width, height);
+                }
+                depth = targets.uiDepth;
+            }
+            pass.addDepthStencil(depth, LoadOp.CLEAR, StoreOp.DISCARD,
+                camera.clearDepth, camera.clearStencil, ClearFlagBit.DEPTH_STENCIL);
+            pass.addQueue(rendering.QueueHint.BLEND, 'default', 'default').addScene(camera, rendering.SceneFlags.UI);
+        }
+        if (last) {
+            return addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, ldr);
+        }
+        context.colorName = ldr;
+        return pass;
     }
     private _addCopyAndTonemapPass(
         ppl: rendering.BasicPipeline,
@@ -1477,6 +1498,9 @@ export class BuiltinToneMappingPassBuilder implements rendering.PipelinePassBuil
             assert(!!settings.colorGrading.colorGradingMap);
 
             const lutTex = settings.colorGrading.colorGradingMap;
+            if (settings.colorGrading.material.getProperty('colorGradingMap') !== lutTex) {
+                settings.colorGrading.material.setProperty('colorGradingMap', lutTex);
+            }
             this._colorGradingTexSize.x = lutTex.width;
             this._colorGradingTexSize.y = lutTex.height;
 
@@ -1546,7 +1570,7 @@ export class BuiltinFXAAPassBuilder implements rendering.PipelinePassBuilder {
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
 
-        const id = cameraConfigs.renderWindowId;
+        const id = cameraConfigs.renderTargetId;
         const ldrColorPrefix = cameraConfigs.enableShadingScale
             ? `ScaledLdrColor`
             : `LdrColor`;
@@ -1681,7 +1705,7 @@ export class BuiltinFsrPassBuilder implements rendering.PipelinePassBuilder {
             cameraConfigs.nativeHeight,
             outputColorName);
         return useScreenCopyPass
-            ? addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, outputColorName)
+            ? addCopyToScreenPass(ppl, pplConfigs, cameraConfigs, outputColorName, true)
             : pass;
     }
     private _addFsrPass(
@@ -1749,14 +1773,27 @@ export class BuiltinUiPassBuilder implements rendering.PipelinePassBuilder {
         : rendering.BasicRenderPassBuilder | undefined {
         assert(!!prevRenderPass);
 
-        let flags = rendering.SceneFlags.UI;
+        // Web 的 UI 需要 default 阶段。原生尺寸下色调映射直接写入窗口，
+        // 仅在有可见 UI 时加载窗口颜色，避免把 UI 队列挂到后处理阶段。
+        if (pplConfigs.isWeb && cameraConfigs.enableHDR && !cameraConfigs.scaleUIWithScene && hasVisibleUI(camera)) {
+            prevRenderPass = ppl.addRenderPass(cameraConfigs.nativeWidth, cameraConfigs.nativeHeight, 'default');
+            prevRenderPass.setViewport(cameraConfigs.viewport);
+            prevRenderPass.addRenderTarget(cameraConfigs.colorName, LoadOp.LOAD, StoreOp.STORE);
+            prevRenderPass.addDepthStencil(cameraConfigs.depthStencilName, LoadOp.CLEAR, StoreOp.DISCARD,
+                camera.clearDepth, camera.clearStencil, ClearFlagBit.DEPTH_STENCIL);
+        }
+
+        // 已在缩放目标中绘制的 UI 不再提交到最终的复制通道。
+        let flags = cameraConfigs.scaleUIWithScene ? rendering.SceneFlags.NONE : rendering.SceneFlags.UI;
         if (cameraConfigs.enableProfiler) {
             flags |= rendering.SceneFlags.PROFILER;
             prevRenderPass.showStatistics = true;
         }
-        prevRenderPass
-            .addQueue(rendering.QueueHint.BLEND, 'default', 'default')
-            .addScene(camera, flags);
+        if (flags !== rendering.SceneFlags.NONE) {
+            prevRenderPass
+                .addQueue(rendering.QueueHint.BLEND, 'default', 'default')
+                .addScene(camera, flags);
+        }
 
         return prevRenderPass;
     }
@@ -1776,9 +1813,11 @@ if (rendering) {
         private readonly _uiPass = new BuiltinUiPassBuilder();
         // Internal cached resources
         private readonly _clearColor = new Color(0, 0, 0, 1);
-        private readonly _viewport = new Viewport();
         private readonly _configs = new PipelineConfigs();
         private readonly _cameraConfigs = new CameraConfigs();
+        private readonly _slots = new WeakMap<renderer.RenderWindow, Map<number | string, CameraTargets>>();
+        private readonly _nextSlot = new Map<number, number>();
+        private readonly _passTargets = new WeakMap<rendering.PipelinePassBuilder, WeakMap<renderer.scene.Camera, CameraTargets>>();
         // Materials
         private readonly _copyAndTonemapMaterial = new Material();
 
@@ -1857,35 +1896,28 @@ if (rendering) {
             cameraConfigs.colorName = window.colorName;
             cameraConfigs.depthStencilName = window.depthStencilName;
 
-            // Pipeline
-            cameraConfigs.enableFullPipeline = (camera.visibility & (Layers.Enum.DEFAULT)) !== 0;
+            // 叠加相机需要保留窗口底色。即使禁用缩放，完整管线的 HDR 合成也可能清掉底色。
+            const clearsColor = forwardNeedClearColor(camera);
+            const { settings } = cameraConfigs;
+            const cameraScale = settings.enableShadingScale ? settings.shadingScale : 1.0;
+            // 没有 DEFAULT 层的相机只在自身显式请求缩放且可安全合成时进入完整管线。
+            cameraConfigs.enableFullPipeline = (camera.visibility & Layers.Enum.DEFAULT) !== 0
+                || (!!camera.pipelineSettings && cameraScale !== 1.0 && clearsColor);
             cameraConfigs.enableProfiler = ppl.profiler && isGameView;
             cameraConfigs.remainingPasses = 0;
 
-            // Shading scale：运行时覆盖优先（pipelineSceneData.shadingScale 非 1.0 表示外部已设），
-            // 否则回落到 per-camera 编辑器设置（缺省）。shadingScale 与 enableShadingScale 两个字段都要覆盖。
-            // SCOPE: runtime shadingScale/FSR only applies to full 3D cameras. The Canvas/UI
-            // camera must stay at native resolution; its UI pass is not a DRS/FSR target.
+            // 运行时缩放优先于相机设置，但不能单独让 UI 相机切换管线。
             const runtimeScale = ppl.shadingScale;
-            if (!cameraConfigs.enableFullPipeline) {
-                cameraConfigs.shadingScale = 1.0;
-                cameraConfigs.enableShadingScale = false;
-            } else if (runtimeScale !== 1.0) {
-                cameraConfigs.shadingScale = runtimeScale;
-                cameraConfigs.enableShadingScale = true;
-            } else {
-                cameraConfigs.shadingScale = cameraConfigs.settings.shadingScale;
-                cameraConfigs.enableShadingScale = cameraConfigs.settings.enableShadingScale
-                    && cameraConfigs.shadingScale !== 1.0;
-            }
-
-            // DRS 只在相机自己会清掉窗口颜色时可用。不要求清色的相机（只清深度 / 只清模板）是在已有
-            // 窗口内容上叠加——2D 背景、UI，或透明画布后面的页面——而 DRS 的收尾合成 pass 会以
-            // `LoadOp.CLEAR` 清整窗（见 addCopyToScreenPass），缩放它就会把之前画好的内容擦掉。
-            // 这里直接按原生分辨率渲染；温控侧的多相机守卫用同一判据拦截写入，所以上报的档位不会骗人。
-            if (cameraConfigs.enableShadingScale && !forwardNeedClearColor(camera)) {
-                cameraConfigs.shadingScale = 1.0;
-                cameraConfigs.enableShadingScale = false;
+            const scale = runtimeScale !== 1.0 ? runtimeScale : cameraScale;
+            cameraConfigs.shadingScale = cameraConfigs.enableFullPipeline && clearsColor ? scale : 1.0;
+            cameraConfigs.enableShadingScale = cameraConfigs.shadingScale !== 1.0;
+            const id = window.renderWindowId;
+            cameraConfigs.renderTargetId = id;
+            if (cameraConfigs.enableShadingScale) {
+                // 仅按本次构图的顺序分配。相机回调可能改变 window.cameras，手动相机也可能不在列表内。
+                const slot = this._nextSlot.get(id) ?? 0;
+                this._nextSlot.set(id, slot + 1);
+                cameraConfigs.renderTargetId = `${id}_${slot}`;
             }
 
             cameraConfigs.nativeWidth = Math.max(Math.floor(window.width), 1);
@@ -1898,26 +1930,12 @@ if (rendering) {
                 ? Math.max(Math.floor(cameraConfigs.nativeHeight * cameraConfigs.shadingScale), 1)
                 : cameraConfigs.nativeHeight;
 
-            // Terminal composite passes must clear, write and sample the same camera viewport,
-            // otherwise a sub-viewport camera wipes or smears what earlier cameras drew.
-            const viewport = camera.viewport;
-            const cameraViewport = cameraConfigs.viewport;
-            cameraViewport.left = Math.round(viewport.x * cameraConfigs.nativeWidth);
-            cameraViewport.top = Math.round(viewport.y * cameraConfigs.nativeHeight);
-            cameraViewport.width = Math.max(Math.round(viewport.width * cameraConfigs.nativeWidth), 1);
-            cameraViewport.height = Math.max(Math.round(viewport.height * cameraConfigs.nativeHeight), 1);
-
-            // camera.viewport is already in backend y orientation (Camera.setViewportInOrientedSpace)
-            // and the fullscreen quad's a_texCoord follows the same convention
-            // (Executor._genQuadVertexData), so uvRect is only scale + offset: no extra V flip.
-            // The executor must keep building the quad from the full screen; generating it from
-            // renderArea instead would apply uvRect twice.
-            cameraConfigs.uvRect.set(
-                cameraViewport.width / cameraConfigs.nativeWidth,
-                cameraViewport.height / cameraConfigs.nativeHeight,
-                cameraViewport.left / cameraConfigs.nativeWidth,
-                cameraViewport.top / cameraConfigs.nativeHeight,
-            );
+            // camera.viewport 已使用后端的 Y 轴方向，复制时无需额外翻转。
+            setCameraViewport(cameraConfigs.viewport, camera, cameraConfigs.nativeWidth, cameraConfigs.nativeHeight);
+            setCameraViewport(cameraConfigs.renderViewport, camera, cameraConfigs.width, cameraConfigs.height);
+            const { viewport, nativeWidth, nativeHeight } = cameraConfigs;
+            cameraConfigs.uvRect.set(viewport.width / nativeWidth, viewport.height / nativeHeight,
+                viewport.left / nativeWidth, viewport.top / nativeHeight);
 
             // Radiance
             cameraConfigs.enableHDR = cameraConfigs.enableFullPipeline
@@ -1959,52 +1977,65 @@ if (rendering) {
         windowResize(
             ppl: rendering.BasicPipeline,
             window: renderer.RenderWindow,
-            camera: renderer.scene.Camera,
+            _camera: renderer.scene.Camera,
             nativeWidth: number,
             nativeHeight: number,
         ): void {
             setupPipelineConfigs(ppl, this._configs);
 
-            this._setupCameraConfigs(ppl, camera, this._configs, this._cameraConfigs);
-
-            // Render Window (UI)
+            // 窗口只管理原生输出和阴影。相机附件在 setup 中按当前配置准备。
             const id = window.renderWindowId;
-
-            ppl.addRenderWindow(this._cameraConfigs.colorName,
-                Format.RGBA8, nativeWidth, nativeHeight, window,
-                this._cameraConfigs.depthStencilName);
-
-            const width = this._cameraConfigs.width;
-            const height = this._cameraConfigs.height;
-
-            if (this._cameraConfigs.enableShadingScale) {
-                ppl.addDepthStencil(`ScaledSceneDepth_${id}`, Format.DEPTH_STENCIL, width, height);
-                ppl.addRenderTarget(`ScaledRadiance0_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`ScaledRadiance1_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`ScaledLdrColor0_${id}`, Format.RGBA8, width, height);
-                ppl.addRenderTarget(`ScaledLdrColor1_${id}`, Format.RGBA8, width, height);
-            } else {
-                ppl.addDepthStencil(`SceneDepth_${id}`, Format.DEPTH_STENCIL, width, height);
-                ppl.addRenderTarget(`Radiance0_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`Radiance1_${id}`, this._cameraConfigs.radianceFormat, width, height);
-                ppl.addRenderTarget(`LdrColor0_${id}`, Format.RGBA8, width, height);
-                ppl.addRenderTarget(`LdrColor1_${id}`, Format.RGBA8, width, height);
-            }
+            ppl.addRenderWindow(window.colorName, Format.RGBA8, nativeWidth, nativeHeight, window, window.depthStencilName);
             ppl.addRenderTarget(`UiColor0_${id}`, Format.RGBA8, nativeWidth, nativeHeight);
             ppl.addRenderTarget(`UiColor1_${id}`, Format.RGBA8, nativeWidth, nativeHeight);
+            this._forwardPass.setupShadowMaps(ppl, this._configs, window);
+            this._slots.delete(window);
+        }
 
+        private _ensureCameraTargets(ppl: rendering.BasicPipeline, camera: renderer.scene.Camera): void {
+            const window = camera.window;
+            const configs = this._cameraConfigs;
+            const { width, height, radianceFormat: format, renderTargetId: id } = configs;
+            let slots = this._slots.get(window);
+            if (!slots) {
+                slots = new Map();
+                this._slots.set(window, slots);
+            }
+            let targets = slots.get(id);
+            if (!targets || targets.pipeline !== ppl || targets.width !== width || targets.height !== height || targets.format !== format) {
+                const prefix = configs.enableShadingScale ? 'Scaled' : '';
+                ppl.addDepthStencil(`${prefix}SceneDepth_${id}`, Format.DEPTH_STENCIL, width, height);
+                ppl.addRenderTarget(`${prefix}Radiance0_${id}`, format, width, height);
+                ppl.addRenderTarget(`${prefix}Radiance1_${id}`, format, width, height);
+                ppl.addRenderTarget(`${prefix}LdrColor0_${id}`, Format.RGBA8, width, height);
+                ppl.addRenderTarget(`${prefix}LdrColor1_${id}`, Format.RGBA8, width, height);
+                targets = new CameraTargets(ppl, width, height, format);
+                slots.set(id, targets);
+            }
+            configs.targets = targets;
+
+            // 资源初始化沿用 configCamera 的顺序，后面的 Pass 可能依赖前面的附件。
             for (const builder of this._passBuilders) {
-                if (builder.windowResize) {
-                    builder.windowResize(ppl, this._configs, this._cameraConfigs, window, camera, nativeWidth, nativeHeight);
+                if (!builder.windowResize) continue;
+                let cameras = this._passTargets.get(builder);
+                if (!cameras) {
+                    cameras = new WeakMap();
+                    this._passTargets.set(builder, cameras);
+                }
+                if (cameras.get(camera) !== targets) {
+                    builder.windowResize(ppl, this._configs, configs, window, camera, configs.nativeWidth, configs.nativeHeight);
+                    cameras.set(camera, targets);
                 }
             }
         }
+
         setup(cameras: renderer.scene.Camera[], ppl: rendering.BasicPipeline): void {
             // TODO(zhouzhenglong): Make default effect asset loading earlier and remove _initMaterials
             if (this._initMaterials(ppl)) {
                 return;
             }
 
+            this._nextSlot.clear();
             // Render cameras
             // log(`==================== One Frame ====================`);
             for (const camera of cameras) {
@@ -2017,6 +2048,9 @@ if (rendering) {
                 // log(`Setup camera: ${camera.node!.name}, window: ${camera.window.renderWindowId}, isFull: ${this._cameraConfigs.enableFullPipeline}, `
                 //     + `size: ${camera.window.width}x${camera.window.height}`);
 
+                if (this._cameraConfigs.enableFullPipeline) {
+                    this._ensureCameraTargets(ppl, camera);
+                }
                 this._pipelineEvent.emit(PipelineEventType.RENDER_CAMERA_BEGIN, camera);
 
                 // Build pipeline
@@ -2040,14 +2074,6 @@ if (rendering) {
             const height = Math.max(Math.floor(camera.window.height), 1);
             const colorName = this._cameraConfigs.colorName;
             const depthStencilName = this._cameraConfigs.depthStencilName;
-
-            const viewport = camera.viewport;  // Reduce C++/TS interop
-            this._viewport.left = Math.round(viewport.x * width);
-            this._viewport.top = Math.round(viewport.y * height);
-            // Here we must use camera.viewport.width instead of camera.viewport.z, which
-            // is undefined on native platform. The same as camera.viewport.height.
-            this._viewport.width = Math.max(Math.round(viewport.width * width), 1);
-            this._viewport.height = Math.max(Math.round(viewport.height * height), 1);
 
             const clearColor = camera.clearColor;  // Reduce C++/TS interop
             this._clearColor.x = clearColor.x;
@@ -2078,7 +2104,7 @@ if (rendering) {
                 pass.addDepthStencil(depthStencilName, LoadOp.LOAD, StoreOp.DISCARD);
             }
 
-            pass.setViewport(this._viewport);
+            pass.setViewport(this._cameraConfigs.viewport);
 
             // The opaque queue is used for Reflection probe preview
             pass.addQueue(QueueHint.OPAQUE)

@@ -1,4 +1,23 @@
 'use strict';
+
+function filterRangeModes(item) {
+    if (item.type !== 'cc.CurveRange' && item.type !== 'cc.GradientRange') {
+        return;
+    }
+
+    const allowedModes = item.userData?.allowedModes;
+    const mode = item.value?.mode;
+    if (!Array.isArray(allowedModes) || !allowedModes.length || !Array.isArray(mode?.enumList)) {
+        return;
+    }
+
+    // Only filter this property's menu. Existing scenes may still use a hidden mode.
+    const options = mode.enumList.filter(entry => allowedModes.includes(entry.value));
+    if (options.length) {
+        mode.enumList = options;
+    }
+}
+
 function translate(dump, path, dumps, assets, ignoreCollectAssets) {
     const type = typeof dump;
     if (!dump || type !== 'object') {
@@ -23,6 +42,7 @@ function translate(dump, path, dumps, assets, ignoreCollectAssets) {
                     // 仅当存在 value 数据时才添加 values
                     item.values = values;
                 }
+                filterRangeModes(item);
                 collectAssets(item, assets, ignoreCollectAssets);
                 translate(item.value, item.path, values, assets, ignoreCollectAssets);
                 // 如果是数组，内部元素不需要显示 displayName
@@ -50,6 +70,7 @@ function translate(dump, path, dumps, assets, ignoreCollectAssets) {
                 ignoreCollect = !item.visible;
             }
 
+            filterRangeModes(item);
             collectAssets(item, assets, ignoreCollect);
             collectGroups(item);
             let values;

@@ -33,7 +33,7 @@ import { AttachedColliderPose } from '../framework/utils/attached-collider-pose'
 import type { IBaseShape, IBoxShape, ICircleShape, IPolygonShape } from '../spec/i-physics-shape';
 import type { Box2D3World } from './physics-world';
 import { Box2D3RigidBody, nodeAngle } from './rigid-body';
-import { boxAngleInRadians, setBoxCorners, updateBoxWorldPoints } from '../framework/utils/box-collider-geometry';
+import { boxAngleInRadians } from '../framework/utils/box-collider-geometry';
 
 const PTM = PHYSICS_2D_PTM_RATIO;
 const MAX_POLYGON_VERTICES = 8;
@@ -222,13 +222,27 @@ export abstract class Box2D3Shape implements IBaseShape {
     abstract drawDebug (graphics: Graphics): void;
 }
 
+function setBoxCorners (points: readonly Vec2[], x: number, y: number, halfWidth: number, halfHeight: number, angle: number): void {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const widthX = cos * halfWidth;
+    const widthY = sin * halfWidth;
+    const heightX = -sin * halfHeight;
+    const heightY = cos * halfHeight;
+
+    points[0].set(x - widthX - heightX, y - widthY - heightY);
+    points[1].set(x - widthX + heightX, y - widthY + heightY);
+    points[2].set(x + widthX + heightX, y + widthY + heightY);
+    points[3].set(x + widthX - heightX, y + widthY - heightY);
+}
+
 export class Box2D3BoxShape extends Box2D3Shape implements IBoxShape {
     private readonly _points = [new Vec2(), new Vec2(), new Vec2(), new Vec2()];
 
     get worldPoints (): readonly Vec2[] {
         const collider = this.collider as BoxCollider2D;
         if (this._attachedPose) {
-            updateBoxWorldPoints(collider, this._points, this._attachedPose);
+            this._attachedPose.toWorldBoxPoints(collider, this._points);
             return this._points;
         }
 

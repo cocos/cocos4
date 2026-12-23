@@ -24,6 +24,7 @@
 
 import { warn, warnID } from '../../core/platform/debug';
 import { Buffer } from '../base/buffer';
+import { isGLBufferAllocated } from '../gl-buffer';
 import { BufferUsageBit, BufferSource, BufferInfo, BufferViewInfo } from '../base/define';
 import {
     WebGL2CmdFuncCreateBuffer,
@@ -46,6 +47,17 @@ export class WebGL2Buffer extends Buffer {
 
     private _gpuBuffer: IWebGL2GPUBuffer | null = null;
     private _lastFailedSize = 0;
+
+    public override get isAllocated (): boolean {
+        const buffer = this._gpuBuffer;
+        return !!buffer && isGLBufferAllocated(
+            WebGL2DeviceManager.instance.gl,
+            buffer.glTarget,
+            buffer.glBuffer,
+            buffer.size,
+            this._isBufferView ? buffer.glOffset : undefined,
+        );
+    }
 
     public initialize (info: Readonly<BufferInfo> | Readonly<BufferViewInfo>): void {
         if ('buffer' in info) { // buffer view

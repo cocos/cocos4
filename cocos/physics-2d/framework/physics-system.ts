@@ -256,39 +256,40 @@ export class PhysicsSystem2D extends Eventify(System) {
         if (!options || typeof options !== 'object' || Array.isArray(options)) {
             throw new TypeError('Expected an object for 2D physics solver options.');
         }
-        if (this.stepping || this._manualStep) {
+        if (this.stepping || this.physicsWorld.isLocked?.()) {
             throw new Error('Configure the 2D physics solver outside the physics step.');
         }
-        options = { ...options };
-        for (const option of Object.keys(options) as Array<keyof IPhysics2DSolverOptions>) {
-            const value = options[option];
-            if (value !== undefined && !this.supportsSolverOption(option)) {
-                throw new Error(`The 2D physics backend "${selector.id}" does not support "${option}".`);
+        // Validate the entire request before mutating either the system or the backend.
+        const config = { ...options };
+        for (const key of Object.keys(config) as Array<keyof IPhysics2DSolverOptions>) {
+            const value = config[key];
+            if (value === undefined) continue;
+            if (!this.supportsSolverOption(key)) {
+                throw new Error(`The 2D physics backend "${selector.id}" does not support "${key}".`);
+            }
+            if (key === 'velocityIterations' || key === 'positionIterations') {
+                validateIterations(key, config[key], 0);
+            } else if ((key === 'continuousCollision' || key === 'warmStarting') && typeof value !== 'boolean') {
+                throw new TypeError(`"${key}" must be boolean.`);
             }
         }
 
-        const { continuousCollision, warmStarting, velocityIterations, positionIterations } = options;
-        validateIterations('velocityIterations', velocityIterations, 0);
-        validateIterations('positionIterations', positionIterations, 0);
-        if (HAS_BOX2D_V3) validateIterations('solverSubStepCount', options.solverSubStepCount, 1);
-        if ((continuousCollision !== undefined && typeof continuousCollision !== 'boolean')
-            || (warmStarting !== undefined && typeof warmStarting !== 'boolean')) {
-            throw new TypeError('"continuousCollision" and "warmStarting" must be boolean.');
-        }
         if (HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3) {
-            validateV3SolverOptions(options);
+            validateIterations('solverSubStepCount', config.solverSubStepCount, 1);
+            validateV3SolverOptions(config);
             // Preserve explicit v3 tuning when recreating the same world.
             const configured = { ...this._v3SolverOptions };
             for (const option of Object.keys(worldSolverOptions) as Array<keyof typeof worldSolverOptions>) {
-                const value = options[option];
+                const value = config[option];
                 if (value !== undefined) Object.assign(configured, { [option]: value });
             }
-            if (options.contactTuning) configured.contactTuning = { ...options.contactTuning };
+            if (config.contactTuning) configured.contactTuning = { ...config.contactTuning };
             this._v3SolverOptions = configured;
         }
-        applyWorldSolverOptions(this.physicsWorld, options);
-        this.velocityIterations = velocityIterations ?? this.velocityIterations;
-        this.positionIterations = positionIterations ?? this.positionIterations;
+        applyWorldSolverOptions(this.physicsWorld, config);
+        const { velocityIterations, positionIterations } = config;
+        if (velocityIterations !== undefined) this.velocityIterations = velocityIterations;
+        if (positionIterations !== undefined) this.positionIterations = positionIterations;
     }
 
     /**
@@ -372,6 +373,7 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _v3SolverOptions?: IPhysics2DSolverOptions;
 
     private _delayEvents: DelayEvent[] = [];
+    private _pendingAttachments?: DelayEvent[];
 
     get stepping (): boolean {
         // Legacy backends only expose automatic steps through this property.
@@ -455,6 +457,12 @@ export class PhysicsSystem2D extends Eventify(System) {
             // Legacy projects start stepping only after the accumulated time exceeds one tick.
             const v3 = HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3;
             while (substepIndex++ < this._maxSubSteps && (v3 ? this._accumulator >= fixedTimeStep : this._accumulator > fixedTimeStep)) {
+                if (director._compScheduler.hasFixedUpdates) {
+                    // Run once per fixed tick, before the backend enters its internal solver substeps.
+                    this._steping = false;
+                    director._compScheduler.fixedUpdatePhase(fixedTimeStep);
+                    this._steping = true;
+                }
                 this.physicsWorld.step(fixedTimeStep, velocityIterations, positionIterations);
                 this._accumulator -= fixedTimeStep;
             }
@@ -469,8 +477,10 @@ export class PhysicsSystem2D extends Eventify(System) {
     }
 
     // eslint-disable-next-line @typescript-eslint/ban-types
-    _callAfterStep (target: object, func: Function, deferManual = false): void {
-        if (this.stepping || (deferManual && this._manualStep)) {
+    _callAfterStep (target: object, func: Function, deferAttachment = false): void {
+        if (deferAttachment && this._manualStep && !this.stepping) {
+            (this._pendingAttachments ??= []).push({ target, func });
+        } else if (this.stepping) {
             this._delayEvents.push({
                 target,
                 func,
@@ -485,7 +495,7 @@ export class PhysicsSystem2D extends Eventify(System) {
         try {
             // Legacy automatic steps process only the events queued by the simulation.
             const count = events.length;
-            const drain = this._manualStep || PhysicsSystem2D.PHYSICS_BOX2D_V3;
+            const drain = HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3;
             for (let i = 0; i < (drain ? events.length : count); i++) {
                 const event = events[i];
                 event.func.call(event.target);
@@ -513,13 +523,24 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @param fixedTimeStep
      */
     step (fixedTimeStep: number): void {
-        const wasManual = this._manualStep;
+        // Preserve the public stepping flag and callback timing for same-node colliders.
+        const nested = this._manualStep;
         this._manualStep = true;
+        let pending: DelayEvent[] | undefined;
         try {
             this.physicsWorld.step(fixedTimeStep, this.velocityIterations, this.positionIterations);
-            if (!wasManual && !this._steping && this._delayEvents.length) this._flushAfterStep();
+            if (HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3 && !nested && !this._steping) {
+                this._flushAfterStep();
+            }
         } finally {
-            this._manualStep = wasManual;
+            this._manualStep = nested;
+            if (!nested) {
+                pending = this._pendingAttachments;
+                this._pendingAttachments = undefined;
+            }
+        }
+        if (pending) {
+            for (const event of pending) event.func.call(event.target);
         }
     }
 

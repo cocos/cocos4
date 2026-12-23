@@ -31,10 +31,11 @@ const bodyCenter = new Vec2();
 
 export class b2CircleShape extends b2Shape2D implements ICircleShape {
     get worldRadius (): number {
-        const shape = this._shapes[0] as b2jsb.CircleShape | undefined;
-        if (shape) return shape.m_radius * PHYSICS_2D_PTM_RATIO;
-        const collider = this.collider as CircleCollider2D;
-        return collider.radius * Math.abs(collider.node.worldScale.x);
+        if (this.collider.attachedRigidBody && !this._shapes.length) {
+            const collider = this.collider as CircleCollider2D;
+            return collider.radius * Math.abs(this._attachedPose?.scaleX ?? collider.node.worldScale.x);
+        }
+        return (this._shapes[0] as b2jsb.CircleShape).m_radius * PHYSICS_2D_PTM_RATIO;
     }
 
     _worldPosition = new Vec2();
@@ -53,11 +54,9 @@ export class b2CircleShape extends b2Shape2D implements ICircleShape {
         const comp = this.collider as CircleCollider2D;
 
         const pose = this._attachedPose;
-        const center = pose
-            ? pose.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y)
-            : bodyCenter.set(relativePositionX + comp.offset.x * scaleX, relativePositionY + comp.offset.y * scaleY);
-        const offsetX = center.x / PHYSICS_2D_PTM_RATIO;
-        const offsetY = center.y / PHYSICS_2D_PTM_RATIO;
+        const center = pose?.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y);
+        const offsetX = (center ? center.x : relativePositionX + comp.offset.x * scaleX) / PHYSICS_2D_PTM_RATIO;
+        const offsetY = (center ? center.y : relativePositionY + comp.offset.y * scaleY) / PHYSICS_2D_PTM_RATIO;
 
         const shape = new b2jsb.CircleShape();
         shape.m_radius = comp.radius / PHYSICS_2D_PTM_RATIO * scaleX;

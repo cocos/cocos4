@@ -22,12 +22,33 @@
  THE SOFTWARE.
 */
 
-import { ccclass, displayOrder, range, serializable, tooltip, type } from 'cc.decorator';
-import { Mat4, Vec3 } from '../../core';
-import { ParticleSpace } from '../enum';
+import { ccclass, displayOrder, range, serializable, tooltip, type, visible } from 'cc.decorator';
+import { ImageAsset } from '../../asset/assets/image-asset';
+import { CCInteger, clamp01, Enum, Mat4, pseudoRandom, Vec2, Vec3 } from '../../core';
+import { deserializeTag, SerializationInput } from '../../core/data';
+import { ParticleModuleRandSeed, ParticleSpace } from '../enum';
 import { Particle, ParticleModuleBase, PARTICLE_MODULE_NAME } from '../particle';
+import { getParticlePadding } from '../particle-bounds';
+import { applyParticleDrag } from '../particle-general-function';
+import type { ParticleSystem } from '../particle-system';
+import CurveRange, { Mode } from './curve-range';
+import { ForceFieldVolume } from './force-field-volume';
 
-/** CPU-only spherical force field. Positive strength repels; negative strength attracts. */
+export enum ForceFieldShape {
+    Sphere,
+    Hemisphere,
+    Cylinder,
+    Box,
+}
+Enum(ForceFieldShape);
+
+// Attraction is a velocity blend per reference step. Keep the same response
+// over elapsed time when the simulation runs at a different frame rate.
+function blend (attraction: number, attenuation: number, dt: number): number {
+    return 1 - (1 - clamp01(attraction) * attenuation) ** (dt * 60);
+}
+
+/** CPU particle forces evaluated in the selected field space. */
 @ccclass('cc.ForceFieldModule')
 export class ForceFieldModule extends ParticleModuleBase {
     @serializable
@@ -50,47 +71,165 @@ export class ForceFieldModule extends ParticleModuleBase {
     @tooltip('i18n:forceFieldModule.center')
     public center = new Vec3();
 
+    @type(ForceFieldShape)
     @serializable
-    @range([0, Number.POSITIVE_INFINITY, 0.1])
-    @tooltip('i18n:forceFieldModule.radius')
-    public radius = 5;
+    @tooltip('i18n:forceFieldModule.shape')
+    public shape = ForceFieldShape.Sphere;
 
     @serializable
-    @tooltip('i18n:forceFieldModule.strength')
-    public strength = 1;
+    @range([0, Number.POSITIVE_INFINITY, 0.1])
+    @tooltip('i18n:forceFieldModule.startRange')
+    public startRange = 0;
+
+    @serializable
+    @range([0, Number.POSITIVE_INFINITY, 0.1])
+    @tooltip('i18n:forceFieldModule.endRange')
+    public endRange = 5;
+
+    @serializable
+    @visible(function isCylinder (this: ForceFieldModule) { return this.shape === ForceFieldShape.Cylinder; })
+    @range([0, Number.POSITIVE_INFINITY, 0.1])
+    @tooltip('i18n:forceFieldModule.length')
+    public length = 10;
 
     @serializable
     @range([0, Number.POSITIVE_INFINITY, 0.1])
     @tooltip('i18n:forceFieldModule.falloff')
     public falloff = 1;
 
+    @type(CurveRange)
+    @serializable
+    @tooltip('i18n:forceFieldModule.directionX')
+    public directionX = new CurveRange();
+
+    @type(CurveRange)
+    @serializable
+    @tooltip('i18n:forceFieldModule.directionY')
+    public directionY = new CurveRange();
+
+    @type(CurveRange)
+    @serializable
+    @tooltip('i18n:forceFieldModule.directionZ')
+    public directionZ = new CurveRange();
+
+    /** Positive gravity attracts particles to the focus surface. */
+    @type(CurveRange)
+    @serializable
+    @tooltip('i18n:forceFieldModule.gravity')
+    public gravity = new CurveRange();
+
+    @serializable
+    @range([0, 1, 0.01])
+    @tooltip('i18n:forceFieldModule.gravityFocus')
+    public gravityFocus = 0;
+
+    @type(CurveRange)
+    @serializable
+    @tooltip('i18n:forceFieldModule.rotationSpeed')
+    public rotationSpeed = new CurveRange();
+
+    @type(CurveRange)
+    @serializable
+    @range([0, 1, 0.01])
+    @tooltip('i18n:forceFieldModule.rotationAttraction')
+    public rotationAttraction = new CurveRange();
+
+    @serializable
+    @range([0, 1, 0.01])
+    @tooltip('i18n:forceFieldModule.rotationRandomness')
+    public rotationRandomness = new Vec2();
+
+    @type(CurveRange)
+    @serializable
+    @range([0, Number.POSITIVE_INFINITY, 0.01])
+    @tooltip('i18n:forceFieldModule.drag')
+    public drag = new CurveRange();
+
+    @serializable
+    @tooltip('i18n:forceFieldModule.multiplyDragByParticleSize')
+    public multiplyDragByParticleSize = true;
+
+    @serializable
+    @tooltip('i18n:forceFieldModule.multiplyDragByParticleVelocity')
+    public multiplyDragByParticleVelocity = true;
+
+    /** A strip of XY slices, ordered by increasing Z, with signed XYZ vectors encoded in RGB. */
+    @type(ImageAsset)
+    @serializable
+    @tooltip('i18n:forceFieldModule.volumeTexture')
+    public volumeTexture: ImageAsset | null = null;
+
+    @type(CCInteger)
+    @serializable
+    @range([1, Number.POSITIVE_INFINITY, 1])
+    @tooltip('i18n:forceFieldModule.volumeDepth')
+    public volumeDepth = 1;
+
+    @type(CurveRange)
+    @serializable
+    @tooltip('i18n:forceFieldModule.vectorFieldSpeed')
+    public vectorFieldSpeed = new CurveRange();
+
+    @type(CurveRange)
+    @serializable
+    @range([0, 1, 0.01])
+    @tooltip('i18n:forceFieldModule.vectorFieldAttraction')
+    public vectorFieldAttraction = new CurveRange();
+
+    /** Alias retained for spherical fields authored before shape support. */
+    public get radius (): number { return this.endRange; }
+    public set radius (value: number) { this.endRange = value; }
+
+    /** Legacy strength uses positive values for repulsion. */
+    public get strength (): number { return -this.gravity.constant; }
+    public set strength (value: number) {
+        this.gravity.mode = Mode.Constant;
+        this.gravity.constant = -value;
+    }
+
+    /** @internal */
+    public [deserializeTag] (input: SerializationInput): void {
+        const radius = input.readProperty('radius');
+        const strength = input.readProperty('strength');
+        if (typeof radius === 'number') this.radius = radius;
+        if (typeof strength === 'number') this.strength = strength;
+        input.readThis();
+    }
+
     public name = PARTICLE_MODULE_NAME.FORCE_FIELD;
     public needUpdate = true;
     private _toField = new Mat4();
     private _toSimulation = new Mat4();
     private _offset = new Vec3();
+    private _initial = new Vec3();
+    private _velocity = new Vec3();
+    private _axis = new Vec3();
+    private _targetVelocity = new Vec3();
+    private _volume = new ForceFieldVolume();
+    private _volumeReady = false;
     private _transform = false;
     private _valid = true;
 
-    /**
-     * Bound the difference between trajectories sampled at two emission origins.
-     * Each acceleration has magnitude at most |strength|. With semi-implicit
-     * Euler, even a single step of length T can displace a particle by a*T*T.
-     */
-    public getCullingPadding (out: Vec3, lifetime: number, worldTransform: Mat4): Vec3 {
-        if (!this.enable || this.radius <= 0 || this.strength === 0) return out.set(0, 0, 0);
-        const distance = 2 * Math.abs(this.strength) * lifetime * lifetime;
-        if (this.space === ParticleSpace.World) return out.set(distance, distance, distance);
-        // Row lengths project a local-space sphere onto the three world axes.
-        return out.set(
-            Math.hypot(worldTransform.m00, worldTransform.m04, worldTransform.m08) * distance,
-            Math.hypot(worldTransform.m01, worldTransform.m05, worldTransform.m09) * distance,
-            Math.hypot(worldTransform.m02, worldTransform.m06, worldTransform.m10) * distance,
-        );
+    constructor () {
+        super();
+        this.gravity.constant = -1;
+        this.vectorFieldSpeed.constant = 1;
     }
 
-    /** Convert positions and accelerations using the particle simulation transform. */
+    /** @engineInternal */
+    public get hasVolume (): boolean {
+        return this.endRange > Math.max(0, this.startRange) && (this.shape !== ForceFieldShape.Cylinder || this.length > 0);
+    }
+
+    /** Additional world-space travel for different emission origins. */
+    public getCullingPadding (out: Vec3, lifetime: number, worldTransform: Mat4, ps?: ParticleSystem): Vec3 {
+        return getParticlePadding(out, lifetime, worldTransform, ps, this);
+    }
+
+    /** Convert positions and velocity changes using the particle simulation transform. */
     public update (space: number, worldTransform: Mat4): void {
+        this._volumeReady = this._volume.update(this.vectorFieldAttraction.isZero() ? null : this.volumeTexture, this.volumeDepth);
+        // Legacy fields also transform between Local and Custom.
         this._transform = space !== this.space;
         this._valid = true;
         if (!this._transform) return;
@@ -107,7 +246,9 @@ export class ForceFieldModule extends ParticleModuleBase {
     }
 
     public animate (p: Particle, dt: number): void {
-        if (!this._enable || !this._valid || this.radius <= 0 || this.strength === 0) return;
+        if (!this._enable || !this._valid || dt <= 0 || !this.hasVolume) return;
+        const start = Math.max(0, this.startRange);
+        const end = this.endRange;
         const offset = this._offset;
         if (this._transform) {
             Vec3.transformMat4(offset, p.position, this._toField);
@@ -115,12 +256,78 @@ export class ForceFieldModule extends ParticleModuleBase {
             Vec3.copy(offset, p.position);
         }
         Vec3.subtract(offset, offset, this.center);
-        const distance = offset.length();
-        if (distance <= 1e-8 || distance >= this.radius) return;
-        const attenuation = (1 - distance / this.radius) ** Math.max(0, this.falloff);
-        Vec3.multiplyScalar(offset, offset, this.strength * attenuation / distance);
-        if (this._transform) Vec3.transformMat4Normal(offset, offset, this._toSimulation);
-        Vec3.scaleAndAdd(p.velocity, p.velocity, offset, dt);
-        Vec3.scaleAndAdd(p.ultimateVelocity, p.ultimateVelocity, offset, dt);
+        const distance = this._distance(offset);
+        if (distance < start || distance >= end) return;
+        const attenuation = ((end - distance) / (end - start)) ** Math.max(0, this.falloff);
+        const age = p.startLifetime > 0 ? clamp01(1 - p.remainingLifetime / p.startLifetime) : 0;
+        const rand = pseudoRandom(p.randomSeed ^ ParticleModuleRandSeed.FORCE_FIELD);
+        const velocity = this._velocity;
+        const initial = this._initial;
+        if (this._transform) {
+            Vec3.transformMat4Normal(initial, p.velocity, this._toField);
+        } else {
+            initial.set(p.velocity);
+        }
+
+        velocity.set(this.directionX.evaluate(age, rand), this.directionY.evaluate(age, rand), this.directionZ.evaluate(age, rand));
+        const gravity = this.gravity.evaluate(age, rand);
+        if (gravity && distance > 1e-8) {
+            // A cylinder focuses on its axis, a box on a concentric box.
+            const radial = this._targetVelocity.set(offset);
+            if (this.shape === ForceFieldShape.Cylinder) radial.y = 0;
+            const sign = Math.sign(clamp01(this.gravityFocus) * end - distance);
+            Vec3.scaleAndAdd(velocity, velocity, radial.normalize(), gravity * sign);
+        }
+        Vec3.scaleAndAdd(velocity, initial, velocity, dt * attenuation);
+
+        const rotation = this.rotationAttraction.evaluate(age, rand);
+        if (rotation > 0) {
+            this._rotate(p.randomSeed, this.rotationSpeed.evaluate(age, rand), blend(rotation, attenuation, dt));
+        }
+
+        const delta = velocity.subtract(initial);
+        if (this._transform) Vec3.transformMat4Normal(delta, delta, this._toSimulation);
+        p.addBaseVelocity(delta);
+        applyParticleDrag(p, this, this.drag.evaluate(age, rand) * attenuation, dt, this._transform ? this._toField : undefined);
+
+        const attraction = this.vectorFieldAttraction.evaluate(age, rand);
+        if (attraction > 0 && this._volumeReady) {
+            const v = this.shape === ForceFieldShape.Cylinder ? 0.5 + offset.y / this.length : 0.5 + offset.y / (2 * end);
+            const target = this._volume.sample(this._targetVelocity, 0.5 + offset.x / (2 * end), v, 0.5 + offset.z / (2 * end));
+            target.multiplyScalar(this.vectorFieldSpeed.evaluate(age, rand));
+            if (this._transform) Vec3.transformMat4Normal(target, target, this._toSimulation);
+            p.blendBaseVelocity(target, blend(attraction, attenuation, dt));
+        }
+    }
+
+    private _distance (offset: Vec3): number {
+        const { x, y, z } = offset;
+        switch (this.shape) {
+        case ForceFieldShape.Box:
+            return Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
+        case ForceFieldShape.Cylinder:
+            return Math.abs(y) < this.length * 0.5 ? Math.hypot(x, z) : Infinity;
+        case ForceFieldShape.Hemisphere:
+            return y < 0 ? Infinity : offset.length();
+        default:
+            return offset.length();
+        }
+    }
+
+    private _rotate (seed: number, speed: number, attraction: number): void {
+        // Use per-particle seeds so the axis stays fixed across frames.
+        const axis = this._axis.set(0, 1, 0);
+        const { x, y } = this.rotationRandomness;
+        if (x || y) {
+            const tiltX = (pseudoRandom(seed ^ ParticleModuleRandSeed.FORCE_FIELD_ROTATION_X) - 0.5) * Math.PI * clamp01(x);
+            const tiltZ = (pseudoRandom(seed ^ ParticleModuleRandSeed.FORCE_FIELD_ROTATION_Z) - 0.5) * Math.PI * clamp01(y);
+            axis.set(Math.sin(tiltX), Math.cos(tiltX) * Math.cos(tiltZ), Math.cos(tiltX) * Math.sin(tiltZ));
+        }
+        const target = Vec3.cross(this._targetVelocity, axis, this._offset);
+        if (target.lengthSqr() <= 1e-16) return;
+        target.normalize().multiplyScalar(speed);
+        // Pull the velocity in the orbital plane toward the tangent, preserving axial motion.
+        Vec3.scaleAndAdd(target, target, axis, Vec3.dot(axis, this._velocity));
+        Vec3.lerp(this._velocity, this._velocity, target, attraction);
     }
 }

@@ -84,12 +84,9 @@ export class b2PolygonShape extends b2Shape2D implements IPolygonShape {
                     shape = new b2jsb.PolygonShape();
                 }
                 const p = poly[j];
-                const pose = this._attachedPose;
-                const point = pose
-                    ? pose.toBodyPoint(bodyPoint, p.x + offset.x, p.y + offset.y)
-                    : bodyPoint.set(relativePositionX + (p.x + offset.x) * scaleX, relativePositionY + (p.y + offset.y) * scaleY);
-                const x = point.x / PHYSICS_2D_PTM_RATIO;
-                const y = point.y / PHYSICS_2D_PTM_RATIO;
+                const point = this._attachedPose?.toBodyPoint(bodyPoint, p.x + offset.x, p.y + offset.y);
+                const x = (point ? point.x : relativePositionX + (p.x + offset.x) * scaleX) / PHYSICS_2D_PTM_RATIO;
+                const y = (point ? point.y : relativePositionY + (p.y + offset.y) * scaleY) / PHYSICS_2D_PTM_RATIO;
                 const v = new b2jsb.Vec2(x, y);
                 vertices.push(v);
 

@@ -23,6 +23,7 @@
 */
 
 import { CallbacksInvoker } from '../core/event/callbacks-invoker';
+import { input } from '../input/input';
 import { Event, EventMouse, EventTouch, Touch } from '../input/types';
 import { Vec2 } from '../core/math/vec2';
 import type { Node } from './node';
@@ -30,11 +31,17 @@ import { cclegacy } from '../core/global-exports';
 import { Component } from './component';
 import { NodeEventType } from './node-event';
 import { InputEventType, SystemEventTypeUnion } from '../input/types/event-enum';
-import { Pool } from '../core';
+import { Pool, js } from '../core';
 
 const _arrayPool = new Pool((): Array<Node> => new Array<Node>(16), 3);
 let _currentHovered: Node | null = null;
 const pos = new Vec2();
+
+interface ClaimedTouch {
+    touch: Touch;
+    windowId: number;
+    state: 'starting' | 'active' | 'ending';
+}
 
 const _touchEvents = [
     NodeEventType.TOUCH_START,
@@ -61,6 +68,8 @@ export enum DispatcherEventType {
     ADD_POINTER_EVENT_PROCESSOR,
     REMOVE_POINTER_EVENT_PROCESSOR,
     MARK_LIST_DIRTY,
+    SUBTREE_HIDDEN,
+    SUBTREE_ACTIVATION_CHANGING,
 }
 
 const globalCallbacksInvoker = new CallbacksInvoker<DispatcherEventType>();
@@ -86,10 +95,13 @@ export class NodeEventProcessor {
         return this._isEnabled;
     }
 
-    /**
-     * The list of claimed touch ids
-     */
-    public claimedTouchIdList: number[] = [];
+    /** @internal Only processors with active gestures participate in subtree visibility checks. */
+    public static readonly touchTargets = new Set<NodeEventProcessor>();
+
+    /** @internal */
+    public static get currentHovered (): NodeEventProcessor | null {
+        return _currentHovered?.eventProcessor ?? null;
+    }
 
     /**
      * The masks in the parent chain of the node
@@ -104,7 +116,9 @@ export class NodeEventProcessor {
     /**
      * To record whether the mouse move in at the previous mouse event.
      */
-    public previousMouseIn = false;
+    public get previousMouseIn (): boolean {
+        return _currentHovered === this._node;
+    }
 
     /**
      * The owner of node event processor.
@@ -132,8 +146,7 @@ export class NodeEventProcessor {
      */
     public shouldHandleEventTouch = false;
 
-    // Whether dispatch cancel event when node is destroyed.
-    private _dispatchingTouch: Touch | null = null;
+    private _touches?: ClaimedTouch[];
     private _isEnabled = false;
     private declare _node: Node;
     // Indicate whether the mouse leaves window(only support one window). If it is
@@ -159,6 +172,8 @@ export class NodeEventProcessor {
         const node = this.node;
         const children = node.children;
         if (value) {
+            // Inactive nodes retain touches only for destroy(), never for reuse.
+            if (this._touches && !NodeEventProcessor.touchTargets.has(this)) this._touches.length = 0;
             this._attachMask();
         }
         globalCallbacksInvoker.emit(DispatcherEventType.MARK_LIST_DIRTY);
@@ -179,58 +194,38 @@ export class NodeEventProcessor {
         });
     }
 
-    public destroy (): void {
+    /**
+     * @internal
+     */
+    public _resetMouseHover (): void {
         if (_currentHovered === this._node) {
             _currentHovered = null;
         }
+    }
 
+    public destroy (): void {
+        this._resetMouseHover();
+        this._isEnabled = false;
+        this.shouldHandleEventTouch = this.shouldHandleEventMouse = false;
         if (this.capturingTarget) this.capturingTarget.clear();
         if (this.bubblingTarget) this.bubblingTarget.clear();
         globalCallbacksInvoker.emit(DispatcherEventType.REMOVE_POINTER_EVENT_PROCESSOR, this);
-        if (this._dispatchingTouch) {
-            // Dispatch touch cancel event when node is destroyed.
-            const cancelEvent = new EventTouch([this._dispatchingTouch], true, InputEventType.TOUCH_CANCEL);
-            cancelEvent.touch = this._dispatchingTouch;
-            this.dispatchEvent(cancelEvent);
-            this._dispatchingTouch = null;
+        const touches = this._takeTouches();
+        if (touches) {
+            for (const claim of touches) this.dispatchEvent(this._createTouchCancel(claim));
         }
     }
 
     public on (type: NodeEventType, callback: AnyFunction, target?: unknown, useCapture?: boolean): AnyFunction {
-        this._tryEmittingAddEvent(type);
-        useCapture = !!useCapture;
-        let invoker: CallbacksInvoker<SystemEventTypeUnion>;
-        if (useCapture) {
-            invoker = this.capturingTarget ??= this._newCallbacksInvoker();
-        } else {
-            invoker = this.bubblingTarget ??= this._newCallbacksInvoker();
-        }
-        invoker.on(type, callback, target);
-        return callback;
+        return this._getInvokerForListener(type, useCapture).on(type, callback, target);
     }
 
     public once (type: NodeEventType, callback: AnyFunction, target?: unknown, useCapture?: boolean): AnyFunction {
-        this._tryEmittingAddEvent(type);
-        useCapture = !!useCapture;
-        let invoker: CallbacksInvoker<SystemEventTypeUnion>;
-        if (useCapture) {
-            invoker = this.capturingTarget ??= this._newCallbacksInvoker();
-        } else {
-            invoker = this.bubblingTarget ??= this._newCallbacksInvoker();
-        }
-
-        invoker.on(type, callback, target, true);
-        return callback;
+        return this._getInvokerForListener(type, useCapture).on(type, callback, target, true);
     }
 
     public off (type: NodeEventType, callback?: AnyFunction, target?: unknown, useCapture?: boolean): void {
-        useCapture = !!useCapture;
-        let invoker: CallbacksInvoker<SystemEventTypeUnion> | null;
-        if (useCapture) {
-            invoker = this.capturingTarget;
-        } else {
-            invoker = this.bubblingTarget;
-        }
+        const invoker = useCapture ? this.capturingTarget : this.bubblingTarget;
         invoker?.off(type, callback, target);
     }
 
@@ -238,16 +233,16 @@ export class NodeEventProcessor {
         this.capturingTarget?.removeAll(target);
         this.bubblingTarget?.removeAll(target);
 
-        // emit event
-        if (this.shouldHandleEventTouch && !this._hasTouchListeners()) {
-            this.shouldHandleEventTouch = false;
-        }
-        if (this.shouldHandleEventMouse && !this._hasMouseListeners()) {
-            this.shouldHandleEventMouse = false;
-        }
-        if (!this._hasPointerListeners()) {
-            globalCallbacksInvoker.emit(DispatcherEventType.REMOVE_POINTER_EVENT_PROCESSOR, this);
-        }
+        this._onListenerRemoved();
+    }
+
+    private _onListenerRemoved (): void {
+        const lostTouch = this.shouldHandleEventTouch && !this._hasListeners(_touchEvents);
+        const lostMouse = this.shouldHandleEventMouse && !this._hasListeners(_mouseEvents);
+        if (!lostTouch && !lostMouse) return;
+        if (lostMouse) this.shouldHandleEventMouse = false;
+        if (lostTouch) this.shouldHandleEventTouch = false;
+        globalCallbacksInvoker.emit(DispatcherEventType.REMOVE_POINTER_EVENT_PROCESSOR, this);
     }
 
     public emit (type: SystemEventTypeUnion, arg0?: any, arg1?: any, arg2?: any, arg3?: any, arg4?: any): void {
@@ -364,6 +359,11 @@ export class NodeEventProcessor {
         }
     }
 
+    /** @internal */
+    public onActivationChanging (active: boolean): void {
+        globalCallbacksInvoker.emit(DispatcherEventType.SUBTREE_ACTIVATION_CHANGING, this._node, active);
+    }
+
     public onUpdatingSiblingIndex (): void {
         globalCallbacksInvoker.emit(DispatcherEventType.MARK_LIST_DIRTY);
     }
@@ -399,75 +399,31 @@ export class NodeEventProcessor {
         this.maskList = this._searchComponentsInParent(NodeEventProcessor._maskComp);
     }
 
-    private _isTouchEvent (type: NodeEventType): boolean {
-        const index = _touchEvents.indexOf(type);
-        return index !== -1;
-    }
-
-    private _isMouseEvent (type: NodeEventType): boolean {
-        const index = _mouseEvents.indexOf(type);
-        return index !== -1;
-    }
-
-    private _hasTouchListeners (): boolean {
-        for (let i = 0; i < _touchEvents.length; ++i) {
-            const eventType = _touchEvents[i];
-            if (this.hasEventListener(eventType)) {
-                return true;
-            }
+    private _hasListeners (types: NodeEventType[]): boolean {
+        for (const type of types) {
+            if (this.hasEventListener(type)) return true;
         }
         return false;
     }
 
-    private _hasMouseListeners (): boolean {
-        for (let i = 0; i < _mouseEvents.length; ++i) {
-            const eventType = _mouseEvents[i];
-            if (this.hasEventListener(eventType)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private _hasPointerListeners (): boolean {
-        const has = this._hasTouchListeners();
-        if (has) {
-            return true;
-        }
-        return this._hasMouseListeners();
-    }
-
-    private _tryEmittingAddEvent (typeToAdd: NodeEventType): void {
-        const isTouchEvent = this._isTouchEvent(typeToAdd);
-        const isMouseEvent = this._isMouseEvent(typeToAdd);
-        if (isTouchEvent) {
+    private _getInvokerForListener (type: NodeEventType, useCapture?: boolean): CallbacksInvoker<SystemEventTypeUnion> {
+        const registered = this.shouldHandleEventTouch || this.shouldHandleEventMouse;
+        if (_touchEvents.includes(type)) {
             this.shouldHandleEventTouch = true;
-        } else if (isMouseEvent) {
+        } else if (_mouseEvents.includes(type)) {
             this.shouldHandleEventMouse = true;
         }
-        if ((isTouchEvent || isMouseEvent) && !this._hasPointerListeners()) {
+        if (!registered && (this.shouldHandleEventTouch || this.shouldHandleEventMouse)) {
             globalCallbacksInvoker.emit(DispatcherEventType.ADD_POINTER_EVENT_PROCESSOR, this);
         }
+        if (useCapture) return this.capturingTarget ??= this._newCallbacksInvoker();
+        return this.bubblingTarget ??= this._newCallbacksInvoker();
     }
 
-    /**
-     * Fix when reigster 'once' event callback, `this.off` method isn't be invoked after event is emitted.
-     * We need to inject some nodeEventProcessor's logic into the `callbacksInvoker.off` method.
-     * @returns {CallbacksInvoker<SystemEventTypeUnion>} decorated callbacks invoker
-     */
+    // Observe implicit removals by once() as well as explicit off() calls.
     private _newCallbacksInvoker (): CallbacksInvoker<SystemEventTypeUnion> {
         const callbacksInvoker = new CallbacksInvoker<SystemEventTypeUnion>();
-        callbacksInvoker._registerOffCallback(() => {
-            if (this.shouldHandleEventTouch && !this._hasTouchListeners()) {
-                this.shouldHandleEventTouch = false;
-            }
-            if (this.shouldHandleEventMouse && !this._hasMouseListeners()) {
-                this.shouldHandleEventMouse = false;
-            }
-            if (!this._hasPointerListeners()) {
-                globalCallbacksInvoker.emit(DispatcherEventType.REMOVE_POINTER_EVENT_PROCESSOR, this);
-            }
-        });
+        callbacksInvoker._registerOffCallback(() => this._onListenerRemoved());
         return callbacksInvoker;
     }
 
@@ -482,7 +438,12 @@ export class NodeEventProcessor {
         case InputEventType.MOUSE_DOWN:
             return this._handleMouseDown(eventMouse);
         case InputEventType.MOUSE_MOVE:
-            return this._handleMouseMove(eventMouse);
+            try {
+                return this._handleMouseMove(eventMouse);
+            } finally {
+                // ENTER or LEAVE callbacks can hide a target before the move reaches the next layer.
+                eventMouse.type = InputEventType.MOUSE_MOVE;
+            }
         case InputEventType.MOUSE_UP:
             return this._handleMouseUp(eventMouse);
         case InputEventType.MOUSE_WHEEL:
@@ -528,15 +489,22 @@ export class NodeEventProcessor {
         if (hit) {
             if (!this.previousMouseIn) {
                 // Fix issue when hover node switched, previous hovered node won't get MOUSE_LEAVE notification
-                if (_currentHovered && _currentHovered !== node) {
+                if (_currentHovered) {
+                    const previous = _currentHovered;
+                    previous.eventProcessor._resetMouseHover();
                     event.type = NodeEventType.MOUSE_LEAVE;
-                    _currentHovered.dispatchEvent(event);
-                    _currentHovered.eventProcessor.previousMouseIn = false;
+                    previous.dispatchEvent(event);
+                }
+                if (!node.visibleInHierarchy) {
+                    return false;
                 }
                 _currentHovered = node;
                 event.type = NodeEventType.MOUSE_ENTER;
                 node.dispatchEvent(event);
-                this.previousMouseIn = true;
+                if (!this.previousMouseIn) {
+                    // The node was hidden in the MOUSE_ENTER callback.
+                    return true;
+                }
             }
             event.type = NodeEventType.MOUSE_MOVE;
             event.bubbles = true;
@@ -544,10 +512,9 @@ export class NodeEventProcessor {
             event.propagationStopped = true;
             return true;
         } else if (this.previousMouseIn) {
+            this._resetMouseHover();
             event.type = NodeEventType.MOUSE_LEAVE;
             node.dispatchEvent(event);
-            this.previousMouseIn = false;
-            _currentHovered = null;
         }
         return false;
     }
@@ -594,10 +561,9 @@ export class NodeEventProcessor {
     private _handleMouseLeave (event: EventMouse): boolean {
         this._isMouseLeaveWindow = true;
         if (this.previousMouseIn) {
+            this._resetMouseHover();
             event.type = NodeEventType.MOUSE_LEAVE;
             this._node.dispatchEvent(event);
-            this.previousMouseIn = false;
-            _currentHovered = null;
         }
         return false;
     }
@@ -610,6 +576,56 @@ export class NodeEventProcessor {
     // #endregion handle mouse event
 
     // #region handle touch event
+
+    /** @deprecated Use the touch ID on the event. */
+    public get claimedTouchIdList (): number[] {
+        return NodeEventProcessor.touchTargets.has(this) ? this._touches!.map((claim) => claim.touch.getID()) : [];
+    }
+
+    /** @internal */
+    public _getTouch (id: number): ClaimedTouch | undefined {
+        const touches = this._touches;
+        if (touches?.length && NodeEventProcessor.touchTargets.has(this)) {
+            for (let i = 0; i < touches.length; ++i) {
+                if (touches[i].touch.getID() === id) return touches[i];
+            }
+        }
+        return undefined;
+    }
+
+    /** @internal */
+    public _finishTouch (id: number): boolean {
+        const claim = this._getTouch(id);
+        if (claim?.state !== 'ending') return false;
+        this._releaseTouch(claim);
+        return true;
+    }
+
+    private _releaseTouch (claim: ClaimedTouch): void {
+        const touches = this._touches!;
+        if (touches.length === 1) {
+            touches.pop();
+            NodeEventProcessor.touchTargets.delete(this);
+        } else {
+            js.array.remove(touches, claim);
+        }
+    }
+
+    /** @internal Detach before invoking listeners so a callback can start a new gesture. */
+    public _takeTouches (): ClaimedTouch[] | undefined {
+        const touches = this._touches;
+        this._touches = undefined;
+        NodeEventProcessor.touchTargets.delete(this);
+        return touches;
+    }
+
+    /** @internal */
+    public _createTouchCancel ({ touch, windowId }: ClaimedTouch): EventTouch {
+        const cancel = new EventTouch([touch], true, InputEventType.TOUCH_CANCEL, input.getAllTouches());
+        cancel.touch = touch;
+        cancel.windowId = windowId;
+        return cancel;
+    }
 
     /**
      * @engineInternal
@@ -630,9 +646,23 @@ export class NodeEventProcessor {
                 return false;
             }
         } catch (err) {
-            this.claimedTouchIdList.length = 0;
+            this._takeTouches();
             throw err;
         }
+    }
+
+    private _claimTouch (event: EventTouch): ClaimedTouch {
+        const claim: ClaimedTouch = { touch: event.touch!, windowId: event.windowId, state: 'starting' };
+        const touches = this._touches ??= [];
+        if (touches.length) {
+            // Discard retired touches or replace a nested gesture with the same ID.
+            if (!NodeEventProcessor.touchTargets.has(this)) touches.length = 0;
+            const previous = this._getTouch(claim.touch.getID());
+            if (previous) js.array.remove(touches, previous);
+        }
+        touches.push(claim);
+        NodeEventProcessor.touchTargets.add(this);
+        return claim;
     }
 
     private _handleTouchStart (event: EventTouch): boolean {
@@ -647,8 +677,14 @@ export class NodeEventProcessor {
         if (uiTransformComp.hitTest(pos, event.windowId)) {
             event.type = NodeEventType.TOUCH_START;
             event.bubbles = true;
-            this._dispatchingTouch = event.touch;
+            // Hiding during START captures the new finger before it can receive MOVE.
+            const claim = this._claimTouch(event);
             node.dispatchEvent(event);
+            claim.state = 'active';
+            if (!this.isEnabled && this._touches?.includes(claim)) {
+                this._releaseTouch(claim);
+                this.dispatchEvent(this._createTouchCancel(claim));
+            }
             return true;
         }
 
@@ -663,7 +699,6 @@ export class NodeEventProcessor {
 
         event.type = NodeEventType.TOUCH_MOVE;
         event.bubbles = true;
-        this._dispatchingTouch = event.touch;
         node.dispatchEvent(event);
         return true;
     }
@@ -684,7 +719,6 @@ export class NodeEventProcessor {
         }
         event.bubbles = true;
         node.dispatchEvent(event);
-        this._dispatchingTouch = null;
     }
 
     private _handleTouchCancel (event: EventTouch): void {
@@ -696,7 +730,6 @@ export class NodeEventProcessor {
         event.type = NodeEventType.TOUCH_CANCEL;
         event.bubbles = true;
         node.dispatchEvent(event);
-        this._dispatchingTouch = null;
     }
 
     // #endregion handle touch event

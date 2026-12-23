@@ -26,7 +26,7 @@ import { B2, getImplPtr, addImplPtrReference, addImplPtrReferenceWASM, removeImp
     removeImplPtrReferenceWASM,
     B2ObjectType } from '../instantiated';
 import { IBaseShape } from '../../spec/i-physics-shape';
-import { Collider2D, ECollider2DType, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO, RigidBody2D } from '../../../../exports/physics-2d-framework';
+import { Collider2D, PhysicsSystem2D, RigidBody2D, PHYSICS_2D_PTM_RATIO } from '../../../../exports/physics-2d-framework';
 import { Rect, Vec3 } from '../../../core';
 import { B2PhysicsWorld } from '../physics-world';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
@@ -103,7 +103,7 @@ export class B2Shape2D implements IBaseShape {
     }
 
     apply (): void {
-        this._attachedPose = AttachedColliderPose.capture(this.collider);
+        this._attachedPose = this.collider.attachedRigidBody ? AttachedColliderPose.capture(this.collider) : null;
         // A synchronous END_CONTACT listener can change the target while a fixture is removed.
         // The current rebuild reads that latest target after the old fixture is gone.
         if (this._destroying) return;
@@ -187,12 +187,12 @@ export class B2Shape2D implements IBaseShape {
         const comp = this.collider;
         const body = comp.attachedRigidBody ? comp.body : comp.getComponent(RigidBody2D);
         let relativePosition = Vec3.ZERO;
+        // Listener ownership survives a rebind and may differ from the physical body.
+        // Legacy colliders retain their initial lookup even when moved to the ground body.
+        this._rigidBody = comp.body;
         if (body?.impl?.impl) {
-            // Snapshot the listener owner for the lifetime of this fixture. A legacy collider
-            // created before its same-node body keeps its original, possibly null, listener.
-            this._rigidBody = comp.body;
             this._body = body.impl.impl as B2.Body;
-            this._attachedPose ??= AttachedColliderPose.capture(comp);
+            if (comp.attachedRigidBody) this._attachedPose ??= AttachedColliderPose.capture(comp);
         } else if (comp.attachedRigidBody) {
             // A missing explicit target never becomes a fixture on the world's static body.
             return;
@@ -201,8 +201,9 @@ export class B2Shape2D implements IBaseShape {
             relativePosition = comp.node.worldPosition;
         }
 
-        const scaleX = this._attachedPose?.scaleX ?? comp.node.worldScale.x;
-        const scaleY = this._attachedPose?.scaleY ?? comp.node.worldScale.y;
+        const scale = comp.node.worldScale;
+        const scaleX = this._attachedPose?.scaleX ?? scale.x;
+        const scaleY = this._attachedPose?.scaleY ?? scale.y;
         const shapes = scaleX === 0 && scaleY === 0 ? [] : this._createShapes(scaleX, scaleY, relativePosition.x, relativePosition.y);
 
         const filter = getFilter(this);
@@ -243,12 +244,12 @@ export class B2Shape2D implements IBaseShape {
     destroy (): void {
         if (!this._inited || this._destroying) return;
 
-        this._destroying = true;
+        this._destroying = this._explicitlyAttached || !!this.collider.attachedRigidBody;
 
         const fixtures = this._fixtures;
         const body = this._body;
         // The target may already have changed or been cleared when the old fixture is removed.
-        const rebinding = this._explicitlyAttached || !!this.collider.attachedRigidBody;
+        const rebinding = this._destroying;
 
         try {
             for (let i = fixtures.length - 1; i >= 0; i--) {
@@ -268,9 +269,6 @@ export class B2Shape2D implements IBaseShape {
         this._body = null;
         this._rigidBody = null;
 
-        // Each fixture owns a clone. The source shapes still belong to this wrapper.
-        const deleteShape = this.collider.TYPE === ECollider2DType.CIRCLE ? B2.CircleShapeDelete : B2.PolygonShapeDelete;
-        for (const shape of this._shapes) deleteShape(shape);
         this._fixtures.length = 0;
         this._shapes.length = 0;
         this._inited = false;

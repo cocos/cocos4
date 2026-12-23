@@ -205,6 +205,10 @@ export class b2PhysicsWorld implements IPhysicsWorld {
         this._world.SetAllowSleeping(true);
     }
 
+    isLocked (): boolean {
+        return this._world.IsLocked?.() ?? false;
+    }
+
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {
         const animatedBodies = this._animatedBodies;
         for (let i = 0, l = animatedBodies.length; i < l; i++) {

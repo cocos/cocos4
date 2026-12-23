@@ -903,6 +903,8 @@ SceneBuilder *NativeRenderQueueBuilder::addScene(
             std::forward_as_tuple(QueueHint::BLEND, phaseLayoutId, passLayoutId),
             *renderGraph,
             passOrSubpassId);
+        // The separate 2D queue must draw inside the same viewport as its source queue.
+        renderGraph->value(Queue_{}, queueId).viewport = renderGraph->value(Queue_{}, nodeID).viewport;
 
         const auto sceneId = addVertex2(
             Blit_{},

@@ -63,11 +63,11 @@ export class b2PhysicsWorld implements IPhysicsWorld {
     protected _raycastQueryCallback: PhysicsRayCastCallback;
 
     // Explicit targets may be pending, disabled or destroyed, leaving no proxies to query.
-    // Keep the original calls into Box2D for worlds that never used this feature.
-    public _usesAttachedColliders = false;
+    // Once the last binding is cleared, queries follow the original Box2D path again.
+    public _attachedColliderCount = 0;
 
     private get _emptyCompoundWorld (): boolean {
-        return this._usesAttachedColliders && this._world.GetProxyCount() === 0;
+        return this._attachedColliderCount > 0 && this._world.GetProxyCount() === 0;
     }
 
     get impl (): b2.World {
@@ -168,6 +168,10 @@ export class b2PhysicsWorld implements IPhysicsWorld {
 
     setAllowSleep (v: boolean): void {
         this._world.SetAllowSleeping(true);
+    }
+
+    isLocked (): boolean {
+        return this._world.IsLocked();
     }
 
     setContinuousCollision (enabled: boolean): void {

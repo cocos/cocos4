@@ -674,13 +674,13 @@ export class RigidBody2D extends Component {
     }
 
     protected onDestroy (): void {
-        const body = this._body;
-        if (body) {
-            // Dependent fixtures must be removed before the native body is destroyed.
-            this._body = null;
-            this._attachedColliders?.forEach((collider) => collider.impl?.apply());
+        if (this._attachedColliders?.size) {
+            // Destroy dependent fixtures while the owner still has a native body.
+            this._attachedColliders.forEach((collider) => collider.impl?.apply());
             this._attachedColliders = null;
-            body.onDestroy!();
+        }
+        if (this._body) {
+            this._body.onDestroy!();
         }
     }
 

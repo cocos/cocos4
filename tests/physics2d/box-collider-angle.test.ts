@@ -1,4 +1,4 @@
-import { Vec2, toRadian } from '../../cocos/core';
+import { Rect, Vec2, toRadian } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { deserialize } from '../../cocos/serialization';
 import { Node, Scene } from '../../cocos/scene-graph';
@@ -64,6 +64,38 @@ describe.each(['builtin', 'box2d', 'box2d-wasm', 'box2d-v3'])('%s box angles', (
         physics.gravity = new Vec2();
         physics.resetAccumulator();
     });
+
+    if (backend !== 'box2d-v3') {
+        test('a box without an authored angle preserves its corners under a mirrored nonuniform parent', () => {
+            const parent = addNode(15, -9);
+            parent.setScale(-3, 0.5, 1);
+            const node = addNode(7, 2);
+            node.setParent(parent);
+            node.angle = 35;
+            const box = node.addComponent(BoxCollider2D);
+            box.size.set(12, 4);
+            box.offset = new Vec2(3, -2);
+            box.apply();
+            director.tick(dt * 2);
+
+            // The original path transformed the offset rectangle with the full world matrix.
+            const bounds = new Rect(-3, -4, 12, 4);
+            const corners = [new Vec2(), new Vec2(), new Vec2(), new Vec2()] as const;
+            bounds.transformMat4ToPoints(node.worldMatrix, ...corners);
+            expect(box.angle).toBe(0);
+            expect(box.worldPoints).toEqual(corners);
+            if (backend !== 'builtin') {
+                // Ground-body fixtures historically use the absolute scale to place the offset.
+                const { worldPosition, worldScale } = node;
+                const y = worldPosition.y - 2 * Math.abs(worldScale.y);
+                const dx = 6 * Math.abs(worldScale.x);
+                expect(physics.testPoint(new Vec2(worldPosition.x + dx, y))).toContain(box);
+                expect(physics.testPoint(new Vec2(worldPosition.x - dx, y))).not.toContain(box);
+            } else {
+                expect(box.worldAABB).toEqual(bounds.transformMat4(node.worldMatrix));
+            }
+        });
+    }
 
     test('two boxes on the same node retain independent fixture angles', () => {
         const node = addNode(256, 128);

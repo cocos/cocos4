@@ -257,11 +257,11 @@ export class Collider2D extends Eventify(Component) {
 
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
+            this._validateAttachment(this._attachedRigidBody);
             this._validateSurfaceMaterial();
             if (this._enableHitEvents) this._validateHitEvents();
             this._shape = createShape(this.TYPE);
             this._shape.initialize(this);
-            this._validateAttachment(this._attachedRigidBody);
             this._attachedRigidBody?._addAttachedCollider(this);
 
             if (this._shape.onLoad) {

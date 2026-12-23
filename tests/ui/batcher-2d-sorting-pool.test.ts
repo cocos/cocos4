@@ -14,6 +14,8 @@ function createMockChildNode (priority: number): any {
     };
     return {
         activeInHierarchy: true,
+        visible: true,
+        visibleInHierarchy: true,
         children: [],
         _static: false,
         _uiProps: {
@@ -32,6 +34,8 @@ function createMockScreen (childCount: number, siblingIndex = 0): any {
     }
     const rootNode = {
         activeInHierarchy: true,
+        visible: true,
+        visibleInHierarchy: true,
         siblingIndex,
         children,
         _static: false,

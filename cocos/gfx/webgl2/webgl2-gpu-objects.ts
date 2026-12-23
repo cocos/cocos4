@@ -24,10 +24,11 @@
 
 import { nextPow2 } from '../../core';
 import {
-    Address, DescriptorType, BufferUsage, Filter, Format, MemoryUsage, SampleCount, UniformInputAttachment,
-    ShaderStageFlagBit, TextureFlags, TextureType, TextureUsage, Type, DynamicStateFlagBit, DrawInfo, Attribute,
-    ColorAttachment, DepthStencilAttachment, UniformBlock, UniformSamplerTexture, DescriptorSetLayoutBinding,
+    Address, DescriptorType, BufferUsage, Filter, Format, MemoryUsage, SampleCount,
+    TextureFlags, TextureType, TextureUsage, Type, DynamicStateFlagBit, DrawInfo, Attribute,
+    ColorAttachment, DepthStencilAttachment, DescriptorSetLayoutBinding,
 } from '../base/define';
+import type { GLBindingMapping, GLGPUShader } from '../gl-shader';
 import { BlendState, DepthStencilState, RasterizerState } from '../base/pipeline-state';
 import { WebGL2DeviceManager } from './webgl2-define';
 import { WebGL2Device } from './webgl2-device';
@@ -99,12 +100,7 @@ export class WebGL2IndirectDrawInfos {
     }
 }
 
-/** @mangle */
-export interface IWebGL2BindingMapping {
-    blockOffsets: number[];
-    samplerTextureOffsets: number[];
-    flexibleSet: number;
-}
+export type IWebGL2BindingMapping = GLBindingMapping;
 
 /** @mangle */
 export interface IWebGL2GPUUniformInfo {
@@ -210,34 +206,6 @@ export interface IWebGL2GPUSampler {
 }
 
 /** @mangle */
-export interface IWebGL2GPUInput {
-    name: string;
-    type: Type;
-    stride: number;
-    count: number;
-    size: number;
-
-    glType: GLenum;
-    glLoc: GLint;
-}
-
-/** @mangle */
-export interface IWebGL2GPUUniform {
-    binding: number;
-    name: string;
-    type: Type;
-    stride: number;
-    count: number;
-    size: number;
-    offset: number;
-
-    glType: GLenum;
-    glLoc: WebGLUniformLocation;
-    array: number[];
-    begin: number;
-}
-
-/** @mangle */
 export interface IWebGL2GPUUniformBlock {
     set: number;
     binding: number;
@@ -247,41 +215,7 @@ export interface IWebGL2GPUUniformBlock {
     glBinding: number;
 }
 
-/** @mangle */
-export interface IWebGL2GPUUniformSamplerTexture {
-    set: number;
-    binding: number;
-    name: string;
-    type: Type;
-    count: number;
-    units: number[];
-    glUnits: Int32Array;
-
-    glType: GLenum;
-    glLoc: WebGLUniformLocation;
-}
-
-/** @mangle */
-export interface IWebGL2GPUShaderStage {
-    type: ShaderStageFlagBit;
-    source: string;
-    glShader: WebGLShader | null;
-}
-
-/** @mangle */
-export interface IWebGL2GPUShader {
-    name: string;
-    blocks: UniformBlock[];
-    samplerTextures: UniformSamplerTexture[];
-    subpassInputs: UniformInputAttachment[];
-
-    gpuStages: IWebGL2GPUShaderStage[];
-    glProgram: WebGLProgram | null;
-    glInputs: IWebGL2GPUInput[];
-    glUniforms: IWebGL2GPUUniform[];
-    glBlocks: IWebGL2GPUUniformBlock[];
-    glSamplerTextures: IWebGL2GPUUniformSamplerTexture[];
-}
+export type IWebGL2GPUShader = GLGPUShader<IWebGL2GPUUniformBlock>;
 
 /** @mangle */
 export interface IWebGL2GPUDescriptorSetLayout {

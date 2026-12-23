@@ -430,8 +430,8 @@ test.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s exposes the registered world 
     const solverOptions = {
         velocityIterations: backend !== 'box2d-v3',
         positionIterations: backend !== 'box2d-v3',
-        continuousCollision: backend !== 'box2d-wasm',
-        warmStarting: backend !== 'box2d-wasm',
+        continuousCollision: true,
+        warmStarting: true,
         restitutionThreshold: backend === 'box2d-v3',
         maximumLinearSpeed: backend === 'box2d-v3',
         solverSubStepCount: backend === 'box2d-v3',

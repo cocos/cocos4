@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 import { IBaseShape } from '../../spec/i-physics-shape';
-import { Collider2D, PhysicsSystem2D, PHYSICS_2D_PTM_RATIO, RigidBody2D } from '../../../../exports/physics-2d-framework';
+import { Collider2D, PhysicsSystem2D, RigidBody2D, PHYSICS_2D_PTM_RATIO } from '../../../../exports/physics-2d-framework';
 import { Rect, Vec3 } from '../../../core';
 import { b2PhysicsWorld } from '../physics-world';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
@@ -97,7 +97,7 @@ export class b2Shape2D implements IBaseShape {
     }
 
     apply (): void {
-        this._attachedPose = AttachedColliderPose.capture(this.collider);
+        this._attachedPose = this.collider.attachedRigidBody ? AttachedColliderPose.capture(this.collider) : null;
         // A synchronous END_CONTACT listener can change the target while a fixture is removed.
         // The current rebuild reads that latest target after the old fixture is gone.
         if (this._destroying) return;
@@ -182,12 +182,12 @@ export class b2Shape2D implements IBaseShape {
         const comp = this.collider;
         const body = comp.attachedRigidBody ? comp.body : comp.getComponent(RigidBody2D);
         let relativePosition = Vec3.ZERO;
+        // Listener ownership survives a rebind and may differ from the physical body.
+        // Legacy colliders retain their initial lookup even when moved to the ground body.
+        this._rigidBody = comp.body;
         if (body?.impl?.impl) {
-            // Snapshot the listener owner for the lifetime of this fixture. A legacy collider
-            // created before its same-node body keeps its original, possibly null, listener.
-            this._rigidBody = comp.body;
             this._body = body.impl.impl as b2jsb.Body;
-            this._attachedPose ??= AttachedColliderPose.capture(comp);
+            if (comp.attachedRigidBody) this._attachedPose ??= AttachedColliderPose.capture(comp);
         } else if (comp.attachedRigidBody) {
             // A missing explicit target never becomes a fixture on the world's static body.
             return;
@@ -196,8 +196,9 @@ export class b2Shape2D implements IBaseShape {
             relativePosition = comp.node.worldPosition;
         }
 
-        const scaleX = this._attachedPose?.scaleX ?? comp.node.worldScale.x;
-        const scaleY = this._attachedPose?.scaleY ?? comp.node.worldScale.y;
+        const scale = comp.node.worldScale;
+        const scaleX = this._attachedPose?.scaleX ?? scale.x;
+        const scaleY = this._attachedPose?.scaleY ?? scale.y;
         const shapes = scaleX === 0 && scaleY === 0 ? [] : this._createShapes(scaleX, scaleY, relativePosition.x, relativePosition.y);
 
         const filter = getFilter(this);
@@ -232,7 +233,7 @@ export class b2Shape2D implements IBaseShape {
     _destroy (): void {
         if (!this._inited || this._destroying) return;
 
-        this._destroying = true;
+        this._destroying = this._explicitlyAttached || !!this.collider.attachedRigidBody;
 
         const fixtures = this._fixtures;
         const body = this._body;

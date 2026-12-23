@@ -1,6 +1,6 @@
 import * as ps from 'path';
 import * as fs from 'fs-extra';
-import { execSync, spawn } from 'child_process';
+import { execSync, spawn, spawnSync } from 'child_process';
 import * as os from 'os';
 import { CocosParams } from './base/default';
 const iconv = require('iconv-lite');
@@ -415,6 +415,79 @@ export class cchelper {
     }
 }
 
+// CMake picked by the Visual Studio generator probe for this tool instance
+// (see WindowsPackTool.windowsSelectCmakeGeneratorArgs). It must not outlive the
+// Paths it was picked for: the same Node process can initialize the packaging
+// tool again with another bundled CMake (another engine or editor).
+let selectedCmakePath = '';
+
+// cmakePath (resolved, lower case) -> generators it knows, null when it cannot be queried
+const cmakeCapabilityCache = new Map<string, { version: string; generators: Set<string> } | null>();
+
+function vswhereExecutable(): string {
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    return ps.join(programFilesX86, 'Microsoft Visual Studio', 'Installer', 'vswhere.exe');
+}
+
+// major version of every installed Visual Studio that has the C++ toolset, as
+// vswhere reports it. vswhere only knows Visual Studio 2017 (15.0) and later;
+// null when it cannot answer.
+function installedVisualStudioMajors(): Set<number> | null {
+    const vswhere = vswhereExecutable();
+    if (!fs.existsSync(vswhere)) {
+        return null;
+    }
+    try {
+        const result = spawnSync(vswhere, ['-all', '-products', '*',
+            '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+            '-property', 'installationVersion'], { encoding: 'utf8', windowsHide: true });
+        if (result.status !== 0 || !result.stdout) {
+            return null;
+        }
+        const majors = new Set<number>();
+        for (const line of result.stdout.split(/\r?\n/)) {
+            const major = Number.parseInt(line.trim(), 10);
+            if (!Number.isNaN(major)) {
+                majors.add(major);
+            }
+        }
+        return majors;
+    } catch (e) {
+        return null;
+    }
+}
+
+// Visual Studio year in a generator name -> the major version vswhere reports for
+// the same release (Visual Studio 2022 is 17.0, 2019 is 16.0, ...).
+const VS_GENERATOR_MAJOR: { [year: string]: number } = {
+    '2026': 18, '2022': 17, '2019': 16, '2017': 15,
+    '2015': 14, '2013': 12, '2012': 11, '2010': 10, '2008': 9,
+};
+
+function visualStudioCmakePaths(): string[] {
+    // Visual Studio ships its own CMake under Common7/IDE/CommonExtensions/Microsoft/CMake
+    const vswhere = vswhereExecutable();
+    if (!fs.existsSync(vswhere)) {
+        return [];
+    }
+    try {
+        // every instance with the C++ toolset
+        const result = spawnSync(vswhere, ['-all', '-products', '*',
+            '-requires', 'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
+            '-property', 'installationPath'], { encoding: 'utf8', windowsHide: true });
+        if (result.status !== 0 || !result.stdout) {
+            return [];
+        }
+        return result.stdout.split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0)
+            .map((root) => ps.join(root, 'Common7', 'IDE', 'CommonExtensions', 'Microsoft', 'CMake', 'CMake', 'bin', 'cmake.exe'))
+            .filter((cmake) => fs.existsSync(cmake));
+    } catch (e) {
+        return [];
+    }
+}
+
 export const toolHelper = {
     getXcodeMajorVerion(): number {
         try {
@@ -443,8 +516,124 @@ export const toolHelper = {
         });
     },
 
+    /**
+     * The CMake executable to run.
+     *  - the CMake the Visual Studio generator probe selected for this tool
+     *    instance (the probe has tried COCOS_CMAKE_PATH first);
+     *  - otherwise COCOS_CMAKE_PATH, an explicit override;
+     *  - otherwise the one the editor handed over through Paths.cmakePath.
+     */
+    resolveCmakePath(): string {
+        return selectedCmakePath || process.env.COCOS_CMAKE_PATH || Paths.cmakePath;
+    },
+
+    setCmakePath(cmakePath: string): void {
+        selectedCmakePath = cmakePath;
+    },
+
+    // `cmake -E capabilities` lists the generators an executable knows. That list,
+    // not a version number, decides whether it can load a generator: Visual
+    // Studio 2026 needs CMake 4.2+, the editor's bundled CMake 3.24 tops out at
+    // Visual Studio 2022.
+    cmakeCapabilities(cmakePath: string): { version: string; generators: Set<string> } | null {
+        if (!cmakePath || !fs.existsSync(cmakePath)) {
+            return null;
+        }
+        const key = ps.resolve(cmakePath).toLowerCase();
+        if (cmakeCapabilityCache.has(key)) {
+            return cmakeCapabilityCache.get(key)!;
+        }
+        let capabilities: { version: string; generators: Set<string> } | null = null;
+        try {
+            const result = spawnSync(cmakePath, ['-E', 'capabilities'], { encoding: 'utf8', windowsHide: true });
+            if (result.status === 0 && result.stdout) {
+                const parsed = JSON.parse(result.stdout);
+                const version = parsed.version || {};
+                capabilities = {
+                    version: `${version.major}.${version.minor}.${version.patch}`,
+                    generators: new Set<string>((parsed.generators || []).map((g: any) => g.name)),
+                };
+            }
+        } catch (e) {
+            capabilities = null;
+        }
+        cmakeCapabilityCache.set(key, capabilities);
+        return capabilities;
+    },
+
+    cmakeSupportsGenerator(cmakePath: string, generator: string): boolean {
+        const capabilities = this.cmakeCapabilities(cmakePath);
+        return !!capabilities && capabilities.generators.has(generator);
+    },
+
+    // CMake executables to consider, in the order they are preferred: the explicit
+    // override, the one from the editor, PATH, the one that ships with Visual
+    // Studio and the default install location. Missing ones are skipped.
+    cmakeCandidates(): string[] {
+        const candidates: string[] = [];
+        const seen = new Set<string>();
+        const add = (candidate?: string | null): void => {
+            if (!candidate || !fs.existsSync(candidate)) {
+                return;
+            }
+            let resolved = candidate;
+            try {
+                resolved = fs.realpathSync(candidate);
+            } catch (e) {
+                // keep the path as given
+            }
+            const key = resolved.toLowerCase();
+            if (seen.has(key)) {
+                return;
+            }
+            seen.add(key);
+            candidates.push(candidate);
+        };
+        add(process.env.COCOS_CMAKE_PATH);
+        add(Paths.cmakePath);
+        add(cchelper.which('cmake'));
+        if (process.platform === 'win32') {
+            for (const cmake of visualStudioCmakePaths()) {
+                add(cmake);
+            }
+            add('C:/Program Files/CMake/bin/cmake.exe');
+        }
+        return candidates;
+    },
+
+    // Pick the first candidate that knows the generator. An explicit
+    // COCOS_CMAKE_PATH is tried first, but it is not used when it cannot load the
+    // generator (the configure would fail with it). Returns '' when none can.
+    selectCmakeForGenerator(generator: string): string {
+        for (const candidate of this.cmakeCandidates()) {
+            if (this.cmakeSupportsGenerator(candidate, generator)) {
+                selectedCmakePath = candidate;
+                return candidate;
+            }
+        }
+        return '';
+    },
+
+    // Whether the Visual Studio release a generator belongs to is installed here.
+    // true / false, or null when that cannot be told (Visual Studio 2015 and
+    // earlier are not reported by vswhere, nor is anything when vswhere is missing).
+    visualStudioInstalledFor(generator: string): boolean | null {
+        const matched = /^Visual Studio \d+ (\d{4})$/.exec(generator);
+        const year = matched ? matched[1] : '';
+        const major = VS_GENERATOR_MAJOR[year];
+        if (major === undefined || major < 15) {
+            return null;
+        }
+        const majors = installedVisualStudioMajors();
+        return majors === null ? null : majors.has(major);
+    },
+
     runCmake(args: string[], workDir?: string) {
-        let cmakePath = Paths.cmakePath;
+        return this.runCmakeWith(this.resolveCmakePath(), args, workDir);
+    },
+
+    runCmakeWith(cmakePathInput: string, args: string[], workDir?: string) {
+        let cmakePath = cmakePathInput;
         if (process.platform === 'win32' && cmakePath.indexOf(' ') > -1) {
             cmakePath = `"${cmakePath}"`;
         } else {
@@ -554,6 +743,8 @@ export class Paths {
         Paths.projectDir = params.projDir;
         Paths.nativeRoot = params.nativeEnginePath;
         Paths.cmakePath = params.cmakePath;
+        // the generator probe picks the CMake again for the new paths
+        selectedCmakePath = '';
         this.platform = params.platform;
         this.buildDir = params.buildDir;
         this.buildAssetsDir = params.buildAssetsDir;

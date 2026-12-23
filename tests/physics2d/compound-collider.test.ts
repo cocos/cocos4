@@ -1,4 +1,4 @@
-import { Vec2 } from '../../cocos/core';
+import { Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
@@ -8,7 +8,7 @@ import '../../exports/physics-2d-builtin';
 import '../../exports/physics-2d-box2d';
 import '../../exports/physics-2d-box2d-wasm';
 import {
-    BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Contact2DType, ERaycast2DType, ERigidBody2DType, PhysicsSystem2D,
+    BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Contact2DType, ERaycast2DType, ERigidBody2DType, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D,
     PolygonCollider2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
 
@@ -435,4 +435,98 @@ test('Builtin rejects an explicit compound owner', () => {
     const box = addNode(24, 0).addComponent(BoxCollider2D);
     expect(() => { box.attachedRigidBody = body; }).toThrow('requires a Box2D backend');
     expect(box.attachedRigidBody).toBeNull();
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s preserves the legacy empty AABB for disabled same-node colliders', (backend) => {
+    setup(backend);
+    const node = addNode(0, 0);
+    node.addComponent(RigidBody2D);
+    const collider = node.addComponent(BoxCollider2D);
+    const active = collider.worldAABB.clone();
+    const limit = 10e6 * PHYSICS_2D_PTM_RATIO;
+    const empty = new Rect(limit, limit, -2 * limit, -2 * limit);
+    collider.enabled = false;
+    expect(collider.worldAABB).toEqual(empty);
+    collider.attachedRigidBody = addNode(32, 0).addComponent(RigidBody2D);
+    expect(collider.worldAABB).toEqual(new Rect());
+    collider.attachedRigidBody = null;
+    expect(collider.worldAABB).toEqual(empty);
+    collider.enabled = true;
+    expect(collider.worldAABB).toEqual(active);
+});
+
+test('only v2 JS worlds with explicit attachments guard empty point, AABB and ray queries', () => {
+    setup('box2d');
+    const node = addNode(0, 0);
+    node.addComponent(RigidBody2D);
+    const box = node.addComponent(BoxCollider2D);
+    const area = new Rect(-32, -32, 64, 64);
+    const hits = system.testPoint(Vec2.ZERO);
+    expect(hits).toContain(box);
+    box.enabled = false;
+    // @cocos/box2d 1.0.2 throws on empty trees. Legacy queries delegate to it before replacing the result array.
+    expect(() => system.testAABB(area)).toThrow();
+    expect(() => system.testPoint(Vec2.ZERO)).toThrow();
+    expect(() => system.raycast(Vec2.ZERO, Vec2.UNIT_X)).toThrow();
+    expect(system.raycast(Vec2.ZERO, Vec2.ZERO)).toHaveLength(0);
+    expect(hits).toContain(box);
+
+    box.attachedRigidBody = addNode(32, 0).addComponent(RigidBody2D);
+    expect(system.testPoint(Vec2.ZERO)).toHaveLength(0);
+    box.enabled = true;
+    expect(system.testPoint(Vec2.ZERO)).toContain(box);
+    box.enabled = false;
+    expect(system.testAABB(area)).toBe(hits);
+    expect(hits).toHaveLength(0);
+    expect(system.raycast(Vec2.ZERO, Vec2.UNIT_X)).toHaveLength(0);
+    box.enabled = true;
+    expect(system.testAABB(area)).toContain(box);
+    box.enabled = false;
+    expect(system.testPoint(Vec2.ZERO)).toBe(hits);
+    expect(hits).toHaveLength(0);
+
+    // A project may return to ordinary colliders without recreating the world.
+    box.attachedRigidBody = null;
+    expect(() => system.testPoint(Vec2.ZERO)).toThrow();
+    box.attachedRigidBody = addNode(32, 0).addComponent(RigidBody2D);
+    expect(system.testPoint(Vec2.ZERO)).toHaveLength(0);
+    box.destroy();
+    advance(2);
+    expect(() => system.testPoint(Vec2.ZERO)).toThrow();
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s keeps legacy sensor callbacks when a disabled collider loses its same-node body', (backend) => {
+    setup(backend);
+    const source = new Node('sensor');
+    scene.addChild(source);
+    const oldBody = source.addComponent(RigidBody2D);
+    oldBody.enabledContactListener = true;
+    const sensor = source.addComponent(BoxCollider2D);
+    sensor.size.set(32, 32);
+    sensor.sensor = true;
+    sensor.enabled = false;
+    oldBody.destroy();
+    advance(3);
+    expect(oldBody.isValid).toBe(false);
+    sensor.enabled = true;
+
+    const target = new Node('target');
+    scene.addChild(target);
+    const mover = target.addComponent(RigidBody2D);
+    mover.gravityScale = 0;
+    mover.enabledContactListener = true;
+    const moving = target.addComponent(BoxCollider2D);
+    moving.size.set(32, 32);
+    moving.apply();
+
+    const events = [sensor, moving].map((box) => {
+        const observed: string[] = [];
+        box.on(Contact2DType.BEGIN_CONTACT, () => observed.push('begin'));
+        box.on(Contact2DType.END_CONTACT, () => observed.push('end'));
+        return observed;
+    });
+    advance(3);
+    target.setPosition(300, 0, 0);
+    advance(3);
+    expect(events).toEqual([['begin', 'end'], ['begin', 'end']]);
 });

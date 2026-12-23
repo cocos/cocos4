@@ -33,6 +33,7 @@ export interface IPhysicsWorld {
     debugDrawFlags: number;
     setGravity: (v: IVec2Like) => void;
     setAllowSleep: (v: boolean) => void;
+    isLocked? (): boolean;
     setContinuousCollision? (enabled: boolean): void;
     setWarmStarting? (enabled: boolean): void;
     setRestitutionThreshold? (speed: number): void;

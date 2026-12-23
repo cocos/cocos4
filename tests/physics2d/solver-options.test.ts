@@ -1,112 +1,208 @@
 import { settings, SettingsCategory, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
+import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
+import { Node, Scene } from '../../cocos/scene-graph';
+import '../../exports/physics-2d-builtin';
+import '../../exports/physics-2d-box2d-wasm';
 import '../../exports/physics-2d-box2d';
-import { Component, Node, Scene } from '../../cocos/scene-graph';
-import { deserialize } from '../../cocos/serialization';
-import * as framework from '../../exports/physics-2d-framework';
-import { BoxCollider2D, DistanceJoint2D, Joint2D, PhysicsSystem2D, RigidBody2D } from '../../exports/physics-2d-framework';
+import {
+    BoxCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, PhysicsSystem2D, RigidBody2D, selector,
+} from '../../exports/physics-2d-framework';
 
-// Exercise the framework that ccbuild selects when v3 is stripped.
-jest.mock('../../cocos/physics-2d/framework/box2d-v3-support',
-    () => jest.requireActual('../../cocos/physics-2d/framework/box2d-v3-support-disabled'));
+const dt = 1 / 60;
+let scene: Scene;
+let system: PhysicsSystem2D;
+let startup: { backend: string; velocity: number; position: number; continuous: boolean; warm: boolean };
 
-jest.mock('../../cocos/physics-2d/framework/components/colliders/capsule-collider-2d',
-    () => jest.requireActual('../../cocos/physics-2d/framework/components/colliders/capsule-collider-2d-disabled'));
-jest.mock('../../cocos/physics-2d/framework/components/joints/joint-2d-base',
-    () => jest.requireActual('../../cocos/physics-2d/framework/components/joints/joint-2d-base-disabled'));
-
-settings.overrideSettings(SettingsCategory.PHYSICS, 'physics2D', {
-    velocityIterations: 6,
-    positionIterations: 3,
-    continuousCollision: false,
-    warmStarting: false,
-});
-game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
-PhysicsSystem2D.constructAndRegister();
-settings.overrideSettings(SettingsCategory.PHYSICS, 'physics2D', undefined);
-
-test('2D solver startup settings reach the selected Box2D v2 solver', () => {
-    const system = PhysicsSystem2D.instance;
-    expect(system.velocityIterations).toBe(6);
-    expect(system.positionIterations).toBe(3);
-    expect(system.supportsSolverOption('continuousCollision')).toBe(true);
-    expect(system.supportsSolverOption('warmStarting')).toBe(true);
-    expect(system.physicsWorld.impl.GetContinuousPhysics()).toBe(false);
-    expect(system.physicsWorld.impl.GetWarmStarting()).toBe(false);
-});
-
-test('2D solver settings can be changed at runtime', () => {
-    const system = PhysicsSystem2D.instance;
-    system.configureSolver({ continuousCollision: true, warmStarting: true });
-    expect(system.physicsWorld.impl.GetContinuousPhysics()).toBe(true);
-    expect(system.physicsWorld.impl.GetWarmStarting()).toBe(true);
-});
-
-test('invalid or unsupported 2D solver options fail before modifying the current world', () => {
-    const system = PhysicsSystem2D.instance;
-    const warmStarting = system.physicsWorld.impl.GetWarmStarting() as boolean;
-    const v3Options = {
-        solverSubStepCount: 2,
-        maximumLinearSpeed: 3,
-        restitutionThreshold: 0,
-        hitEventThreshold: 0,
-        contactTuning: { hertz: 30, dampingRatio: 1, pushSpeed: 2 },
-    };
-    for (const key of Object.keys(v3Options) as (keyof typeof v3Options)[]) {
-        expect(system.supportsSolverOption(key)).toBe(false);
-        expect(() => system.configureSolver({ warmStarting: !warmStarting, [key]: v3Options[key] })).toThrow(`does not support "${key}"`);
-        expect(system.physicsWorld.impl.GetWarmStarting()).toBe(warmStarting);
+beforeAll(async () => {
+    settings.overrideSettings(SettingsCategory.PHYSICS, 'physics2D', {
+        velocityIterations: 6, positionIterations: 3, continuousCollision: false, warmStarting: false,
+    });
+    try {
+        game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
+        PhysicsSystem2D.constructAndRegister();
+        system = PhysicsSystem2D.instance;
+        startup = {
+            backend: selector.id,
+            velocity: system.velocityIterations,
+            position: system.positionIterations,
+            continuous: system.physicsWorld.impl.GetContinuousPhysics(),
+            warm: system.physicsWorld.impl.GetWarmStarting(),
+        };
+    } finally {
+        settings.overrideSettings(SettingsCategory.PHYSICS, 'physics2D', undefined);
     }
-    expect(() => system.configureSolver({ solverSubStepCount: undefined })).not.toThrow();
-    expect(() => system.configureSolver({ warmStarting: !warmStarting, velocityIterations: -1 })).toThrow('velocityIterations');
-    expect(system.physicsWorld.impl.GetWarmStarting()).toBe(warmStarting);
+    await waitForBox2dWasmInstantiation();
 });
 
-test('v2-only builds preserve serialized joints without capsule or break event code', () => {
-    expect(framework).not.toHaveProperty('CapsuleCollider2D');
-    expect(framework).not.toHaveProperty('ECapsuleDirection2D');
-    expect(PhysicsSystem2D.instance.supportsJointBreakEvents).toBe(false);
-    expect(Object.getPrototypeOf(Joint2D.prototype)).toBe(Component.prototype);
-    const joint = deserialize({
-        __type__: 'cc.DistanceJoint2D',
-        anchor: { __type__: 'cc.Vec2', x: 3, y: -7 },
-        collideConnected: true,
-        _autoCalcDistance: false,
-        _maxLength: 18,
-    }) as DistanceJoint2D;
-    expect(joint).toBeInstanceOf(Joint2D);
-    expect(joint.anchor).toEqual(new Vec2(3, -7));
-    expect(joint.collideConnected).toBe(true);
-    expect(joint.maxLength).toBe(18);
-    expect(joint).not.toHaveProperty('breakForce');
-    expect(joint).not.toHaveProperty('breakTorque');
-    expect(Joint2D).not.toHaveProperty('EventType.BREAK');
-});
-
-test('stripping v3 preserves the v2 fixture and rejects unsupported component settings', () => {
-    const system = PhysicsSystem2D.instance;
-    const scene = new Scene('v2-only');
+function useBackend (backend: string): void {
+    scene = new Scene(backend);
     director.runSceneImmediate(scene);
-    const node = new Node('box');
+    selector.switchTo(backend);
+    expect(selector.id).toBe(backend);
+    system.gravity = new Vec2(0, -320);
+    system.resetAccumulator();
+}
+
+test('startup settings reach the selected Box2D solver', () => {
+    expect(startup).toEqual({ backend: 'box2d', velocity: 6, position: 3, continuous: false, warm: false });
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s keeps defaults and applies each supported solver switch independently', (backend) => {
+    useBackend(backend);
+    const world = system.physicsWorld.impl;
+    if (backend === 'box2d-wasm' && !world.SetWarmStarting && !world.SetContinuousPhysics) {
+        // Older packages, including cached v4.0.0-11 builds before external #529, lack both bindings.
+        expect(() => system.configureSolver({ warmStarting: false })).toThrow('does not support');
+        expect(() => system.configureSolver({ continuousCollision: false })).toThrow('does not support');
+        return;
+    }
+    expect(world.GetContinuousPhysics()).toBe(true);
+    expect(world.GetWarmStarting()).toBe(true);
+    system.configureSolver({ continuousCollision: false, warmStarting: undefined });
+    expect(world.GetContinuousPhysics()).toBe(false);
+    expect(world.GetWarmStarting()).toBe(true);
+    system.configureSolver({ warmStarting: false });
+    expect(world.GetContinuousPhysics()).toBe(false);
+    expect(world.GetWarmStarting()).toBe(false);
+    system.configureSolver({ continuousCollision: true, warmStarting: true });
+    expect(world.GetContinuousPhysics()).toBe(true);
+    expect(world.GetWarmStarting()).toBe(true);
+});
+
+test('invalid input is rejected before changing the current world', () => {
+    useBackend('box2d');
+    system.velocityIterations = 10;
+    const world = system.physicsWorld.impl;
+    expect(world.GetWarmStarting()).toBe(true);
+    [-1, 0.1, NaN, Infinity, 2 ** 31].forEach((value) => {
+        expect(() => system.configureSolver({ warmStarting: false, positionIterations: value })).toThrow(RangeError);
+        expect(() => system.configureSolver({ warmStarting: false, velocityIterations: value })).toThrow(RangeError);
+    });
+    expect(() => system.configureSolver({ velocityIterations: 4, warmStarting: 1 as any })).toThrow(TypeError);
+    expect(() => system.configureSolver({ warmStarting: false, continuousCollision: null as any })).toThrow(TypeError);
+    const misspelled = { warmStarting: false, typo: true };
+    expect(() => system.configureSolver(misspelled)).toThrow('does not support "typo"');
+    expect(world.GetWarmStarting()).toBe(true);
+    expect(system.velocityIterations).toBe(10);
+});
+
+test.each(['builtin', 'box2d-wasm', 'box2d'])('%s reports only available options', (backend: string) => {
+    useBackend(backend);
+    expect(system.supportsSolverOption('velocityIterations')).toBe(backend !== 'builtin');
+    expect(system.supportsSolverOption('positionIterations')).toBe(backend !== 'builtin');
+    const world = system.physicsWorld.impl;
+    const ccd = backend === 'box2d' || (backend === 'box2d-wasm' && typeof world.SetContinuousPhysics === 'function');
+    const warm = backend === 'box2d' || (backend === 'box2d-wasm' && typeof world.SetWarmStarting === 'function');
+    expect(system.supportsSolverOption('continuousCollision')).toBe(ccd);
+    expect(system.supportsSolverOption('warmStarting')).toBe(warm);
+    if (!ccd) {
+        const velocity = system.velocityIterations;
+        expect(() => system.configureSolver({ velocityIterations: 2, continuousCollision: true })).toThrow('does not support');
+        expect(system.velocityIterations).toBe(velocity);
+    }
+});
+
+function addBody (y: number, type: ERigidBody2DType): RigidBody2D {
+    const node = new Node();
+    node.setPosition(0, y, 0);
     scene.addChild(node);
     const body = node.addComponent(RigidBody2D);
-    const box = node.addComponent(BoxCollider2D);
-    box.size.set(160, 16);
-    box.angle = 90;
-    box.apply();
-    const inside = new Vec2(0, 40);
-    expect(system.testPoint(inside)).toContain(box);
-    expect(system.supportsSurfaceMaterial).toBe(false);
-    expect(system.supportsHitEvents).toBe(false);
-    expect(system.supportsMotionLocks).toBe(false);
-    expect(() => { body.lockPositionX = true; }).toThrow('Box2D v3');
-    expect(() => body.getSleepThreshold()).toThrow('Box2D v3');
-    expect(() => body.setSleepThreshold(1)).toThrow('Box2D v3');
-    expect(() => { box.enableHitEvents = true; }).toThrow('Box2D v3');
-    expect(box.enableHitEvents).toBe(false);
-    box.tangentSpeed = 1;
-    expect(() => box.apply()).toThrow('Box2D v3');
-    expect(system.testPoint(inside)).toContain(box);
-    scene.destroy();
-    director.tick(1 / 60);
+    body.type = type;
+    return body;
+}
+
+function addPlatform (type = ERigidBody2DType.Static): void {
+    const support = addBody(0, type);
+    support.gravityScale = 0;
+    const platform = support.node.addComponent(BoxCollider2D);
+    platform.size.set(128, 16);
+    platform.apply();
+}
+
+test.each(['box2d', 'box2d-wasm'])('%s continuous collision stops a fast box at a static platform', (backend) => {
+    function drop (continuousCollision?: boolean): number {
+        useBackend(backend);
+        system.configureSolver({ continuousCollision, velocityIterations: 10, positionIterations: 10 });
+        addPlatform();
+        const body = addBody(20, ERigidBody2DType.Dynamic);
+        body.gravityScale = 0;
+        const box = body.node.addComponent(BoxCollider2D);
+        box.size.set(2, 2);
+        box.apply();
+        body.linearVelocity = new Vec2(0, -60);
+        system.step(dt);
+        return body.getWorldCenter(new Vec2()).y;
+    }
+    expect(drop()).toBeGreaterThan(8);
+    if (system.supportsSolverOption('continuousCollision')) {
+        expect(drop(false)).toBeLessThan(-8);
+        expect(drop(true)).toBeGreaterThan(8);
+    }
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s warm starting stabilizes a stack at low iteration counts', (backend) => {
+    function stackHeight (warmStarting?: boolean): number {
+        useBackend(backend);
+        system.configureSolver({ velocityIterations: 1, positionIterations: 1, warmStarting });
+        addPlatform();
+        const bodies: RigidBody2D[] = [];
+        for (let i = 0; i < 10; ++i) {
+            const body = addBody(20 + i * 24, ERigidBody2DType.Dynamic);
+            body.fixedRotation = true;
+            const box = body.node.addComponent(BoxCollider2D);
+            box.size.set(48, 24);
+            box.apply();
+            bodies.push(body);
+        }
+        for (let i = 0; i < 90; ++i) system.step(dt);
+        return bodies[9].getWorldCenter(new Vec2()).y;
+    }
+    const original = stackHeight();
+    if (system.supportsSolverOption('warmStarting')) {
+        expect(stackHeight(false)).toBeLessThan(original - 20);
+        expect(stackHeight(true)).toBeCloseTo(original, 2);
+    }
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s iteration controls affect velocity and position constraints independently', (backend: string) => {
+    function solveContact (velocityIterations: number, positionIterations: number, y: number, support = ERigidBody2DType.Static): RigidBody2D {
+        useBackend(backend);
+        system.configureSolver({ velocityIterations, positionIterations });
+        addPlatform(support);
+        const body = addBody(y, ERigidBody2DType.Dynamic);
+        const circle = body.node.addComponent(CircleCollider2D);
+        circle.radius = 8;
+        circle.apply();
+        system.step(dt);
+        return body;
+    }
+    expect(solveContact(0, 0, 16).linearVelocity.y).toBeLessThan(-0.1);
+    expect(solveContact(8, 0, 16).linearVelocity.y).toBeCloseTo(0, 4);
+    // Two ordinary dynamic bodies keep the continuous solver out of this comparison.
+    const unresolved = solveContact(8, 0, 12, ERigidBody2DType.Dynamic).getWorldCenter(new Vec2()).y;
+    const resolved = solveContact(8, 8, 12, ERigidBody2DType.Dynamic).getWorldCenter(new Vec2()).y;
+    expect(resolved).toBeGreaterThan(unresolved + 1);
+});
+
+test.each(['box2d', 'box2d-wasm'])('%s rejects solver changes in a manual step without changing legacy timing', (backend: string) => {
+    useBackend(backend);
+    system.configureSolver({ velocityIterations: 10, positionIterations: 10 });
+    addPlatform();
+    const body = addBody(24, ERigidBody2DType.Dynamic);
+    body.enabledContactListener = true;
+    const collider = body.node.addComponent(BoxCollider2D);
+    collider.size.set(32, 32);
+    collider.apply();
+    const order: string[] = [];
+    collider.on(Contact2DType.BEGIN_CONTACT, () => {
+        expect(system.stepping).toBe(false);
+        expect(() => system.configureSolver({ velocityIterations: 2 })).toThrow('outside the physics step');
+        system._callAfterStep(collider, () => { order.push('operation'); });
+        order.push('callback finished');
+    });
+    for (let tick = 0; tick < 30 && !order.length; ++tick) system.step(dt);
+    expect(order).toEqual(['operation', 'callback finished']);
+    expect(system.velocityIterations).toBe(10);
+    expect(() => system.configureSolver({ velocityIterations: 2 })).not.toThrow();
 });

@@ -288,6 +288,7 @@ export class BuiltinPhysicsWorld implements IPhysicsWorld {
     intersectColliders (a: Collider2D, b: Collider2D): IColliderIntersection2D {
         return intersectColliderBoundaries(getBoundary(a), getBoundary(b));
     }
+
     // empty implements
     impl (): any {
         return null;

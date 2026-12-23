@@ -22,51 +22,12 @@
  THE SOFTWARE.
 */
 
-import { Quat, Rect, toRadian, Vec3 } from '../../../core';
+import { toRadian } from '../../../core';
 import type { Vec2 } from '../../../core';
-import type { Node } from '../../../scene-graph';
 import type { BoxCollider2D } from '../components/colliders/box-collider-2d';
-import type { AttachedColliderPose } from './attached-collider-pose';
-
-const euler = new Vec3();
-const bounds = new Rect();
-
-export function getWorldAngle2D (node: Node): number {
-    Quat.toEulerInYXZOrder(euler, node.worldRotation);
-    return toRadian(euler.z);
-}
 
 export function boxAngleInRadians (collider: BoxCollider2D): number {
     return toRadian(collider.angle % 360);
-}
-
-export function setBoxCorners (points: readonly Vec2[], x: number, y: number, halfWidth: number, halfHeight: number, angle: number): void {
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    const widthX = cos * halfWidth;
-    const widthY = sin * halfWidth;
-    const heightX = -sin * halfHeight;
-    const heightY = cos * halfHeight;
-
-    points[0].set(x - widthX - heightX, y - widthY - heightY);
-    points[1].set(x - widthX + heightX, y - widthY + heightY);
-    points[2].set(x + widthX + heightX, y + widthY + heightY);
-    points[3].set(x + widthX - heightX, y + widthY - heightY);
-}
-
-export function updateBoxWorldPoints (
-    collider: BoxCollider2D,
-    points: readonly Vec2[],
-    attachedPose?: AttachedColliderPose | null,
-): void {
-    if (attachedPose) {
-        attachedPose.toWorldBoxPoints(collider, points);
-        return;
-    }
-    const { node, offset, size } = collider;
-    bounds.set(offset.x - size.width / 2, offset.y - size.height / 2, size.width, size.height);
-    bounds.transformMat4ToPoints(node.worldMatrix, points[0], points[1], points[2], points[3]);
-    rotateBoxPoints(points, boxAngleInRadians(collider));
 }
 
 export function rotateBoxPoints (points: readonly Vec2[], angle: number): void {

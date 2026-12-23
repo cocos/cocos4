@@ -92,11 +92,9 @@ export class B2RigidBody2D implements IRigidBody2D {
 
         if (type & Node.TransformBit.SCALE) {
             const colliders = this.rigidBody.getComponents(Collider2D);
-            for (const collider of colliders) {
-                const target = collider.attachedRigidBody;
-                if (!target || target === this.rigidBody) {
-                    collider.apply();
-                }
+            for (let i = 0; i < colliders.length; i++) {
+                const target = colliders[i].attachedRigidBody;
+                if (!target || target === this.rigidBody) colliders[i].apply();
             }
         }
         if (type & Node.TransformBit.POSITION) {

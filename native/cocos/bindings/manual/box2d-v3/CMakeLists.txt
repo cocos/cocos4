@@ -10,7 +10,7 @@ endif()
 file(READ "${BOX2D_V3_ROOT}/src/joint.c" BOX2D_V3_JOINT_SOURCE)
 string(SHA256 BOX2D_V3_JOINT_HASH "${BOX2D_V3_JOINT_SOURCE}")
 if(BOX2D_V3_JOINT_HASH STREQUAL "a91d23906ec3771b6d399f64fceb17f08b400b3fb2713d2ff46667f9c8f0d54e")
-    message(FATAL_ERROR "Outdated Box2D v3 sources. Refresh cocos-engine-external v4.0.0-11 (856d4cbf or later).")
+    message(FATAL_ERROR "Outdated Box2D v3 sources. Refresh cocos-engine-external from native/external-config.json (v4.0.0-11 at 32d2eb6a or later).")
 endif()
 
 # Keep C17, Box2D headers and the native export annotation local to this library.

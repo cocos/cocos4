@@ -22,12 +22,10 @@
  THE SOFTWARE.
 */
 
-import {
-    B2, B2ObjectType, addImplPtrReference, addImplPtrReferenceWASM, getImplPtr, removeImplPtrReference, removeImplPtrReferenceWASM,
-} from '../instantiated';
+import { B2, B2ObjectType, addImplPtrReference, addImplPtrReferenceWASM, getImplPtr, removeImplPtrReference, removeImplPtrReferenceWASM } from '../instantiated';
 import { IJoint2D } from '../../spec/i-physics-joint';
 import { Joint2D, PhysicsSystem2D, RigidBody2D } from '../../framework';
-import type { B2PhysicsWorld, EmbindObject } from '../physics-world';
+import { B2PhysicsWorld } from '../physics-world';
 import { warn } from '../../../core';
 
 /** @mangle */
@@ -86,21 +84,28 @@ export class B2Joint implements IJoint2D {
             return;
         }
 
-        const connectedBody = comp.connectedBody;
-        if (connectedBody && !connectedBody.enabledInHierarchy) return;
-
         const def = this._createJointDef();
-        if (!def) return;
-        try {
-            const world = PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld;
-            def.SetBodyA(this._body.impl!.impl as B2.Body);
-            def.SetBodyB(connectedBody ? connectedBody.impl!.impl as B2.Body : world.groundBodyImpl);
-            def.collideConnected = comp.collideConnected;
-            this._b2joint = world.impl.CreateJoint(def);
-        } finally {
-            // Box2D copies the definition when creating the joint.
-            def.delete();
+        if (!def) {
+            return;
         }
+
+        def.SetBodyA(this._body.impl!.impl as B2.Body);
+        const connectedBody = comp.connectedBody;
+        //if connected body is set but not active, return
+        if (connectedBody && !connectedBody.enabledInHierarchy) {
+            return;
+        }
+
+        //if connected body is not set, use scene origin as connected body
+        if (!connectedBody) {
+            def.SetBodyB((PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld).groundBodyImpl);
+        } else {
+            def.SetBodyB(connectedBody.impl!.impl  as B2.Body);
+        }
+
+        def.collideConnected = comp.collideConnected;
+
+        this._b2joint = (PhysicsSystem2D.instance.physicsWorld as B2PhysicsWorld).impl.CreateJoint(def);
         addImplPtrReference(B2ObjectType.Joint, this, getImplPtr(this._b2joint));
         addImplPtrReferenceWASM(B2ObjectType.Joint, this._b2joint, getImplPtr(this._b2joint));
 
@@ -118,7 +123,7 @@ export class B2Joint implements IJoint2D {
         this._inited = false;
     }
 
-    _createJointDef (): EmbindObject<B2.JointDef> | null {
+    _createJointDef (): B2.JointDef | null {
         return null;
     }
 
