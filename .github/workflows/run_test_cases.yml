@@ -23,20 +23,229 @@ on:
 
 permissions: read-all
 
-# github.head_ref is only defined on pull_request events
-concurrency:
-  group: ${{ github.workflow }}-${{ github.actor }}-${{ github.head_ref || github.run_id }}
-  cancel-in-progress: true
-
 env:
   PR_NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
 
 jobs:
-  Win-RunTestCases:
-    if: |
-      contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
-      contains(github.event.comment.body, '@cocos-robot run test cases')
+  # Resolve the PR identity before queueing either self-hosted job. A smart request
+  # first passes the existing authorization checks and picks its actual plan.
+  Reserve-PR-Tests:
+    needs: Select-CCTest-Plan
+    if: >-
+      !cancelled() && (
+        (github.event_name == 'pull_request' &&
+         (contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
+          contains(github.event.pull_request.body, '[X] needs automatic test case checks'))) ||
+        (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+         (contains(github.event.comment.body, '@cocos-robot run test cases') ||
+          contains(github.event.comment.body, '@cocos-robot run-test-cases-custom') ||
+          (needs.Select-CCTest-Plan.result == 'success' && needs.Select-CCTest-Plan.outputs.windows == 'true'))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      pull-requests: read
+    # Serialize lookup + publication only. Do not cancel the owner or queue the
+    # duplicate behind a device job that might run for hours.
+    concurrency:
+      group: cctest-reserve-pr-${{ github.event.pull_request.number || github.event.issue.number }}
+      queue: max
+    outputs:
+      head: ${{ steps.reserve.outputs.head }}
+      base: ${{ steps.reserve.outputs.base }}
+      ref: ${{ steps.reserve.outputs.ref }}
+      test_sha: ${{ steps.reserve.outputs.test_sha }}
+      attempt: ${{ steps.reserve.outputs.attempt }}
+      standard: ${{ steps.reserve.outputs.standard }}
+      custom: ${{ steps.reserve.outputs.custom }}
+      smart: ${{ steps.reserve.outputs.smart }}
+    steps:
+      - name: Check active CCTest requests
+        id: reserve
+        uses: actions/github-script@v7
+        env:
+          STANDARD: ${{ github.event_name == 'pull_request' || contains(github.event.comment.body, '@cocos-robot run test cases') }}
+          CUSTOM: ${{ contains(github.event.comment.body, '@cocos-robot run-test-cases-custom') }}
+          SELECTION: ${{ needs.Select-CCTest-Plan.outputs.selection }}
+        with:
+          script: |
+            const { repo, runId } = context;
+            const number = context.issue.number;
+            const prParams = { ...repo, pull_number: number };
+            const { data: pr } = await github.rest.pulls.get(prParams);
+            // issue_comment runs on the default branch. Never key it by github.sha.
+            const head = pr.head.sha;
+            const { sha: base, ref } = pr.base;
+            const sha = /^[a-f0-9]{40}$/;
+            const selected = process.env.SELECTION ? JSON.parse(process.env.SELECTION) : null;
+            const attempt = process.env.GITHUB_RUN_ATTEMPT;
+            // A partial rerun can reuse a previous smart selection. Reject it before
+            // reserving a plan that the fork checks on both runners would refuse.
+            function checkSmartSource(current) {
+              if (!selected) return;
+              if (current.head.repo?.id !== current.base.repo.id && attempt !== '1') {
+                throw Error('Review the latest fork revision and post a fresh @cocos-robot cctest comment.');
+              }
+              if (current.state !== 'open' || !selected.headRepoId || current.head.repo?.id !== selected.headRepoId) {
+                throw Error('PR source changed or closed. Review the PR and post a fresh CCTest command.');
+              }
+            }
+            checkSmartSource(pr);
+            if (pr.number !== number || !sha.test(head) || !sha.test(base) || !ref ||
+                (context.eventName === 'pull_request' && context.payload.pull_request.head.sha !== head) ||
+                (selected && (selected.pr !== number || selected.head !== head ||
+                  selected.base !== base || selected.ref !== ref))) {
+              throw Error('PR revision changed before CCTest reservation.');
+            }
+            core.setOutput('head', head);
+            core.setOutput('base', base);
+            core.setOutput('ref', ref);
+            // Smart selection already pinned the test repository. Resolve it once
+            // for legacy requests, before either platform can queue.
+            const testSha = selected ? selected.testSha : (await exec.getExecOutput('git', [
+              'ls-remote', '--exit-code', 'https://github.com/cocos/cocos-test-projects.git', 'refs/heads/' + ref,
+            ])).stdout.split(/\s/)[0];
+            if (typeof testSha !== 'string' || !sha.test(testSha)) throw Error('Invalid test project revision');
+            core.setOutput('test_sha', testSha);
 
+            // Match the verifier's smoke inputs, independent of script order or AI recommendations.
+            // Standard and smart full runs share PR-TEST only for the same test revision.
+            let smoke = null;
+            if (selected?.mode === 'smoke') {
+              const { index, platformId, expected, settings } = selected;
+              if (!index || platformId == null || !expected?.length || !settings) throw Error('Incomplete smoke selection');
+              const { buildJsonPath, needScreenshot, tag } = settings;
+              const scripts = [...expected].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+              smoke = [index, platformId, scripts, buildJsonPath, needScreenshot, tag];
+            }
+            core.setOutput('attempt', attempt);
+            const actions = github.rest.actions;
+            // Repository artifact searches require an exact name. Use one index per
+            // set of frozen inputs to find runs, then read immutable plan/attempt names only.
+            // Hash the branch and plan details to keep artifact names safe and bounded.
+            const target = require('node:crypto').createHash('sha256')
+              .update(JSON.stringify([base, ref, testSha, smoke])).digest('hex');
+            const key = 'cctest-pr-' + number + '-' + head + '-' + target;
+            const index = key + '.txt';
+            const runs = new Set();
+            const pages = github.paginate.iterator(actions.listArtifactsForRepo, { ...repo, name: index, per_page: 100 });
+            for await (const { data } of pages) {
+              for (const artifact of data) {
+                const id = artifact.workflow_run?.id;
+                if (!artifact.expired && artifact.name === index && id && id !== runId) runs.add(id);
+              }
+            }
+            // A comment may wait for a hosted runner or smart selection until the
+            // original finishes. Use the edit time for edited commands.
+            const { comment, pull_request } = context.payload;
+            const requested = attempt === '1'
+              ? Date.parse(comment?.updated_at || comment?.created_at || pull_request?.updated_at) : NaN;
+            async function* reservations(plan) {
+              const prefix = key + '-' + plan + '.';
+              for (const id of runs) {
+                const params = { ...repo, run_id: id };
+                const artifacts = github.paginate.iterator(actions.listWorkflowRunArtifacts, { ...params, per_page: 100 });
+                for await (const { data } of artifacts) {
+                  for (const artifact of data) {
+                    if (artifact.expired || !artifact.name.startsWith(prefix)) continue;
+                    const suffix = artifact.name.slice(prefix.length);
+                    if (!/^[1-9]\d*$/.test(suffix) || !Number.isSafeInteger(Number(suffix))) continue;
+                    // A rerun may have selected a different plan. Never apply the
+                    // latest run status to a marker published by an older attempt.
+                    const { data: owner } = await actions.getWorkflowRunAttempt({ ...params, attempt_number: Number(suffix) });
+                    if (owner.run_attempt !== Number(suffix) || owner.path !== '.github/workflows/run_test_cases.yml' ||
+                        !['pull_request', 'issue_comment'].includes(owner.event) ||
+                        (owner.event === 'pull_request' && owner.head_sha !== head)) continue;
+                    yield owner;
+                  }
+                }
+              }
+            }
+            const claim = async plan => {
+              if (typeof plan !== 'string' || !/^[\w-]{1,64}$/.test(plan)) throw Error('Invalid CCTest plan');
+              for await (const owner of reservations(plan)) {
+                const start = owner.run_attempt === 1 ? owner.created_at : owner.run_started_at || owner.created_at;
+                if (owner.status === 'completed' &&
+                    !(Date.parse(start) <= requested && requested < Date.parse(owner.updated_at))) continue;
+                const link = process.env.GITHUB_SERVER_URL + '/' + process.env.GITHUB_REPOSITORY +
+                  '/actions/runs/' + owner.id + '/attempts/' + owner.run_attempt;
+                const message = plan + ' for PR #' + number + ' at ' + head.slice(0, 10) + ' on ' + base.slice(0, 10) +
+                  ' already has a matching request. Skipping duplicate device jobs.';
+                core.notice(message + ' ' + link);
+                core.summary.addRaw(message + ' ').addLink('View original attempt', link).addEOL();
+                return;
+              }
+              return key + '-' + plan + '.' + attempt;
+            };
+            const standard = process.env.STANDARD === 'true' && await claim('PR-TEST');
+            const custom = process.env.CUSTOM === 'true' && await claim('PR-TEST-DEFERRED');
+            const smart = selected && await claim(selected.plan);
+            const accepted = standard || custom || smart;
+            if (accepted) {
+              // The target may advance during the paginated reservation lookup.
+              const { data: current } = await github.rest.pulls.get(prParams);
+              checkSmartSource(current);
+              if (current.head.sha !== head || current.base.sha !== base || current.base.ref !== ref) {
+                throw Error('PR revision changed during CCTest reservation. Post a fresh PR command.');
+              }
+              if (standard) core.setOutput('standard', standard);
+              if (custom) core.setOutput('custom', custom);
+              if (smart) core.setOutput('smart', smart);
+              core.setOutput('index', index);
+              core.summary.addRaw('Device jobs require a reservation from this attempt. To retry, post a fresh PR command ' +
+                'or rerun from Reserve-PR-Tests. Fork smart tests require a fresh comment.');
+            } else core.setOutput('duplicate', 'true');
+            const file = (accepted ? 'reserved-' : 'skip-') + attempt + '.txt';
+            require('node:fs').writeFileSync(process.env.RUNNER_TEMP + '/' + file, head);
+            await core.summary.write();
+
+      - name: Register active PR test
+        if: steps.reserve.outputs.standard || steps.reserve.outputs.smart
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reserve.outputs.standard || steps.reserve.outputs.smart }}
+          path: ${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Register active custom test
+        if: steps.reserve.outputs.custom
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reserve.outputs.custom }}
+          path: ${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt
+          if-no-files-found: error
+          retention-days: 2
+
+      - name: Publish PR revision index after registering plans
+        if: steps.reserve.outputs.index
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.reserve.outputs.index }}
+          path: ${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
+
+      - name: Identify a skipped request for PR feedback
+        if: steps.reserve.outputs.duplicate == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cctest-duplicate-${{ github.run_attempt }}.txt
+          path: ${{ runner.temp }}/skip-${{ github.run_attempt }}.txt
+          if-no-files-found: error
+          retention-days: 2
+
+  Win-RunTestCases:
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
+      needs.Reserve-PR-Tests.outputs.standard != ''
+    # Only an admitted PR update can supersede an older automatic test.
+    concurrency:
+      group: cctest-win-${{ github.actor }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: self-hosted-win
 
     steps:
@@ -44,12 +253,24 @@ jobs:
         name: Parse Pull Request
         id: parse_pr
         uses: actions/github-script@v7
+        env:
+          REQUEST_HEAD: ${{ needs.Reserve-PR-Tests.outputs.head }}
+          REQUEST_BASE: ${{ needs.Reserve-PR-Tests.outputs.base }}
+          REQUEST_REF: ${{ needs.Reserve-PR-Tests.outputs.ref }}
+          REQUEST_ATTEMPT: ${{ needs.Reserve-PR-Tests.outputs.attempt }}
         with:
           script: |
+            if (!process.env.REQUEST_ATTEMPT || process.env.REQUEST_ATTEMPT !== process.env.GITHUB_RUN_ATTEMPT) {
+              throw Error('Stale CCTest reservation. Rerun from Reserve-PR-Tests or post a fresh PR command.');
+            }
             const { data: pr } = await github.rest.pulls.get({
               ...context.repo,
               pull_number: context.issue.number,
             });
+            if (pr.head.sha !== process.env.REQUEST_HEAD || pr.base.sha !== process.env.REQUEST_BASE ||
+                pr.base.ref !== process.env.REQUEST_REF) {
+              throw Error('PR revision changed while waiting for the CCTest runner. Post a fresh PR command.');
+            }
             const triggerTimestamp = context.payload.comment?.created_at || context.payload.pull_request?.updated_at;
             const triggerTime = Date.parse(triggerTimestamp);
             const prUpdatedTime = Date.parse(pr.updated_at);
@@ -69,33 +290,32 @@ jobs:
             core.setOutput('pr_base_ref', pr.base.ref);
             core.setOutput('pr_base_sha', pr.base.sha);
 
-      - name: Checkout engine
+      - &checkout_pr_base
+        name: Checkout reserved engine revision
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          ref: ${{ steps.parse_pr.outputs.pr_base_sha }}
 
-      - name: Checkout rebase
+      - &merge_pr_head
+        name: Merge reserved PR revision
         env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
+          BASE_SHA: ${{ steps.parse_pr.outputs.pr_base_sha }}
+          HEAD_SHA: ${{ steps.parse_pr.outputs.pr_head_sha }}
         shell: bash
-        run: |
-          set -x
-          echo "before whoami"
-          whoami
-          git fetch origin
-          git reset --hard
-          echo "Branch name required: $BASE" 
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE 
-          git branch $BASE
-          echo "PR_NUMBER: $PR_NUMBER"
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
+        run: &merge_reserved_revisions |
+          set -euo pipefail
+          if [ "$(git rev-parse --verify HEAD)" != "$BASE_SHA" ]; then
+            echo "::error::Engine checkout does not match the reserved base."
+            exit 1
+          fi
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          if [ "$(git rev-parse --verify FETCH_HEAD)" != "$HEAD_SHA" ]; then
+            echo "::error::PR head changed before merge. Post a fresh PR command."
+            exit 1
+          fi
+          git merge --ff -s recursive --no-verify -m "PR Test" "$HEAD_SHA"
+
       - &setup_node
         name: Set up Node.js
         uses: actions/setup-node@v4
@@ -136,20 +356,31 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - &checkout_test_projects_windows
+      - &checkout_test_projects
         name: Checkout test-projects
         env:
           PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
+          PINNED_TEST_SHA: ${{ needs.Reserve-PR-Tests.outputs.test_sha }}
         shell: bash
-        run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
-          CCTEST_PLUGINS="E:/pr-test/TestPlugin"
-          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
+        run: &checkout_pinned_project |
+          set -e
+          if [[ ! "$PINNED_TEST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Missing or invalid test project revision"
+            exit 1
           fi
-          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
+          if [ "$RUNNER_OS" = Windows ]; then
+            TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
+            CCTEST_PLUGINS="E:/pr-test/TestPlugin"
+          else
+            TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
+            CCTEST_PLUGINS="../../TestPlugin"
+          fi
+          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
+            git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
+          fi
+          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "$PINNED_TEST_SHA"
           TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
+          test "$TEST_PROJECTS_SHA" = "$PINNED_TEST_SHA"
           git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
           # Remove untracked assets left by previous test runs before switching commits.
           git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
@@ -157,7 +388,11 @@ jobs:
           echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
           rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
           mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          else
+            unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
+          fi
 
       - name: Run test cases
         timeout-minutes: 100
@@ -198,35 +433,22 @@ jobs:
             commentwin.txt
 
   macOS-RunTestCases:
-    if: |
-      contains(github.event.pull_request.body, '[X] needs automatic test cases check') ||
-      contains(github.event.comment.body, '@cocos-robot run test cases')
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
+      needs.Reserve-PR-Tests.outputs.standard != ''
+    concurrency:
+      group: cctest-mac-${{ github.actor }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: self-hosted-mac
 
     steps:
       - *parse_pull_request
 
-      - name: Checkout engine
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+      - *checkout_pr_base
+      - *merge_pr_head
 
-      - name: Checkout rebase
-        env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
-        run: |
-          git fetch origin
-          git reset --hard   
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE
-          git branch $BASE
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
       - *setup_node
 
       - name: Download external libraries
@@ -263,29 +485,8 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - &checkout_test_projects_macos
-        name: Checkout test-projects
-        env:
-          PR_BASE_REF: ${{ steps.parse_pr.outputs.pr_base_ref }}
-        shell: bash
-        run: |
-          set -x
-          TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
-          CCTEST_PLUGINS="../../TestPlugin"
-          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-              git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
-          fi
-          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "refs/heads/$PR_BASE_REF"
-          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
-          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
-          # Remove untracked assets left by previous test runs before switching commits.
-          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
-          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
-          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
-          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-      
+      - *checkout_test_projects
+
       - name: Run test cases
         timeout-minutes: 100
         id: run_test_cases
@@ -333,41 +534,19 @@ jobs:
 
 
   Win-RunTestCasesCustom:
-    if: |
-      contains(github.event.comment.body, '@cocos-robot run-test-cases-custom')
-
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
+      needs.Reserve-PR-Tests.outputs.custom != ''
     runs-on: self-hosted-win
 
     steps:
       - *parse_pull_request
 
-      - name: Checkout engine
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+      - *checkout_pr_base
+      - *merge_pr_head
 
-      - name: Checkout rebase
-        env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
-        shell: bash
-        run: |
-          set -x
-          echo "before whoami"
-          whoami
-          git fetch origin
-          git reset --hard
-          echo "Branch name required: $BASE" 
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE 
-          git branch $BASE
-          echo "PR_NUMBER: $PR_NUMBER"
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
       - *setup_node
 
       - name: Download external libraries
@@ -401,7 +580,7 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - *checkout_test_projects_windows
+      - *checkout_test_projects
 
       - name: Run test cases
         timeout-minutes: 100
@@ -442,34 +621,19 @@ jobs:
             commentwin.txt
 
   macOS-RunTestCasesCustom:
-    if: |
-      contains(github.event.comment.body, '@cocos-robot run-test-cases-custom')
+    needs: Reserve-PR-Tests
+    if: >-
+      !cancelled() && needs.Reserve-PR-Tests.result == 'success' &&
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
+      needs.Reserve-PR-Tests.outputs.custom != ''
     runs-on: self-hosted-mac
 
     steps:
       - *parse_pull_request
 
-      - name: Checkout engine
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ steps.parse_pr.outputs.pr_base_ref }}
+      - *checkout_pr_base
+      - *merge_pr_head
 
-      - name: Checkout rebase
-        env:
-          BASE: ${{ steps.parse_pr.outputs.pr_base_ref }}
-          HEAD: ${{ steps.parse_pr.outputs.pr_head_sha }}
-        run: |
-          git fetch origin
-          git reset --hard   
-          git checkout origin/$BASE
-          git pull origin $BASE --allow-unrelated-histories
-          git branch -D $BASE
-          git branch $BASE
-          git branch -D pull-$PR_NUMBER || true
-          git fetch origin $HEAD:pull-$PR_NUMBER
-          git merge --ff -s recursive --no-verify -m "PR Test" origin/$BASE pull-$PR_NUMBER
-      
       - *setup_node
 
       - name: Download external libraries
@@ -506,7 +670,7 @@ jobs:
           npm -v
           npm install --registry https://registry.npmmirror.com
       
-      - *checkout_test_projects_macos
+      - *checkout_test_projects
       
       - name: Run test cases
         timeout-minutes: 100
@@ -553,7 +717,7 @@ jobs:
           path: |
             comment.txt
 
-  # Nightly, manual and @cocos-robot cctest only. The four original jobs above remain independent.
+  # Nightly, manual and @cocos-robot cctest only. Legacy requests skip plan selection.
   # CCTEST_WINDOWS_SMOKE_PLANS=["PLAN-A","PLAN-B"] lists published Windows plans.
   # An authorized comment requests both PR-TEST groups unless a compatible smoke plan covers the change.
   # CCTEST_COPILOT_ENABLED=true opts in to recommendations and failure triage.
@@ -987,6 +1151,7 @@ jobs:
               rules: [], ai: [], selected: [], gaps: [], suggested: '',
             };
             const save = async reason => {
+              result.testSha = await testRevision(pr.base.ref);
               // Prefer the latest complete nightly result for each requested group.
               if (result.ref === ref) {
                 try {
@@ -1016,10 +1181,9 @@ jobs:
               await core.summary.write();
             };
             // After authorization, an inconclusive selection must not leave the PR untested.
-            // Pin the same test project for both groups and recheck the PR in save().
+            // save() pins the same test project for both groups and rechecks the PR.
             const runFull = async reason => {
-              Object.assign(result, { mode: 'full', targets: ['windows', 'macos'], plan: 'PR-TEST',
-                index: '1,3,5', testSha: await testRevision(pr.base.ref) });
+              Object.assign(result, { mode: 'full', targets: ['windows', 'macos'], plan: 'PR-TEST', index: '1,3,5' });
               core.info('Running both PR-TEST groups for the selected PR revision (' + reason + ').');
               return save(reason);
             };
@@ -1129,7 +1293,8 @@ jobs:
             if (!result.rules.length || result.gaps.length) return runFull('gaps');
             const candidates = await Promise.all(plans.map(async id => {
               const p = await config(id).catch(() => null);
-              if (!p || p.platformId !== catalog.platformId || p.testScripts.length >= byName.size) return;
+              if (!p || p.platformId == null || p.platformId === '' ||
+                  p.platformId !== catalog.platformId || p.testScripts.length >= byName.size) return;
               const { buildJsonPath, needScreenshot, tag } = p;
               if (![buildJsonPath, needScreenshot].every(v => typeof v === 'string' && v.trim()) ||
                   typeof tag !== 'string') return;
@@ -1245,6 +1410,9 @@ jobs:
         uses: actions/github-script@v7
         with:
           script: |
+            if (!process.env.REQUEST_ATTEMPT || process.env.REQUEST_ATTEMPT !== process.env.GITHUB_RUN_ATTEMPT) {
+              throw Error('Stale CCTest reservation. Post a fresh CCTest command on the PR.');
+            }
             const s = JSON.parse(process.env.SELECTION);
             const { comment } = context.payload;
             const { data: access } = await github.rest.repos.getCollaboratorPermissionLevel({
@@ -1273,12 +1441,10 @@ jobs:
         name: Merge selected PR revision
         if: github.event_name == 'issue_comment'
         env:
+          BASE_SHA: ${{ fromJSON(env.SELECTION).base }}
           HEAD_SHA: ${{ fromJSON(env.SELECTION).head }}
         shell: bash
-        run: |
-          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
-          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
-          git merge --ff -s recursive --no-verify -m "PR Test" "$HEAD_SHA"
+        run: *merge_reserved_revisions
 
       - *setup_node
       - *windows_external
@@ -1291,31 +1457,7 @@ jobs:
           PR_BASE_REF: ${{ fromJSON(env.SELECTION).ref }}
           PINNED_TEST_SHA: ${{ fromJSON(env.SELECTION).testSha }}
         shell: bash
-        run: |
-          if [ "$RUNNER_OS" = Windows ]; then
-            TEST_PROJECTS_EXTERNAL="E:/pr-test/cocos-test-projects"
-            CCTEST_PLUGINS="E:/pr-test/TestPlugin"
-          else
-            TEST_PROJECTS_EXTERNAL="../../cocos-test-projects"
-            CCTEST_PLUGINS="../../TestPlugin"
-          fi
-          if [ ! -e "$TEST_PROJECTS_EXTERNAL/.git" ]; then
-            git clone https://github.com/cocos/cocos-test-projects.git "$TEST_PROJECTS_EXTERNAL"
-          fi
-          git -C "$TEST_PROJECTS_EXTERNAL" fetch --no-tags origin "${PINNED_TEST_SHA:-refs/heads/$PR_BASE_REF}"
-          TEST_PROJECTS_SHA=$(git -C "$TEST_PROJECTS_EXTERNAL" rev-parse --verify FETCH_HEAD)
-          test -z "$PINNED_TEST_SHA" || test "$TEST_PROJECTS_SHA" = "$PINNED_TEST_SHA"
-          git -C "$TEST_PROJECTS_EXTERNAL" reset --hard
-          git -C "$TEST_PROJECTS_EXTERNAL" clean -fd
-          git -C "$TEST_PROJECTS_EXTERNAL" checkout --detach "$TEST_PROJECTS_SHA"
-          echo "cocos-test-projects: $PR_BASE_REF at $TEST_PROJECTS_SHA"
-          rm -rf "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          mkdir -p "$TEST_PROJECTS_EXTERNAL/extensions"
-          if [ "$RUNNER_OS" = Windows ]; then
-            7z x -y "$CCTEST_PLUGINS"/*.zip -o"$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          else
-            unzip -oq "$CCTEST_PLUGINS"/*.zip -d "$TEST_PROJECTS_EXTERNAL/extensions/automation-framework"
-          fi
+        run: *checkout_pinned_project
 
       - &run_cases
         name: Run test cases
@@ -1739,19 +1881,26 @@ jobs:
           exit 1
 
   CCTest-Smart-Test:
-    needs: Select-CCTest-Plan
+    needs: [Select-CCTest-Plan, Reserve-PR-Tests]
     if: >-
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
+      needs.Reserve-PR-Tests.outputs.smart != '' &&
       github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.windows == 'true' &&
       (needs.Select-CCTest-Plan.outputs.mode == 'smoke' || needs.Select-CCTest-Plan.outputs.mode == 'full')
     runs-on: self-hosted-win
     permissions: *test_permissions
-    env: *case_env
+    env: &smart_env
+      SELECTION: ${{ needs.Select-CCTest-Plan.outputs.selection }}
+      REQUEST_ATTEMPT: ${{ needs.Reserve-PR-Tests.outputs.attempt }}
     steps: *windows_steps
 
   CCTest-Smart-macOS:
-    needs: Select-CCTest-Plan
-    if: github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.mode == 'full' && needs.Select-CCTest-Plan.outputs.macos == 'true'
+    needs: [Select-CCTest-Plan, Reserve-PR-Tests]
+    if: >-
+      needs.Reserve-PR-Tests.outputs.attempt == github.run_attempt &&
+      needs.Reserve-PR-Tests.outputs.smart != '' &&
+      github.event_name == 'issue_comment' && needs.Select-CCTest-Plan.outputs.mode == 'full' && needs.Select-CCTest-Plan.outputs.macos == 'true'
     runs-on: self-hosted-mac
     permissions: *test_permissions
-    env: *case_env
+    env: *smart_env
     steps: *macos_steps
