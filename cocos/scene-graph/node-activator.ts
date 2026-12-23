@@ -156,6 +156,7 @@ export default class NodeActivator {
      * @param active Which state to set the node to
      */
     public activateNode (node: Node, active: boolean): void {
+        node.eventProcessor.onActivationChanging(active);
         if (active) {
             const task = activateTasksPool.get();
             if (task) {

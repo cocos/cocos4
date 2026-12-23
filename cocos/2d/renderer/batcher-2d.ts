@@ -911,6 +911,12 @@ export class Batcher2D implements IBatcher {
         if (!node.activeInHierarchy) {
             return;
         }
+        if (!node.visibleInHierarchy) {
+            if (this._opacityDirty) {
+                node._uiProps.colorDirty = true;
+            }
+            return;
+        }
         const children = node.children;
         const uiProps = node._uiProps;
         const render = uiProps.uiComp as UIRenderer | null;
@@ -1093,7 +1099,7 @@ class LocalDescriptorSet  {
     private _textureHash = 0;
     private _samplerHash = 0;
     private _localBuffer: Buffer | null = null;
-    private _transformUpdate = true;
+    private _flagChangedVersion = -1;
     private declare _localData: Float32Array | null;
 
     // NOTE: Internal modules should avoid using getter/setter accessors since we're using babel to convert TS to JS
@@ -1127,13 +1133,13 @@ class LocalDescriptorSet  {
         this._descriptorSet.bindTexture(binding, batch.texture!);
         this._descriptorSet.bindSampler(binding, batch.sampler!);
         this._descriptorSet.update();
-        this._transformUpdate = true;
+        this._flagChangedVersion = -1;
     }
 
     public updateTransform (transform: Node): void {
         if (transform === this._transform) return;
         this._transform = transform;
-        this._transformUpdate = true;
+        this._flagChangedVersion = -1;
         this.uploadLocalData();
     }
 
@@ -1167,11 +1173,8 @@ class LocalDescriptorSet  {
 
     public uploadLocalData (): void {
         const node = this._transform!;
-        if (node.hasChangedFlags || node.isTransformDirty()) {
-            node.updateWorldTransform();
-            this._transformUpdate = true;
-        }
-        if (this._transformUpdate) {
+        // Frames without UI batches skip uploads, so per-frame dirty flags may have expired.
+        if (this._flagChangedVersion !== node.flagChangedVersion || node.hasChangedFlags || node.isTransformDirty()) {
             const worldMatrix = node.worldMatrix;
             Mat4.toArray(this._localData!, worldMatrix, UBOLocalEnum.MAT_WORLD_OFFSET);
 
@@ -1187,7 +1190,7 @@ class LocalDescriptorSet  {
             }
             Mat4.toArray(this._localData!, m4_1, UBOLocalEnum.MAT_WORLD_IT_OFFSET);
             this._localBuffer!.update(this._localData!);
-            this._transformUpdate = false;
+            this._flagChangedVersion = node.flagChangedVersion;
         }
     }
 }

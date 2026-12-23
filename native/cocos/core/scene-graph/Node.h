@@ -89,6 +89,7 @@ class Node : public CCObject {
     TARGET_EVENT_ARG1(SiblingIndexChanged, index_t)
     TARGET_EVENT_ARG0(ActiveInHierarchyChanged)
     TARGET_EVENT_ARG0(Reattach)
+    TARGET_EVENT_ARG0(SubtreeHidden)
     TARGET_EVENT_ARG0(RemovePersistRootNode)
     TARGET_EVENT_ARG0(UITransformDirty)
     TARGET_EVENT_ARG1(ActiveNode, bool)
@@ -149,7 +150,10 @@ public:
     virtual void onPostActivated(bool active) {}
 
     void setParent(Node *parent, bool isKeepWorld = false);
-    inline void modifyParent(Node *parent) { _parent = parent; }
+    inline void modifyParent(Node *parent) {
+        _parent = parent;
+        invalidateVisibility();
+    }
 
     inline Scene *getScene() const { return _scene; };
 
@@ -220,6 +224,11 @@ public:
     inline void setActiveInHierarchy(bool v) {
         _activeInHierarchy = (v ? 1 : 0);
     }
+
+    inline bool isVisible() const { return _visible != 0; }
+    void setVisible(bool isVisible);
+
+    bool isVisibleInHierarchy();
 
     inline const ccstd::vector<IntrusivePtr<Node>> &getChildren() const { return _children; }
     inline Node *getParent() const { return _parent; }
@@ -653,6 +662,7 @@ private:
     void onSetParent(Node *oldParent, bool keepWorldTransform);
     void onHierarchyChanged(Node *);
     void onHierarchyChangedBase(Node *oldParent);
+    void invalidateVisibility();
 
     void inverseTransformPointRecursive(Vec3 &out) const;
     void updateWorldTransformRecursive(uint32_t &superDirtyBits);
@@ -722,7 +732,10 @@ private:
     uint8_t _active : 1;                                                                     // Uint8: 0:1
     uint8_t _isStatic : 1;                                                                   // Uint8: 0:2
     uint8_t _colorDirty : 1;                                                                 // Uint8: 0:3
-    uint8_t _boolBitPaddings : 4;                                                            // Uint8: 0:4~7
+    uint8_t _visibleInHierarchy : 1;                                                         // Uint8: 0:4
+    uint8_t _visible : 1;                                                                    // Uint8: 0:5
+    uint8_t _visibilityDirty : 1;                                                            // Uint8: 0:6
+    uint8_t _boolBitPaddings : 1;                                                            // Uint8: 0:7
     uint8_t _skewType{static_cast<uint8_t>(SkewType::NONE)};                                 // Uint8: 1
     uint8_t _u8Paddings[2];                                                                  // Uint8: 2, 3
     float _skewX{.0F};                                                                       // Float32: 0
