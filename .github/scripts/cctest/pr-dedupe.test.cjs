@@ -25,7 +25,7 @@ const auto = { id: 50970481194, event: 'pull_request', path: workflow, head_sha:
 const comment = { id: 50973508719, event: 'issue_comment', path: workflow, pull_requests: [],
     head_sha: 'a6321af38bcfbd8026e7663c3fde2faaa7876eec', created_at: '2026-12-22T04:36:37Z' };
 const after = '2026-12-22T05:56:01Z';
-const b1 = { sha: '1'.repeat(40), ref: 'v4.0.0' };
+const b1 = { sha: '1'.repeat(40), ref: 'v4.0.0', repo: { id: 1 } };
 const b2 = { ...b1, sha: '2'.repeat(40) };
 const retargeted = { ...b1, ref: 'release/v4' };
 const t1 = '3'.repeat(40), t2 = '4'.repeat(40);
@@ -44,8 +44,9 @@ function projectGit (ref, revision) {
 }
 
 async function request (run, { owners = [], number = 531, sha = head, edited, plan, fail = false,
-    base = b1, selected = base, beforePublish = base, testSha = t1, inputs = {} } = {}) {
-    const pr = { number, head: { sha }, base };
+    base = b1, selected = base, beforePublish = base, testSha = t1, inputs = {},
+    headRepoId = 1, changes = {}, outputs = {}, files = {} } = {}) {
+    const pr = { number, state: 'open', head: { sha, repo: { id: headRepoId } }, base };
     let prReads = 0;
     const attempt = run.run_attempt || 1;
     const payload = run.event === 'pull_request'
@@ -56,10 +57,11 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
     const config = plan === 'PR-TEST' ? { mode: 'full', targets: ['windows', 'macos'], index: '1,3,5' } : smoke;
     const env = { STANDARD: String(!plan), CUSTOM: String(plan === 'PR-TEST-DEFERRED'),
         SELECTION: plan && plan !== 'PR-TEST-DEFERRED'
-            ? JSON.stringify({ pr: number, head: sha, base: selected.sha, ref: selected.ref, plan, testSha, ...config, ...inputs }) : '',
+            ? JSON.stringify({ pr: number, headRepoId, head: sha, base: selected.sha, ref: selected.ref,
+                plan, testSha, ...config, ...inputs }) : '',
         GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'cocos/cocos4',
         GITHUB_RUN_ATTEMPT: String(attempt), RUNNER_TEMP: '/mock' };
-    const outputs = {}, files = {}, notices = [], reads = [];
+    const notices = [], reads = [];
     const summary = { addRaw () { return this; }, addLink () { return this; }, addEOL () {}, write () {} };
     const core = { summary, notice: msg => notices.push(msg), setOutput: (key, value) => { outputs[key] = value; } };
     const actions = {
@@ -73,7 +75,7 @@ async function request (run, { owners = [], number = 531, sha = head, edited, pl
         },
     };
     const github = {
-        rest: { pulls: { get: async () => ({ data: ++prReads === 1 ? pr : { ...pr, base: beforePublish } }) }, actions },
+        rest: { pulls: { get: async () => ({ data: ++prReads === 1 ? pr : { ...pr, base: beforePublish, ...changes } }) }, actions },
         paginate: { async *iterator (method, { name, run_id }) {
             if (fail) throw Error('Actions unavailable');
             // Exercise pagination, including an empty page before a matching owner.
@@ -397,6 +399,47 @@ test('reruns replace only the lookup index and preserve plan markers for earlier
         assert.equal(step.with.path, index.with.path);
     }
     assert.equal(index.with.path, '${{ runner.temp }}/reserved-${{ github.run_attempt }}.txt');
+});
+
+test('rerunning Reserve with a previous fork selection leaves the plan free for a fresh command', async () => {
+    const headRepoId = 2;
+    const fresh = { ...comment, id: comment.id + 1, created_at: after };
+    for (const plan of ['PR-TEST', 'SMOKE']) {
+        const first = await request(comment, { headRepoId, plan });
+        assert.ok(first.outputs.smart);
+        const owners = [{ ...first, status: 'completed', updated_at: auto.updated_at }];
+        const outputs = {}, files = {};
+        await assert.rejects(request({ ...comment, run_attempt: 2 }, { headRepoId, plan, owners, outputs, files }),
+            /fork.*fresh/i);
+        assert.deepEqual(outputs, {}, 'no plan or lookup index may be published');
+        assert.deepEqual(files, {}, 'no reservation or duplicate marker');
+
+        const nextSmart = await request(fresh, { headRepoId, plan, owners });
+        assert.ok(nextSmart.outputs.smart);
+        const duplicate = await request({ ...fresh, id: fresh.id + 1 }, { headRepoId, plan, owners: [nextSmart] });
+        assert.equal(duplicate.outputs.duplicate, 'true');
+        if (plan === 'PR-TEST') assert.ok((await request(fresh, { headRepoId, owners })).outputs.standard);
+    }
+});
+
+test('a stale smart source or closed PR cannot publish a reservation even at the same SHA', async () => {
+    const plan = 'PR-TEST';
+    await assert.rejects(request(comment, { plan, inputs: { headRepoId: 2 } }), /PR source changed/);
+    for (const changes of [{ state: 'closed' }, { head: { sha: head, repo: { id: 2 } } }]) {
+        const outputs = {}, files = {};
+        await assert.rejects(request(comment, { plan, changes, outputs, files }), /PR source changed/);
+        assert.equal(outputs.smart, undefined);
+        assert.equal(outputs.index, undefined);
+        assert.deepEqual(files, {});
+    }
+});
+
+test('fork rerun guard preserves same-repository smart and legacy fork reruns', async () => {
+    const retry = { ...comment, run_attempt: 2 };
+    for (const plan of ['PR-TEST', 'SMOKE']) assert.ok((await request(retry, { plan })).outputs.smart);
+    assert.ok((await request(retry, { headRepoId: 2 })).outputs.standard);
+    assert.ok((await request(retry, { headRepoId: 2, plan: 'PR-TEST-DEFERRED' })).outputs.custom);
+    assert.ok((await request({ ...auto, run_attempt: 2 }, { headRepoId: 2 })).outputs.standard);
 });
 
 test('a failed-job rerun cannot reuse a previous reservation on any of the six PR jobs', async () => {

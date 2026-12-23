@@ -78,6 +78,19 @@ jobs:
             const { sha: base, ref } = pr.base;
             const sha = /^[a-f0-9]{40}$/;
             const selected = process.env.SELECTION ? JSON.parse(process.env.SELECTION) : null;
+            const attempt = process.env.GITHUB_RUN_ATTEMPT;
+            // A partial rerun can reuse a previous smart selection. Reject it before
+            // reserving a plan that the fork checks on both runners would refuse.
+            function checkSmartSource(current) {
+              if (!selected) return;
+              if (current.head.repo?.id !== current.base.repo.id && attempt !== '1') {
+                throw Error('Review the latest fork revision and post a fresh @cocos-robot cctest comment.');
+              }
+              if (current.state !== 'open' || !selected.headRepoId || current.head.repo?.id !== selected.headRepoId) {
+                throw Error('PR source changed or closed. Review the PR and post a fresh CCTest command.');
+              }
+            }
+            checkSmartSource(pr);
             if (pr.number !== number || !sha.test(head) || !sha.test(base) || !ref ||
                 (context.eventName === 'pull_request' && context.payload.pull_request.head.sha !== head) ||
                 (selected && (selected.pr !== number || selected.head !== head ||
@@ -105,7 +118,6 @@ jobs:
               const scripts = [...expected].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
               smoke = [index, platformId, scripts, buildJsonPath, needScreenshot, tag];
             }
-            const attempt = process.env.GITHUB_RUN_ATTEMPT;
             core.setOutput('attempt', attempt);
             const actions = github.rest.actions;
             // Repository artifact searches require an exact name. Use one index per
@@ -172,6 +184,7 @@ jobs:
             if (accepted) {
               // The target may advance during the paginated reservation lookup.
               const { data: current } = await github.rest.pulls.get(prParams);
+              checkSmartSource(current);
               if (current.head.sha !== head || current.base.sha !== base || current.base.ref !== ref) {
                 throw Error('PR revision changed during CCTest reservation. Post a fresh PR command.');
               }
