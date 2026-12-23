@@ -1,3 +1,4 @@
+import { Box2D3 } from '../../exports/physics-2d-box2d-v3';
 import { Rect, Size, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
@@ -481,20 +482,20 @@ describe.each(backends)('%s public rigid body and collider APIs', (backend) => {
         body.gravityScale = 0;
         attachBox(node);
         if (backend !== 'box2d-v3') {
-            expect(() => body.getSleepThreshold()).toThrow('requires an initialized Box2D v3');
-            expect(() => body.setSleepThreshold(0.25)).toThrow('requires an initialized Box2D v3');
+            expect(() => Box2D3.body(body).getSleepThreshold()).toThrow('requires an initialized Box2D v3');
+            expect(() => Box2D3.body(body).setSleepThreshold(0.25)).toThrow('requires an initialized Box2D v3');
             return;
         }
 
-        expect(() => body.setSleepThreshold(-1)).toThrow(RangeError);
-        expect(() => body.setSleepThreshold(Infinity)).toThrow(RangeError);
-        body.setSleepThreshold(0.1);
-        expect(body.getSleepThreshold()).toBeCloseTo(0.1, 5);
+        expect(() => Box2D3.body(body).setSleepThreshold(-1)).toThrow(RangeError);
+        expect(() => Box2D3.body(body).setSleepThreshold(Infinity)).toThrow(RangeError);
+        Box2D3.body(body).setSleepThreshold(0.1);
+        expect(Box2D3.body(body).getSleepThreshold()).toBeCloseTo(0.1, 5);
         body.linearVelocity = new Vec2(0.2, 0);
         advance(90);
         expect(body.isAwake()).toBe(true);
-        body.setSleepThreshold(0.4);
-        expect(body.getSleepThreshold()).toBeCloseTo(0.4, 5);
+        Box2D3.body(body).setSleepThreshold(0.4);
+        expect(Box2D3.body(body).getSleepThreshold()).toBeCloseTo(0.4, 5);
         advance(90);
         expect(body.isAwake()).toBe(false);
     });

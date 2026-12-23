@@ -1,12 +1,14 @@
+import { Box2D3 } from '../../exports/physics-2d-box2d-v3';
 import { Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
+import type { Box2D3Shape } from '../../cocos/physics-2d/box2d-v3/shapes';
+import type { Box2D3Joint } from '../../cocos/physics-2d/box2d-v3/joints';
 import {
-    BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, EPhysics2DDrawFlags, ERaycast2DType, ERigidBody2DType, PhysicsSystem2D,
-    PolygonCollider2D, RigidBody2D, selector,
+    BoxCollider2D, CircleCollider2D, Contact2DType, DistanceJoint2D, EPhysics2DDrawFlags, ERaycast2DType, ERigidBody2DType,
+    HingeJoint2D, PhysicsSystem2D, PolygonCollider2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
-import '../../exports/physics-2d-box2d-v3';
 
 const dt = 1 / 60;
 let scene: Scene;
@@ -37,6 +39,27 @@ function addBody (name: string, y: number, type: ERigidBody2DType): RigidBody2D 
     body.type = type;
     return body;
 }
+
+test('live edits of serialized options reach v3 before any Box2D3 accessor is called', () => {
+    const body = addBody('Live options', 0, ERigidBody2DType.Dynamic);
+    const box = body.node.addComponent(BoxCollider2D);
+    const hitChanged = jest.spyOn(box.impl as Box2D3Shape, 'onHitEventsChanged');
+    box._box2dV3.enableHitEvents = true;
+    expect(hitChanged).toHaveBeenCalledTimes(1);
+
+    body._box2dV3.lockPositionX = true;
+    body.linearVelocity = new Vec2(3, 1);
+    const system = PhysicsSystem2D.instance;
+    system.step(dt);
+    system.physicsWorld.syncPhysicsToScene();
+    expect(body.node.worldPosition.x).toBeCloseTo(0, 4);
+    expect(body.node.worldPosition.y).toBeGreaterThan(0);
+
+    const joint = body.node.addComponent(HingeJoint2D);
+    const thresholdsChanged = jest.spyOn(joint.impl as Box2D3Joint, 'setBreakThresholds');
+    joint._box2dV3.breakForce = 1;
+    expect(thresholdsChanged).toHaveBeenCalledTimes(1);
+});
 
 test('solves a falling body and reports the contacted shape', () => {
     const ground = addBody('Ground', 0, ERigidBody2DType.Static).node.addComponent(BoxCollider2D);
@@ -96,15 +119,15 @@ test('reports the old end before a new begin when an overlapping rigid body is r
     const body = addBody('Reused body', 0, ERigidBody2DType.Dynamic);
     body.node.setPosition(16, 0, 0);
     body.gravityScale = 0;
-    body.lockPositionX = true;
-    body.lockPositionY = true;
+    Box2D3.body(body).lockPositionX = true;
+    Box2D3.body(body).lockPositionY = true;
     body.enabledContactListener = true;
     const circle = body.node.addComponent(CircleCollider2D);
     circle.radius = 32;
     circle.apply();
     const begin = Contact2DType.BEGIN_CONTACT;
     const end = Contact2DType.END_CONTACT;
-    const events: Contact2DType[] = [];
+    const events: string[] = [];
     circle.on(begin, () => events.push(begin));
     circle.on(end, () => events.push(end));
 
@@ -154,8 +177,8 @@ test.each([0.1, 10])('uses restitution threshold %s in the contact solver', (thr
 
 test('exposes the Box2D v3 per-body sleep speed', () => {
     const body = addBody('Sleeper', 96, ERigidBody2DType.Dynamic);
-    body.setSleepThreshold(0.125);
-    expect(body.getSleepThreshold()).toBeCloseTo(0.125, 5);
+    Box2D3.body(body).setSleepThreshold(0.125);
+    expect(Box2D3.body(body).getSleepThreshold()).toBeCloseTo(0.125, 5);
 });
 
 test('locks world translation on either axis and preserves the existing rotation lock', () => {
@@ -166,7 +189,7 @@ test('locks world translation on either axis and preserves the existing rotation
     node.setPosition(16, 24);
     node.angle = 45;
     const body = node.addComponent(RigidBody2D);
-    body.lockPositionX = true;
+    Box2D3.body(body).lockPositionX = true;
     const shape = node.addComponent(BoxCollider2D);
     shape.size.set(32, 32);
     scene.addChild(node);
@@ -177,8 +200,8 @@ test('locks world translation on either axis and preserves the existing rotation
     expect(node.worldPosition.y).toBeGreaterThan(25);
     expect(body.linearVelocity.x).toBeCloseTo(0, 4);
 
-    body.lockPositionX = false;
-    body.lockPositionY = true;
+    Box2D3.body(body).lockPositionX = false;
+    Box2D3.body(body).lockPositionY = true;
     body.fixedRotation = true;
     const lockedY = node.worldPosition.y;
     body.linearVelocity = new Vec2(3, 5);
@@ -189,7 +212,7 @@ test('locks world translation on either axis and preserves the existing rotation
     expect(body.linearVelocity.y).toBeCloseTo(0, 4);
     expect(node.getAngle2D()).toBeCloseTo(45, 3);
 
-    body.lockPositionY = false;
+    Box2D3.body(body).lockPositionY = false;
     body.linearVelocity = new Vec2(0, 5);
     director.tick(dt);
     expect(node.worldPosition.y).toBeGreaterThan(lockedY + 1);

@@ -43,7 +43,6 @@ interface IPhysicsWrapperObject {
     BoxShape?: any,
     CircleShape?: any,
     PolygonShape?: any,
-    CapsuleShape?: new () => IBaseShape,
 
     DistanceJoint?: any,
     FixedJoint?: any,
@@ -139,28 +138,38 @@ function switchTo (id: IPhysicsEngineId): void {
     checkBackendSelection(id);
     const mutableSelector = selector as Mutable<IPhysicsSelector>;
     const previousWorld = selector.physicsWorld;
-    const nextWrapper = previousWorld && id !== selector.id ? selector.backend[id] : undefined;
-    // Keep the current world and its backend together until the next world is ready.
-    const nextWorld = createPhysicsWorld(nextWrapper ?? selector.wrapper);
-    const nextId = nextWrapper ? id : selector.id;
-    if (HAS_BOX2D_V3 && previousWorld && nextId === 'box2d-v3') {
-        try {
-            initializeV3World?.(nextWorld);
-        } catch (error) {
-            nextWorld.destroy?.();
-            throw error;
-        }
-    }
-    // Legacy callers may keep a reference to the old world across switchTo().
-    if (HAS_BOX2D_V3 && (selector.id === 'box2d-v3' || nextId === 'box2d-v3')) previousWorld?.destroy?.();
+    const previousId = selector.id;
+    const previousWrapper = selector.wrapper;
+    const nextWrapper = previousWorld && id !== previousId ? selector.backend[id] : undefined;
     if (nextWrapper) {
-        if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
+        if (!TEST) debug(`[PHYSICS2D]: switch from ${previousId} to ${id}.`);
+        // Legacy factories consult the selector during construction.
         mutableSelector.id = id;
         mutableSelector.wrapper = nextWrapper;
     } else if (!EDITOR && !TEST) {
-        debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
+        debug(`[PHYSICS2D]: using ${previousId}.`);
     }
+    let nextWorld: IPhysicsWorld | undefined;
+    try {
+        nextWorld = createPhysicsWorld();
+        if (HAS_BOX2D_V3 && previousWorld && selector.id === 'box2d-v3') initializeV3World?.(nextWorld);
+    } catch (error) {
+        const failedV3 = selector.id === 'box2d-v3';
+        mutableSelector.id = previousId;
+        mutableSelector.wrapper = previousWrapper;
+        if (HAS_BOX2D_V3 && failedV3) destroyV3World(nextWorld);
+        throw error;
+    }
+    if (HAS_BOX2D_V3 && previousId === 'box2d-v3') destroyV3World(previousWorld);
     mutableSelector.physicsWorld = nextWorld;
+    // Only the editor and comparison tests can load v3 alongside another backend.
+    if ((TEST || EDITOR) && nextWrapper && (previousId === 'box2d-v3' || id === 'box2d-v3')) {
+        CREATE_JOINT_PROXY.INITED = false;
+    }
+}
+
+function destroyV3World (world: IPhysicsWorld | null | undefined): void {
+    (world as (IPhysicsWorld & { destroy?(): void }) | null | undefined)?.destroy?.();
 }
 
 /**
@@ -205,7 +214,8 @@ export function checkPhysicsModule (obj: any): boolean {
     return false;
 }
 
-export function createPhysicsWorld (wrapper = selector.wrapper): IPhysicsWorld {
+export function createPhysicsWorld (): IPhysicsWorld {
+    const { wrapper } = selector;
     if (DEBUG && checkPhysicsModule(wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
     return new wrapper.PhysicsWorld();
 }
@@ -323,16 +333,7 @@ function initColliderProxy (): void {
 }
 
 // joints
-const jointTypes = {
-    [EJoint2DType.DISTANCE]: 'DistanceJoint',
-    [EJoint2DType.SPRING]: 'SpringJoint',
-    [EJoint2DType.WHEEL]: 'WheelJoint',
-    [EJoint2DType.MOUSE]: 'MouseJoint',
-    [EJoint2DType.FIXED]: 'FixedJoint',
-    [EJoint2DType.SLIDER]: 'SliderJoint',
-    [EJoint2DType.RELATIVE]: 'RelativeJoint',
-    [EJoint2DType.HINGE]: 'HingeJoint',
-} as const;
+const CREATE_JOINT_PROXY = { INITED: false };
 
 interface IEntireJoint extends IDistanceJoint, IFixedJoint, IMouseJoint, ISpringJoint, IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint { }
 const ENTIRE_JOINT: IEntireJoint = {
@@ -363,10 +364,85 @@ const ENTIRE_JOINT: IEntireJoint = {
 };
 
 export function createJoint (type: EJoint2DType): IJoint2D {
-    // The active backend can change between scenes. Only cache the type-to-wrapper mapping.
-    if (selector.id === 'builtin') return ENTIRE_JOINT;
-    if (type === EJoint2DType.None) throw new Error('Cannot create a joint without a joint type.');
-    const Joint = selector.wrapper[jointTypes[type]];
-    if (DEBUG && checkPhysicsModule(Joint)) return ENTIRE_JOINT;
-    return new Joint();
+    initJointProxy();
+    return CREATE_JOINT_PROXY[type]();
+}
+
+function initJointProxy (): void {
+    if (CREATE_JOINT_PROXY.INITED) return;
+    CREATE_JOINT_PROXY.INITED = true;
+
+    const PHYSICS_2D_BUILTIN = selector.id === 'builtin';
+
+    CREATE_JOINT_PROXY[EJoint2DType.SPRING] = function createSpringJoint (): ISpringJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.SpringJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.SpringJoint();
+        }
+    };
+
+    CREATE_JOINT_PROXY[EJoint2DType.DISTANCE] = function createDistanceJoint (): IDistanceJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.DistanceJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.DistanceJoint();
+        }
+    };
+
+    CREATE_JOINT_PROXY[EJoint2DType.FIXED] = function createFixedJoint (): IFixedJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.FixedJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.FixedJoint();
+        }
+    };
+
+    CREATE_JOINT_PROXY[EJoint2DType.MOUSE] = function createMouseJoint (): IMouseJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.MouseJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.MouseJoint();
+        }
+    };
+
+    CREATE_JOINT_PROXY[EJoint2DType.RELATIVE] = function createRelativeJoint (): IRelativeJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.RelativeJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.RelativeJoint();
+        }
+    };
+
+    CREATE_JOINT_PROXY[EJoint2DType.SLIDER] = function createSliderJoint (): ISliderJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.SliderJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.SliderJoint();
+        }
+    };
+
+    CREATE_JOINT_PROXY[EJoint2DType.WHEEL] = function createWheelJoint (): IWheelJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.WheelJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.WheelJoint();
+        }
+    };
+
+    CREATE_JOINT_PROXY[EJoint2DType.HINGE] = function createHingeJoint (): IHingeJoint {
+        if (PHYSICS_2D_BUILTIN) {
+            return ENTIRE_JOINT;
+        } else {
+            if (DEBUG && checkPhysicsModule(selector.wrapper.HingeJoint)) { return ENTIRE_JOINT; }
+            return new selector.wrapper.HingeJoint();
+        }
+    };
 }

@@ -25,7 +25,7 @@
 import { IVec2Like, Quat, Vec2, Vec3, toDegree, toRadian } from '../../core';
 import { Node } from '../../scene-graph';
 import { PhysicsSystem2D, RigidBody2D, ERigidBody2DType, PHYSICS_2D_PTM_RATIO } from '../framework';
-import type { IRigidBody2D } from '../spec/i-rigid-body';
+import type { IBox2D3Body } from '../spec/i-box2d-v3';
 import { BodyProperty } from './api';
 import type { Box2D3World } from './physics-world';
 import type { Box2D3Shape } from './shapes';
@@ -44,7 +44,7 @@ interface StoredVelocity extends IVec2Like {
     awake: boolean;
 }
 
-export class Box2D3RigidBody implements IRigidBody2D {
+export class Box2D3RigidBody implements IBox2D3Body {
     private _id = 0;
     private _component!: RigidBody2D;
     private _world!: Box2D3World;
@@ -76,6 +76,7 @@ export class Box2D3RigidBody implements IRigidBody2D {
 
     initialize (component: RigidBody2D): void {
         this._component = component;
+        component._box2dV3._owner = component;
         this._world = PhysicsSystem2D.instance.physicsWorld as Box2D3World;
         // Public velocity accessors already delegate to this body, even if creation is deferred.
         const { _linearVelocity, _angularVelocity } = component as unknown as { _linearVelocity: Vec2; _angularVelocity: number };
@@ -102,8 +103,8 @@ export class Box2D3RigidBody implements IRigidBody2D {
         this.setGravityScale(component.gravityScale);
         this.setAllowSleep(component.allowSleep);
         this.setFixedRotation(component.fixedRotation);
-        if (component.lockPositionX || component.lockPositionY) {
-            this.setTranslationLocks(component.lockPositionX, component.lockPositionY);
+        if (component._box2dV3.lockPositionX || component._box2dV3.lockPositionY) {
+            this.setTranslationLocks(component._box2dV3.lockPositionX, component._box2dV3.lockPositionY);
         }
         this._set(BodyProperty.Bullet, Number(component.bullet));
         this._updateEnabled();

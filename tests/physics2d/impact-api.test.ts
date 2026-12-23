@@ -1,10 +1,10 @@
+import { Box2D3, Physics2DEventType } from '../../exports/physics-2d-box2d-v3';
 import { Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { deserialize } from '../../cocos/serialization';
 import '../../exports/physics-2d-box2d';
-import { Physics2DEventType } from '../../exports/physics-2d-box2d-v3';
 import {
     BoxCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, FixedJoint2D, Joint2D, PhysicsSystem2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
@@ -80,15 +80,14 @@ beforeEach(() => {
 test('v3 reads inherited break thresholds and legacy joint fields from a serialized component', () => {
     const joint = deserialize({
         __type__: 'cc.FixedJoint2D',
-        _breakForce: 14,
-        _breakTorque: 2,
+        _box2dV3: { __type__: 'cc.Box2D3JointOptions', _breakForce: 14, _breakTorque: 2 },
         collideConnected: true,
     }) as FixedJoint2D;
     expect(joint).toBeInstanceOf(Joint2D);
-    expect(joint.breakForce).toBe(14);
-    expect(joint.breakTorque).toBe(2);
+    expect(Box2D3.joint(joint).breakForce).toBe(14);
+    expect(Box2D3.joint(joint).breakTorque).toBe(2);
     expect(joint.collideConnected).toBe(true);
-    expect(Joint2D.EventType.BREAK).toBe('joint-break');
+    expect(Physics2DEventType.JOINT_BREAK).toBe('joint-break');
 });
 
 test('reports one hit to each opted-in collider and dispatches physical geometry in both directions', () => {
@@ -96,8 +95,8 @@ test('reports one hit to each opted-in collider and dispatches physical geometry
     expect(system.supportsHitEvents).toBe(true);
     system.configureSolver({ hitEventThreshold: 2 });
     const { floor, ball } = makeImpact();
-    floor.enableHitEvents = true;
-    ball.enableHitEvents = true;
+    Box2D3.collider(floor).enableHitEvents = true;
+    Box2D3.collider(ball).enableHitEvents = true;
     expect(ball.body?.enabledContactListener).toBe(false);
     const fromFloor = jest.fn((self: Collider2D, other: Collider2D, hit: IPhysics2DHitEvent) => {
         expect(self).toBe(floor);
@@ -138,8 +137,8 @@ test.each([
     const { floor, ball } = makeImpact();
     floor.sensor = sensor;
     floor.apply();
-    ball.enableHitEvents = true;
-    ball.enableHitEvents = finalEnable;
+    Box2D3.collider(ball).enableHitEvents = true;
+    Box2D3.collider(ball).enableHitEvents = finalEnable;
     const spectator = jest.fn();
     const impact = jest.fn();
     floor.on(Physics2DEventType.HIT, spectator);
@@ -155,7 +154,7 @@ test('does not send remaining hit notifications through a destroyed collider', (
     const listener = jest.fn(() => ball.destroy());
     const worldHit = jest.fn();
     system.configureSolver({ hitEventThreshold: 2 });
-    ball.enableHitEvents = true;
+    Box2D3.collider(ball).enableHitEvents = true;
     ball.on(Physics2DEventType.HIT, listener);
     system.on(Physics2DEventType.HIT, worldHit);
     try {
@@ -173,7 +172,7 @@ test('suppresses a hit whose collider is disabled by the preceding contact callb
     const begin = jest.fn(() => { ball.enabled = false; });
     const hit = jest.fn();
     system.configureSolver({ hitEventThreshold: 2 });
-    ball.enableHitEvents = true;
+    Box2D3.collider(ball).enableHitEvents = true;
     ball.body!.enabledContactListener = true;
     ball.on(Contact2DType.BEGIN_CONTACT, begin);
     ball.on(Physics2DEventType.HIT, hit);
@@ -193,16 +192,16 @@ test.each(['force', 'torque'])('disables the joint once when its %s threshold is
         expect(broken.impl?.impl).toBe(0);
     });
     const globalBreak = jest.fn();
-    joint.on(Joint2D.EventType.BREAK, onBreak);
-    system.on(Joint2D.EventType.BREAK, globalBreak);
+    Box2D3.joint(joint).on(Physics2DEventType.JOINT_BREAK, onBreak);
+    system.on(Physics2DEventType.JOINT_BREAK, globalBreak);
     try {
         advance(2);
         expect(joint.enabled).toBe(true);
         if (kind === 'force') {
-            joint.breakForce = 0.5;
+            Box2D3.joint(joint).breakForce = 0.5;
             body.applyForceToCenter(new Vec2(25, 0), true);
         } else {
-            joint.breakTorque = 0.5;
+            Box2D3.joint(joint).breakTorque = 0.5;
             body.applyTorque(25, true);
         }
         advance(8);
@@ -210,8 +209,8 @@ test.each(['force', 'torque'])('disables the joint once when its %s threshold is
         expect(globalBreak).toHaveBeenCalledTimes(1);
         expect(globalBreak.mock.calls[0][0]).toBe(joint);
 
-        joint.breakForce = 0;
-        joint.breakTorque = 0;
+        Box2D3.joint(joint).breakForce = 0;
+        Box2D3.joint(joint).breakTorque = 0;
         joint.enabled = true;
         expect(joint.impl?.impl).toBeGreaterThan(0);
         body.applyForceToCenter(new Vec2(25, 0), true);
@@ -220,7 +219,7 @@ test.each(['force', 'torque'])('disables the joint once when its %s threshold is
         expect(onBreak).toHaveBeenCalledTimes(1);
         expect(joint.enabled).toBe(true);
     } finally {
-        system.off(Joint2D.EventType.BREAK, globalBreak);
+        system.off(Physics2DEventType.JOINT_BREAK, globalBreak);
     }
 });
 
@@ -230,7 +229,7 @@ test('snapshots both threshold events before removing the native joints', () => 
     advance(2);
     for (const { body, joint } of [first, second]) {
         joint.enabled = false;
-        joint.breakForce = 0.5;
+        Box2D3.joint(joint).breakForce = 0.5;
         joint.enabled = true;
         body.applyForceToCenter(new Vec2(25, 0), true);
     }
@@ -238,8 +237,8 @@ test('snapshots both threshold events before removing the native joints', () => 
         expect(first.joint.impl?.impl).toBe(0);
         expect(second.joint.impl?.impl).toBe(0);
     });
-    first.joint.on(Joint2D.EventType.BREAK, whenBroken);
-    second.joint.on(Joint2D.EventType.BREAK, whenBroken);
+    Box2D3.joint(first.joint).on(Physics2DEventType.JOINT_BREAK, whenBroken);
+    Box2D3.joint(second.joint).on(Physics2DEventType.JOINT_BREAK, whenBroken);
     advance(8);
     expect(whenBroken).toHaveBeenCalledTimes(2);
 });
@@ -248,10 +247,10 @@ test('validates unsupported legacy settings and invalid thresholds', () => {
     const system = PhysicsSystem2D.instance;
     const { joint } = makeJoint();
     expect(() => system.configureSolver({ hitEventThreshold: -1 })).toThrow(RangeError);
-    expect(() => { joint.breakTorque = Number.NaN; }).toThrow(RangeError);
-    expect(() => { joint.breakForce = 1e-100; }).toThrow(RangeError);
-    expect(joint.breakForce).toBe(0);
-    expect(joint.breakTorque).toBe(0);
+    expect(() => { Box2D3.joint(joint).breakTorque = Number.NaN; }).toThrow(RangeError);
+    expect(() => { Box2D3.joint(joint).breakForce = 1e-100; }).toThrow(RangeError);
+    expect(Box2D3.joint(joint).breakForce).toBe(0);
+    expect(Box2D3.joint(joint).breakTorque).toBe(0);
 
     useBackend('box2d');
     expect(system.supportsHitEvents).toBe(false);
@@ -259,8 +258,8 @@ test('validates unsupported legacy settings and invalid thresholds', () => {
     expect(() => system.configureSolver({ hitEventThreshold: 2 })).toThrow('hitEventThreshold');
     const { ball } = makeImpact();
     const legacy = makeJoint().joint;
-    expect(() => { ball.enableHitEvents = true; }).toThrow('Box2D v3');
-    expect(() => { legacy.breakForce = 1; }).toThrow('Box2D v3');
-    expect(ball.enableHitEvents).toBe(false);
-    expect(legacy.breakForce).toBe(0);
+    expect(() => { Box2D3.collider(ball).enableHitEvents = true; }).toThrow('Box2D v3');
+    expect(() => { Box2D3.joint(legacy).breakForce = 1; }).toThrow('Box2D v3');
+    expect(Box2D3.collider(ball).enableHitEvents).toBe(false);
+    expect(Box2D3.joint(legacy).breakForce).toBe(0);
 });

@@ -217,3 +217,51 @@ test.each(['box2d', 'box2d-wasm'])('%s preserves legacy world sleep policy for e
         system.allowSleep = initialAllowSleep;
     }
 });
+
+test('legacy world constructors see the selected backend and a failed constructor rolls back', () => {
+    selector.switchTo('box2d');
+    const original = selector.wrapper;
+    const calls: string[] = [];
+    const destroy = jest.fn();
+    const cast = jest.fn();
+    class CustomWorld {
+        destroy = destroy;
+        shapeCast = cast;
+        setSolverSubStepCount = jest.fn();
+        constructor () {
+            calls.push(selector.id);
+            expect(selector.wrapper.PhysicsWorld).toBe(CustomWorld);
+        }
+    }
+    class BrokenWorld {
+        constructor () {
+            calls.push(selector.id);
+            expect(selector.wrapper.PhysicsWorld).toBe(BrokenWorld);
+            throw new Error('test constructor failed');
+        }
+    }
+    const custom = { PhysicsWorld: CustomWorld };
+    selector.register('custom-test-world', custom);
+    selector.register('broken-test-world', { PhysicsWorld: BrokenWorld });
+    try {
+        selector.switchTo('custom-test-world');
+        const world = selector.physicsWorld;
+        expect(world).toBeInstanceOf(CustomWorld);
+        const system = PhysicsSystem2D.instance;
+        expect(system.supportsShapeCast).toBe(false);
+        expect(system.supportsSolverOption('solverSubStepCount')).toBe(false);
+        expect(() => system.shapeCast({ type: 'circle', radius: 1 }, new Vec2(), new Vec2(1, 0))).toThrow(/Box2D v3/);
+        expect(cast).not.toHaveBeenCalled();
+        expect(() => selector.switchTo('broken-test-world')).toThrow('test constructor failed');
+        expect(calls).toEqual(['custom-test-world', 'broken-test-world']);
+        expect(selector.physicsWorld).toBe(world);
+        expect(selector.wrapper).toBe(custom);
+        expect(selector.id).toBe('custom-test-world');
+    } finally {
+        selector.switchTo('box2d');
+        delete selector.backend['custom-test-world'];
+        delete selector.backend['broken-test-world'];
+    }
+    expect(selector.wrapper).toBe(original);
+    expect(destroy).not.toHaveBeenCalled();
+});

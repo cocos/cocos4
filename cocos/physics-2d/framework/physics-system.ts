@@ -31,9 +31,10 @@ import { DelayEvent } from './physics-internal-types';
 import { ICollisionMatrix } from '../../physics/framework/physics-config';
 import { CollisionMatrix } from '../../physics/framework/collision-matrix';
 import { ERaycast2DType, RaycastResult2D, PHYSICS_2D_PTM_RATIO, PhysicsGroup2D } from './physics-types';
-import type { IColliderIntersection2D, IPhysics2DSolverOptions, ShapeCastGeometry2D } from './physics-types';
+import type { IBox2D3SolverOptions, IColliderIntersection2D, IPhysics2DSolverOptions, ShapeCastGeometry2D } from './physics-types';
 import { Collider2D } from './components/colliders/collider-2d';
 import { director, DirectorEvent } from '../../game';
+import type { IBox2D3World } from '../spec/i-box2d-v3';
 import type { IPhysicsWorld } from '../spec/i-physics-world';
 
 let instance: PhysicsSystem2D | null = null;
@@ -44,6 +45,9 @@ const DEFAULT_ITERATIONS = 10;
 function usesIterations (backend: string): boolean {
     return backend === 'box2d' || backend === 'box2d-wasm' || backend === 'box2d-jsb';
 }
+
+// Inspect all supplied keys before applying settings from either backend.
+type SolverOptions = IPhysics2DSolverOptions & IBox2D3SolverOptions;
 
 const v3SolverOptions = {
     restitutionThreshold: 'setRestitutionThreshold',
@@ -59,17 +63,18 @@ const worldSolverOptions = {
     ...(HAS_BOX2D_V3 ? v3SolverOptions : {}),
 } as const;
 
-function applyWorldSolverOptions (world: IPhysicsWorld, options: IPhysics2DSolverOptions): void {
+function applyWorldSolverOptions (world: IPhysicsWorld, options: SolverOptions): void {
     const { continuousCollision, warmStarting } = options;
     if (continuousCollision !== undefined) world.setContinuousCollision?.(continuousCollision);
     if (warmStarting !== undefined) world.setWarmStarting?.(warmStarting);
-    if (!HAS_BOX2D_V3) return;
+    if (!HAS_BOX2D_V3 || !PhysicsSystem2D.PHYSICS_BOX2D_V3) return;
+    const v3 = world as IBox2D3World;
     const { restitutionThreshold, hitEventThreshold, maximumLinearSpeed, solverSubStepCount, contactTuning } = options;
-    if (restitutionThreshold !== undefined) world.setRestitutionThreshold?.(restitutionThreshold);
-    if (hitEventThreshold !== undefined) world.setHitEventThreshold?.(hitEventThreshold);
-    if (maximumLinearSpeed !== undefined) world.setMaximumLinearSpeed?.(maximumLinearSpeed);
-    if (solverSubStepCount !== undefined) world.setSolverSubStepCount?.(solverSubStepCount);
-    if (contactTuning) world.setContactTuning?.(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
+    if (restitutionThreshold !== undefined) v3.setRestitutionThreshold(restitutionThreshold);
+    if (hitEventThreshold !== undefined) v3.setHitEventThreshold(hitEventThreshold);
+    if (maximumLinearSpeed !== undefined) v3.setMaximumLinearSpeed(maximumLinearSpeed);
+    if (solverSubStepCount !== undefined) v3.setSolverSubStepCount(solverSubStepCount);
+    if (contactTuning) v3.setContactTuning(contactTuning.hertz, contactTuning.dampingRatio, contactTuning.pushSpeed);
 }
 
 function validateIterations (option: string, value: number | undefined, min: number): void {
@@ -78,7 +83,7 @@ function validateIterations (option: string, value: number | undefined, min: num
     }
 }
 
-function validateV3SolverOptions (options: IPhysics2DSolverOptions): void {
+function validateV3SolverOptions (options: IBox2D3SolverOptions): void {
     const { restitutionThreshold, hitEventThreshold, maximumLinearSpeed, contactTuning } = options;
     if (contactTuning !== undefined && (!contactTuning || typeof contactTuning !== 'object'
         || contactTuning.hertz === undefined || contactTuning.dampingRatio === undefined || contactTuning.pushSpeed === undefined)) {
@@ -221,12 +226,16 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @en Returns whether the current backend supports a solver option.
      * @zh 查询当前后端是否支持指定的求解选项。
      */
-    public supportsSolverOption (option: keyof IPhysics2DSolverOptions): boolean {
+    public supportsSolverOption (option: keyof IBox2D3SolverOptions | keyof IPhysics2DSolverOptions): boolean;
+    public supportsSolverOption (option: keyof IPhysics2DSolverOptions): boolean;
+    public supportsSolverOption (option: keyof SolverOptions): boolean {
         if (option === 'velocityIterations' || option === 'positionIterations') {
             return usesIterations(selector.id);
         }
+        if (option !== 'continuousCollision' && option !== 'warmStarting'
+            && (!HAS_BOX2D_V3 || !PhysicsSystem2D.PHYSICS_BOX2D_V3)) return false;
         const setter = worldSolverOptions[option];
-        return !!setter && typeof this.physicsWorld[setter] === 'function';
+        return !!setter && typeof (this.physicsWorld as IBox2D3World)[setter] === 'function';
     }
 
     /**
@@ -242,7 +251,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持按力和扭矩阈值断开关节。
      */
     get supportsJointBreakEvents (): boolean {
-        return HAS_BOX2D_V3 && this.physicsWorld.supportsJointBreakEvents === true;
+        return HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3 && (this.physicsWorld as IBox2D3World).supportsJointBreakEvents === true;
     }
 
     /**
@@ -252,7 +261,9 @@ export class PhysicsSystem2D extends Eventify(System) {
      * 游戏设置中的 `physics.physics2D` 也可以提供启动配置。
      * @throws If an explicit option is unsupported by the selected backend or has an invalid value.
      */
-    public configureSolver (options: IPhysics2DSolverOptions): void {
+    public configureSolver (options: IBox2D3SolverOptions): void;
+    public configureSolver (options: IPhysics2DSolverOptions): void;
+    public configureSolver (options: SolverOptions): void {
         if (!options || typeof options !== 'object' || Array.isArray(options)) {
             throw new TypeError('Expected an object for 2D physics solver options.');
         }
@@ -261,7 +272,7 @@ export class PhysicsSystem2D extends Eventify(System) {
         }
         // Validate the entire request before mutating either the system or the backend.
         const config = { ...options };
-        for (const key of Object.keys(config) as Array<keyof IPhysics2DSolverOptions>) {
+        for (const key of Object.keys(config) as Array<keyof SolverOptions>) {
             const value = config[key];
             if (value === undefined) continue;
             if (!this.supportsSolverOption(key)) {
@@ -370,7 +381,7 @@ export class PhysicsSystem2D extends Eventify(System) {
     private _steping = false;
     private _manualStep = false;
     private readonly _gravity = new Vec2(0, -10 * PHYSICS_2D_PTM_RATIO);
-    private _v3SolverOptions?: IPhysics2DSolverOptions;
+    private _v3SolverOptions?: IBox2D3SolverOptions;
 
     private _delayEvents: DelayEvent[] = [];
     private _pendingAttachments?: DelayEvent[];
@@ -415,7 +426,7 @@ export class PhysicsSystem2D extends Eventify(System) {
 
         this.gravity = this._gravity;
         this.allowSleep = this._allowSleep;
-        const solverOptions = settings.querySettings<IPhysics2DSolverOptions>(SettingsCategory.PHYSICS, 'physics2D');
+        const solverOptions = settings.querySettings<SolverOptions>(SettingsCategory.PHYSICS, 'physics2D');
         if (solverOptions != null) {
             this.configureSolver(solverOptions);
         }
@@ -566,7 +577,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持在物理世界中做形状扫掠。
      */
     get supportsShapeCast (): boolean {
-        return typeof this.physicsWorld.shapeCast === 'function';
+        return HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3 && typeof (this.physicsWorld as IBox2D3World).shapeCast === 'function';
     }
 
     /**
@@ -574,7 +585,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持滚动阻力、传送带切向速度与自定义材质合并方式。
      */
     get supportsSurfaceMaterial (): boolean {
-        return HAS_BOX2D_V3 && (this.physicsWorld.supportsSurfaceMaterial ?? false);
+        return HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3 && (this.physicsWorld as IBox2D3World).supportsSurfaceMaterial === true;
     }
 
     /**
@@ -582,7 +593,7 @@ export class PhysicsSystem2D extends Eventify(System) {
      * @zh 当前后端是否支持分别锁定刚体在世界 X、Y 轴上的平移。
      */
     get supportsMotionLocks (): boolean {
-        return HAS_BOX2D_V3 && this.physicsWorld.supportsMotionLocks === true;
+        return HAS_BOX2D_V3 && PhysicsSystem2D.PHYSICS_BOX2D_V3 && (this.physicsWorld as IBox2D3World).supportsMotionLocks === true;
     }
 
     /**
@@ -600,11 +611,10 @@ export class PhysicsSystem2D extends Eventify(System) {
         type: ERaycast2DType = ERaycast2DType.Closest,
         mask = 0xffffffff,
     ): readonly Readonly<RaycastResult2D>[] {
-        const world = this.physicsWorld;
-        if (!world.shapeCast) {
+        if (!this.supportsShapeCast) {
             throw new Error('PhysicsSystem2D.shapeCast is only supported by the Box2D v3 backend.');
         }
-        return world.shapeCast(shape, start, end, type, mask);
+        return (this.physicsWorld as IBox2D3World).shapeCast(shape, start, end, type, mask);
     }
 
     /**

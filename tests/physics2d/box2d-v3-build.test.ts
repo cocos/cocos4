@@ -3,6 +3,7 @@ import { StatsQuery } from '@cocos/ccbuild';
 
 const engine = resolve(__dirname, '../..');
 const v3 = 'physics-2d-box2d-v3';
+const legacyDefault = 'physics-2d-legacy-default';
 const native: StatsQuery.ConstantManager.PlatformType[] = [
     'ANDROID', 'IOS', 'MAC', 'WINDOWS', 'LINUX', 'OHOS', 'OPEN_HARMONY',
 ];
@@ -13,10 +14,10 @@ const unsupported: StatsQuery.ConstantManager.PlatformType[] = [
 const legacy = ['physics-2d-builtin', 'physics-2d-box2d', 'physics-2d-box2d-wasm', 'physics-2d-box2d-jsb'];
 const stripped = [
     ['exports/physics-2d-box2d-v3.ts', 'cocos/physics-2d/box2d-v3/disabled.ts'],
-    ...['box2d-v3-support', 'components/colliders/capsule-collider-2d', 'components/joints/joint-2d-base']
+    ...['box2d-v3-support', 'components/colliders/capsule-collider-2d', 'box2d-v3-options']
         .map((name) => {
-            const path = 'cocos/physics-2d/framework/' + name;
-            return [path + '.ts', path + '-disabled.ts'];
+            const path = `cocos/physics-2d/framework/${name}`;
+            return [`${path}.ts`, `${path}-disabled.ts`];
         }),
 ];
 let query: StatsQuery;
@@ -45,14 +46,22 @@ function expectV3 (mapping: Record<string, string>, enabled: boolean): void {
 }
 
 test('Creator keeps v2 JS as the only default and enables the v3 native library only for v3', () => {
-    const config = require('../../editor/engine-features/render-config.json');
-    const { options } = config.features['physics-2d'];
+    const config = jest.requireActual('../../editor/engine-features/render-config.json');
+    const options = config.features['physics-2d'].options as Record<string, {
+        default?: boolean; envCondition?: string; cmakeConfig?: string; fallback?: string;
+    }>;
     expect(Object.keys(options).filter((key) => options[key].default)).toEqual(['physics-2d-box2d']);
-    expect(options[v3].envCondition.split(' || ')).toEqual(['$HTML5', '$NATIVE', '$WECHAT', '$BYTEDANCE']);
+    expect(options[v3].envCondition?.split(' || ')).toEqual(['$HTML5', '$NATIVE', '$WECHAT', '$BYTEDANCE']);
     expect(options[v3].cmakeConfig).toBe('USE_BOX2D_V3');
     expect(options['physics-2d-box2d-jsb'].cmakeConfig).toBe('USE_BOX2D_JSB');
     expect(query.getUnitsOfFeatures([v3])).toEqual([v3, 'physics-2d-framework']);
     expect(options[v3].fallback).toBeUndefined();
+    expect(options).not.toHaveProperty(legacyDefault);
+    for (const backend of Object.keys(options)) {
+        const selected = ['base', '2d', 'physics-2d-framework', backend];
+        expectV3(overrides('ANDROID', selected), backend === v3);
+        expectV3(overrides('HTML5', selected, 'PREVIEW'), backend === v3);
+    }
 });
 
 test.each(legacy)('rejects explicit %s + v3 selections in either order', (backend) => {
@@ -98,15 +107,32 @@ test('legacy selections strip the backend and its optional framework code', () =
     expectV3(overrides('HTML5', ['physics-2d-framework']), false);
 });
 
-test('full feature enumeration preserves legacy packages including platform-filtered lists without JSB', () => {
+// getFeatures() includes new entries even when an existing project's exclusion list predates v3.
+// A module-free feature keeps enumeration on the legacy path without guessing which backends were excluded.
+test('enumerating features preserves all subsets of the old backends', () => {
     const all = query.getFeatures();
-    const web = all.filter((name) => name !== 'physics-2d-box2d-jsb');
-    for (const features of [all, web]) {
-        expectV3(overrides('HTML5', features), false);
-        expectV3(overrides('HTML5', features, 'BUILD', true), false);
-        expectV3(overrides('WECHAT', features), false);
-        expectV3(overrides('ANDROID', features), false);
-    }
+    expect(all).toContain(legacyDefault);
+    expect(query.getUnitsOfFeatures([legacyDefault])).toEqual([]);
     expectV3(overrides('HTML5', all, 'EDITOR'), true);
-    expect(() => overrides('HTML5', [v3, 'physics-2d-box2d', 'physics-2d-box2d-wasm'])).toThrow(/alone/);
+    for (let mask = 0; mask < (1 << legacy.length); ++mask) {
+        const excluded = legacy.filter((_, i) => (mask & (1 << i)) !== 0);
+        const features = all.filter((name) => !excluded.includes(name));
+        const kept = legacy.filter((name) => !excluded.includes(name));
+        for (const mode of ['BUILD', 'PREVIEW'] as const) {
+            expectV3(overrides('HTML5', features, mode, true), false);
+            expectV3(overrides('WECHAT', features, mode), false);
+            expectV3(overrides('ANDROID', features, mode), false);
+            expectV3(overrides('ALIPAY', features, mode), false);
+            if (kept.length) {
+                expect(() => overrides('HTML5', [v3, ...kept], mode)).toThrow(/Select Box2D v3 alone/);
+            }
+        }
+    }
+});
+
+test('custom builds can explicitly replace the enumerated 2D defaults with v3', () => {
+    const features = query.getFeatures().filter((name) => !name.startsWith('physics-2d-'));
+    features.push(v3);
+    expectV3(overrides('HTML5', features), true);
+    expectV3(overrides('ANDROID', features, 'PREVIEW'), true);
 });

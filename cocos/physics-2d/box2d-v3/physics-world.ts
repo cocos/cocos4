@@ -31,7 +31,7 @@ import { find, Layers, Node } from '../../scene-graph';
 import { Contact2DType, EPhysics2DDrawFlags, ERaycast2DType, Joint2D, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D } from '../framework';
 import type { Collider2D, IPhysics2DHitEvent, RaycastResult2D, RigidBody2D, ShapeCastGeometry2D } from '../framework';
 import type { IPhysics2DWorldManifold } from '../spec/i-physics-contact';
-import type { IPhysicsWorld } from '../spec/i-physics-world';
+import type { IBox2D3World } from '../spec/i-box2d-v3';
 import { getBox2D3Api, WorldProperty } from './api';
 import type { Box2D3Buffer, Box2D3Scratch } from './api';
 import { createScratch } from './loader';
@@ -79,7 +79,7 @@ function emptyManifold (): IPhysics2DWorldManifold {
     return { points: [], separations: [], normal: new Vec2() };
 }
 
-export class Box2D3World implements IPhysicsWorld {
+export class Box2D3World implements IBox2D3World {
     readonly supportsSurfaceMaterial = true;
     readonly supportsMotionLocks = true;
     readonly api = getBox2D3Api();
@@ -199,8 +199,8 @@ export class Box2D3World implements IPhysicsWorld {
         for (const event of events) this._emitContact(event);
         for (const hit of hits) this._emitHit(hit);
         for (const joint of breaks) {
-            if (isValid(joint, true) && isValid(joint.node, true)) joint.emit(Joint2D.EventType.BREAK, joint);
-            if (isValid(joint, true) && isValid(joint.node, true)) PhysicsSystem2D.instance.emit(Joint2D.EventType.BREAK, joint);
+            if (isValid(joint, true) && isValid(joint.node, true)) joint._box2dV3.emit(Physics2DEventType.JOINT_BREAK, joint);
+            if (isValid(joint, true) && isValid(joint.node, true)) PhysicsSystem2D.instance.emit(Physics2DEventType.JOINT_BREAK, joint);
         }
     }
 
@@ -332,15 +332,15 @@ export class Box2D3World implements IPhysicsWorld {
             const [shapeA, shapeB] = this.uints;
             const colliderA = this._shapes.get(shapeA)?.collider;
             const colliderB = this._shapes.get(shapeB)?.collider;
-            if (!colliderA || !colliderB || (!colliderA.enableHitEvents && !colliderB.enableHitEvents)) continue;
+            if (!colliderA || !colliderB || (!colliderA._box2dV3.enableHitEvents && !colliderB._box2dV3.enableHitEvents)) continue;
             const values = this.floats;
             hits.push({
                 shapeA,
                 shapeB,
                 colliderA,
                 colliderB,
-                notifyA: colliderA.enableHitEvents,
-                notifyB: colliderB.enableHitEvents,
+                notifyA: colliderA._box2dV3.enableHitEvents,
+                notifyB: colliderB._box2dV3.enableHitEvents,
                 point: new Vec2(values[2] * PTM, values[3] * PTM),
                 normal: new Vec2(values[4], values[5]),
                 approachSpeed: values[6],

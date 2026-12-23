@@ -29,12 +29,12 @@ import { IJoint2D } from '../../../spec/i-physics-joint';
 import { EJoint2DType } from '../../physics-types';
 import { createJoint } from '../../physics-selector';
 import { HAS_BOX2D_V3 } from '../../box2d-v3-support';
-import { Joint2DBase } from './joint-2d-base';
+import { Box2D3JointBase } from '../../box2d-v3-options';
 
 const { ccclass, type } = _decorator;
 
 @ccclass('cc.Joint2D')
-export class Joint2D extends Joint2DBase {
+export class Joint2D extends Box2D3JointBase {
     /**
      * @en
      * The position of Joint2D in the attached rigid body's local space.
@@ -103,7 +103,7 @@ export class Joint2D extends Joint2DBase {
 
     protected override onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
-            if (HAS_BOX2D_V3) super.onLoad?.();
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._joint = createJoint(this.TYPE);
             this._joint.initialize(this);
 

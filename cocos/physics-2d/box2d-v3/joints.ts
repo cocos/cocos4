@@ -25,6 +25,7 @@
 import { isValid, toRadian } from '../../core';
 import { PHYSICS_2D_PTM_RATIO, PhysicsSystem2D } from '../framework';
 import type { DistanceJoint2D, FixedJoint2D, HingeJoint2D, Joint2D, SliderJoint2D, SpringJoint2D, WheelJoint2D } from '../framework';
+import type { IBox2D3Joint } from '../spec/i-box2d-v3';
 import type { IDistanceJoint, IFixedJoint, IHingeJoint, IJoint2D, ISliderJoint, ISpringJoint, IWheelJoint } from '../spec/i-physics-joint';
 import type { Box2D3World } from './physics-world';
 import type { Box2D3RigidBody } from './rigid-body';
@@ -40,7 +41,7 @@ const enum JointKind {
     Wheel,
 }
 
-export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint2D {
+export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IBox2D3Joint {
     protected _component!: T;
     protected abstract readonly _kind: JointKind;
 
@@ -53,6 +54,7 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
 
     initialize (joint: Joint2D): void {
         this._component = joint as T;
+        joint._box2dV3._owner = joint;
         this._world = PhysicsSystem2D.instance.physicsWorld as Box2D3World;
     }
 
@@ -82,7 +84,7 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
 
     private _applyBreakThresholds (): void {
         if (this._id) {
-            this._world.api.b2v3_jointSetBreakThresholds(this._id, this._component.breakForce, this._component.breakTorque);
+            this._world.api.b2v3_jointSetBreakThresholds(this._id, this._component._box2dV3.breakForce, this._component._box2dV3.breakTorque);
         }
     }
 
@@ -158,7 +160,7 @@ export abstract class Box2D3Joint<T extends Joint2D = Joint2D> implements IJoint
         this._bodyA = bodyA;
         this._bodyB = bodyB ?? null;
         world.addJoint(this._id, this);
-        if (joint.breakForce || joint.breakTorque) this._applyBreakThresholds();
+        if (joint._box2dV3.breakForce || joint._box2dV3.breakTorque) this._applyBreakThresholds();
         bodyA.addJoint(this);
         bodyB?.addJoint(this);
     }

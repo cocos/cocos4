@@ -58,7 +58,7 @@ export function waitForBox2D3 (): Promise<void> {
 game.onPreSubsystemInitDelegate.add(() => (selector.id === 'box2d-v3' ? waitForBox2D3() : undefined));
 
 game.once(Game.EVENT_PRE_SUBSYSTEM_INIT, () => {
-    selector.register('box2d-v3', {
+    const wrapper = {
         PhysicsWorld: Box2D3World,
         RigidBody: Box2D3RigidBody,
         BoxShape: Box2D3BoxShape,
@@ -73,5 +73,6 @@ game.once(Game.EVENT_PRE_SUBSYSTEM_INIT, () => {
         HingeJoint: Box2D3HingeJoint,
         MouseJoint: Box2D3UnsupportedJoint,
         RelativeJoint: Box2D3UnsupportedJoint,
-    });
+    };
+    selector.register('box2d-v3', wrapper);
 });

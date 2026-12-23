@@ -1,3 +1,4 @@
+import { Box2D3 } from '../../exports/physics-2d-box2d-v3';
 import { Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { PhysicsRayCastCallback } from '../../cocos/physics-2d/box2d-jsb/platform/physics-ray-cast-callback';
@@ -194,13 +195,13 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s shared physics API', (bac
         const body = addBody(0, 0);
         const supports = PhysicsSystem2D.instance.supportsMotionLocks;
         expect(supports).toBe(backend === 'box2d-v3');
-        expect(body.lockPositionX).toBe(false);
-        expect(body.lockPositionY).toBe(false);
+        expect(Box2D3.body(body).lockPositionX).toBe(false);
+        expect(Box2D3.body(body).lockPositionY).toBe(false);
         if (!supports) {
-            expect(() => { body.lockPositionX = true; }).toThrow('Box2D v3');
-            expect(() => { body.lockPositionY = true; }).toThrow('Box2D v3');
-            expect(body.lockPositionX).toBe(false);
-            expect(body.lockPositionY).toBe(false);
+            expect(() => { Box2D3.body(body).lockPositionX = true; }).toThrow('Box2D v3');
+            expect(() => { Box2D3.body(body).lockPositionY = true; }).toThrow('Box2D v3');
+            expect(Box2D3.body(body).lockPositionX).toBe(false);
+            expect(Box2D3.body(body).lockPositionY).toBe(false);
         }
     });
 

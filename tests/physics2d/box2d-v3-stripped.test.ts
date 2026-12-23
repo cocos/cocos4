@@ -1,6 +1,9 @@
-import { settings, SettingsCategory, Vec2 } from '../../cocos/core';
+import { _decorator, settings, SettingsCategory, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
+import '../../exports/physics-2d-builtin';
+import '../../exports/physics-2d-box2d-wasm';
 import '../../exports/physics-2d-box2d';
+import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
 import { Component, Node, Scene } from '../../cocos/scene-graph';
 import { deserialize } from '../../cocos/serialization';
 import * as framework from '../../exports/physics-2d-framework';
@@ -12,8 +15,8 @@ jest.mock('../../cocos/physics-2d/framework/box2d-v3-support',
 
 jest.mock('../../cocos/physics-2d/framework/components/colliders/capsule-collider-2d',
     () => jest.requireActual('../../cocos/physics-2d/framework/components/colliders/capsule-collider-2d-disabled'));
-jest.mock('../../cocos/physics-2d/framework/components/joints/joint-2d-base',
-    () => jest.requireActual('../../cocos/physics-2d/framework/components/joints/joint-2d-base-disabled'));
+jest.mock('../../cocos/physics-2d/framework/box2d-v3-options',
+    () => jest.requireActual('../../cocos/physics-2d/framework/box2d-v3-options-disabled'));
 
 settings.overrideSettings(SettingsCategory.PHYSICS, 'physics2D', {
     velocityIterations: 6,
@@ -86,7 +89,7 @@ test('v2-only builds preserve serialized joints without capsule or break event c
     expect(Joint2D).not.toHaveProperty('EventType.BREAK');
 });
 
-test('stripping v3 preserves the v2 fixture and rejects unsupported component settings', () => {
+test('stripping v3 retains original component properties and the v2 fixture', () => {
     const system = PhysicsSystem2D.instance;
     const scene = new Scene('v2-only');
     director.runSceneImmediate(scene);
@@ -102,14 +105,54 @@ test('stripping v3 preserves the v2 fixture and rejects unsupported component se
     expect(system.supportsSurfaceMaterial).toBe(false);
     expect(system.supportsHitEvents).toBe(false);
     expect(system.supportsMotionLocks).toBe(false);
-    expect(() => { body.lockPositionX = true; }).toThrow('Box2D v3');
-    expect(() => body.getSleepThreshold()).toThrow('Box2D v3');
-    expect(() => body.setSleepThreshold(1)).toThrow('Box2D v3');
-    expect(() => { box.enableHitEvents = true; }).toThrow('Box2D v3');
-    expect(box.enableHitEvents).toBe(false);
-    box.tangentSpeed = 1;
-    expect(() => box.apply()).toThrow('Box2D v3');
+    for (const key of ['lockPositionX', 'lockPositionY', 'getSleepThreshold', 'setSleepThreshold', '_box2dV3']) {
+        expect(body).not.toHaveProperty(key);
+    }
+    for (const key of ['enableHitEvents', 'tangentSpeed', 'rollingResistance', 'frictionCombine', 'restitutionCombine', '_box2dV3']) {
+        expect(box).not.toHaveProperty(key);
+    }
+    expect(Object.getPrototypeOf(RigidBody2D.prototype)).toBe(Component.prototype);
     expect(system.testPoint(inside)).toContain(box);
     scene.destroy();
     director.tick(1 / 60);
+});
+
+@_decorator.ccclass('LegacyBelt2D')
+class LegacyBelt2D extends BoxCollider2D {
+    @_decorator.property
+    tangentSpeed = 2.5;
+    enableHitEvents = true;
+    frictionCombine = 42;
+    restitutionCombine = 31;
+    rollingResistance = -1;
+}
+
+test.each(['builtin', 'box2d', 'box2d-wasm'])('%s leaves legacy subclass settings alone on load and apply', async (backend) => {
+    if (backend === 'box2d-wasm') await waitForBox2dWasmInstantiation();
+    const scene = new Scene(backend);
+    director.runSceneImmediate(scene);
+    framework.selector.switchTo(backend);
+    try {
+        const node = new Node('conveyor');
+        scene.addChild(node);
+        const belt = node.addComponent(LegacyBelt2D);
+        expect(belt.impl).toBeTruthy();
+        expect(belt.tangentSpeed).toBe(2.5);
+        belt.enabled = false;
+        belt.enabled = true;
+        if (backend !== 'builtin') {
+            const owner = new Node('owner');
+            scene.addChild(owner);
+            belt.attachedRigidBody = owner.addComponent(RigidBody2D);
+        }
+        belt.apply();
+        expect(belt.enableHitEvents).toBe(true);
+        expect(belt).not.toHaveProperty('_box2dV3');
+        const authored = deserialize({ __type__: 'LegacyBelt2D', tangentSpeed: 3 }) as LegacyBelt2D;
+        expect(authored.tangentSpeed).toBe(3);
+        expect(authored).not.toHaveProperty('_box2dV3');
+    } finally {
+        director.runSceneImmediate(new Scene('empty'));
+        framework.selector.switchTo('box2d');
+    }
 });

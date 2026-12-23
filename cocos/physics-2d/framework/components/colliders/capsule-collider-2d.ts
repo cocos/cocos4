@@ -105,8 +105,8 @@ export class CapsuleCollider2D extends Collider2D {
 
     /** @engineInternal */
     protected [createShapeKey] (): IBaseShape {
-        const { CapsuleShape } = selector.wrapper;
-        if (!CapsuleShape) {
+        const { CapsuleShape } = selector.wrapper as { CapsuleShape?: new () => IBaseShape };
+        if (selector.id !== 'box2d-v3' || !CapsuleShape) {
             throw new Error('CapsuleCollider2D requires the Box2D v3 backend.');
         }
         return new CapsuleShape();

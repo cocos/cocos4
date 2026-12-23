@@ -428,7 +428,7 @@ describe.each(['box2d', 'box2d-wasm'])('%s legacy joint API', (backend) => {
 test.each([MouseJoint2D, RelativeJoint2D])('Box2D v3 explicitly rejects $name before simulation', (type) => {
     useBackend('box2d-v3');
     const body = addBody(0, 80);
-    expect(() => body.node.addComponent(type)).toThrow('unavailable with Box2D v3');
+    expect(() => body.node.addComponent<Joint2D>(type)).toThrow('unavailable with Box2D v3');
 });
 
 describe('Box2D v3 joint lifecycle', () => {

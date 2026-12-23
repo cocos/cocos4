@@ -24,21 +24,20 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 
-import { Vec2, Rect, _decorator, Eventify, tooltip, serializable, CCFloat, CCBoolean, isValid } from '../../../../core';
+import { Vec2, Rect, _decorator, tooltip, serializable, CCFloat, CCBoolean, isValid } from '../../../../core';
 import { PhysicsGroup } from '../../../../physics/framework/physics-enum';
 
 import { RigidBody2D } from '../rigid-body-2d';
-import { HAS_BOX2D_V3 } from '../../box2d-v3-support';
 import { createShape, createShapeKey, selector } from '../../physics-selector';
-import { ECollider2DType, EPhysicsMaterialCombine2D } from '../../physics-types';
-import { PhysicsSystem2D } from '../../physics-system';
+import { ECollider2DType } from '../../physics-types';
 import { IBaseShape } from '../../../spec/i-physics-shape';
-import { Component } from '../../../../scene-graph';
+import { Box2D3ColliderBase } from '../../box2d-v3-options';
+import { HAS_BOX2D_V3 } from '../../box2d-v3-support';
 
 const { ccclass, editable, type } = _decorator;
 
 @ccclass('cc.Collider2D')
-export class Collider2D extends Eventify(Component) {
+export class Collider2D extends Box2D3ColliderBase {
     @editable
     @tooltip('i18n:physics2d.collider.editing')
     editing = false;
@@ -80,24 +79,6 @@ export class Collider2D extends Eventify(Component) {
     }
     set density (v) {
         this._density = v;
-    }
-
-    /**
-     * @en Report `Physics2DEventType.HIT` for impacts on this collider. This is independent of
-     * the rigid body's contact listener flag. Supported by Box2D v3.
-     * @zh 为此碰撞体启用 `Physics2DEventType.HIT` 撞击事件。此设置独立于刚体的接触监听选项。
-     * Box2D v3 支持此选项。
-     */
-    @type(CCBoolean)
-    get enableHitEvents (): boolean {
-        return this._enableHitEvents;
-    }
-
-    set enableHitEvents (value: boolean) {
-        if (value === this._enableHitEvents) return;
-        if (value && this._shape) this._validateHitEvents();
-        this._enableHitEvents = value;
-        if (HAS_BOX2D_V3) this._shape?.onHitEventsChanged?.();
     }
 
     /**
@@ -144,44 +125,6 @@ export class Collider2D extends Eventify(Component) {
     set restitution (v) {
         this._restitution = v;
     }
-
-    /**
-     * @en Dimensionless resistance to rolling on this surface. Zero disables it.
-     * Call apply() after changing it at runtime. Requires Box2D v3.
-     * @zh 此表面的无量纲滚动阻力。零表示关闭。运行时修改后调用 apply()，要求使用 Box2D v3。
-     */
-    @serializable
-    @type(CCFloat)
-    rollingResistance = 0;
-
-    /**
-     * @en Conveyor speed in meters per second along the Box2D contact tangent. A positive
-     * value pushes to the right on an upward-facing floor. The solver adds the two surfaces'
-     * speeds. Call apply() after changing it at runtime. Requires Box2D v3.
-     * @zh 沿 Box2D 接触切线的传送带速度，单位为米每秒。朝上的平地使用正值时向右推动物体。
-     * 求解器将接触的两个表面速度相加。
-     * 运行时修改后调用 apply()，要求使用 Box2D v3。
-     */
-    @serializable
-    @type(CCFloat)
-    tangentSpeed = 0;
-
-    /**
-     * @en Friction combine mode. Call apply() after changing it at runtime. Requires Box2D v3.
-     * @zh 摩擦合并方式。运行时修改后调用 apply()，要求使用 Box2D v3。
-     */
-    @serializable
-    @type(EPhysicsMaterialCombine2D)
-    frictionCombine = EPhysicsMaterialCombine2D.Default;
-
-    /**
-     * @en Restitution combine mode. Call apply() after changing it at runtime. Requires Box2D v3.
-     * @zh 反弹合并方式。运行时修改后调用 apply()，要求使用 Box2D v3。
-     */
-    @serializable
-    @type(EPhysicsMaterialCombine2D)
-    restitutionCombine = EPhysicsMaterialCombine2D.Default;
-
     /**
      * @en Position offset
      * @zh 位置偏移量
@@ -212,11 +155,11 @@ export class Collider2D extends Eventify(Component) {
      * @en Explicit Box2D rigid body in the same scene. A null value uses the rigid body on this node, if present.
      * The collider's authored world pose is converted into body-local geometry on assignment and on `apply()`.
      * The shape keeps this pose across disable and re-enable. Its node keeps the original hierarchy and transform.
-     * Attached boxes and polygons retain shear. Circles and capsules stay round, using the radius-axis scale.
+     * Attached boxes and polygons retain shear. Circles stay round, using the radius-axis scale.
      * @zh 显式指定同一场景中的 Box2D 刚体。为空则使用当前节点上的刚体。
      * 赋值和调用 `apply()` 时，将此碰撞体节点的世界姿态换算为目标刚体的局部几何。
      * 之后形状随刚体移动，禁用后重新启用会保留绑定姿态。碰撞体节点沿用原有层级与变换。
-     * 绑定的盒形和多边形保留剪切变换。圆形和胶囊按半径方向的缩放计算半径，圆弧保持圆形。
+     * 绑定的盒形和多边形保留剪切变换。圆形按半径方向的缩放计算半径。
      */
     @type(RigidBody2D)
     get attachedRigidBody (): RigidBody2D | null {
@@ -227,7 +170,7 @@ export class Collider2D extends Eventify(Component) {
         if (value === this._attachedRigidBody) return;
         this._validateAttachment(value);
         if (this._shape) {
-            this._validateSurfaceMaterial();
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._attachedRigidBody?._removeAttachedCollider(this);
         }
         this._attachedRigidBody = value;
@@ -261,8 +204,7 @@ export class Collider2D extends Eventify(Component) {
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
             this._validateAttachment(this._attachedRigidBody);
-            this._validateSurfaceMaterial();
-            if (this._enableHitEvents) this._validateHitEvents();
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._shape = (HAS_BOX2D_V3 && this[createShapeKey]?.()) || createShape(this.TYPE);
             this._shape.initialize(this);
             this._attachedRigidBody?._addAttachedCollider(this);
@@ -277,7 +219,7 @@ export class Collider2D extends Eventify(Component) {
 
     protected onEnable (): void {
         if (this._shape) {
-            this._validateSurfaceMaterial();
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._shape.onEnable!();
         }
     }
@@ -303,35 +245,8 @@ export class Collider2D extends Eventify(Component) {
      */
     apply (): void {
         if (this._shape && this._shape.apply) {
-            this._validateSurfaceMaterial();
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._shape.apply();
-        }
-    }
-
-    private _validateHitEvents (): void {
-        if (!PhysicsSystem2D.instance.supportsHitEvents) {
-            throw new Error('Collider2D.enableHitEvents requires the Box2D v3 backend.');
-        }
-    }
-
-    private _validateSurfaceMaterial (): void {
-        const { rollingResistance, tangentSpeed, frictionCombine, restitutionCombine } = this;
-        if (rollingResistance === 0 && tangentSpeed === 0
-            && frictionCombine === EPhysicsMaterialCombine2D.Default && restitutionCombine === EPhysicsMaterialCombine2D.Default) {
-            return;
-        }
-        if (!HAS_BOX2D_V3 || !PhysicsSystem2D.instance.supportsSurfaceMaterial) {
-            throw new Error('Advanced Collider2D surface material settings require the Box2D v3 backend.');
-        }
-        if (!Number.isFinite(rollingResistance) || rollingResistance < 0 || !Number.isFinite(Math.fround(rollingResistance))) {
-            throw new RangeError('Collider2D.rollingResistance must be finite and non-negative.');
-        }
-        if (!Number.isFinite(tangentSpeed) || !Number.isFinite(Math.fround(tangentSpeed))) {
-            throw new RangeError('Collider2D.tangentSpeed must be finite.');
-        }
-        if (![frictionCombine, restitutionCombine].every((mode) => Number.isInteger(mode)
-            && mode >= EPhysicsMaterialCombine2D.Default && mode <= EPhysicsMaterialCombine2D.Maximum)) {
-            throw new RangeError('Collider2D material combine modes must be EPhysicsMaterialCombine2D values.');
         }
     }
 
@@ -363,8 +278,6 @@ export class Collider2D extends Eventify(Component) {
     protected _density = 1.0;
     @serializable
     protected _sensor = false;
-    @serializable
-    protected _enableHitEvents = false;
     @serializable
     protected _friction = 0.2;
     @serializable

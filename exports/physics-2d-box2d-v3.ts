@@ -25,3 +25,5 @@
 
 export { Physics2DEventType } from '../cocos/physics-2d/box2d-v3/contact';
 export { waitForBox2D3 as loadWasmModuleBox2DV3 } from '../cocos/physics-2d/box2d-v3/instantiate';
+export { Box2D3, Box2D3BodyOptions, Box2D3ColliderOptions, Box2D3JointOptions } from '../cocos/physics-2d/framework/box2d-v3-options';
+export { EPhysicsMaterialCombine2D } from '../cocos/physics-2d/framework/box2d-v3-material';

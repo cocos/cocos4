@@ -35,6 +35,11 @@ export const Physics2DEventType = {
      * @zh 撞击后由碰撞体和 PhysicsSystem2D 派发，参数为 (self, other, hit)。
      */
     HIT: 'hit',
+    /**
+     * @en Emitted on Box2D3.joint(joint) and PhysicsSystem2D after a joint breaks.
+     * @zh 关节断裂后，由 Box2D3.joint(joint) 和 PhysicsSystem2D 派发，参数为已禁用的关节。
+     */
+    JOINT_BREAK: 'joint-break',
 } as const;
 
 export interface Box2D3ContactMaterial {

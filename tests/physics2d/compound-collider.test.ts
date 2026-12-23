@@ -1,3 +1,4 @@
+import { Box2D3 } from '../../exports/physics-2d-box2d-v3';
 import { Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
 import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
@@ -263,7 +264,7 @@ describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (bac
         const next = addNode(120, 0).addComponent(RigidBody2D);
         const part = addNode(24, 0).addComponent(BoxCollider2D);
         part.attachedRigidBody = owner;
-        part.rollingResistance = -1;
+        Box2D3.collider(part).rollingResistance = -1;
 
         expect(() => { part.attachedRigidBody = next; }).toThrow();
         expect(part.attachedRigidBody === owner).toBe(true);

@@ -30,7 +30,8 @@ import { ECapsuleDirection2D, PhysicsGroup2D, PhysicsSystem2D, PHYSICS_2D_PTM_RA
 import type { BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Collider2D, PolygonCollider2D } from '../framework';
 import { ConvexPartition } from '../framework/utils/polygon-partition';
 import { AttachedColliderPose } from '../framework/utils/attached-collider-pose';
-import type { IBaseShape, IBoxShape, ICircleShape, IPolygonShape } from '../spec/i-physics-shape';
+import type { IBox2D3Shape } from '../spec/i-box2d-v3';
+import type { IBoxShape, ICircleShape, IPolygonShape } from '../spec/i-physics-shape';
 import type { Box2D3World } from './physics-world';
 import { Box2D3RigidBody, nodeAngle } from './rigid-body';
 import { boxAngleInRadians } from '../framework/utils/box-collider-geometry';
@@ -40,7 +41,7 @@ const MAX_POLYGON_VERTICES = 8;
 const bodyPoint = new Vec2();
 type ShapeMaterial = [density: number, friction: number, restitution: number, sensor: number, category: number, mask: number];
 
-export abstract class Box2D3Shape implements IBaseShape {
+export abstract class Box2D3Shape implements IBox2D3Shape {
     protected _world!: Box2D3World;
     protected _body = 0;
     protected _attachedPose: AttachedColliderPose | null = null;
@@ -57,6 +58,7 @@ export abstract class Box2D3Shape implements IBaseShape {
 
     initialize (component: Collider2D): void {
         this._component = component;
+        component._box2dV3._owner = component;
         this._world = PhysicsSystem2D.instance.physicsWorld as Box2D3World;
     }
 
@@ -161,7 +163,7 @@ export abstract class Box2D3Shape implements IBaseShape {
     }
 
     private _applyHitEvents (): void {
-        const enabled = Number(this._component.enableHitEvents);
+        const enabled = Number(this._component._box2dV3.enableHitEvents);
         for (const id of this._shapes) this._world.api.b2v3_shapeEnableHitEvents(id, enabled);
     }
 
@@ -179,9 +181,9 @@ export abstract class Box2D3Shape implements IBaseShape {
     protected _addShape (id: number): void {
         if (id) {
             this._shapes.push(id);
-            if (this._component.enableHitEvents) this._world.api.b2v3_shapeEnableHitEvents(id, 1);
+            if (this._component._box2dV3.enableHitEvents) this._world.api.b2v3_shapeEnableHitEvents(id, 1);
             this._world.addShape(id, this);
-            const { rollingResistance, tangentSpeed, frictionCombine, restitutionCombine } = this._component;
+            const { rollingResistance, tangentSpeed, frictionCombine, restitutionCombine } = this._component._box2dV3;
             if (rollingResistance || tangentSpeed || frictionCombine || restitutionCombine) {
                 this._world.api.b2v3_shapeSetMaterial(id, rollingResistance, tangentSpeed, frictionCombine, restitutionCombine);
             }

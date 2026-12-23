@@ -29,7 +29,6 @@ import { Joint2D, RigidBody2D } from '../framework';
 export interface IJoint2D extends ILifecycle {
     readonly impl: any;
     apply (): void;
-    setBreakThresholds? (): void;
     initialize (v: Joint2D): void;
     onEnable? (): void;
     onDisable? (): void;
