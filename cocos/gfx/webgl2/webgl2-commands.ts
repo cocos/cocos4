@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { BYTEDANCE } from 'internal:constants';
 import { systemInfo } from 'pal/system-info';
 import {
     BufferUsageBit, ColorMask, CullMode, DynamicStateFlagBit, Filter, Format, TextureType, Type, FormatInfo,
@@ -3338,12 +3339,16 @@ export function WebGL2CmdFuncBlitTexture (
         );
     }
 
-    // Detach depth here so ordinary color blits need no extra GL calls.
     if (depthBlit) {
         gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, WebGLConstants.RENDERBUFFER, null);
         if (!isSwapchain) {
             gl.framebufferRenderbuffer(WebGLConstants.DRAW_FRAMEBUFFER, dstAttachment, WebGLConstants.RENDERBUFFER, null);
         }
+    } else if (BYTEDANCE && src.samples > SampleCount.X1 && !isSwapchain && dst.glTexture) {
+        // On ByteDance, reusing the blit FBOs for depth can corrupt the
+        // resolved color. Detach both color attachments before reuse.
+        gl.framebufferTexture2D(WebGLConstants.DRAW_FRAMEBUFFER, dstAttachment, dst.glTarget, null, 0);
+        gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, WebGLConstants.RENDERBUFFER, null);
     }
 
     // restore fbo state
