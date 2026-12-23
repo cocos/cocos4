@@ -64,6 +64,9 @@ export abstract class Shader extends GFXObject {
         super(ObjectType.SHADER);
     }
 
+    /** @engineInternal Resolve deferred shader compilation before committing to an optional pass. */
+    public ensureCompiled (): boolean { return true; }
+
     public abstract initialize (info: Readonly<ShaderInfo>): void;
 
     public abstract destroy (): void;

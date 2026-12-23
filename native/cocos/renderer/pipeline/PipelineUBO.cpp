@@ -23,6 +23,7 @@
 ****************************************************************************/
 
 #include "PipelineUBO.h"
+#include <algorithm>
 #include "GlobalDescriptorSetManager.h"
 #include "PipelineSceneData.h"
 #include "RenderPipeline.h"
@@ -516,19 +517,41 @@ void PipelineUBO::updateGlobalUBO(const scene::Camera *camera) {
     globalDSManager->update();
 }
 
+namespace {
+void applyOutputViewport(float *view, const RenderPipeline::CameraScale &scale) {
+    const auto &area = scale.area;
+    view[UBOCamera::SCREEN_SCALE_OFFSET] = view[UBOCamera::SCREEN_SCALE_OFFSET + 1] = scale.factor;
+    view[UBOCamera::SCREEN_SCALE_OFFSET + 2] = view[UBOCamera::SCREEN_SCALE_OFFSET + 3] = 1.F / scale.factor;
+    view[UBOCamera::GLOBAL_VIEW_PORT_OFFSET] = static_cast<float>(area.x);
+    view[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 1] = static_cast<float>(area.y);
+    view[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 2] = static_cast<float>(area.width);
+    view[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 3] = static_cast<float>(area.height);
+}
+} // namespace
+
 void PipelineUBO::updateCameraUBO(const scene::Camera *camera) {
     updateCameraUBO(camera, camera->getScene());
 }
 
 void PipelineUBO::updateCameraUBO(const scene::Camera *camera, const scene::RenderScene *scene) {
     auto *const cmdBuffer = _pipeline->getCommandBuffers()[0];
-    updateCameraUBOView(_pipeline, _cameraUBOs.data(), camera, scene);
+    // Reflection probes replace and restore the currently bound dynamic slot.
+    auto *view = _cameraUBOs.data() + _currentCameraUBOOffset / sizeof(float);
+    updateCameraUBOView(_pipeline, view, camera, scene);
+    const auto &scale = _pipeline->getCameraScale(camera);
+    if (!_outputCameraOffset && scale.hasOutputViewport()) {
+        applyOutputViewport(view, scale);
+    }
     cmdBuffer->updateBuffer(_cameraBuffer, _cameraUBOs.data());
 }
 
-void PipelineUBO::updateMultiCameraUBO(GlobalDSManager *globalDSMgr, const ccstd::vector<scene::Camera *> &cameras) {
+void PipelineUBO::updateMultiCameraUBO(GlobalDSManager *globalDSMgr, const ccstd::vector<scene::Camera *> &cameras, bool deferred) {
     const auto cameraCount = cameras.size();
-    const auto totalUboSize = static_cast<uint32_t>(_alignedCameraUBOSize * cameraCount);
+    // Keep the original camera viewport for the G-buffer and deferred lighting.
+    const bool separateOutput = deferred && _pipeline->hasScaledCameras();
+    const auto cameraBytes = static_cast<uint32_t>(_alignedCameraUBOSize * cameraCount);
+    _outputCameraOffset = separateOutput ? cameraBytes : 0;
+    const auto totalUboSize = cameraBytes + _outputCameraOffset;
 
     if (_cameraBuffer->getSize() < totalUboSize) {
         _cameraBuffer->resize(totalUboSize);
@@ -550,7 +573,17 @@ void PipelineUBO::updateMultiCameraUBO(GlobalDSManager *globalDSMgr, const ccstd
     for (uint32_t cameraIdx = 0; cameraIdx < cameraCount; ++cameraIdx) {
         const auto *camera = cameras[cameraIdx];
         const auto offset = cameraIdx * _alignedCameraUBOSize / sizeof(float);
-        PipelineUBO::updateCameraUBOView(_pipeline, &_cameraUBOs[offset], camera);
+        auto *view = &_cameraUBOs[offset];
+        PipelineUBO::updateCameraUBOView(_pipeline, view, camera);
+        const auto &scale = _pipeline->getCameraScale(camera);
+        if (scale.hasOutputViewport()) {
+            if (separateOutput) {
+                auto *output = view + _outputCameraOffset / sizeof(float);
+                std::copy_n(view, UBOCamera::COUNT, output);
+                view = output;
+            }
+            applyOutputViewport(view, scale);
+        }
     }
     _cameraBuffer->update(_cameraUBOs.data());
 
