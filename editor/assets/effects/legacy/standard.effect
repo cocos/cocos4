@@ -450,7 +450,7 @@ CCProgram shadow-caster-fs %{
     highp float clipDepth = v_clip_depth.x / v_clip_depth.y * 0.5 + 0.5;
     // spot use linear
     #if CC_SHADOWMAP_USE_LINEAR_DEPTH
-      if (IS_SPOT_LIGHT(cc_shadowLPNNInfo.x)) {
+      if (IS_SPOT_LIGHT(cc_shadowLPNLInfo.x)) {
         clipDepth = CCGetLinearDepth(v_worldPos.xyz);
       }
     #endif
@@ -460,10 +460,10 @@ CCProgram shadow-caster-fs %{
     gl_FragDepth = gl_FragCoord.z;
     if (CCIsOmniLightShadow()) {
       vec3 p = (cc_matLightView * vec4(v_worldPos.xyz, 1.0)).xyz;
-      float hemisphere = cc_shadowLPNNInfo.w < 0.5 ? 1.0 : -1.0;
+      float hemisphere = cc_shadowLPNLInfo.w < 0.5 ? 1.0 : -1.0;
       float distanceToLight = length(p);
       if (hemisphere * p.z < 0.0 || distanceToLight <= cc_shadowNFLSInfo.x || distanceToLight >= cc_shadowNFLSInfo.y) discard;
-      clipDepth = distanceToLight / cc_shadowNFLSInfo.y;
+      clipDepth = distanceToLight * cc_shadowProjInfo.y;
       gl_FragDepth = clipDepth;
     }
   #endif

@@ -297,7 +297,7 @@ layout(set = 0, binding = 2) uniform CCShadow {
   highp vec4 cc_shadowProjInfo;
   mediump vec4 cc_shadowNFLSInfo;
   mediump vec4 cc_shadowWHPBInfo;
-  mediump vec4 cc_shadowLPNNInfo;
+  mediump vec4 cc_shadowLPNLInfo;
   lowp vec4 cc_shadowColor;
   mediump vec4 cc_planarNDInfo;
 };
@@ -343,7 +343,7 @@ float CCGetLinearDepth(vec3 worldPos) {
 }
 #if CC_RECEIVE_SHADOW
   layout(set = 0, binding = 4) uniform highp sampler2D cc_shadowMap;
-  layout(set = 0, binding = 6) uniform highp sampler2D cc_spotShadowMap;
+  layout(set = 0, binding = 6) uniform highp sampler2D cc_punctualLightShadowMap;
     highp float unpackHighpData (float mainPart, float modPart) {
       highp float data = mainPart;
       return data + modPart;
@@ -700,28 +700,28 @@ float CCGetLinearDepth(vec3 worldPos) {
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorHard(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorHard(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCGetSpotLightShadowFactorSoft (vec4 shadowPosWithDepthBias, vec3 worldPos) {
 	  vec3 shadowNDCPos;
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorSoft(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorSoft(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCGetSpotLightShadowFactorSoft3X (vec4 shadowPosWithDepthBias, vec3 worldPos) {
 	  vec3 shadowNDCPos;
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorSoft3X(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorSoft3X(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCGetSpotLightShadowFactorSoft5X (vec4 shadowPosWithDepthBias, vec3 worldPos) {
 	  vec3 shadowNDCPos;
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {
 		  return 1.0;
 	  }
-    return NativePCFShadowFactorSoft5X(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy);
+    return NativePCFShadowFactorSoft5X(shadowNDCPos, cc_punctualLightShadowMap, cc_shadowWHPBInfo.xy);
   }
   float CCSpotShadowFactorBase(out vec4 shadowNDCPosWithBias, vec4 shadowPos, vec3 worldPos, vec2 shadowBias)
   {
@@ -1077,7 +1077,7 @@ vec4 CCStandardShadingBase (StandardSurface s, vec4 shadowPos) {
   float shadow = 1.0;
   #if CC_RECEIVE_SHADOW && CC_SHADOW_TYPE == 2
     if (NL > 0.0 && cc_mainLitDir.w > 0.0) {
-      if (cc_shadowLPNNInfo.w > 0.0) {
+      if (cc_shadowLPNLInfo.w > 0.0) {
         #if CC_DIR_LIGHT_SHADOW_TYPE == 2
           shadow = CCCSMFactorBase(position, N, s.shadowBias);
         #endif

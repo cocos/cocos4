@@ -1,4 +1,3 @@
-import { isOmniLight } from '../../shadow/dual-paraboloid';
 import { Light, Camera } from '../../../render-scene/scene';
 
 import { buildShadowPasses, getCameraUniqueID } from '../../custom/define';
@@ -12,10 +11,6 @@ export class ShadowPass extends BasePass {
     mainLightShadows: string[] = [];
     spotLightShadows: string[] = [];
     shadowLights: Light[] = [];
-
-    public getLocalShadowSampler (index: number): string {
-        return isOmniLight(this.shadowLights[index]) ? 'cc_omniLightShadowMap' : 'cc_spotShadowMap';
-    }
 
     public render (camera: Camera, ppl: Pipeline): void {
         passContext.shadowPass = this;

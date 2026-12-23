@@ -29,6 +29,13 @@ testEffect.each(['builtin-standard', 'builtin-toon', 'builtin-terrain', 'legacy/
         expect(caster).toBeDefined();
         expect(caster.glsl3.frag).toContain('gl_FragDepth');
         expect(caster.glsl1.frag).not.toContain('gl_FragDepth');
+        if (name === 'builtin-standard') {
+            const receiver = effect.shaders.find(shader => shader.glsl3.frag.includes('CCOmniLightShadowFactor'));
+            const globals = receiver.builtins.globals.samplerTextures.map(sampler => sampler.name);
+            expect(globals.filter(name => name.endsWith('ShadowMap'))).toEqual(['cc_punctualLightShadowMap']);
+            const shadowBlock = receiver.descriptors.flatMap(set => set.blocks).find(block => block.name === 'CCShadow');
+            expect(shadowBlock.members.map(member => member.name)).toContain('cc_shadowLPNLInfo');
+        }
         if (process.env.COCOS_SHADOW_TEST_OUTPUT) {
             fs.writeFileSync(path.join(os.tmpdir(), `dpsm-${name.replace(/\//g, '-')}.json`), JSON.stringify(effect));
         }

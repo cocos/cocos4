@@ -29,7 +29,7 @@ import { ForwardFlow } from './forward-flow';
 import { RenderTextureConfig } from '../pipeline-serialization';
 import { ShadowFlow } from '../shadow/shadow-flow';
 import { UBOGlobal, UBOShadow, UBOCamera, UNIFORM_SHADOWMAP_BINDING,
-    UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture } from '../define';
+    UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture } from '../define';
 import { Swapchain, RenderPass } from '../../gfx';
 import { Camera } from '../../render-scene/scene';
 import { errorID, log } from '../../core/platform/debug';
@@ -140,10 +140,8 @@ export class ForwardPipeline extends RenderPipeline {
         const shadowMapSampler = this.globalDSManager.pointSampler;
         descriptorSet.bindSampler(UNIFORM_SHADOWMAP_BINDING, shadowMapSampler);
         descriptorSet.bindTexture(UNIFORM_SHADOWMAP_BINDING, getDefaultShadowTexture(this.device));
-        descriptorSet.bindSampler(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, shadowMapSampler);
-        descriptorSet.bindSampler(UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, shadowMapSampler);
-        descriptorSet.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this.device));
-        descriptorSet.bindTexture(UNIFORM_OMNI_LIGHT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this.device));
+        descriptorSet.bindSampler(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, shadowMapSampler);
+        descriptorSet.bindTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this.device));
 
         descriptorSet.update();
 
@@ -158,7 +156,7 @@ export class ForwardPipeline extends RenderPipeline {
             descriptorSet.getBuffer(UBOCamera.BINDING).destroy();
 
             descriptorSet.getTexture(UNIFORM_SHADOWMAP_BINDING).destroy();
-            descriptorSet.getTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING).destroy();
+            descriptorSet.getTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING).destroy();
         }
     }
 }

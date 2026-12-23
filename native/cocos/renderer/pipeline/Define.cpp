@@ -155,7 +155,7 @@ const gfx::UniformBlock UBOShadow::LAYOUT = {
         {"cc_shadowProjInfo", gfx::Type::FLOAT4, 1},
         {"cc_shadowNFLSInfo", gfx::Type::FLOAT4, 1},
         {"cc_shadowWHPBInfo", gfx::Type::FLOAT4, 1},
-        {"cc_shadowLPNNInfo", gfx::Type::FLOAT4, 1},
+        {"cc_shadowLPNLInfo", gfx::Type::FLOAT4, 1},
         {"cc_shadowColor", gfx::Type::FLOAT4, 1},
         {"cc_planarNDInfo", gfx::Type::FLOAT4, 1},
     },
@@ -409,37 +409,21 @@ const gfx::UniformSamplerTexture ENVIRONMENT::LAYOUT = {
     1,
 };
 
-const ccstd::string SPOTSHADOWMAP::NAME = "cc_spotShadowMap";
-const gfx::DescriptorSetLayoutBinding SPOTSHADOWMAP::DESCRIPTOR = {
-    SPOTSHADOWMAP::BINDING,
+const ccstd::string PUNCTUALLIGHTSHADOWMAP::NAME = "cc_punctualLightShadowMap";
+const gfx::DescriptorSetLayoutBinding PUNCTUALLIGHTSHADOWMAP::DESCRIPTOR = {
+    PUNCTUALLIGHTSHADOWMAP::BINDING,
     gfx::DescriptorType::SAMPLER_TEXTURE,
     1,
     gfx::ShaderStageFlagBit::FRAGMENT,
     {},
 };
-const gfx::UniformSamplerTexture SPOTSHADOWMAP::LAYOUT = {
+const gfx::UniformSamplerTexture PUNCTUALLIGHTSHADOWMAP::LAYOUT = {
     globalSet,
-    SPOTSHADOWMAP::BINDING,
-    SPOTSHADOWMAP::NAME,
+    PUNCTUALLIGHTSHADOWMAP::BINDING,
+    PUNCTUALLIGHTSHADOWMAP::NAME,
     gfx::Type::SAMPLER2D,
     1,
 };
-const ccstd::string OMNILIGHTSHADOWMAP::NAME = "cc_omniLightShadowMap";
-const gfx::DescriptorSetLayoutBinding OMNILIGHTSHADOWMAP::DESCRIPTOR = {
-    OMNILIGHTSHADOWMAP::BINDING,
-    gfx::DescriptorType::SAMPLER_TEXTURE,
-    1,
-    gfx::ShaderStageFlagBit::FRAGMENT,
-    {},
-};
-const gfx::UniformSamplerTexture OMNILIGHTSHADOWMAP::LAYOUT = {
-    globalSet,
-    OMNILIGHTSHADOWMAP::BINDING,
-    OMNILIGHTSHADOWMAP::NAME,
-    gfx::Type::SAMPLER2D,
-    1,
-};
-
 const ccstd::string DIFFUSEMAP::NAME = "cc_diffuseMap";
 const gfx::DescriptorSetLayoutBinding DIFFUSEMAP::DESCRIPTOR = {
     DIFFUSEMAP::BINDING,

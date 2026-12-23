@@ -119,8 +119,7 @@ void ShadowFlow::render(scene::Camera *camera) {
 
     if (shadowInfo->isShadowMapDirty()) {
         _pipeline->getGlobalDSManager()->bindTexture(SHADOWMAP::BINDING, nullptr);
-        _pipeline->getGlobalDSManager()->bindTexture(SPOTSHADOWMAP::BINDING, nullptr);
-        _pipeline->getGlobalDSManager()->bindTexture(OMNILIGHTSHADOWMAP::BINDING, nullptr);
+        _pipeline->getGlobalDSManager()->bindTexture(PUNCTUALLIGHTSHADOWMAP::BINDING, nullptr);
     }
 
     const auto &shadowFramebufferMap = sceneData->getShadowFramebufferMap();
@@ -258,10 +257,8 @@ void ShadowFlow::resizeShadowMap(const scene::Light *light, gfx::DescriptorSet *
             break;
         case scene::LightType::SPHERE:
         case scene::LightType::POINT:
-            ds->bindTexture(OMNILIGHTSHADOWMAP::BINDING, colorTexture);
-            break;
         case scene::LightType::SPOT:
-            ds->bindTexture(SPOTSHADOWMAP::BINDING, colorTexture);
+            ds->bindTexture(PUNCTUALLIGHTSHADOWMAP::BINDING, colorTexture);
             break;
         default:
             break;
@@ -365,8 +362,7 @@ void ShadowFlow::initShadowFrameBuffer(const RenderPipeline *pipeline, const sce
 void ShadowFlow::destroy() {
     if (_pipeline != nullptr && _pipeline->getGlobalDSManager() != nullptr) {
         _pipeline->getGlobalDSManager()->bindTexture(SHADOWMAP::BINDING, nullptr);
-        _pipeline->getGlobalDSManager()->bindTexture(SPOTSHADOWMAP::BINDING, nullptr);
-        _pipeline->getGlobalDSManager()->bindTexture(OMNILIGHTSHADOWMAP::BINDING, nullptr);
+        _pipeline->getGlobalDSManager()->bindTexture(PUNCTUALLIGHTSHADOWMAP::BINDING, nullptr);
     }
 
     _renderPass = nullptr;

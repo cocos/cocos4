@@ -59,17 +59,11 @@ export function setTextureUBOView (setter: WebSetter, cfg: Readonly<PipelineScen
     if (!setter.hasTexture('cc_shadowMap')) {
         setter.setTexture('cc_shadowMap', pipeline.defaultShadowTexture as Texture);
     }
-    if (!setter.hasSampler('cc_spotShadowMap')) {
-        setter.setSampler('cc_spotShadowMap', pipeline.defaultSampler as Sampler);
+    if (!setter.hasSampler('cc_punctualLightShadowMap')) {
+        setter.setSampler('cc_punctualLightShadowMap', pipeline.defaultSampler as Sampler);
     }
-    if (!setter.hasTexture('cc_spotShadowMap')) {
-        setter.setTexture('cc_spotShadowMap', pipeline.defaultShadowTexture as Texture);
-    }
-    if (!setter.hasSampler('cc_omniLightShadowMap')) {
-        setter.setSampler('cc_omniLightShadowMap', pipeline.defaultSampler as Sampler);
-    }
-    if (!setter.hasTexture('cc_omniLightShadowMap')) {
-        setter.setTexture('cc_omniLightShadowMap', pipeline.defaultShadowTexture as Texture);
+    if (!setter.hasTexture('cc_punctualLightShadowMap')) {
+        setter.setTexture('cc_punctualLightShadowMap', pipeline.defaultShadowTexture as Texture);
     }
 }
 
@@ -339,7 +333,7 @@ export function setShadowUBOLightView (
                         levelCount = 1;
                     }
                     _uboVec.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, 0);
-                    setter.setVec4('cc_shadowLPNNInfo', _uboVec);
+                    setter.setVec4('cc_shadowLPNLInfo', _uboVec);
                 } else {
                     const layer = csmLayers.layers[csmLevel];
                     matShadowView = layer.matShadowView;
@@ -359,7 +353,7 @@ export function setShadowUBOLightView (
                 _uboVec.set(near, far, 0, 1.0 - mainLight.shadowSaturation);
                 setter.setVec4('cc_shadowNFLSInfo', _uboVec);
                 _uboVec.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, levelCount);
-                setter.setVec4('cc_shadowLPNNInfo', _uboVec);
+                setter.setVec4('cc_shadowLPNLInfo', _uboVec);
                 _uboVec.set(shadowInfo.size.x, shadowInfo.size.y, mainLight.shadowPcf, mainLight.shadowBias);
                 setter.setVec4('cc_shadowWHPBInfo', _uboVec);
             }
@@ -392,7 +386,7 @@ export function setShadowUBOLightView (
             _uboVec.set(shadowInfo.size.x, shadowInfo.size.y, spotLight.shadowPcf, spotLight.shadowBias);
             setter.setVec4('cc_shadowWHPBInfo', _uboVec);
             _uboVec.set(LightType.SPOT, packing, spotLight.shadowNormalBias, 0.0);
-            setter.setVec4('cc_shadowLPNNInfo', _uboVec);
+            setter.setVec4('cc_shadowLPNLInfo', _uboVec);
             _uboVec.set(matShadowProj.m10, matShadowProj.m14, matShadowProj.m11, matShadowProj.m15);
             setter.setVec4('cc_shadowProjDepthInfo', _uboVec);
             _uboVec.set(matShadowInvProj.m10, matShadowInvProj.m14, matShadowInvProj.m11, matShadowInvProj.m15);
@@ -413,7 +407,7 @@ export function setShadowUBOLightView (
         for (const [name, offset] of [
             ['cc_shadowNFLSInfo', UBOShadowEnum.SHADOW_NEAR_FAR_LINEAR_SATURATION_INFO_OFFSET],
             ['cc_shadowWHPBInfo', UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET],
-            ['cc_shadowLPNNInfo', UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET],
+            ['cc_shadowLPNLInfo', UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET],
             ['cc_shadowProjInfo', UBOShadowEnum.SHADOW_PROJ_INFO_OFFSET],
         ] as const) {
             Vec4.fromArray(_uboVec, data, offset);
@@ -471,7 +465,7 @@ export function setShadowUBOView (setter: WebSetter, camera: Camera | null, layo
                     _uboVec.set(near, far, 0, 1.0 - mainLight.shadowSaturation);
                     setter.setVec4('cc_shadowNFLSInfo', _uboVec);
                     _uboVec.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, 0);
-                    setter.setVec4('cc_shadowLPNNInfo', _uboVec);
+                    setter.setVec4('cc_shadowLPNLInfo', _uboVec);
                 } else {
                     const layerThreshold = getPCFRadius(shadowInfo, mainLight);
                     for (let i = 0; i < mainLight.csmLevel; i++) {
@@ -501,7 +495,7 @@ export function setShadowUBOView (setter: WebSetter, camera: Camera | null, layo
                     _uboVec.set(0.1, mainLight.shadowDistance, 0, 1.0 - mainLight.shadowSaturation);
                     setter.setVec4('cc_shadowNFLSInfo', _uboVec);
                     _uboVec.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, mainLight.csmLevel);
-                    setter.setVec4('cc_shadowLPNNInfo', _uboVec);
+                    setter.setVec4('cc_shadowLPNLInfo', _uboVec);
                 }
                 _uboVec.set(shadowInfo.size.x, shadowInfo.size.y, mainLight.shadowPcf, mainLight.shadowBias);
                 setter.setVec4('cc_shadowWHPBInfo', _uboVec);

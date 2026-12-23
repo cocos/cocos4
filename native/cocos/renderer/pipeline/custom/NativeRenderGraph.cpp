@@ -776,6 +776,12 @@ void NativeSceneBuilder::useLightFrustum(
             setBuiltinSpotLightFrustumConstants(
                 dynamic_cast<const scene::SpotLight *>(light.get()));
         } break;
+        case scene::LightType::SPHERE:
+        case scene::LightType::POINT: {
+            auto &data = renderGraph->getData(nodeID);
+            setShadowUBOLightView(pipelineRuntime->getDevice(), *layoutGraph,
+                                  *pipelineRuntime->getPipelineSceneData(), nullptr, *light, csmLevel, data);
+        } break;
         default:
             // noop
             break;

@@ -79,10 +79,14 @@ describe('Double Parabolic Shadow', () => {
         light.shadowNormalBias = 0.1;
         const data = new Float32Array(UBOShadowEnum.COUNT);
         updateOmniLightShadowUBO(data, light, 1, 256, 256, cclegacy.director.root.device);
-        expect(data[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 1]).toBe(supportsR32FloatTexture(cclegacy.director.root.device) ? 0 : 1);
+        expect(data[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 1]).toBe(supportsR32FloatTexture(cclegacy.director.root.device) ? 0 : 1);
+        const proj = UBOShadowEnum.SHADOW_PROJ_INFO_OFFSET;
+        expect(data[proj + 1]).toBeCloseTo(1 / light.range, 6);
+        expect(data[proj + 2]).toBe(1 / 512);
+        expect(data[proj + 3]).toBe(1 / 256);
         const view = UBOShadowEnum.MAT_LIGHT_VIEW_OFFSET;
         expect(Array.from(data.slice(view + 12, view + 15))).toEqual([-3, -5, -7]);
-        expect(data[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 3]).toBe(1);
+        expect(data[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 3]).toBe(1);
         expect(data[UBOShadowEnum.SHADOW_NEAR_FAR_LINEAR_SATURATION_INFO_OFFSET + 1]).toBe(20);
         expect(Array.from(data.slice(UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET,
             UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 3))).toEqual([512, 256, PCFType.SOFT_2X]);
@@ -136,7 +140,7 @@ describe('Double Parabolic Shadow', () => {
         };
         queue._updateLightDescriptorSet({ scene: { mainLight: null } }, { updateBuffer: jest.fn() });
         expect(manager.bindTexture).not.toHaveBeenCalled();
-        sets.forEach((set, i) => expect(set.bindTexture).toHaveBeenCalledWith(i === 2 ? 6 : 8, textures[i]));
+        sets.forEach((set, i) => expect(set.bindTexture).toHaveBeenCalledWith(6, textures[i]));
     });
 
     test('custom: When receiving light, exclude non-reused projection hemispheres and do not require the receiver to cast a shadow.', () => {
