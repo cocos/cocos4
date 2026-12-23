@@ -30,7 +30,7 @@ function inspect (out, features, native) {
     check('b2v3jsb', hasV3 && native);
     // Shared framework code can leak into legacy builds even if no v3 binary was emitted.
     for (const marker of [
-        'loadWasmModuleBox2DV3', 'b2v3_worldCreate', 'contactTuning', 'cc.CapsuleCollider2D',
+        'loadWasmModuleBox2DV3', 'Physics2DEventType', 'b2v3_worldCreate', 'contactTuning', 'cc.CapsuleCollider2D',
         'ECapsuleDirection2D', 'joint-break', 'setBreakThresholds', 'onHitEventsChanged', 'b2v3_bodySetTranslationLocks',
     ]) check(marker, hasV3);
 }

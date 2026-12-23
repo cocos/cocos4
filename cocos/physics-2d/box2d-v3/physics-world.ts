@@ -35,7 +35,7 @@ import type { IPhysicsWorld } from '../spec/i-physics-world';
 import { getBox2D3Api, WorldProperty } from './api';
 import type { Box2D3Buffer, Box2D3Scratch } from './api';
 import { createScratch } from './loader';
-import { Box2D3Contact } from './contact';
+import { Box2D3Contact, Physics2DEventType } from './contact';
 import type { Box2D3ContactMaterial } from './contact';
 import type { Box2D3Joint } from './joints';
 import type { Box2D3RigidBody } from './rigid-body';
@@ -354,7 +354,7 @@ export class Box2D3World implements IPhysicsWorld {
             && isValid(colliderA.node, true) && isValid(colliderB.node, true)
             && colliderA.enabledInHierarchy && colliderB.enabledInHierarchy
             && this._shapes.get(shapeA)?.isActive === true && this._shapes.get(shapeB)?.isActive === true;
-        const type = Contact2DType.HIT;
+        const type = Physics2DEventType.HIT;
         if (notifyA && collidersValid()) {
             colliderA.emit(type, colliderA, colliderB, { point: new Vec2(point), normal: new Vec2(normal), approachSpeed });
         }

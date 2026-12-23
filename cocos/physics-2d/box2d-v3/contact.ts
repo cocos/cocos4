@@ -25,6 +25,18 @@
 import { Collider2D } from '../framework';
 import type { IPhysics2DContact, IPhysics2DWorldManifold } from '../spec/i-physics-contact';
 
+/**
+ * @en Additional events available when the Box2D v3 backend is selected.
+ * @zh 选择 Box2D v3 后端时提供的扩展事件。
+ */
+export const Physics2DEventType = {
+    /**
+     * @en Emitted on a collider and PhysicsSystem2D after a hit. Arguments are (self, other, hit).
+     * @zh 撞击后由碰撞体和 PhysicsSystem2D 派发，参数为 (self, other, hit)。
+     */
+    HIT: 'hit',
+} as const;
+
 export interface Box2D3ContactMaterial {
     readonly friction: number;
     readonly restitution: number;

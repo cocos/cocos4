@@ -4,10 +4,16 @@ import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { deserialize } from '../../cocos/serialization';
 import '../../exports/physics-2d-box2d';
+import { Physics2DEventType } from '../../exports/physics-2d-box2d-v3';
 import {
     BoxCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, FixedJoint2D, Joint2D, PhysicsSystem2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
 import type { Collider2D, IPhysics2DHitEvent } from '../../exports/physics-2d-framework';
+
+test('v3 hit events leave the shared contact keys unchanged', () => {
+    expect(Physics2DEventType.HIT).toBe('hit');
+    expect(Object.keys(Contact2DType)).toEqual(['None', 'BEGIN_CONTACT', 'END_CONTACT', 'PRE_SOLVE', 'POST_SOLVE']);
+});
 
 const dt = 1 / 60;
 let scene: Scene;
@@ -108,16 +114,16 @@ test('reports one hit to each opted-in collider and dispatches physical geometry
         expect(hit.approachSpeed).toBeCloseTo(6, 2);
     });
     const worldHit = jest.fn();
-    floor.on(Contact2DType.HIT, fromFloor);
-    ball.on(Contact2DType.HIT, fromBall);
-    system.on(Contact2DType.HIT, worldHit);
+    floor.on(Physics2DEventType.HIT, fromFloor);
+    ball.on(Physics2DEventType.HIT, fromBall);
+    system.on(Physics2DEventType.HIT, worldHit);
     try {
         advance(30);
         expect(fromFloor).toHaveBeenCalledTimes(1);
         expect(fromBall).toHaveBeenCalledTimes(1);
         expect(worldHit).toHaveBeenCalledTimes(1);
     } finally {
-        system.off(Contact2DType.HIT, worldHit);
+        system.off(Physics2DEventType.HIT, worldHit);
     }
 });
 
@@ -136,8 +142,8 @@ test.each([
     ball.enableHitEvents = finalEnable;
     const spectator = jest.fn();
     const impact = jest.fn();
-    floor.on(Contact2DType.HIT, spectator);
-    ball.on(Contact2DType.HIT, impact);
+    floor.on(Physics2DEventType.HIT, spectator);
+    ball.on(Physics2DEventType.HIT, impact);
     advance(30);
     expect(spectator).not.toHaveBeenCalled();
     expect(impact).toHaveBeenCalledTimes(expectedCount);
@@ -150,14 +156,14 @@ test('does not send remaining hit notifications through a destroyed collider', (
     const worldHit = jest.fn();
     system.configureSolver({ hitEventThreshold: 2 });
     ball.enableHitEvents = true;
-    ball.on(Contact2DType.HIT, listener);
-    system.on(Contact2DType.HIT, worldHit);
+    ball.on(Physics2DEventType.HIT, listener);
+    system.on(Physics2DEventType.HIT, worldHit);
     try {
         advance(30);
         expect(listener).toHaveBeenCalledTimes(1);
         expect(worldHit).not.toHaveBeenCalled();
     } finally {
-        system.off(Contact2DType.HIT, worldHit);
+        system.off(Physics2DEventType.HIT, worldHit);
     }
 });
 
@@ -170,7 +176,7 @@ test('suppresses a hit whose collider is disabled by the preceding contact callb
     ball.enableHitEvents = true;
     ball.body!.enabledContactListener = true;
     ball.on(Contact2DType.BEGIN_CONTACT, begin);
-    ball.on(Contact2DType.HIT, hit);
+    ball.on(Physics2DEventType.HIT, hit);
     advance(30);
     expect(begin).toHaveBeenCalledTimes(1);
     expect(hit).not.toHaveBeenCalled();

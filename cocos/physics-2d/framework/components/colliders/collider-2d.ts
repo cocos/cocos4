@@ -83,9 +83,9 @@ export class Collider2D extends Eventify(Component) {
     }
 
     /**
-     * @en Report `Contact2DType.HIT` for impacts on this collider. This is independent of
+     * @en Report `Physics2DEventType.HIT` for impacts on this collider. This is independent of
      * the rigid body's contact listener flag. Supported by Box2D v3.
-     * @zh 为此碰撞体启用 `Contact2DType.HIT` 撞击事件。此设置独立于刚体的接触监听选项。
+     * @zh 为此碰撞体启用 `Physics2DEventType.HIT` 撞击事件。此设置独立于刚体的接触监听选项。
      * Box2D v3 支持此选项。
      */
     @type(CCBoolean)

@@ -231,7 +231,6 @@ export const Contact2DType = {
     END_CONTACT: 'end-contact',
     PRE_SOLVE: 'pre-solve',
     POST_SOLVE: 'post-solve',
-    HIT: 'hit',
 };
 
 /**
