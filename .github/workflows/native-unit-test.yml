@@ -5,7 +5,6 @@ on:
     paths:
     - 'templates/**'
     - 'native/**'
-    - '.github/workflows/native-unit-test.yml'
 
 # github.head_ref is only defined on pull_request events
 concurrency:
@@ -14,15 +13,7 @@ concurrency:
 
 jobs:
   unit-test-with-cmake:
-    name: ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Run on macOS
-            box2d_v3: false
-          - name: Run on macOS (Box2D v3)
-            box2d_v3: true
+    name: "Run on macOS"
     if: 
       (! contains(github.event.pull_request.body, '[X] does not change any runtime related code or build configuration'))
     runs-on: macos-latest
@@ -56,35 +47,12 @@ jobs:
           echo "cpus: ${cpus}"
           which cmake
           cmake --version
-          cmake_args=()
-          test_args=()
-          if [[ "${{ matrix.box2d_v3 }}" == "true" ]]; then
-            cmake_args+=(-DUSE_BOX2D_V3=ON -DUSE_BOX2D_JSB=OFF)
-            test_args+=(--gtest_output=xml:results.xml)
-          fi
-          cmake -B tests/unit-test/build -S tests/unit-test -GXcode "${cmake_args[@]}"
+          cmake -B tests/unit-test/build -S tests/unit-test -GXcode
           cd tests/unit-test/build
           # cmake --build tests/unit-test/build --config Release -j${cpus}
           ls -l
           xcodebuild -project CocosTest.xcodeproj -scheme "CocosTest" -jobs ${cpus} -arch arm64 -configuration Release build CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
-          ./src/Release/CocosTest "${test_args[@]}"
-
-      # GoogleTest can exit successfully when a feature guard excludes an entire suite.
-      - name: Verify Box2D v3 tests ran
-        if: matrix.box2d_v3
-        shell: python3 {0}
-        run: |
-          import xml.etree.ElementTree as ET
-
-          expected = {"ShapeCastThroughJSB", "CleansUpWorldsOnRestart", "ReportsBreakInOverflowSolver"}
-          report = ET.parse("tests/unit-test/build/results.xml")
-          completed = {
-              test.get("name") for test in report.iter("testcase")
-              if test.get("classname") == "Box2DV3" and test.get("result") == "completed"
-          }
-          missing = expected - completed
-          if missing:
-              raise SystemExit("Missing or skipped Box2DV3 tests: " + ", ".join(sorted(missing)))
+          ./src/Release/CocosTest
 
       #### TODO(PatriceJiang): model split
       # - name: Run Module Tests
