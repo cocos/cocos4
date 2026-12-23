@@ -172,6 +172,7 @@ namespace cc {
 %attribute_writeonly(cc::ICanvasRenderingContext2D, ccstd::string&, lineJoin, setLineJoin);
 %attribute_writeonly(cc::ICanvasRenderingContext2D, ccstd::string&, textAlign, setTextAlign);
 %attribute_writeonly(cc::ICanvasRenderingContext2D, ccstd::string&, textBaseline, setTextBaseline);
+%attribute_writeonly(cc::ICanvasRenderingContext2D, ccstd::string&, direction, setTextDirection);
 
 %attribute(cc::CCObject, ccstd::string&, name, getName, setName);
 %attribute(cc::CCObject, cc::CCObject::Flags, hideFlags, getHideFlags, setHideFlags);

@@ -178,6 +178,21 @@ void CanvasRenderingContext2DDelegate::setTextBaseline(TextBaseline baseline) {
     JniHelper::callObjectVoidMethod(_obj, JCLS_CANVASIMPL, "setTextBaseline", static_cast<int>(baseline));
 }
 
+void CanvasRenderingContext2DDelegate::setTextDirection(TextDirection direction) {
+    JniHelper::callObjectVoidMethod(_obj, JCLS_CANVASIMPL, "setTextDirection", static_cast<int>(direction));
+#if defined(__OHOS__)
+    // the drawing of the Java interface of OpenHarmony takes no direction
+    _textDirection = TextDirection::INHERIT;
+#else
+    // Canvas.drawText of Android follows a mark of the direction put in front of the text (CanvasRenderingContext2DImpl)
+    _textDirection = direction;
+#endif
+}
+
+CanvasRenderingContext2DDelegate::TextDirection CanvasRenderingContext2DDelegate::getTextDirection() const {
+    return _textDirection;
+}
+
 void CanvasRenderingContext2DDelegate::setFillStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     JniHelper::callObjectVoidMethod(_obj, JCLS_CANVASIMPL, "setFillStyle",
                                     static_cast<jint>(r),

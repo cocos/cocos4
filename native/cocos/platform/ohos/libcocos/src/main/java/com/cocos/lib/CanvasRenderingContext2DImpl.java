@@ -417,6 +417,15 @@ public class CanvasRenderingContext2DImpl {
         mTextBaseline = baseline;
     }
 
+    // Canvas.drawText(Paint, String, float, float) takes no direction: the text is drawn with the default one.
+    // The answer tells the engine, which then keeps marking the start of the lines by itself.
+    public void setTextDirection(int direction) {
+    }
+
+    public int getTextDirection() {
+        return 0;
+    }
+
     public void setFillStyle(int r, int g, int b, int a) {
         mFillStyleR = r;
         mFillStyleG = g;
