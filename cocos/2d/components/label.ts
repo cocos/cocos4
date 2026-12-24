@@ -505,7 +505,8 @@ export class Label extends UIRenderer {
             return;
         }
 
-        if (oldCacheMode === CacheMode.BITMAP && !(this._font instanceof BitmapFont) && this._ttfSpriteFrame) {
+        // 切到位图字体后，之前的系统文字帧仍可能占用图集，退出缓存时只解绑该帧。
+        if (oldCacheMode === CacheMode.BITMAP && this._ttfSpriteFrame?.original) {
             dynamicAtlasManager.deleteAtlasSpriteFrame(this._ttfSpriteFrame);
             this._ttfSpriteFrame._resetDynamicAtlasFrame();
         }
