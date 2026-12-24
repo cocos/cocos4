@@ -87,8 +87,10 @@ function setTextureExclusive (textureExclusive: boolean[], indexArray: Format[],
     }
 }
 
-// Alipay can omit WEBGL_depth_texture on real devices even when D24S8 textures work.
-// Check the attachment once during device initialization without assuming support for DEPTH.
+// On some devices, Alipay's WebGL1 runtime omits WEBGL_depth_texture from the extension
+// list and getExtension() returns null, even though shaders can sample D24S8 textures.
+// Relying on the extension alone disables SSR. Check framebuffer completeness once at
+// device initialization and keep the renderbuffer fallback if the check fails.
 function supportsAlipayDepthStencilTexture (gl: WebGLRenderingContext): boolean {
     const target = WebGLConstants.TEXTURE_2D;
     const fbo = WebGLConstants.FRAMEBUFFER;
@@ -394,8 +396,10 @@ export class WebGLDevice extends Device {
             formatFeatures[Format.DEPTH] |= tempFeature;
             formatFeatures[Format.DEPTH_STENCIL] |= tempFeature;
         } else if (ALIPAY && supportsAlipayDepthStencilTexture(this.gl)) {
+            // The probe covers only D24S8, so leave Format.DEPTH unchanged.
             formatFeatures[Format.DEPTH_STENCIL] |= tempFeature;
-            // Keep D24S8 sampleable even though the missing extension would select a renderbuffer.
+            // Without this flag, the missing extension still makes WebGLCmdFuncCreateTexture
+            // allocate a renderbuffer, which SSR cannot sample.
             textureExclusive[Format.DEPTH_STENCIL] = true;
         }
 
