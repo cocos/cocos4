@@ -22,7 +22,8 @@
  THE SOFTWARE.
 */
 
-import { Rect } from '../../../../core';
+import { USE_RTL_RICH_TEXT } from 'internal:constants';
+import { Color, Rect } from '../../../../core';
 import { director } from '../../../../game/director';
 import { ImageAsset, Texture2D } from '../../../../asset/assets';
 import type { SpriteFrame } from '../../../assets';
@@ -30,8 +31,15 @@ import type { Label } from '../../../components/label';
 import type { DynamicAtlasTexture } from '../../../utils/dynamic-atlas/atlas';
 import { dynamicAtlasManager as atlas } from '../../../utils/dynamic-atlas/atlas-manager';
 import type { TextProcessing } from '../text-processing';
-import { drawBitmap, Edge, inkEdges, setEmptySize } from './layout';
+import { Bitmap, drawBitmap, Edge, inkEdges, setEmptySize } from './layout';
 import { resetDirection } from './text';
+
+/** Runtime-only inputs and hit geometry for the internal paragraph renderer. */
+export interface RTLParagraphLabel extends Label {
+    _rtlFontColor: Color;
+    _rtlMaxWidth: number;
+    _rtlBitmap?: Bitmap;
+}
 
 // Only opt in on individual frames. Leave the project's global size limit and other sprites alone.
 // Budget the area of one maximum square, and leave room for a second frame and the atlas gutters.
@@ -87,19 +95,24 @@ export function clearRTL (comp: Label, autoHeight: boolean): void {
 }
 
 /** Reuse the TTF frame and its source. The page always belongs to the atlas manager. */
-export function paintRTL (comp: Label, fontFamily: string, density: number, processing: TextProcessing): void {
+export function paintRTL (comp: Label | RTLParagraphLabel, fontFamily: string, density: number, processing: TextProcessing): void {
     const trans = comp.node._getUITransformComp()!;
     const { canvas, context } = comp.assemblerData!;
     const size = Math.max(1, comp.fontSize);
-    const fixedWidth = comp.overflow ? trans.width : undefined;
+    const rich = USE_RTL_RICH_TEXT && '_rtlFontColor' in comp;
+    const color = rich ? comp._rtlFontColor : comp.color;
+    const fixedWidth = rich && comp._rtlMaxWidth > 0 ? comp._rtlMaxWidth : comp.overflow ? trans.width : undefined;
     const limit = Math.min(4096, director.root?.device.capabilities.maxTextureSize || 2048);
     const bitmap = drawBitmap(canvas, comp.string, {
         fontSize: size,
         fontFamily,
         lineHeight: comp.lineHeight,
         fixedWidth,
+        // The batcher applies Label alpha. A rich paragraph uses a white
+        // renderer and bakes each span's own alpha into the canvas instead.
+        color: color.toCSS(rich && color.a !== 255 ? '#rrggbbaa' : 'rgb'),
         align: comp.horizontalAlign,
-        color: comp.color.toCSS('rgb'),
+        rich,
     }, density || 1, limit, hasRoomForBorder);
     const { border } = bitmap;
     const { width, height } = canvas;
@@ -126,6 +139,8 @@ export function paintRTL (comp: Label, fontFamily: string, density: number, proc
     frame._hasAtlasBorder = !!border;
     frame.packable = !!border || wide || Math.max(width, height) <= atlas.maxFrameSize;
     comp._rtlEdges = edges;
+    // Plain labels never need to retain line strings or paint runs after upload.
+    if (USE_RTL_RICH_TEXT && rich) comp._rtlBitmap = bitmap;
     comp.textLayoutData.canvasSize.set(width, height);
     comp.actualFontSize = size;
     comp.contentWidth = bitmap.width;

@@ -1,0 +1,7 @@
+{
+    "constantOverrides": {
+        "OPEN_HARMONY": true,
+        "USE_RTL_LABEL": true,
+        "USE_RTL_RICH_TEXT": true
+    }
+}

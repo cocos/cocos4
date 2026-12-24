@@ -24,7 +24,7 @@
 */
 
 import { ccclass, requireComponent, executeInEditMode, executionOrder, help, menu, multiline, type, displayOrder, serializable, editable } from 'cc.decorator';
-import { DEBUG, DEV, EDITOR } from 'internal:constants';
+import { DEBUG, DEV, EDITOR, USE_RTL_RICH_TEXT } from 'internal:constants';
 import { Font, SpriteAtlas, TTFFont, SpriteFrame } from '../assets';
 import { EventTouch } from '../../input/types';
 import { assert, warnID, Color, Vec2, CCObjectFlags, cclegacy, Size } from '../../core';
@@ -44,6 +44,11 @@ import {
     getEnglishWordPartAtLast,
     getSymbolAt,
 } from '../utils/text-utils';
+
+import { withRTL } from './rtl/property';
+import { discardClonedLabels, prepareRTLLabel, releaseRTLLabel, richLinkAt, updateRTLLabel } from './rtl/rich-text';
+import type { RTLParagraphLabel } from '../assembler/label/rtl/bitmap';
+import { setEmptySize } from '../assembler/label/rtl/layout';
 
 const _htmlTextParser = new HtmlTextParser();
 const RichTextChildName = 'RICHTEXT_CHILD';
@@ -141,6 +146,15 @@ interface ISegment {
     type: string,
 }
 
+const registerRichText = USE_RTL_RICH_TEXT ? withRTL((rich: RichText) => {
+    if (rich.rtl && rich.cacheMode !== CacheMode.BITMAP) rich.cacheMode = CacheMode.BITMAP;
+    else {
+        // Keep this subclass hook protected in the public declarations.
+        // eslint-disable-next-line dot-notation
+        rich['_updateRichTextStatus']();
+    }
+}) : ccclass;
+
 /**
  * @en
  * The RichText Component.
@@ -148,13 +162,22 @@ interface ISegment {
  * @zh
  * 富文本组件。
  */
-@ccclass('cc.RichText')
+@registerRichText('cc.RichText')
 @requireComponent(UITransform)
 @help('i18n:cc.RichText')
 @executionOrder(110)
 @menu('2D/RichText')
 @executeInEditMode
 export class RichText extends Component {
+    /**
+     * @en Use RTL bitmap layout for color, underline, line break and on tags.
+     * Requires the rtl-rich-text feature. Disabling RTL leaves BITMAP selected.
+     * @zh 使用从右到左的位图排版，支持颜色、下划线、换行和点击事件。需启用 rtl-rich-text 模块。
+     */
+    public declare rtl: boolean;
+
+    private declare _rtlLabel?: RTLParagraphLabel;
+
     /**
      * @en
      * Content string of RichText.
@@ -350,6 +373,7 @@ export class RichText extends Component {
         return this._cacheMode;
     }
     set cacheMode (value: CacheMode) {
+        if (USE_RTL_RICH_TEXT && this.rtl) value = CacheMode.BITMAP;
         if (this._cacheMode === value) {
             return;
         }
@@ -511,6 +535,7 @@ export class RichText extends Component {
     }
 
     public onLoad (): void {
+        if (USE_RTL_RICH_TEXT && this.node.children.length) discardClonedLabels(this.node);
         this.node.on(NodeEventType.LAYER_CHANGED, this._applyLayer, this);
         this.node.on(NodeEventType.ANCHOR_CHANGED, this._updateRichTextPosition, this);
     }
@@ -525,6 +550,10 @@ export class RichText extends Component {
     }
 
     public onDisable (): void {
+        if (USE_RTL_RICH_TEXT && this._rtlLabel) {
+            releaseRTLLabel(this._rtlLabel);
+            this._rtlLabel = undefined;
+        }
         if (this.handleTouchEvent) {
             this._removeEventListeners();
         }
@@ -766,6 +795,17 @@ export class RichText extends Component {
 
     protected _onTouchEnded (event: EventTouch): void {
         const components = this.node.getComponents(Component);
+        if (USE_RTL_RICH_TEXT && this.rtl) {
+            const link = this._rtlLabel && richLinkAt(this._rtlLabel, event.touch!.getUILocation());
+            if (link) {
+                for (const component of components) {
+                    const handler = component[link.click];
+                    if (component.enabledInHierarchy && typeof handler === 'function') handler.call(component, event, link.param);
+                }
+                event.propagationStopped = true;
+            }
+            return;
+        }
 
         this._segments.forEach((seg) => {
             const clickHandler = seg.clickHandler;
@@ -1041,6 +1081,10 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     protected _updateTextDefaultColor (): void {
+        if (USE_RTL_RICH_TEXT && this.rtl) {
+            this._updateRichTextStatus();
+            return;
+        }
         for (let i = 0; i < this._segments.length; ++i) {
             const segment = this._segments[i];
             const label = segment.node.getComponent(Label);
@@ -1060,6 +1104,28 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
             return;
         }
 
+        if (USE_RTL_RICH_TEXT) {
+            if (this._rtlLabel && (!this.rtl || !this._string)) {
+                releaseRTLLabel(this._rtlLabel);
+                this._rtlLabel = undefined;
+            }
+            if (this.rtl) {
+                if (!this._rtlLabel) {
+                    this._resetState();
+                    this._textArray = [];
+                    this._cacheMode = CacheMode.BITMAP;
+                    if (!this._string) {
+                        const width = this._maxWidth > 0 ? this._maxWidth : undefined;
+                        setEmptySize(this.node._getUITransformComp()!, this._fontSize, this._lineHeight, width);
+                        return;
+                    }
+                }
+                // Publish the renderer and its inputs before a font or size change can reenter layout.
+                this._rtlLabel = prepareRTLLabel(this, this._rtlLabel);
+                updateRTLLabel(this, this._rtlLabel);
+                return;
+            }
+        }
         const newTextArray = _htmlTextParser.parse(this._string);
         if (!this._needsUpdateTextLayout(newTextArray)) {
             this._textArray = newTextArray.slice();
@@ -1173,6 +1239,10 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     protected _updateRichTextPosition (): void {
+        if (USE_RTL_RICH_TEXT && this._rtlLabel) {
+            this._rtlLabel.node._getUITransformComp()!.setAnchorPoint(this.node._getUITransformComp()!.anchorPoint);
+            return;
+        }
         let nextTokenX = 0;
         let nextLineIndex = 1;
         const totalLineCount = this._lineCount;
@@ -1328,6 +1398,7 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     protected _applyLayer (): void {
+        if (USE_RTL_RICH_TEXT && this._rtlLabel) this._rtlLabel.node.layer = this.node.layer;
         this._segments.forEach((seg) => {
             seg.node.layer = this.node.layer;
         });

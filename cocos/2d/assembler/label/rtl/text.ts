@@ -22,8 +22,11 @@
  THE SOFTWARE.
 */
 
-import { LABEL_ALPHABET as alphabet, LABEL_CLASSES as packed } from './tables';
+import { USE_RTL_RICH_TEXT } from 'internal:constants';
+import { LABEL_ALPHABET, LABEL_CLASSES, RICH_ALPHABET, RICH_CLASSES } from './tables';
 
+const alphabet = USE_RTL_RICH_TEXT ? RICH_ALPHABET : LABEL_ALPHABET;
+const packed = USE_RTL_RICH_TEXT ? RICH_CLASSES : LABEL_CLASSES;
 // Entries encode successive ranges as base-28 varints. Decode once, on demand.
 const ends: number[] = [];
 export function kind (n: number): string {
@@ -134,6 +137,13 @@ export function selectDirection (ctx: Context, rtl: boolean): (text: string) => 
 export function createRTLMeasure (ctx: Context): (text: string) => number {
     const format = selectDirection(ctx, true);
     return (text) => ctx.measureText(format(text)).width;
+}
+
+// The native CSS parser recognizes #rgb and #rrggbb, but requires rgba() for alpha.
+export function paintColor (color: string): string {
+    if (color.length !== 9 || color[0] !== '#') return color;
+    const n = parseInt(color.slice(1), 16);
+    return `rgba(${n >>> 24},${(n >>> 16) & 255},${(n >>> 8) & 255},${(n & 255) / 255})`;
 }
 
 /** A pooled context may next be used by a non-RTL label or a CHAR glyph. */

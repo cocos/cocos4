@@ -68,6 +68,14 @@
                 "USE_RTL_LABEL": true
             }
         },
+        "rtl-rich-text": {
+            "modules": ["2d", "rich-text"],
+            "dependentModules": ["2d", "rich-text", "rtl-label"],
+            "overrideConstants": {
+                "USE_RTL_LABEL": true,
+                "USE_RTL_RICH_TEXT": true
+            }
+        },
         "mask": {
             "modules": ["mask"],
             "dependentModules": ["2d"]
@@ -878,6 +886,12 @@
         },
         "USE_RTL_LABEL": {
             "comment": "Use RTL bitmap layout in Label.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
+        "USE_RTL_RICH_TEXT": {
+            "comment": "Enable RTL rich text spans, painting and hit testing.",
             "type": "boolean",
             "value": false,
             "internal": true

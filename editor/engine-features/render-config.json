@@ -101,6 +101,17 @@
             ],
             "enginePlugin": false
         },
+        "rtl-rich-text": {
+            "default": false,
+            "label": "i18n:ENGINE.features.rtl_rich_text.label",
+            "description": "i18n:ENGINE.features.rtl_rich_text.description",
+            "category": "2d",
+            "dependencies": [
+                "rtl-label",
+                "rich-text"
+            ],
+            "enginePlugin": false
+        },
         "mask": {
             "default": true,
             "label": "i18n:ENGINE.features.mask.label",

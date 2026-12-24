@@ -167,6 +167,10 @@ module.exports = {
                         displayName: '系统字体',
                         tooltip: '是否使用系统默认字体，选中此项会将引用的字体资产置空。',
                     },
+                    'rtl': {
+                        displayName: 'RTL',
+                        tooltip: '使用从右到左的段落方向和 BITMAP 缓存。需在构建中启用对应的 RTL 模块。',
+                    },
                     'cacheMode': {
                         displayName: '缓存模式',
                         tooltip: '文本缓存模式，包括以下三种：<br> ' +

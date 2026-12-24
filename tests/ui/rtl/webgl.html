@@ -27,7 +27,7 @@ function check(condition, message) {
 
 function test() {
     check(('rtl' in Label.prototype) === (profile !== 'off'), 'Label feature');
-    check(('rtl' in RichText.prototype) === (false), 'RichText feature');
+    check(('rtl' in RichText.prototype) === (profile === 'full'), 'RichText feature');
     const root = director.root;
     const batcher = root._batcher = new window.cc.internal.Batcher2D(root);
     const scene = new Scene('rtl-test');
@@ -138,6 +138,8 @@ function test() {
     ordinary.rtl = false;
     tick();
     check(ordinary.cacheMode === Label.CacheMode.BITMAP, 'cache after switching off');
+    check(!('_rtlBitmap' in ordinary) && !('_rtlFontColor' in ordinary) && !('_rtlMaxWidth' in ordinary),
+        'plain label retained paragraph state after switching off');
     drop(ordinary);
     const device = root.device;
     let uploads = 0;
@@ -178,7 +180,7 @@ function test() {
         for (let i = 3; i < data.length; i += 4) max = Math.max(max, data[i]);
         return Math.round(max * label.renderData.chunk.vb[8]);
     };
-    for (const kind of ['label']) {
+    for (const kind of profile === 'full' ? ['label', 'rich'] : ['label']) {
         const emptyUploads = uploads;
         const empty = make(kind, '');
         tick();
@@ -263,22 +265,23 @@ function test() {
         tick();
         const peer = pixels(neighbor.ttfSpriteFrame);
         for (const word of ['بِسْمِ اللَّهِ', 'بِسْمِ اللَّهِ 2', 'مرحبا']) {
-            const text = word;
+            const text = kind === 'rich' ? '<u><color=#dd3300aa>' + word + '</color></u>' : word;
             const ref = make(kind, text, 26);
             marks.string = text;
             tick();
-            const frame = marks.ttfSpriteFrame;
-            check(frame.original && same(pixels(frame), pixels(ref.ttfSpriteFrame)), 'marked atlas frame');
+            const frame = (marks._rtlLabel || marks).ttfSpriteFrame;
+            check(frame.original && same(pixels(frame), pixels((ref._rtlLabel || ref).ttfSpriteFrame)), 'marked atlas frame');
             check(same(pixels(neighbor.ttfSpriteFrame), peer), 'marked text changed a neighbor');
             drop(ref);
         }
         drop(marks, neighbor);
 
         const sample = make(kind, 'مرحبا', 40);
-        sample.overflow = Label.Overflow.NONE;
+        if (kind === 'label') sample.overflow = Label.Overflow.NONE;
+        else sample.maxWidth = 0;
         sample.fontSize = 40;
         tick();
-        const pen = sample.assemblerData.context;
+        const pen = (sample._rtlLabel || sample).assemblerData.context;
         const original = pen.fillText;
         let origin;
         pen.fillText = function (text, x, y) {
@@ -314,15 +317,32 @@ function test() {
         sample.fontSize = 32;
         sample.lineHeight = 46;
         for (const count of [24, 30]) {
-            const prefix = 'هنا';
+            const prefix = kind === 'rich' ? '<on click="visit"><color=#ff0000>هنا</color></on>' : 'هنا';
             sample.string = prefix + ' ' + 'مرحبا بالعالم '.repeat(count).trim();
             tick();
-            const {width} = pen.canvas;
+            const {width, height} = pen.canvas;
             const sentence = 'هنا ' + 'مرحبا بالعالم '.repeat(count).trim();
             pen.direction = 'rtl';
             const advance = pen.measureText(sentence).width;
+            const link = pen.measureText('هنا').width;
             pen.direction = 'inherit';
             check(width <= 4096 && advance <= width, 'clipped capped line');
+            if (kind === 'rich') {
+                const data = pen.getImageData(0, 0, width, height).data;
+                let red = 0;
+                for (let i = 0; i < data.length; i += 4) {
+                    if (data[i] > 200 && data[i + 1] < 10 && data[i + 3] > 50) ++red;
+                }
+                check(red > 0, 'missing color on capped line');
+                // Derive the target from the painted word, independently of the hit table.
+                const tr = sample.node.getComponent(UITransform);
+                const x = ((width + advance - link) / (2 * width) - tr.anchorX) * tr.width;
+                const point = tr.convertToWorldSpaceAR(new api.Vec3(x, 0, 0));
+                let taps = 0;
+                sample.visit = () => ++taps;
+                sample._onTouchEnded({touch: {getUILocation: () => point}});
+                check(taps === 1, 'capped link missed the visible word');
+            }
         }
         drop(sample);
 
@@ -331,10 +351,11 @@ function test() {
         words.fontSize = 40;
         words.fontFamily = 'Arial';
         tick();
-        const renderer = words;
+        const renderer = words._rtlLabel || words;
         const box = words.node.getComponent(UITransform);
         const wordWidth = Math.ceil(renderer.assemblerData.context.measureText('با').width / api.view.getScaleX()) + 8;
-        box.width = wordWidth;
+        if (kind === 'label') box.width = wordWidth;
+        else words.maxWidth = wordWidth;
         words.string = 'با\nبا';
         tick();
         const manual = pixels(renderer.ttfSpriteFrame);
@@ -431,6 +452,214 @@ function test() {
     } finally {
         ctx.fillText = draw;
         drop(fixed);
+    }
+    if (profile === 'full') {
+        // A color boundary inside a joined word must never change its advances.
+        // maxWidth is the outer width, including both 4px insets at this size.
+        const joined = make('rich', 'بب');
+        joined.fontFamily = 'Arial';
+        joined.fontSize = 40;
+        const shape = text => {
+            joined.string = text;
+            tick();
+            return joined._rtlLabel._rtlBitmap.layout.lines.map(line => [line.text, line.width]);
+        };
+        for (const width of [0, 45, 53]) {
+            joined.maxWidth = width;
+            const plain = shape('بب');
+            const colored = shape('ب<color=#00ff00>ب</color>');
+            check(JSON.stringify(colored) === JSON.stringify(plain), 'color changed Arabic joining or line breaks');
+        }
+        joined.maxWidth = 0;
+        shape('ب<color=#ff000088 click="visit">ا</color>');
+        const expanded = pixels(joined._rtlLabel.ttfSpriteFrame);
+        shape('ب<color=#f008 click="visit">ا</color>');
+        const ink = pixels(joined._rtlLabel.ttfSpriteFrame);
+        check(same(ink, expanded), 'short RGBA changed the rendered color');
+        check(ink.some((v, i) => i % 4 === 0 && v && !ink[i + 1]), 'lost joined letter color');
+        const bounds = joined._rtlLabel.node.getComponent(UITransform);
+        let visits = 0;
+        joined.visit = () => ++visits;
+        for (const fraction of [0.25, 0.75]) {
+            const x = 4 + fraction * (bounds.width - 8) - bounds.width * bounds.anchorX;
+            const point = bounds.convertToWorldSpaceAR(new api.Vec3(x, 0, 0));
+            joined._onTouchEnded({ touch: { getUILocation: () => point } });
+            check(visits === 1, 'incorrect joined letter hit target');
+        }
+        drop(joined);
+
+        // Compare both atlas pixels and actual touch dispatch. Synthetic
+        // controls in the wrapped line must not shift either style boundary.
+        const product = make('rich', 'iPhone');
+        product.maxWidth = 116;
+        const title = '<on click="buy"><color=#ff0000>15</color></on> Pro';
+        const inner = product._rtlLabel;
+        const box = inner.node.getComponent(UITransform);
+        let purchases = 0;
+        product.buy = () => ++purchases;
+        const tap = x => {
+            const point = box.convertToWorldSpaceAR(new api.Vec3(x - box.anchorX * box.width, box.height * (1 - box.anchorY) - 73, 0));
+            product._onTouchEnded({ touch: { getUILocation: () => point } });
+        };
+        product.string = 'iPhone\n\u2066' + title + '\u2069';
+        tick();
+        const expected = pixels(inner.ttfSpriteFrame);
+        const pen = inner.assemblerData.context;
+        const digits = pen.measureText('15').width / 2;
+        for (const text of ['iPhone ' + title, '\u2066iPhone ' + title + '\u2069', 'iPhone <color=red click="buy">15</color> Pro']) {
+            product.string = text;
+            tick();
+            check(box.height === 100 && same(expected, pixels(inner.ttfSpriteFrame)), 'wrapped product color or order');
+            purchases = 0;
+            tap(4 + digits / 2);
+            check(purchases === 1, 'missing wrapped link');
+            tap(4 + digits + 24);
+            check(purchases === 1, 'wrapped link leaked onto suffix');
+        }
+        drop(product);
+    }
+    if (profile === 'full') {
+        const rich = make('rich', 'TEST');
+        rich.fontColor = new api.Color(255, 255, 255, 128);
+        check(alpha(rich) === 128, 'RichText alpha applied twice');
+        rich.fontColor = new api.Color(255, 255, 255, 1);
+        check(alpha(rich) === 1, 'small alpha rounded away');
+        rich.fontColor = new api.Color(255, 255, 255, 0);
+        rich.string = 'X<color=#ff0000>TEST</color>';
+        check(alpha(rich) === 255, 'transparent default hid an explicit color');
+        rich.node.addComponent(api.UIOpacity).opacity = 128;
+        check(alpha(rich) === 128, 'parent opacity was lost');
+        rich.fontColor = api.Color.WHITE;
+        let previous = rich;
+        for (let i = 0; i < 3; i++) {
+            const copy = api.instantiate(previous.node);
+            scene.addChild(copy);
+            tick();
+            const current = copy.getComponent(RichText);
+            current.string = 'copy ' + i;
+            check(submit(copy) === 6 && copy.children.length === 1, 'cloned extra RTL renderer');
+            previous.enabled = false;
+            tick();
+            check(submit(previous.node) === 0, 'disabled clone still draws');
+            drop(previous);
+            previous = current;
+        }
+        drop(previous);
+        check(memory() === start, 'clone retained a texture');
+
+        // No string change: a reused renderer must still receive the new inputs.
+        const notice = make('rich', '<on click="show" param="7">TEST</on>');
+        const first = notice._rtlLabel;
+        const bounds = notice.node.getComponent(UITransform);
+        notice.maxWidth = 0;
+        notice.fontColor = new api.Color(100, 150, 200, 96);
+        check(notice._rtlLabel === first && bounds.width > 0 && bounds.width < 460 && alpha(notice) === 96,
+            'same text retained its old width or color');
+        notice.enabled = false;
+        tick(); tick();
+        const font = new api.TTFFont();
+        font._nativeAsset = 'Arial';
+        notice.maxWidth = 280;
+        notice.fontColor = new api.Color(30, 80, 120, 192);
+        notice.font = font;
+        notice.enabled = true;
+        check(notice._rtlLabel !== first && notice._rtlLabel.font === font && bounds.width === 280 && alpha(notice) === 192,
+            'reactivation did not apply the paragraph inputs before the font update');
+        const hits = [];
+        notice.show = (_, id) => hits.push(id);
+        const position = bounds.convertToWorldSpaceAR(new api.Vec3(20 - bounds.width * bounds.anchorX, 0, 0));
+        notice._onTouchEnded({ touch: { getUILocation: () => position } });
+        check(hits.join() === '7', 'reactivated paragraph used stale hit positions');
+        drop(notice);
+        font.destroy();
+        check(memory() === start, 'reactivated paragraph retained a texture');
+
+        // The following mode switches populate the ordinary RichText pool.
+        // Keep them after the strict empty-scene test for RTL-only clones.
+        // Two 1020px bitmaps fit the atlas. Extra outer padding would force
+        // the paragraph onto a standalone texture and split this batch.
+        const bounded = make('rich', 'مرحبا');
+        bounded.maxWidth = 510;
+        const box = bounded.node.getComponent(UITransform);
+        const peer = make('normal', '123');
+        tick();
+        const inner = bounded._rtlLabel;
+        check(box.width === 510 && inner.ttfSpriteFrame.rect.width === 1020, 'maxWidth included extra padding');
+        check(inner.ttfSpriteFrame.original, 'bounded paragraph fell out of the atlas');
+        for (const renderer of [peer, inner]) {
+            renderer.renderData.material = material;
+            renderer._render(batcher);
+        }
+        batcher.autoMergeBatches();
+        check(batcher._batches.length === 1 && batcher._batches.array[0].inputAssembler.indexCount === 12, 'maxWidth split the batch');
+        batcher.reset();
+        bounded.maxWidth = 240;
+        for (const on of [false, true]) {
+            bounded.rtl = on;
+            tick();
+            check(box.width === 240, 'toggling rtl changed the outer width');
+        }
+        bounded.string = '';
+        tick();
+        check(box.width === 240 && !bounded._rtlLabel, 'empty RichText changed width');
+        bounded.maxWidth = 2;
+        bounded.string = '<on click="tap">🇦🇪</on>';
+        tick();
+        const taps = [];
+        bounded.tap = () => taps.push(true);
+        bounded._onTouchEnded({ touch: { getUILocation: () => box.convertToWorldSpaceAR(new api.Vec3()) } });
+        check(box.width === 2 && taps.length === 1, 'tiny RichText lost its visible link');
+        drop(bounded, peer);
+        check(!atlas.atlasCount, 'bounded paragraph retained an atlas page');
+        const item = make('rich', '<on click="open" param="42">שלום</on>');
+        tick();
+        const tr = item.node.getComponent(UITransform);
+        tr.setAnchorPoint(0, 1);
+        const point = tr.convertToWorldSpaceAR(new api.Vec3(20, -20, 0));
+        const event = { touch: { getUILocation: () => point } };
+        const params = [];
+        item.open = (_, param) => params.push(param);
+        item._onTouchEnded(event);
+        item.string = 'שלום';
+        item._onTouchEnded(event);
+        check(params.join() === '42', 'stale link or incorrect local hit');
+        const old = item._rtlLabel;
+        item.enabled = false;
+        tick(); tick();
+        check(!old.isValid, 'disabled child still active');
+        item.enabled = true;
+        tick();
+        check(item._rtlLabel.ttfSpriteFrame.original, 'failed to restore rich bitmap');
+        item.rtl = false;
+        tick();
+        check(!item._rtlLabel && item._segments.length === 1, 'failed to restore ordinary RichText');
+        item.string = 'one <color=#fa1>two</color> three <color=#0f0>four</color>';
+        tick();
+        item.string = 'plain <color=#f00>red</color>';
+        tick();
+        check(item.node.children.length === 2, 'ordinary RichText did not shrink');
+        drop(item);
+        check(!atlas.atlasCount, 'unused ordinary labels retained an atlas page');
+
+        // More than the regular segment pool can hold. Switching to RTL must
+        // unregister even the overflow, without pinning unrelated atlas pages.
+        const rows = Array.from({ length: 30 }, () => make('rich', 'Test 123'));
+        let resident;
+        for (let pass = 0; pass < 8; ++pass) {
+            for (const row of rows) row.rtl = false;
+            tick(); tick();
+            for (const row of rows) row.rtl = true;
+            tick(); tick(); tick();
+            const registered = atlas._atlases.reduce((n, page) => n + page._innerSpriteFrames.length, 0);
+            check(registered === rows.length, 'ordinary segment still registered after RTL switch');
+            // The row allocator can straddle two pages as its cursor advances.
+            // Account for whole RGBA pages separately from the owned sources.
+            const sources = memory() - atlas.atlasCount * atlas.textureSize ** 2 * 4;
+            if (!pass) resident = sources;
+            check(sources === resident, 'source texture growth across RTL switches');
+        }
+        drop(...rows);
+        check(atlas.atlasCount === 0, 'idle RichText segments retained an atlas page');
     }
 }
 

@@ -22,17 +22,25 @@
  THE SOFTWARE.
 */
 
-import { clusterOffsets, clusters, getFirstStrongDirection, kind, selectDirection } from './text';
+import { USE_RTL_RICH_TEXT } from 'internal:constants';
+import { clusterOffsets, clusters, getFirstStrongDirection, kind, paintColor, selectDirection } from './text';
+import { parse, project } from './rich-layout';
+import { composite, multicolor, underline } from './rich-paint';
 import type { UITransform } from '../../../framework/ui-transform';
 
 export interface Options {
     fontSize: number; fontFamily: string; lineHeight: number;
-    /** Outer width for RESIZE_HEIGHT, including padding. Zero is a real constraint. */
+    /** Outer width for RESIZE_HEIGHT or bounded RichText, including padding. Zero is a real constraint. */
     fixedWidth?: number;
     align: number;
+    /** Canvas CSS color. Also accepts #RRGGBBAA on native Canvas. */
     color: string;
+    rich: boolean;
 }
-export interface Line { text: string; x: number; width: number; rtl: boolean }
+export interface Link { click: string; param: string }
+export interface Paint { color: string; underline?: boolean; link?: Link }
+export interface Piece extends Paint { x: number; width: number; rtl: boolean; text: string }
+export interface Line { from: number; prefixLength: number; text: string; x: number; width: number; rtl: boolean; pieces: Piece[] }
 export interface Layout { width: number; height: number; lines: Line[]; lineHeight: number }
 export type Measure = (s: string, rtl: boolean) => number;
 
@@ -40,7 +48,7 @@ function inset (size: number): number {
     return Math.max(1, Math.ceil(size * 0.1));
 }
 
-// Preserve the empty line box without creating a bitmap.
+// Preserve the empty line box without creating a bitmap or a rich child.
 export function setEmptySize (trans: UITransform, size: number, lineHeight: number, fixedWidth?: number): void {
     const pad = 2 * inset(size);
     trans.setContentSize(fixedWidth ?? pad, (lineHeight || Math.ceil(size * 1.4)) + pad);
@@ -153,17 +161,21 @@ export function wrapTTF (text: string, limit: number, measure: Measure, lines?: 
 }
 
 export function layout (value: string, style: Options, measure: Measure, fit?: (data: Layout) => void): Layout {
-    const normalized = value.replace(/\r\n?/g, '\n');
+    let normalized = value.replace(/\r\n?/g, '\n');
+    const doc = USE_RTL_RICH_TEXT && style.rich ? parse(normalized, style.color) : null;
+    if (doc) normalized = doc.text;
+    let offset = 0;
     const lines: Line[] = [];
     let width = 0;
     const limit = style.fixedWidth === undefined ? 0 : Math.max(1, style.fixedWidth - 2 * inset(style.fontSize));
     const paragraphs = normalized.split('\n');
-    const push = (text: string, _from: number, advance: number): void => {
+    const push = (text: string, from: number, advance: number, prefixLength: number): void => {
         width = Math.max(width, advance);
-        lines.push({ text, rtl: true, x: 0, width: advance });
+        lines.push({ from: offset + from, prefixLength, text, rtl: true, x: 0, width: advance, pieces: [] });
     };
     for (const text of paragraphs) {
         wrapRTL(text, limit || Infinity, measure, push);
+        if (USE_RTL_RICH_TEXT) offset += text.length + 1;
     }
     // An oversized grapheme stays intact. Its ink is clipped by the canvas
     // instead of widening the node or scaling it horizontally.
@@ -175,8 +187,14 @@ export function layout (value: string, style: Options, measure: Measure, fit?: (
     fit?.(data);
     for (const line of lines) {
         line.x = style.align * (data.width - line.width) / 2;
+        if (USE_RTL_RICH_TEXT && doc) line.pieces = project(line, doc.spans, measure);
     }
     return data;
+}
+
+export function hit (data: Layout, x: number, y: number): Link | undefined {
+    const line = data.lines[Math.floor(y / data.lineHeight)];
+    return line?.pieces.find((p) => x >= line.x + p.x && x < line.x + p.x + p.width)?.link;
 }
 
 export interface Bitmap {
@@ -188,6 +206,8 @@ export interface Bitmap {
     horizontalInset: number;
     border: number;
     scale: number;
+    /** Hosts with a partial Canvas interface can still paint the line in one color. */
+    degraded: boolean;
 }
 
 // Each edge can be uploaded independently. The atlas also writes the four
@@ -226,9 +246,18 @@ export function inkEdges (canvas: HTMLCanvasElement, bitmap: Bitmap, _size: numb
         const y = (padding + (i + 0.5) * layout.lineHeight) * scale;
         const bounds = ctx.measureText(format(line.text));
         if (!(bounds.actualBoundingBoxAscent + bounds.actualBoundingBoxDescent > 0)) return Edge.all;
-        const left = x - bounds.actualBoundingBoxLeft;
-        const right = x + bounds.actualBoundingBoxRight;
-        const bottom = y + bounds.actualBoundingBoxDescent;
+        let left = x - bounds.actualBoundingBoxLeft;
+        let right = x + bounds.actualBoundingBoxRight;
+        let bottom = y + bounds.actualBoundingBoxDescent;
+        // Underlines can extend beyond the glyph bounds.
+        if (USE_RTL_RICH_TEXT) {
+            for (const p of line.pieces) {
+                if (!p.underline) continue;
+                left = Math.min(left, x + p.x * scale);
+                right = Math.max(right, x + (p.x + p.width) * scale);
+                bottom = Math.max(bottom, y + 0.5 * _size * scale + Math.max(1, scale));
+            }
+        }
         // Require three full pixels of clearance for antialiasing. Missing metrics
         // fail the comparisons and force the corresponding gutter writes.
         if (!(left >= 3)) mask |= Edge.left;
@@ -327,7 +356,13 @@ export function drawBitmap (
     const resized = canvas.width !== width || canvas.height !== height;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
-    const result = { layout: data, padding, height: h, width: w, horizontalInset, border, scale: ratio };
+    const result = { layout: data, padding, height: h, width: w, horizontalInset, border, scale: ratio, degraded: false };
+    const canClip = USE_RTL_RICH_TEXT && typeof ctx.clip === 'function' && typeof ctx.rect === 'function'
+        && typeof ctx.save === 'function' && typeof ctx.restore === 'function' && typeof ctx.beginPath === 'function';
+    if (USE_RTL_RICH_TEXT && !canClip && style.rich && data.lines.some(multicolor)) {
+        if (composite(canvas, ctx, result, style, font(ratio))) return result;
+        result.degraded = true;
+    }
     // Web Canvas resizing already cleared the backing store.
     if (!resized || '_nativeObj' in ctx) ctx.clearRect(0, 0, width, height);
     ctx.font = font(ratio);
@@ -340,8 +375,32 @@ export function drawBitmap (
         const x = border + (horizontalInset + line.x) * ratio;
         const y = border + (padding + (i + 0.5) * data.lineHeight) * ratio;
         const str = paintText(line.text);
-        ctx.fillStyle = style.color;
+        let color = style.color;
+        if (USE_RTL_RICH_TEXT && canClip && multicolor(line)) {
+            // Repaint the same shaped line, rounding shared edges once to avoid alpha seams.
+            let left = 0;
+            for (let k = 0; k < line.pieces.length;) {
+                const piece = line.pieces[k++];
+                while (k < line.pieces.length && line.pieces[k].color === piece.color) ++k;
+                const right = k < line.pieces.length ? Math.round(x + line.pieces[k].x * ratio) : width;
+                if (right <= left) continue;
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(left, 0, right - left, height);
+                ctx.clip();
+                ctx.fillStyle = paintColor(piece.color);
+                ctx.fillText(str, x, y);
+                ctx.restore();
+                left = right;
+            }
+            underline(ctx, line, x, y, ratio, style.fontSize, width, height);
+            continue;
+        }
+        const first = USE_RTL_RICH_TEXT ? line.pieces[0] : undefined;
+        if (first) color = first.color;
+        ctx.fillStyle = paintColor(color);
         ctx.fillText(str, x, y);
+        if (USE_RTL_RICH_TEXT) underline(ctx, line, x, y, ratio, style.fontSize, width, height);
     }
     return result;
 }

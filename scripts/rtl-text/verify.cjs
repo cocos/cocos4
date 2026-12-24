@@ -10,7 +10,7 @@ const { buildEngine } = require('@cocos/ccbuild');
 
 const engine = path.resolve(__dirname, '../..');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cocos-rtl-'));
-const profiles = { off: [], label: ['rtl-label'] };
+const profiles = { off: [], label: ['rtl-label'], full: ['rtl-rich-text'] };
 // Keep ordinary RichText in the baseline to isolate just the RTL cost.
 const features = [
     '2d', 'affine-transform', 'animation', 'audio', 'base', 'custom-pipeline',
@@ -45,9 +45,12 @@ async function run () {
         assert.ok(!result.hasCriticalWarns, 'critical build warnings in ' + profile);
         const code = fs.readFileSync(path.join(out, 'cc.js'));
         assert.equal(code.includes('LR_M'), profile === 'label', 'plain classifier in ' + profile);
-        assert.equal(code.includes('LR_AENMTCS'), false, 'rich classifier in ' + profile);
+        assert.equal(code.includes('LR_AENMTCS'), profile === 'full', 'rich classifier in ' + profile);
         assert.equal(code.includes('RTL Text requires'), profile !== 'off', 'bitmap code in ' + profile);
-        assert.equal(code.includes('_rtlLabel'), false, 'rich child in ' + profile);
+        for (const field of ['_rtlLabel', '_rtlFontColor', '_rtlMaxWidth', '_rtlBitmap']) {
+            assert.equal(code.includes(field), profile === 'full', field + ' in ' + profile);
+        }
+        assert.ok(!code.includes('_rtlRichText'), 'paragraph retained a RichText back-reference in ' + profile);
         if (process.argv.includes('--webgl')) verifyWebGL(out, profile);
         const raw = code.length;
         const gzip = gzipSync(code).length;
