@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { ALIPAY } from 'internal:constants';
 import { DescriptorSet } from '../base/descriptor-set';
 import { DescriptorSetLayout } from '../base/descriptor-set-layout';
 import { PipelineLayout } from '../base/pipeline-layout';
@@ -62,7 +63,7 @@ import { GeneralBarrier } from '../base/states/general-barrier';
 import { TextureBarrier } from '../base/states/texture-barrier';
 import { BufferBarrier } from '../base/states/buffer-barrier';
 import { Swapchain } from '../base/swapchain';
-import { IWebGLExtensions, WebGLDeviceManager } from './webgl-define';
+import { IWebGLExtensions, WebGLDeviceManager, WebGLEXT } from './webgl-define';
 import { IWebGLBindingMapping, IWebGLBlitManager } from './webgl-gpu-objects';
 import type { WebGLStateCache } from './webgl-state-cache';
 import { WebGLConstants } from '../gl-constants';
@@ -83,6 +84,43 @@ function setFormatFeatureBitwiseOr (formatFeatures: FormatFeature[], indexArray:
 function setTextureExclusive (textureExclusive: boolean[], indexArray: Format[], isExclusive: boolean): void {
     for (let i = 0; i < indexArray.length; ++i) {
         textureExclusive[indexArray[i]] = isExclusive;
+    }
+}
+
+// Alipay can omit WEBGL_depth_texture on real devices even when D24S8 textures work.
+// Check the attachment once during device initialization without assuming support for DEPTH.
+function supportsAlipayDepthStencilTexture (gl: WebGLRenderingContext): boolean {
+    const target = WebGLConstants.TEXTURE_2D;
+    const fbo = WebGLConstants.FRAMEBUFFER;
+    const format = WebGLConstants.DEPTH_STENCIL;
+    let previousTexture: globalThis.WebGLTexture | null = null;
+    let previousFramebuffer: globalThis.WebGLFramebuffer | null = null;
+    let texture: globalThis.WebGLTexture | null = null;
+    let framebuffer: globalThis.WebGLFramebuffer | null = null;
+    try {
+        previousTexture = gl.getParameter(WebGLConstants.TEXTURE_BINDING_2D) as globalThis.WebGLTexture | null;
+        previousFramebuffer = gl.getParameter(WebGLConstants.FRAMEBUFFER_BINDING) as globalThis.WebGLFramebuffer | null;
+        texture = gl.createTexture();
+        framebuffer = gl.createFramebuffer();
+        if (!texture || !framebuffer) return false;
+        gl.bindTexture(target, texture);
+        gl.texParameteri(target, WebGLConstants.TEXTURE_MIN_FILTER, WebGLConstants.NEAREST);
+        gl.texImage2D(target, 0, format, 1, 1, 0, format, WebGLEXT.UNSIGNED_INT_24_8_WEBGL, null);
+        gl.bindFramebuffer(fbo, framebuffer);
+        gl.framebufferTexture2D(fbo, WebGLConstants.DEPTH_STENCIL_ATTACHMENT, target, texture, 0);
+        const status = gl.checkFramebufferStatus(fbo);
+        return gl.getError() === WebGLConstants.NO_ERROR && status === WebGLConstants.FRAMEBUFFER_COMPLETE;
+    } catch {
+        return false;
+    } finally {
+        if (framebuffer) {
+            gl.bindFramebuffer(fbo, previousFramebuffer);
+            gl.deleteFramebuffer(framebuffer);
+        }
+        if (texture) {
+            gl.bindTexture(target, previousTexture);
+            gl.deleteTexture(texture);
+        }
     }
 }
 
@@ -355,6 +393,10 @@ export class WebGLDevice extends Device {
         if (exts.WEBGL_depth_texture) {
             formatFeatures[Format.DEPTH] |= tempFeature;
             formatFeatures[Format.DEPTH_STENCIL] |= tempFeature;
+        } else if (ALIPAY && supportsAlipayDepthStencilTexture(this.gl)) {
+            formatFeatures[Format.DEPTH_STENCIL] |= tempFeature;
+            // Keep D24S8 sampleable even though the missing extension would select a renderbuffer.
+            textureExclusive[Format.DEPTH_STENCIL] = true;
         }
 
         if (exts.WEBGL_color_buffer_float) {
