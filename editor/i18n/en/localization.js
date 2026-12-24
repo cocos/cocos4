@@ -1028,6 +1028,10 @@ module.exports = link(mixin({
             label: "Rich Text",
             description: "Rich text support.",
         },
+        rtl_label: {
+            label: "RTL Label",
+            description: "Enable right-to-left bitmap layout for Label with system or TrueType fonts.",
+        },
         mask: {
             label: "Mask",
             description: "Mask support.",

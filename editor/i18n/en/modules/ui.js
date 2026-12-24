@@ -72,6 +72,10 @@ module.exports = {
                         displayName: 'Font',
                         tooltip: 'The font asset to use.',
                     },
+                    'rtl': {
+                        displayName: 'RTL',
+                        tooltip: 'Use a right-to-left paragraph direction and BITMAP caching. Requires the RTL build feature.',
+                    },
                     'cacheMode': {
                         displayName: 'Cache Mode',
                         tooltip: 'Text cache modes：<br> ' +

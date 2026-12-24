@@ -1006,6 +1006,10 @@ module.exports = link(mixin({
             label: "富文本",
             description: "富文本支持。",
         },
+        rtl_label: {
+            label: "RTL Label",
+            description: "为 Label 启用从右到左的位图排版，支持系统字体和 TTF。",
+        },
         mask: {
             label: "遮罩",
             description: "遮罩功能支持。",

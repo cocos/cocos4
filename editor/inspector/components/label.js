@@ -52,6 +52,11 @@ ui-tab {
 
 exports.ready = function() {
     this.elements = {
+        cacheMode: {
+            update(element, dump) {
+                setHidden(!!dump.rtl?.value && !isMultipleInvalid(dump.rtl), element);
+            },
+        },
         horizontalAlign: {
             create(dump) {
                 const prop = document.createElement('ui-prop');

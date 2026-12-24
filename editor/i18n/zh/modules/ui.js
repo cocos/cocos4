@@ -71,6 +71,10 @@ module.exports = {
                         displayName: '字体',
                         tooltip: '使用的字体资源。',
                     },
+                    'rtl': {
+                        displayName: 'RTL',
+                        tooltip: '使用从右到左的段落方向和 BITMAP 缓存。需在构建中启用对应的 RTL 模块。',
+                    },
                     'cacheMode': {
                         displayName: '缓存模式',
                         tooltip: '文本缓存模式，包括以下三种：<br> ' +

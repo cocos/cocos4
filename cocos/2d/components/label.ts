@@ -24,7 +24,7 @@
 */
 
 import { ccclass, help, executionOrder, menu, displayOrder, visible, multiline, type, serializable, editable } from 'cc.decorator';
-import { BYTEDANCE, EDITOR, JSB } from 'internal:constants';
+import { BYTEDANCE, EDITOR, JSB, USE_RTL_LABEL } from 'internal:constants';
 import { minigame } from 'pal/minigame';
 import { BitmapFont, Font, SpriteFrame } from '../assets';
 import { ImageAsset, Texture2D } from '../../asset/assets';
@@ -43,6 +43,8 @@ import { TextOutputLayoutData, TextOutputRenderData } from '../assembler/label/t
 import type { RenderData } from '../renderer/render-data';
 import type { LetterFont } from '../assembler/label/letter-font';
 import type { TTF } from '../assembler/label/ttf';
+
+import { withRTL } from './rtl/property';
 
 const tempColor = Color.WHITE.clone();
 /**
@@ -167,6 +169,20 @@ export enum CacheMode {
 
 ccenum(CacheMode);
 
+const registerLabel = USE_RTL_LABEL ? withRTL((label: Label) => {
+    if (label.rtl && label.cacheMode !== CacheMode.BITMAP) {
+        label.cacheMode = CacheMode.BITMAP;
+    } else {
+        if (!label.rtl) {
+            if (label.ttfSpriteFrame) {
+                label.ttfSpriteFrame._hasAtlasBorder = false;
+                label.ttfSpriteFrame.packable = true;
+            }
+        }
+        label._markForUpdateRenderData();
+    }
+}) : ccclass;
+
 /**
  * @en
  * The Label Component.
@@ -174,11 +190,21 @@ ccenum(CacheMode);
  * @zh
  * 文字标签组件。
  */
-@ccclass('cc.Label')
+@registerLabel('cc.Label')
 @help('i18n:cc.Label')
 @executionOrder(110)
 @menu('2D/Label')
 export class Label extends UIRenderer {
+    /**
+     * @en Use right-to-left paragraphs with system or TrueType fonts. Requires the
+     * rtl-label feature. Enabling it selects BITMAP. Disabling it leaves BITMAP selected.
+     * @zh 使用从右到左的段落方向，支持系统字体和 TTF。需启用 rtl-label 模块，关闭后保留 BITMAP。
+     */
+    public declare rtl: boolean;
+
+    /** @engineInternal Ink on the four edges of the last wide atlas upload. */
+    public declare _rtlEdges?: number;
+
     /**
      * @en Enum for horizontal text alignment.
      *
@@ -503,6 +529,7 @@ export class Label extends UIRenderer {
         return this._cacheMode;
     }
     set cacheMode (value) {
+        if (USE_RTL_LABEL && this.rtl) value = CacheMode.BITMAP;
         const oldCacheMode = this._cacheMode;
         if (oldCacheMode === value) {
             return;
@@ -517,7 +544,10 @@ export class Label extends UIRenderer {
         }
 
         this._cacheMode = value;
-        this.updateRenderData(true);
+        // NONE and BITMAP share the TTF assembler. Coalesce RTL initialization
+        // with the other property assignments before the first render.
+        if (USE_RTL_LABEL && this.rtl && oldCacheMode === CacheMode.NONE) this._markForUpdateRenderData();
+        else this.updateRenderData(true);
     }
 
     /**
@@ -1029,6 +1059,8 @@ export class Label extends UIRenderer {
     }
 
     protected _flushAssembler (): void {
+        // Deserialization writes the backing fields directly, before onEnable.
+        if (USE_RTL_LABEL && this.rtl) this._cacheMode = CacheMode.BITMAP;
         const assembler = Label.Assembler.getAssembler(this);
 
         if (this._assembler !== assembler) {
@@ -1078,10 +1110,13 @@ export class Label extends UIRenderer {
             } else if (!this._ttfSpriteFrame) {
                 this._ttfSpriteFrame = new SpriteFrame();
                 this._assemblerData = (this._assembler as TTF).getAssemblerData();
-                const image = new ImageAsset(this._assemblerData.canvas);
+                // addComponent can run before the script sets rtl. In RTL builds
+                // initialize the image from the first painted canvas, not the 1x1 pool entry.
+                const image = USE_RTL_LABEL ? null : new ImageAsset(this._assemblerData.canvas);
                 const texture = new Texture2D();
-                texture.image = image;
+                if (!USE_RTL_LABEL) texture.image = image;
                 this._ttfSpriteFrame.texture = texture;
+                if (USE_RTL_LABEL) this._ttfSpriteFrame.packable = true;
             }
 
             if (this.cacheMode !== CacheMode.CHAR) {
