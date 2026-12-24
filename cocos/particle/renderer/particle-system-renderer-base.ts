@@ -136,18 +136,18 @@ export abstract class ParticleSystemRendererBase {
     public updateTrailMaterial (): void {}
 
     /** @engineInternal */
-    public updateWorldTransform (pass?: Pass, transform?: Mat4): void {
+    public updateWorldTransform (pass?: Pass): void {
         const ps = this._particleSystem;
         if (!ps) return;
         const local = ps.scaleSpace === ParticleSpace.Local;
-        if (local && !transform) ps.getParticleWorldMatrix(particleWorldMatrix);
+        if (local) ps.getParticleWorldMatrix(particleWorldMatrix);
         particleTransformParams.set(local ? 1 : 0, 0, 0, 0);
         const updatePass = (target: Pass): void => {
             const matrixHandle = target.getHandle('particleWorldMatrix');
             const paramsHandle = target.getHandle('particleTransformParams');
             // Old/custom effects keep their original cc_matWorld path.
             if (!matrixHandle || !paramsHandle) return;
-            if (local) target.setUniform(matrixHandle, transform ?? particleWorldMatrix);
+            if (local) target.setUniform(matrixHandle, particleWorldMatrix);
             target.setUniform(paramsHandle, particleTransformParams);
         };
         if (pass) updatePass(pass);

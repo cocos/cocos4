@@ -501,7 +501,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
         const trailModule = ps._trailModule;
         const trailEnable = trailModule && trailModule.enable;
         if (trailEnable) {
-            trailModule.update(dt, mat);
+            trailModule.update();
         }
 
         const collision = ps.collisionModule;
@@ -656,14 +656,10 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
     }
 
     public override updateWorldTransform (pass?: Pass): void {
-        const ps = this._particleSystem;
-        // Only BEFORE_DRAW supplies the final transform. Simulation updates individual passes earlier.
-        const trail = pass ? null : ps?._trailModule;
-        const transform = trail?.enable && ps?.scaleSpace === ParticleSpace.Local ? ps.getParticleWorldMatrix(_tempWorldTrans) : undefined;
-        super.updateWorldTransform(pass, transform);
-        if (trail?.enable) trail.updateRenderTransform(transform);
+        super.updateWorldTransform(pass);
         // The component refreshes eligibility after late transforms, even while playback is paused.
-        if (!USE_PARTICLE_BATCH || pass || !this._model || !ps) return;
+        if (!USE_PARTICLE_BATCH || pass || !this._model || !this._particleSystem) return;
+        const ps = this._particleSystem;
         const group = ps.drawBatchGroup;
         const material = group && (ps.getMaterialInstance(0) || this._defaultMat);
         const builtin = material && builtinResMgr.get<Material>('default-particle-material');
