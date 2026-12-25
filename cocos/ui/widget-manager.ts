@@ -25,6 +25,9 @@
 
 import { EDITOR, DEV } from 'internal:constants';
 import { screenAdapter } from 'pal/screen-adapter';
+import { USE_WORLD_UI } from '../2d/world-ui/feature';
+import { CanvasSpace } from '../2d/world-ui/canvas-root';
+import type { Canvas } from '../2d/framework/canvas';
 import { director, DirectorEvent } from '../game/director';
 import { Vec2, Vec3, visibleRect, js, cclegacy, approx, EPSILON } from '../core';
 import { View } from './view';
@@ -43,6 +46,9 @@ const _tempVec2_2 = new Vec2();
 
 // align to borders by adjusting node's position and size (ignore rotation)
 function align (node: Node, widget: Widget): void {
+    // Explicit child alignment also visits disabled ancestor Widgets.
+    // A world Canvas owns its panel bounds in both scheduled and explicit layout.
+    if (USE_WORLD_UI && node.getComponent<Canvas>('cc.Canvas')?.space === CanvasSpace.WORLD) return;
     // Hack: this flag use to ONCE mode
     if (widget._hadAlignOnce) return;
     if ((!EDITOR) && widget.alignMode === AlignMode.ONCE) {

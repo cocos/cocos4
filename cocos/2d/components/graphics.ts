@@ -27,6 +27,7 @@ import { ccclass, help, executionOrder, menu, tooltip, type, visible, override, 
 import { JSB } from 'internal:constants';
 import { builtinResMgr } from '../../asset/asset-manager';
 import { InstanceMaterialType, UIRenderer } from '../framework/ui-renderer';
+import { syncWorldGraphics } from '../world-ui/canvas-root';
 import { director } from '../../game/director';
 import { Color, warnID, cclegacy } from '../../core';
 import { scene } from '../../render-scene';
@@ -763,6 +764,7 @@ export class Graphics extends UIRenderer {
             this._uploadData(opacity);
         }
 
+        if (!JSB) syncWorldGraphics?.(this);
         render.commitModel(this, this.model, this.getMaterialInstance(0));
     }
 
