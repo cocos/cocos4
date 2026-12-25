@@ -16,7 +16,11 @@ cc_set_if_undefined(CC_DEBUG_FORCE           OFF)
 # Creator supplies normal variables in cfg.cmake; standalone builds can supply -D cache entries.
 # option() can discard the normal variables under the policy used by older Android projects.
 cc_set_if_undefined(USE_WORLD_UI              OFF)
-if(USE_WORLD_UI)
+cc_set_if_undefined(USE_WORLD_UI_RT           OFF)
+if(USE_WORLD_UI_RT)
+    set(USE_WORLD_UI ON)
+    set(WORLD_UI_BACKEND_DEFINE CC_USE_WORLD_UI_RT=1)
+elseif(USE_WORLD_UI)
     set(WORLD_UI_BACKEND_DEFINE CC_USE_WORLD_UI_DIRECT=1)
 endif()
 if(USE_WORLD_UI)

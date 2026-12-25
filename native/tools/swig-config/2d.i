@@ -191,6 +191,14 @@
 #if CC_USE_WORLD_UI
 %import "scene/RenderScene.h"
 #endif
+#if CC_USE_WORLD_UI_RT
+%import "renderer/gfx-base/GFXBuffer.h"
+%import "renderer/gfx-base/GFXDescriptorSetLayout.h"
+%import "renderer/gfx-base/GFXDescriptorSet.h"
+%import "renderer/gfx-base/GFXRenderPass.h"
+%import "renderer/gfx-base/GFXCommandBuffer.h"
+%import "scene/Pass.h"
+#endif
 #if CC_USE_WORLD_UI_DIRECT
 %import "scene/SubModel.h"
 #endif

@@ -1,0 +1,46 @@
+CCEffect %{
+  techniques:
+  - passes:
+    - vert: world-ui-vs:vert
+      frag: world-ui-fs:frag
+      rasterizerState:
+        cullMode: none
+      depthStencilState:
+        depthTest: true
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: one
+          blendDst: one_minus_src_alpha
+          blendSrcAlpha: one
+          blendDstAlpha: one_minus_src_alpha
+      properties:
+        mainTexture: { value: black }
+        tilingOffset: { value: [1, 1, 0, 0] }
+}%
+CCProgram world-ui-vs %{
+  precision highp float;
+  #include <builtin/uniforms/cc-global>
+  #include <builtin/uniforms/cc-local>
+  #include <common/common-define>
+  in vec3 a_position;
+  in vec2 a_texCoord;
+  out vec2 uv;
+  uniform TexCoords { vec4 tilingOffset; };
+  vec4 vert () {
+    uv = vec2(a_texCoord.x, 1.0 - a_texCoord.y);
+    CC_HANDLE_RT_SAMPLE_FLIP(uv);
+    uv = uv * tilingOffset.xy + tilingOffset.zw;
+    return cc_matViewProj * cc_matWorld * vec4(a_position, 1.0);
+  }
+}%
+CCProgram world-ui-fs %{
+  precision highp float;
+  in vec2 uv;
+  uniform sampler2D mainTexture;
+  vec4 frag () {
+    // UI has already composited RGBA into transparent black.
+    return texture(mainTexture, uv);
+  }
+}%
