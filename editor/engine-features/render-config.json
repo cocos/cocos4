@@ -71,6 +71,24 @@
             "readonly": false,
             "enginePlugin": true
         },
+        "world-ui": {
+            "default": false,
+            "label": "i18n:ENGINE.features.world_ui.label",
+            "description": "i18n:ENGINE.features.world_ui.description",
+            "category": "world-ui",
+            "dependencies": ["ui", "3d"],
+            "isNativeModule": true,
+            "cmakeConfig": "USE_WORLD_UI"
+        },
+        "world-ui-rt": {
+            "default": false,
+            "label": "i18n:ENGINE.features.world_ui_rt.label",
+            "description": "i18n:ENGINE.features.world_ui_rt.description",
+            "category": "world-ui",
+            "dependencies": ["world-ui"],
+            "isNativeModule": true,
+            "cmakeConfig": "USE_WORLD_UI_RT"
+        },
         "sorting-2d": {
             "default": false,
             "label": "i18n:ENGINE.features.sorting_2d.label",
@@ -546,6 +564,11 @@
             "label": "i18n:ENGINE.features.categories.2d.label",
             "description": "i18n:ENGINE.features.categories.2d.description",
             "checkable": true
+        },
+        "world-ui": {
+            "label": "i18n:ENGINE.features.categories.world_ui.label",
+            "description": "i18n:ENGINE.features.categories.world_ui.description",
+            "checkable": false
         },
         "3d": {
             "label": "i18n:ENGINE.features.categories.3d.label",

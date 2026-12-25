@@ -22,6 +22,9 @@
  THE SOFTWARE.
 */
 
+import { USE_WORLD_UI } from '../world-ui/feature';
+import { alreadyScrolled, prepareWorldTarget, recordSharedClaim, withWorldPointer, worldTargets } from '../world-ui/picking';
+import { hasWorldSurfaces, setWorldTouchCancel, worldSurfaceOf } from '../world-ui/surface';
 import { Node } from '../../scene-graph/node';
 import { NodeEventType } from '../../scene-graph/node-event';
 import { Input, input } from '../../input';
@@ -66,6 +69,22 @@ class PointerEventDispatcher implements IEventDispatcher {
 
     constructor () {
         input._registerEventDispatcher(this);
+        if (USE_WORLD_UI) {
+            // Disabling Canvas or changing space does not necessarily deactivate its node.
+            setWorldTouchCancel((root): void => {
+                const hovered = NodeEventProcessor.currentHovered;
+                if (hovered?.node.isChildOf(root)) {
+                    hovered._resetMouseHover();
+                    if (hovered.isEnabled) {
+                        this._pendingEvents.push({ processor: hovered, event: new EventMouse(NodeEventType.MOUSE_LEAVE, false) });
+                    }
+                }
+                for (const target of this._touchTargets) {
+                    if (target.node.isChildOf(root)) this._queueCancels(target);
+                }
+                this._flushPendingEvents();
+            });
+        }
         const callbacksInvoker = NodeEventProcessor.callbacksInvoker;
         callbacksInvoker.on(DispatcherEventType.ADD_POINTER_EVENT_PROCESSOR, this.addPointerEventProcessor, this);
         callbacksInvoker.on(DispatcherEventType.REMOVE_POINTER_EVENT_PROCESSOR, this.removePointerEventProcessor, this);
@@ -84,6 +103,15 @@ class PointerEventDispatcher implements IEventDispatcher {
         const type = event.type as Input.EventType;
         this._inDispatchCount++;
         try {
+            if (USE_WORLD_UI && hasWorldSurfaces()) {
+                if (touchEvents.includes(type)) {
+                    const touch = event as EventTouch;
+                    return withWorldPointer(touch, () => this.dispatchEventTouch(touch));
+                }
+                if (mouseEvents.includes(type)) {
+                    return withWorldPointer(undefined, () => this.dispatchEventMouse(event as EventMouse));
+                }
+            }
             if (touchEvents.includes(type)) return this.dispatchEventTouch(event as EventTouch);
             if (mouseEvents.includes(type)) return this.dispatchEventMouse(event as EventMouse);
             return true;
@@ -99,9 +127,11 @@ class PointerEventDispatcher implements IEventDispatcher {
         this._sortPointerEventProcessorList();
         const isWindowEvent = event.type === InputEventType.MOUSE_LEAVE || event.type === InputEventType.MOUSE_ENTER;
         let propagate = true;
-        const list = this._pointerEventProcessorList;
+        const list = USE_WORLD_UI && hasWorldSurfaces()
+            ? worldTargets(this._pointerEventProcessorList, event) : this._pointerEventProcessorList;
         const length = list.length;
         for (let i = 0; i < length; ++i) {
+            if (USE_WORLD_UI) prepareWorldTarget(list, i);
             const processor = list[i];
             if (processor.isEnabled && processor.shouldHandleEventMouse
                 && (isWindowEvent || processor.node.visibleInHierarchy)
@@ -125,19 +155,25 @@ class PointerEventDispatcher implements IEventDispatcher {
             ? this._collectEndingTargets(id) : null;
 
         let propagate = true;
-        const list = this._pointerEventProcessorList;
+        const list = USE_WORLD_UI && hasWorldSurfaces()
+            ? worldTargets(this._pointerEventProcessorList, event) : this._pointerEventProcessorList;
         try {
             for (let i = 0; i < list.length; ++i) {
+                if (USE_WORLD_UI && start) prepareWorldTarget(list, i);
                 const processor = list[i];
                 if (ending) {
                     if (!ending.size) break;
                     if (!ending.delete(processor) || !processor._finishTouch(id)) continue;
                 } else if (!start && processor._getTouch(id)?.state !== 'active') continue;
                 if (!processor.isEnabled || !processor.shouldHandleEventTouch || !processor.node.visibleInHierarchy) continue;
+                if (USE_WORLD_UI && !start && !ending && alreadyScrolled(processor)) continue;
                 const handled = processor._handleEventTouch(event);
                 // An end outside one target is a cancel only for that target.
                 event.type = type;
                 if (start && !handled) continue;
+                if (USE_WORLD_UI && start && !propagate && list !== this._pointerEventProcessorList) {
+                    recordSharedClaim(event.touch!, list, i);
+                }
                 propagate = false;
                 if (!event.preventSwallow) break;
                 event.preventSwallow = false;
@@ -252,8 +288,17 @@ class PointerEventDispatcher implements IEventDispatcher {
 
             // Keep the local touch records for destroy().
             for (const target of this._touchTargets) {
+                if (USE_WORLD_UI && hasWorldSurfaces()) {
+                    // The Canvas will detach in onDisable, after the active claims are retired.
+                    const surface = worldSurfaceOf(target.node);
+                    if (surface?.root.node.isChildOf(root)) {
+                        this._queueCancels(target);
+                        continue;
+                    }
+                }
                 if (target.node.isChildOf(root)) this._touchTargets.delete(target);
             }
+            if (USE_WORLD_UI && hasWorldSurfaces()) this._flushPendingEvents();
         }
     }
 

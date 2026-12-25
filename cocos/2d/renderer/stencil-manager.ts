@@ -25,7 +25,6 @@
 import { ComparisonFunc, StencilOp, DepthStencilState } from '../../gfx';
 import { Material } from '../../asset/assets';
 import { UIRenderer } from '../framework/ui-renderer';
-import { UIMeshRenderer } from '../components/ui-mesh-renderer';
 
 /**
  * @en Stencil stage types enum.
@@ -65,6 +64,9 @@ export enum StencilSharedBufferView {
     ref,
     count,
 }
+
+// The low 16 bits of a material-independent stencil cache key store the mask depth.
+export const STENCIL_STAGE_SHIFT = 16;
 
 /** @mangle */
 interface StencilPattern {
@@ -142,7 +144,7 @@ export class StencilManager {
      * @zh 清空模板状态。
      * @deprecated since v3.7.0, this is an engine private interface that will be removed in the future.
      */
-    public clear (comp: UIRenderer | UIMeshRenderer): Stage {
+    public clear (comp: Pick<UIRenderer, 'stencilStage'>): Stage {
         const isInverted = (comp.stencilStage !== Stage.ENTER_LEVEL);
         return isInverted ? Stage.CLEAR_INVERTED : Stage.CLEAR;
     }
@@ -227,7 +229,7 @@ export class StencilManager {
         this.stencilStateMap.clear();
     }
 
-    private stencilStateMap = new Map<number, DepthStencilState>();
+    protected stencilStateMap = new Map<number, DepthStencilState>();
     private stencilStateMapWithDepth = new Map<number, DepthStencilState>();
 
     /**
@@ -254,7 +256,7 @@ export class StencilManager {
             depthFunc = dss.depthFunc;
             cacheMap = this.stencilStateMapWithDepth;
         } else {
-            key = ((stage as number) << 16) | this._maskStack.length;
+            key = (stage << STENCIL_STAGE_SHIFT) | this._maskStack.length;
         }
         if (cacheMap && cacheMap.has(key)) {
             return cacheMap.get(key) as DepthStencilState;

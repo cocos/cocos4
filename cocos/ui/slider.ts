@@ -25,6 +25,9 @@
 
 import { ccclass, help, executionOrder, menu, requireComponent, tooltip, type, slide, range, serializable } from 'cc.decorator';
 import { EDITOR, USE_XR } from 'internal:constants';
+import { worldTouchLocal } from '../2d/world-ui/picking';
+import { USE_WORLD_UI } from '../2d/world-ui/feature';
+import { worldSurfaceOf } from '../2d/world-ui/surface';
 import { Component, EventHandler } from '../scene-graph';
 import { UITransform } from '../2d/framework';
 import { EventTouch, Touch } from '../input/types';
@@ -238,9 +241,15 @@ export class Slider extends Component {
 
         this._dragging = true;
         this._touchHandle = true;
-        const touhPos = event.touch!.getUILocation();
-        Vec3.set(this._touchPos, touhPos.x, touhPos.y, 0);
-        this._handle.node._getUITransformComp()!.convertToNodeSpaceAR(this._touchPos, this._offset);
+        if (USE_WORLD_UI && worldSurfaceOf(this._handle.node)) {
+            if (!worldTouchLocal(this._handle.node, event.touch!, 'current', this._offset)) {
+                this._offset.set(0, 0, 0);
+            }
+        } else {
+            const touhPos = event.touch!.getUILocation();
+            Vec3.set(this._touchPos, touhPos.x, touhPos.y, 0);
+            this._handle.node._getUITransformComp()!.convertToNodeSpaceAR(this._touchPos, this._offset);
+        }
 
         event.propagationStopped = true;
     }
@@ -299,10 +308,18 @@ export class Slider extends Component {
             return;
         }
 
-        const touchPos = touch.getUILocation();
-        Vec3.set(this._touchPos, touchPos.x, touchPos.y, 0);
         const uiTrans = this.node._getUITransformComp()!;
-        const localTouchPos = uiTrans.convertToNodeSpaceAR(this._touchPos, _tempPos);
+        let localTouchPos: Vec3;
+        if (USE_WORLD_UI && worldSurfaceOf(this.node)) {
+            if (!worldTouchLocal(this.node, touch, 'current', _tempPos)) {
+                return;
+            }
+            localTouchPos = _tempPos;
+        } else {
+            const touchPos = touch.getUILocation();
+            Vec3.set(this._touchPos, touchPos.x, touchPos.y, 0);
+            localTouchPos = uiTrans.convertToNodeSpaceAR(this._touchPos, _tempPos);
+        }
         localTouchPos.x += uiTrans.anchorX * uiTrans.width;
         localTouchPos.y += uiTrans.anchorY * uiTrans.height;
         if (this.direction === Direction.Horizontal as number) {

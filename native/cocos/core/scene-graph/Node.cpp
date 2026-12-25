@@ -173,6 +173,12 @@ void Node::setVisible(bool isVisible) {
         const bool hiding = !isVisible && (!_parent || _parent->isVisibleInHierarchy());
         _visible = isVisibleU8;
         invalidateVisibility();
+#if CC_USE_WORLD_UI_RT
+        constexpr uint32_t rtContent = 1U << 2U; // Shared with rt-node-hook.ts.
+        if ((_eventMask & rtContent) && detail::onRTVisibilityChanged) {
+            detail::onRTVisibilityChanged(this);
+        }
+#endif
         if (hiding) {
             emit<SubtreeHidden>();
         }

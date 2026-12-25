@@ -25,6 +25,9 @@
 
 import { ccclass, displayOrder, executionOrder, help, menu, range, requireComponent, serializable, tooltip, type } from 'cc.decorator';
 import { EDITOR_NOT_IN_PREVIEW, USE_XR } from 'internal:constants';
+import { USE_WORLD_UI } from '../2d/world-ui/feature';
+import { captureWorldScroll, worldTouchLocal } from '../2d/world-ui/picking';
+import { worldSurfaceOf } from '../2d/world-ui/surface';
 import { UITransform } from '../2d/framework';
 import { legacyCC } from '../core/global-exports';
 import { Size, Vec2, Vec3, approx, v2, v3 } from '../core/math';
@@ -1078,6 +1081,14 @@ export class ScrollView extends ViewGroup {
 
         const deltaMove = touch.getUILocation(_tempVec2);
         deltaMove.subtract(touch.getUIStartLocation(_tempVec2_1));
+        if (USE_WORLD_UI && worldSurfaceOf(this.node)) {
+            if (worldTouchLocal(this.node, touch, 'current', _tempVec3)
+                && worldTouchLocal(this.node, touch, 'start', _tempVec3_1)) {
+                deltaMove.set(_tempVec3.x - _tempVec3_1.x, _tempVec3.y - _tempVec3_1.y);
+            } else {
+                deltaMove.set(0, 0);
+            }
+        }
         // FIXME: touch move delta should be calculated by DPI.
         if (deltaMove.length() > 7) {
             if (!self._touchMoved && event.target !== self.node) {
@@ -1085,6 +1096,7 @@ export class ScrollView extends ViewGroup {
                 const cancelEvent = new EventTouch(event.getTouches(), event.bubbles, SystemEventType.TOUCH_CANCEL);
                 cancelEvent.touch = event.touch;
                 cancelEvent.simulate = true;
+                if (USE_WORLD_UI && !captureWorldScroll(event, self.node, cancelEvent)) return;
                 (event.target as Node).dispatchEvent(cancelEvent);
                 self._touchMoved = true;
             }
@@ -1524,6 +1536,15 @@ export class ScrollView extends ViewGroup {
     }
 
     protected _getLocalAxisAlignDelta (out: Vec3, touch: Touch): void {
+        if (USE_WORLD_UI && worldSurfaceOf(this.node)) {
+            if (worldTouchLocal(this.node, touch, 'current', _tempVec3)
+                && worldTouchLocal(this.node, touch, 'previous', _tempVec3_1)) {
+                Vec3.subtract(out, _tempVec3, _tempVec3_1);
+            } else {
+                out.set(0, 0, 0);
+            }
+            return;
+        }
         const uiTransformComp = this.node._getUITransformComp();
 
         if (uiTransformComp) {

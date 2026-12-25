@@ -24,6 +24,9 @@
 
 import { ccclass, help, executeInEditMode, executionOrder, menu, tooltip, displayOrder, serializable, disallowMultiple } from 'cc.decorator';
 import { EDITOR } from 'internal:constants';
+import { isInWorldCanvas, worldSurfaceOf } from '../world-ui/surface';
+import { insideWorldRect, panelHit } from '../world-ui/picking';
+import { USE_WORLD_UI } from '../world-ui/feature';
 import { Component, Node } from '../../scene-graph';
 import { Mat4, Rect, Size, Vec2, Vec3, geometry, warnID, visibleRect, approx, EPSILON } from '../../core';
 import { director, DirectorEvent } from '../../game/director';
@@ -458,6 +461,15 @@ export class UITransform extends Component {
      * @param screenPoint @en point in Screen Space. @zh 屏幕坐标中的点。
      */
     public hitTest (screenPoint: Vec2, windowId = 0): boolean {
+        if (USE_WORLD_UI) {
+            const surface = worldSurfaceOf(this.node);
+            if (surface) {
+                const result = panelHit(surface, screenPoint, windowId);
+                if (result.depth < 0 || (this.node !== surface.root.node && !insideWorldRect(this, result.position))) return false;
+                return this._maskTest(result.position);
+            }
+            if (isInWorldCanvas(this.node)) return false;
+        }
         const w = this._contentSize.width;
         const h = this._contentSize.height;
         const v3WorldPt = _vec3a;
@@ -497,7 +509,7 @@ export class UITransform extends Component {
         return false;
     }
 
-    private _maskTest (pointInWorldSpace: Vec2): boolean {
+    private _maskTest (pointInWorldSpace: Vec2 | Vec3): boolean {
         const maskList = this.node?.eventProcessor?.maskList as IMask[] | undefined;
         if (maskList) {
             let parent: Node | null = this.node;

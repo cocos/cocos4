@@ -36,6 +36,7 @@
 #include "scene/DrawBatch2D.h"
 
 namespace cc {
+namespace scene { class RenderScene; class SubModel; }
 class Root;
 using UIMeshBufferArray = ccstd::vector<UIMeshBuffer*>;
 using UIMeshBufferMap = ccstd::unordered_map<uint16_t, UIMeshBufferArray>;
@@ -59,6 +60,18 @@ public:
     void uploadBuffers();
     void reset();
 
+#if CC_USE_WORLD_UI_DIRECT
+    void setCanvasProxy(scene::SubModel* model, scene::RenderScene* content); // NOLINT(readability-convert-member-functions-to-static)
+    static bool recordCanvas(const scene::SubModel* model, gfx::RenderPass* renderPass, gfx::CommandBuffer* commands, uint32_t subpass);
+#endif
+#if CC_USE_WORLD_UI_RT
+    gfx::DescriptorSetLayout* getWorldUISetLayout(scene::Pass* reference); // NOLINT(readability-convert-member-functions-to-static)
+    void bindWorldUIBuffers(scene::Pass* reference, gfx::DescriptorSet* descriptors, gfx::Buffer* globals, gfx::Buffer* view); // NOLINT(readability-convert-member-functions-to-static)
+    void drawWorldUIBatches(scene::RenderScene* content, scene::Pass* reference, gfx::RenderPass* renderPass, gfx::CommandBuffer* commands); // NOLINT(readability-convert-member-functions-to-static)
+#endif
+#if CC_USE_WORLD_UI
+    void setRootRenderScene(Node* root, scene::RenderScene* scene);
+#endif
     void syncRootNodesToNative(ccstd::vector<Node*>&& rootNodes);
     void releaseDescriptorSetCache(gfx::Texture* texture, gfx::Sampler* sampler);
 
@@ -84,6 +97,9 @@ private:
     bool _isInit = false;
 
     void insertMaskBatch(RenderEntity* entity);
+#if CC_USE_WORLD_UI_DIRECT
+    void insertMaskClear(Node* node, StencilStage stage);
+#endif
     void createClearModel();
 
     gfx::DescriptorSet* getDescriptorSet(gfx::Texture* texture, gfx::Sampler* sampler, const gfx::DescriptorSetLayout* dsLayout);
@@ -98,6 +114,12 @@ private:
     // weak reference
     Root* _root{nullptr};
     // weak reference
+#if CC_USE_WORLD_UI_DIRECT
+    static ccstd::unordered_map<const scene::SubModel*, scene::RenderScene*> _canvasProxies;
+#endif
+#if CC_USE_WORLD_UI
+    ccstd::unordered_map<Node*, scene::RenderScene*> _worldRootScenes;
+#endif
     ccstd::vector<Node*> _rootNodeArr;
 
     // manage memory manually

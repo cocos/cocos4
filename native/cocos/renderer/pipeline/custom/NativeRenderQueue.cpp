@@ -23,6 +23,9 @@
 ****************************************************************************/
 
 #include <algorithm>
+#if CC_USE_WORLD_UI_DIRECT
+#include "2d/renderer/Batcher2d.h"
+#endif
 #include "NativePipelineTypes.h"
 #include "cocos/renderer/pipeline/Define.h"
 #include "cocos/renderer/pipeline/InstancedBuffer.h"
@@ -136,6 +139,9 @@ void RenderDrawQueue::recordCommandBuffer(
     uint32_t lightByteOffset) const {
     for (const auto &instance : instances) {
         const auto *subModel = instance.subModel;
+#if CC_USE_WORLD_UI_DIRECT
+        if (Batcher2d::recordCanvas(subModel, renderPass, cmdBuff, subpassIndex)) continue;
+#endif
 
         const auto passIdx = instance.passIndex;
         auto *inputAssembler = subModel->getInputAssembler();

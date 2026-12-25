@@ -22,6 +22,9 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#if CC_USE_WORLD_UI_DIRECT
+#include "2d/renderer/Batcher2d.h"
+#endif
 #include "RenderQueue.h"
 
 #include <cmath>
@@ -106,6 +109,9 @@ void RenderQueue::recordCommandBuffer(gfx::Device * /*device*/, scene::Camera *c
     auto *queryPool = _pipeline->getQueryPools()[0];
     for (auto &i : _queue) {
         const auto *subModel = i.subModel;
+#if CC_USE_WORLD_UI_DIRECT
+        if (Batcher2d::recordCanvas(subModel, renderPass, cmdBuff, subpassIndex)) continue;
+#endif
         if (enableOcclusionQuery) {
             cmdBuff->beginQuery(queryPool, subModel->getId());
         }

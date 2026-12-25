@@ -70,6 +70,9 @@ public:
 
     inline StencilStage getStencilStage() const { return _stage; }
 
+#if CC_USE_WORLD_UI_DIRECT
+    void setWorldSpace(bool enabled) { _worldSpace = enabled; }
+#endif
     gfx::DepthStencilState* getDepthStencilState(StencilStage stage, Material* mat = nullptr);
     void setDepthStencilStateFromStage(StencilStage stage);
 
@@ -119,7 +122,12 @@ public:
     }
 
     inline uint32_t getStencilHash(StencilStage stage) const {
-        return ((static_cast<uint32_t>(stage)) << 8) | _maskStackSize;
+        const uint32_t hash = ((static_cast<uint32_t>(stage)) << 8) | _maskStackSize;
+#if CC_USE_WORLD_UI_DIRECT
+        return hash | (_worldSpace ? 0x80000000U : 0U);
+#else
+        return hash;
+#endif
     }
 
     void setStencilStage(uint32_t stageIndex);
@@ -134,6 +142,9 @@ private:
 
     uint32_t _maskStackSize{0};
 
+#if CC_USE_WORLD_UI_DIRECT
+    bool _worldSpace{false};
+#endif
     ccstd::unordered_map<uint32_t, gfx::DepthStencilState*> _cacheStateMap;
     ccstd::unordered_map<uint32_t, gfx::DepthStencilState*> _cacheStateMapWithDepth;
 };

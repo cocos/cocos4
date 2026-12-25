@@ -26,6 +26,8 @@
 import { ccclass, help, executionOrder, menu, tooltip, displayOrder,
     type, visible, serializable, range, slide, executeInEditMode } from 'cc.decorator';
 import { JSB } from 'internal:constants';
+import { USE_WORLD_UI } from '../world-ui/feature';
+import { invalidateRT } from '../world-ui/rt-dirty';
 import { clamp, Color, Mat4, Vec2, Vec3, warnID, cclegacy, ccenum, errorID } from '../../core';
 import { Graphics } from './graphics';
 import { TransformBit } from '../../scene-graph/node-enum';
@@ -183,6 +185,7 @@ export class Mask extends Component {
     }
 
     set inverted (value) {
+        if (invalidateRT && this._inverted !== value) invalidateRT(this.node);
         this._inverted = value;
         this.subComp!.stencilStage = this.inverted ? Stage.ENTER_LEVEL_INVERTED : Stage.ENTER_LEVEL;
 
@@ -295,6 +298,7 @@ export class Mask extends Component {
         if (this.type === MaskType.SPRITE_STENCIL && this._sprite) {
             const mat = this._sprite.getMaterialInstance(0)!;
             mat.setProperty('alphaThreshold', this._alphaThreshold);
+            invalidateRT?.(this.node);
         }
     }
 
@@ -364,7 +368,7 @@ export class Mask extends Component {
      * @zh 世界空间中的点击测试。
      * @param worldPt @en point in World Space. @zh 世界空间中的点击点。
      */
-    public isHit (worldPt: Vec2): boolean {
+    public isHit (worldPt: Vec2 | Vec3): boolean {
         const uiTrans = this.node._getUITransformComp()!;
         const size = uiTrans.contentSize;
         const w = size.width;
@@ -373,7 +377,11 @@ export class Mask extends Component {
 
         this.node.getWorldMatrix(_worldMatrix);
         Mat4.invert(_mat4_temp, _worldMatrix);
-        Vec2.transformMat4(testPt, worldPt, _mat4_temp);
+        Vec2.transformMat4(testPt, worldPt as Vec2, _mat4_temp);
+        if (USE_WORLD_UI && worldPt instanceof Vec3) {
+            testPt.x += _mat4_temp.m08 * worldPt.z;
+            testPt.y += _mat4_temp.m09 * worldPt.z;
+        }
         const ap = uiTrans.anchorPoint;
         testPt.x += ap.x * w;
         testPt.y += ap.y * h;

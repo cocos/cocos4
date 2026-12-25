@@ -86,6 +86,14 @@ gfx::DepthStencilState* StencilManager::getDepthStencilState(StencilStage stage,
         key = ((static_cast<uint32_t>(stage)) << 16) | (_maskStackSize);
     }
 
+#if CC_USE_WORLD_UI_DIRECT
+    if (_worldSpace) {
+        depthTest = true;
+        depthWrite = false;
+        depthFunc = gfx::ComparisonFunc::LESS_EQUAL;
+        key |= 0x80000000U;
+    }
+#endif
     auto iter = cacheMap->find(key);
     if (iter != cacheMap->end()) {
         return iter->second;

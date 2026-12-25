@@ -41,6 +41,7 @@ import { NodeEventType } from './node-event';
 import { Event } from '../input/types';
 import { DispatcherEventType, NodeEventProcessor } from './node-event-processor';
 import { findSkewAndGetOriginalWorldMatrix, updateLocalMatrixBySkew } from '../2d/framework/ui-skew-utils';
+import { RT_CONTENT, rtNodeHook } from '../2d/world-ui/rt-node-hook';
 
 import type { Scene } from './scene';
 import type { Director } from '../game/director';
@@ -241,6 +242,7 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
             const hiding = !value && (!this._parent || this._parent.visibleInHierarchy);
             this._visible = value;
             this._invalidateVisibility();
+            if (rtNodeHook && (this._eventMask & RT_CONTENT)) rtNodeHook.visibility?.(this);
             if (hiding) {
                 NodeEventProcessor.callbacksInvoker.emit(DispatcherEventType.SUBTREE_HIDDEN, this);
             }
@@ -578,6 +580,9 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
         this._siblingIndex = 0;
 
         this._onSetParent(oldParent, keepWorldTransform);
+        if (rtNodeHook && ((this._eventMask & RT_CONTENT) || (newParent && (newParent._eventMask & RT_CONTENT)))) {
+            rtNodeHook.reparent(this, newParent);
+        }
 
         if (this.emit) {
             this.emit(NodeEventType.PARENT_CHANGED, oldParent);
@@ -1494,6 +1499,7 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
             this._children[i]._siblingIndex = i;
         }
 
+        if (rtNodeHook && (this._eventMask & RT_CONTENT)) rtNodeHook.reorder(this);
         this.emit(NodeEventType.CHILDREN_ORDER_CHANGED);
     }
 
@@ -1585,6 +1591,7 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
         if (!destroyByParent) {
             // remove from parent
             if (parent) {
+                if (rtNodeHook && (this._eventMask & RT_CONTENT)) rtNodeHook.reparent(this, null);
                 this.emit(NodeEventType.PARENT_CHANGED, this);
                 // During destroy process, sibling index is not reliable
                 const childIndex = parent._children.indexOf(this);
@@ -2367,6 +2374,8 @@ export class Node extends CCObject implements ISchedulable, CustomSerializable {
      * @param dirtyBit The dirty bits to setup to children, can be composed with multiple dirty bits
      */
     public invalidateChildren (dirtyBit: TransformBit): void {
+        // Inherited world changes do not change the pixels of a moving panel.
+        if (rtNodeHook && (this._eventMask & RT_CONTENT)) rtNodeHook.transform(this);
         let i = 0;
         let j = 0;
         let l = 0;

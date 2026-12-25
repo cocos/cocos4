@@ -27,6 +27,7 @@ import { ccclass, help, executionOrder, menu, tooltip, type, visible, override, 
 import { JSB } from 'internal:constants';
 import { builtinResMgr } from '../../asset/asset-manager';
 import { InstanceMaterialType, UIRenderer } from '../framework/ui-renderer';
+import { invalidateRT, syncRTGraphics } from '../world-ui/rt-dirty';
 import { director } from '../../game/director';
 import { Color, warnID, cclegacy } from '../../core';
 import { scene } from '../../render-scene';
@@ -211,6 +212,7 @@ export class Graphics extends UIRenderer {
         }
 
         this._color.set(value);
+        invalidateRT?.(this.node);
     }
 
     public static LineJoin = LineJoin;
@@ -618,6 +620,7 @@ export class Graphics extends UIRenderer {
         this._isDrawing = true;
         this._isNeedUploadData = true;
         (this._assembler as GraphicsAssembler).stroke(this);
+        invalidateRT?.(this.node);
     }
 
     /**
@@ -635,6 +638,7 @@ export class Graphics extends UIRenderer {
         this._isDrawing = true;
         this._isNeedUploadData = true;
         (this._assembler as GraphicsAssembler).fill(this);
+        invalidateRT?.(this.node);
     }
 
     private _updateMtlForGraphics (): void {
@@ -763,6 +767,7 @@ export class Graphics extends UIRenderer {
             this._uploadData(opacity);
         }
 
+        if (!JSB) syncRTGraphics?.(this);
         render.commitModel(this, this.model, this.getMaterialInstance(0));
     }
 

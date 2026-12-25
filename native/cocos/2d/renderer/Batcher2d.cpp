@@ -30,6 +30,11 @@
 #include "editor-support/MiddlewareManager.h"
 #include "renderer/pipeline/Define.h"
 #include "scene/Pass.h"
+#include "scene/RenderScene.h"
+#if CC_USE_WORLD_UI
+#include "renderer/pipeline/PipelineStateManager.h"
+#include "renderer/gfx-base/GFXCommandBuffer.h"
+#endif
 
 namespace cc {
 
@@ -136,6 +141,9 @@ Batcher2d::~Batcher2d() { // NOLINT
     }
     _maskClearMtl = nullptr;
     _maskAttributes.clear();
+#if CC_USE_WORLD_UI_DIRECT
+    _canvasProxies.clear();
+#endif
 }
 
 ccstd::vector<RecordedRendererInfo>& Batcher2d::getRecordedRendererInfoQueue() {
@@ -161,6 +169,111 @@ gfx::Device* Batcher2d::getDevice() {
 void Batcher2d::updateDescriptorSet() {
 }
 
+#if CC_USE_WORLD_UI_DIRECT
+ccstd::unordered_map<const scene::SubModel*, scene::RenderScene*> Batcher2d::_canvasProxies;
+
+void Batcher2d::setCanvasProxy(scene::SubModel *model, scene::RenderScene *content) { // NOLINT(readability-convert-member-functions-to-static)
+    if (content) {
+        _canvasProxies[model] = content;
+    } else {
+        _canvasProxies.erase(model);
+    }
+}
+
+bool Batcher2d::recordCanvas(const scene::SubModel *model, gfx::RenderPass *renderPass, gfx::CommandBuffer *commands, uint32_t subpass) {
+    if (_canvasProxies.empty()) return false;
+    const auto entry = _canvasProxies.find(model);
+    if (entry == _canvasProxies.end()) return false;
+    const auto &batches = entry->second->getBatches();
+    const auto dsFormat = renderPass->getDepthStencilAttachment().format;
+    if (batches.size() <= 1
+        || dsFormat >= gfx::Format::COUNT
+        || !gfx::GFX_FORMAT_INFOS[static_cast<uint32_t>(dsFormat)].hasStencil) {
+        return true;
+    }
+    const auto &subpasses = renderPass->getSubpasses();
+    if (!subpasses.empty() && subpasses[subpass].depthStencil == gfx::INVALID_BINDING) return true;
+    auto *markerPass = model->getPass(0);
+    for (size_t b = 0; b < batches.size(); ++b) {
+        if (b == 1) {
+            // The first collected batch cleared the outer stencil bit. Stamp the Canvas bounds.
+            auto *ia = model->getInputAssembler();
+            auto *pso = pipeline::PipelineStateManager::getOrCreatePipelineState(markerPass, model->getShader(0), ia, renderPass, subpass);
+            commands->bindPipelineState(pso);
+            commands->bindDescriptorSet(pipeline::materialSet, markerPass->getDescriptorSet());
+            commands->bindDescriptorSet(pipeline::localSet, model->getDescriptorSet());
+            commands->bindInputAssembler(ia);
+            commands->draw(ia);
+        }
+        auto *batch = batches[b];
+        if (b > 0 && !batch->getVisFlags()) continue;
+        auto *ia = batch->getInputAssembler();
+        const auto &passes = batch->getPasses();
+        const auto &shaders = batch->getShaders();
+        for (size_t i = 0; i < shaders.size(); ++i) {
+            const scene::Pass *pass = passes[i];
+            if (b > 0 && (pass->getPhaseID() != markerPass->getPhaseID()
+                || pass->getPhase() != markerPass->getPhase()
+                || pass->getPassID() != markerPass->getPassID())) {
+                continue;
+            }
+            auto *pso = pipeline::PipelineStateManager::getOrCreatePipelineState(pass, shaders[i], ia, renderPass, subpass);
+            commands->bindPipelineState(pso);
+            commands->bindDescriptorSet(pipeline::materialSet, pass->getDescriptorSet());
+            commands->bindDescriptorSet(pipeline::localSet, batch->getDescriptorSet());
+            commands->bindInputAssembler(ia);
+            commands->draw(batch->getDrawInfo());
+        }
+    }
+    return true;
+}
+
+#endif
+
+#if CC_USE_WORLD_UI_RT
+gfx::DescriptorSetLayout* Batcher2d::getWorldUISetLayout(scene::Pass* reference) { // NOLINT(readability-convert-member-functions-to-static)
+    return reference->getPipelineLayout()->getSetLayouts()[pipeline::globalSet];
+}
+
+void Batcher2d::bindWorldUIBuffers(scene::Pass* reference, gfx::DescriptorSet* descriptors, gfx::Buffer* globals, gfx::Buffer* view) { // NOLINT(readability-convert-member-functions-to-static)
+    for (const auto& block : reference->getShaderVariant()->getBlocks()) {
+        if (block.set != pipeline::globalSet) continue;
+        if (block.name == "CCCamera") descriptors->bindBuffer(block.binding, view);
+        if (block.name == "CCGlobal") descriptors->bindBuffer(block.binding, globals);
+    }
+    descriptors->update();
+}
+
+void Batcher2d::drawWorldUIBatches(scene::RenderScene* content, scene::Pass* reference, gfx::RenderPass* renderPass, gfx::CommandBuffer* commands) { // NOLINT(readability-convert-member-functions-to-static)
+    for (auto* batch : content->getBatches()) {
+        if (!batch->getVisFlags()) continue;
+        auto* ia = batch->getInputAssembler();
+        const auto& passes = batch->getPasses();
+        const auto& shaders = batch->getShaders();
+        for (size_t i = 0; i < shaders.size(); ++i) {
+            const scene::Pass* pass = passes[i];
+            if (pass->getPhaseID() != reference->getPhaseID() || pass->getPhase() != reference->getPhase()) continue;
+            auto* pso = pipeline::PipelineStateManager::getOrCreatePipelineState(pass, shaders[i], ia, renderPass);
+            commands->bindPipelineState(pso);
+            commands->bindDescriptorSet(pipeline::materialSet, pass->getDescriptorSet());
+            commands->bindDescriptorSet(pipeline::localSet, batch->getDescriptorSet());
+            commands->bindInputAssembler(ia);
+            commands->draw(batch->getDrawInfo());
+        }
+    }
+}
+#endif
+
+#if CC_USE_WORLD_UI
+void Batcher2d::setRootRenderScene(Node* root, scene::RenderScene* scene) {
+    if (scene) {
+        _worldRootScenes[root] = scene;
+    } else {
+        _worldRootScenes.erase(root);
+    }
+}
+#endif
+
 void Batcher2d::syncRootNodesToNative(ccstd::vector<Node*>&& rootNodes) {
     _rootNodeArr = std::move(rootNodes);
 }
@@ -169,6 +282,18 @@ void Batcher2d::fillBuffersAndMergeBatches() {
     size_t index = 0;
     for (auto* rootNode : _rootNodeArr) {
         // _batches will add by generateBatch
+#if CC_USE_WORLD_UI_DIRECT
+        const bool clipped = _worldRootScenes.count(rootNode) != 0;
+        // walk() filters hidden subtrees, but the root stencil clear precedes walk().
+        if (clipped && !rootNode->isVisibleInHierarchy()) {
+            continue;
+        }
+        _stencilManager->setWorldSpace(clipped);
+        if (clipped) {
+            insertMaskClear(rootNode, StencilStage::CLEAR);
+            _stencilManager->enableMask();
+        }
+#endif
         walk(rootNode, 1, false);
 
         if (ENABLE_SORTING_2D && sorting2DCount > 0) {
@@ -177,14 +302,24 @@ void Batcher2d::fillBuffersAndMergeBatches() {
 
         generateBatch(_currEntity, _currDrawInfo);
         resetRenderStates();
+#if CC_USE_WORLD_UI_DIRECT
+        if (clipped) _stencilManager->exitMask();
+#endif
 
         auto* scene = rootNode->getScene()->getRenderScene();
+#if CC_USE_WORLD_UI
+        const auto dest = _worldRootScenes.find(rootNode);
+        if (dest != _worldRootScenes.end()) scene = dest->second;
+#endif
         size_t const count = _batches.size();
         for (size_t i = index; i < count; i++) {
             scene->addBatch(_batches.at(i));
         }
         index = count;
     }
+#if CC_USE_WORLD_UI_DIRECT
+    _stencilManager->setWorldSpace(false);
+#endif
 }
 
 void Batcher2d::handleUIRenderer(RenderEntity* entity) { // NOLINT(misc-no-recursion)
@@ -722,14 +857,29 @@ void Batcher2d::reset() {
     _stencilManager->setStencilStage(static_cast<uint32_t>(StencilStage::DISABLED));
 }
 
+// Direct also clears the Canvas boundary, which has no RenderEntity.
+// Other builds emit the clear directly in the ordinary Mask batch.
+#if CC_USE_WORLD_UI_DIRECT
 void Batcher2d::insertMaskBatch(RenderEntity* entity) {
+    insertMaskClear(entity->getNode(), _stencilManager->clear(entity));
+    _stencilManager->enterLevel(entity);
+}
+
+void Batcher2d::insertMaskClear(Node* node, StencilStage stage) {
+    const auto getNode = [node]() { return node; };
+#else
+void Batcher2d::insertMaskBatch(RenderEntity* entity) {
+    const auto getNode = [entity]() { return entity->getNode(); };
+#endif
     generateBatch(_currEntity, _currDrawInfo);
     resetRenderStates();
     createClearModel();
-    _maskClearModel->setNode(entity->getNode());
-    _maskClearModel->setTransform(entity->getNode());
+    _maskClearModel->setNode(getNode());
+    _maskClearModel->setTransform(getNode());
     _stencilManager->pushMask();
-    auto stage = _stencilManager->clear(entity);
+#if !CC_USE_WORLD_UI_DIRECT
+    const auto stage = _stencilManager->clear(entity);
+#endif
 
     gfx::DepthStencilState* depthStencil = nullptr;
     ccstd::hash_t dssHash = 0;
@@ -747,7 +897,7 @@ void Batcher2d::insertMaskBatch(RenderEntity* entity) {
     const auto& subModelList = _maskClearModel->getSubModels();
     for (const auto& submodel : subModelList) {
         auto* curdrawBatch = _drawBatchPool.alloc();
-        curdrawBatch->setVisFlags(entity->getNode()->getLayer());
+        curdrawBatch->setVisFlags(getNode()->getLayer());
         curdrawBatch->setModel(_maskClearModel);
         curdrawBatch->setInputAssembler(submodel->getInputAssembler());
         curdrawBatch->setDescriptorSet(submodel->getDescriptorSet());
@@ -756,7 +906,9 @@ void Batcher2d::insertMaskBatch(RenderEntity* entity) {
         _batches.push_back(curdrawBatch);
     }
 
+#if !CC_USE_WORLD_UI_DIRECT
     _stencilManager->enterLevel(entity);
+#endif
 }
 
 void Batcher2d::createClearModel() {

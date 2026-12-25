@@ -37,8 +37,29 @@ import { warnID, logID } from '../core/platform/debug';
 import { extendsEnum } from '../core/data/utils/extends-enum';
 import { legacyCC } from '../core/global-exports';
 import { NodeEventType } from '../scene-graph/node-event';
+import type { UITransform } from '../2d/framework/ui-transform';
+import { USE_WORLD_UI } from '../2d/world-ui/feature';
+import { worldTouchLocal } from '../2d/world-ui/picking';
+import { worldSurfaceOf } from '../2d/world-ui/surface';
 
 const _tempVec2 = new Vec2();
+const _worldPoint = USE_WORLD_UI ? new Vec3() : null!;
+
+// The threshold is in view units. Reproject both samples on the same plane at release.
+function projectPageSwipe (view: UITransform | null, event: EventTouch, start: Vec2, end: Vec2): void {
+    const touch = event.touch;
+    if (!view || !touch || !worldSurfaceOf(view.node)) return;
+    if (!worldTouchLocal(view.node, touch, 'current', _worldPoint)) {
+        end.set(start);
+        return;
+    }
+    end.set(_worldPoint.x, _worldPoint.y);
+    if (worldTouchLocal(view.node, touch, 'start', _worldPoint)) {
+        start.set(_worldPoint.x, _worldPoint.y);
+    } else {
+        start.set(end);
+    }
+}
 
 /**
  * @en Enum for Page View Size Mode.
@@ -643,12 +664,14 @@ export class PageView extends ScrollView {
     protected _onTouchEnded (event: EventTouch, captureListeners: Node[]): void {
         event.touch!.getUILocation(_tempVec2);
         Vec2.set(this._touchEndPosition, _tempVec2.x, _tempVec2.y);
+        if (USE_WORLD_UI) projectPageSwipe(this.view, event, this._touchBeganPosition, this._touchEndPosition);
         super._onTouchEnded(event, captureListeners);
     }
 
     protected _onTouchCancelled (event: EventTouch, captureListeners: Node[]): void {
         event.touch!.getUILocation(_tempVec2);
         Vec2.set(this._touchEndPosition, _tempVec2.x, _tempVec2.y);
+        if (USE_WORLD_UI) projectPageSwipe(this.view, event, this._touchBeganPosition, this._touchEndPosition);
         super._onTouchCancelled(event, captureListeners);
     }
 
