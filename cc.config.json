@@ -356,6 +356,12 @@
                 "cocos/2d/world-ui/queue-hook.ts": "cocos/2d/world-ui/queue-hook-empty.ts"
             }
         }, {
+            "test": "context.mode !== 'BUILD' && context.buildTimeConstants.USE_WORLD_UI",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/feature.ts": "cocos/2d/world-ui/feature-preview.ts"
+            }
+        }, {
             "test": "!context.buildTimeConstants.USE_WORLD_UI",
             "isVirtualModule": false,
             "overrides": {
