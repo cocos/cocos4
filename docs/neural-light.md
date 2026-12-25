@@ -1,0 +1,71 @@
+# 实时间接光探针
+
+在 Creator 中启用 `light-probe` 和目标渲染后端。两个组件都把间接光写成球谐系数（SH），供场景网格插值取光。灯光移动、转向或调色时，组件更新运行时光照，保留场景原有的烘焙探针数据。
+
+## 选择组件
+
+| 场景需求 | 使用组件 | 需要准备的内容 |
+| --- | --- | --- |
+| 根据当前静态几何求解反弹光，调试房间、门洞和遮挡 | [GeometryProbeVolume](../cocos/gi/light-probe/geometry-probe-volume.ts) | 可读取的场景网格和支持的 Worker。可自动布点或保存布局 |
+| 为固定场景预训练光照，运行时根据灯光参数推理，或发布到原生平台 | [NeuralProbeVolume](../cocos/gi/light-probe/neural-probe-volume.ts) | 覆盖目标灯种、探针布局和光源范围的模型。组件在编辑器中标为实验功能 |
+
+同一节点上只启用一个组件。同时启用时，几何组件会让出控制权。多个节点的体积重叠时，接收网格按世界包围盒中心选择一个已有光照数据的体积，优先使用「探针优先级」较高的体积，同级优先选较小的体积。
+
+## 准备场景
+
+1. 在场景节点上添加组件，设置「中心」和「尺寸」，让接收物的移动范围落在体积内。两种体积都沿世界坐标轴对齐。几何组件跟随节点平移和世界缩放的绝对值，模型组件仅跟随节点平移。
+2. 用「几何采集根节点」限定参与反弹的墙体、地面和遮挡物。留空时扫描整个场景。使用已启用的静态 `MeshRenderer`，勾选 `Bake To Light Probe`，保留 CPU 可读的三角网格数据。
+3. [场景采集](../cocos/gi/light-probe/neural-scene.ts)单次上限为 35 万个三角形。静态反弹采集跳过蒙皮、动态网格、形变网格、透明混合和 Alpha Test 材质。移动物体仍可接收间接光。
+4. 将参与的点光、球灯、聚光灯或平行光拖入「参与光源」。留空时自动查找，模型组件会先检查旧版球灯字段。启用实时光源，局部灯的照射范围须为正。用「间接光强度」调节反弹光。
+5. 设置探针数量（8 至 128）和最大反弹次数（1 至 4）。几何组件可直接点击「启动场景视图预览」。模型组件需先训练或绑定模型。选中节点并勾选「显示探针位置」，检查墙体两侧和通道是否有探针覆盖。
+
+**几何组件**在「探针布局」为空时自动布点。要固定布局，点击「生成探针布局」并保存场景。已保存的有效布局优先于自动布点数量。运行时修改静态网格、材质或体积范围后，调用 `await volume.refresh()` 重新采集。
+
+**模型组件**默认让灯光沿用探针范围。若灯会在窗外移动，可关闭此项，单独设置灯光最小和最大位置，并将窗外参与反弹的几何纳入采集。点光和球灯共用一种模型，聚光灯、平行光各用独立模型。训练前应配置需要的灯种。
+
+## 训练、保存与复用
+
+1. 先保存场景。在模型组件面板点击「训练模型」，等待训练完成后直接保存当前场景。[场景视图保存逻辑](../cocos/gi/light-probe/neural/scene-view-model-asset.ts)将模型 JSON 导入 `assets/NeuralProbeModels/` 并绑定到「模型资产」。另存为会跳过此步骤。
+2. 重新打开已保存的场景，检查「模型资产」绑定。将「场景实时预览」设为 0 可查看模型与当前场景的匹配状态。提交场景、引用的资源及对应的 `.meta`。
+3. 改动参与采集的几何、材质、探针布局、灯光范围、灯种或反弹次数后，重新训练并保存。若旧模型缺少训练指纹，编辑器无法确认它是否与当前场景一致。
+
+已有绑定模型时，可开启「场景视图自动重训」。编辑停稳后，预览使用内存中的新模型，保存场景时才会更新绑定。「网页预览时自动重训」则在本机 Creator 网页预览启动或重载时检查模型是否过期。
+
+发布包优先加载[模型资产](../cocos/gi/light-probe/neural/model-asset.ts)，跳过训练。未绑定模型时，可在支持的平台开启「无模型时自动训练」。独立 Web 项目可在模型就绪后调用 `volume.exportModelAsset()`，将返回的数据保存为 JSON 后导入并绑定。
+
+| 数据 | 用途 | 使用方式 |
+| --- | --- | --- |
+| 浏览器训练缓存 | 复用本地训练结果和样本 | IndexedDB 按输入和训练配置匹配。发布时仍需随场景交付模型 |
+| 表面缓存 | 复用静态遮挡结构和匹配的反弹路径 | 在模型组件开启「保存时更新表面缓存」并保存场景。两种组件都可绑定生成的 `.bin`，用「使用表面缓存」切换 |
+| 接收面可见性缓存 | 复用接收面到探针的遮挡查询 | 单独绑定匹配几何和探针布局的缓存。支持增量准备的接收器会尝试使用，未命中时重新计算 |
+
+「模型遮挡」用静态几何过滤接收物可见的探针，减少隔墙串光。它可以独立切换，无需重训。使用预训练模型时，启用此项仍可能触发几何采集和 Worker。
+
+## 平台与构建
+
+- **Web** 的几何求解和训练需要 Worker，内容安全策略应允许 Blob Worker。WebGL 1 和 WebGL 2 使用 CPU 推理。WebGPU 下，局部传输模型仍用 CPU，全连接模型可使用计算着色器，失败时回退到 CPU。
+- **微信小游戏** 的几何求解、模型遮挡和运行时训练需要打包对应版本的 Worker。组件的 `workerScriptPath` 默认是 `workers/neural-probe.js`。若工程已有 Worker 目录，按 `game.json` 的实际配置修改路径。使用 Worker 分包时先加载分包。
+- **其他小游戏和 Runtime 平台**不能沿用微信的几何 Worker 路径。优先绑定预训练模型，并在目标平台验证所用渲染后端和 Worker 能力。
+- **原生 JSB** 需要预先绑定模型并使用匹配的 TS 和原生引擎。CPU 推理结果通过 [JSB 绑定](../cocos/gi/light-probe/light-probe.jsb.ts)写入运行时 SH。此路径不提供几何 Worker 求解或训练。
+
+在引擎根目录运行[打包脚本](../scripts/build-neural-probe-worker.cjs)。将 `<构建目录>` 替换为包含 `game.json` 的小游戏输出目录。第一条命令写入 Worker，第二条检查注册和文件内容。
+
+```sh
+node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>"
+node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>" --check
+```
+
+## 自定义材质
+
+`builtin-standard` 和 `legacy/standard` 默认参与。自定义材质分别声明[采集和接收能力](../cocos/gi/light-probe/receivers/material.ts)。
+
+- **参与反弹采集**时，在首个 Pass 中将 `USE_NEURAL_PROBE_TRAINING` 设为布尔值 `true`，提供与 Standard 语义一致的 `albedo`、`albedoScaleAndCutoff` 和 `pbrParams`。
+- **接收光照**时，材质至少有一个 Pass 将 `USE_NEURAL_PROBE_RECEIVER` 设为布尔值 `true`。在着色器的 `CC_USE_LIGHT_PROBE` 分支接入 [SH 声明](../editor/assets/chunks/legacy/sh-fs.chunk)，向 `SHEvaluate(normalWS, positionWS)` 传入世界空间法线和位置。可参照 [Standard 的用法](../editor/assets/chunks/lighting-models/model-functions/standard-common.chunk)。
+- 同一网格的所有子网格材质都要支持接收。若看不到变化，先检查 Lightmap、动态合批和实例化设置。使用模型组件时，还可在 Creator 网页预览打开「显示探针诊断」，指定「诊断接收节点」查看所选体积。
+
+## 分支与旧工程迁移
+
+`neural-light` 提供上述两条独立的求解路径。需要复现模型预测混合修正、WebGPU 驻留缓冲区直传或独立网页原型时，使用 `neural-light-experiments` 分支。切换分支后应同步引擎和小游戏 Worker。
+
+- 旧场景的 `geometryGuidedIndirect = true` 会沿用模型中的探针布局，由几何 Worker 求解，不再混入模型预测。几何路径不可用时回退到模型。新场景直接选用几何组件，或用模型组件配合「模型遮挡」。
+- 旧脚本仍可请求 `experimentalGeometryBackend = 'webgpu-resident'`。本分支实际使用几何 Worker，可在几何组件的 `runtimeState.backend` 和 `runtimeState.backendReason` 中确认。此变化只涉及几何求解，仍可使用 WebGPU 渲染和全连接模型推理。
