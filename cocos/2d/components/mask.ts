@@ -26,6 +26,8 @@
 import { ccclass, help, executionOrder, menu, tooltip, displayOrder,
     type, visible, serializable, range, slide, executeInEditMode } from 'cc.decorator';
 import { JSB } from 'internal:constants';
+import { USE_WORLD_UI } from '../world-ui/feature';
+import { worldToNodeLocal } from '../world-ui/picking';
 import { clamp, Color, Mat4, Vec2, Vec3, warnID, cclegacy, ccenum, errorID } from '../../core';
 import { Graphics } from './graphics';
 import { TransformBit } from '../../scene-graph/node-enum';
@@ -41,6 +43,7 @@ import { MaterialInstance } from '../../render-scene';
 const _worldMatrix = new Mat4();
 const _vec2_temp = new Vec2();
 const _mat4_temp = new Mat4();
+const _worldPoint = USE_WORLD_UI ? new Vec3() : null!;
 
 const _circlePoints: Vec3[] = [];
 function _calculateCircle (center: Vec3, radius: Vec3, segments: number): Vec3[] {
@@ -364,16 +367,23 @@ export class Mask extends Component {
      * @zh 世界空间中的点击测试。
      * @param worldPt @en point in World Space. @zh 世界空间中的点击点。
      */
-    public isHit (worldPt: Vec2): boolean {
+    public isHit (worldPt: Vec2 | Vec3): boolean {
         const uiTrans = this.node._getUITransformComp()!;
         const size = uiTrans.contentSize;
         const w = size.width;
         const h = size.height;
         const testPt = _vec2_temp;
 
-        this.node.getWorldMatrix(_worldMatrix);
-        Mat4.invert(_mat4_temp, _worldMatrix);
-        Vec2.transformMat4(testPt, worldPt, _mat4_temp);
+        if (USE_WORLD_UI && worldPt instanceof Vec3) {
+            if (!worldToNodeLocal(this.node, worldPt, _worldPoint)) {
+                return this._inverted;
+            }
+            Vec2.set(testPt, _worldPoint.x, _worldPoint.y);
+        } else {
+            this.node.getWorldMatrix(_worldMatrix);
+            Mat4.invert(_mat4_temp, _worldMatrix);
+            Vec2.transformMat4(testPt, worldPt as Vec2, _mat4_temp);
+        }
         const ap = uiTrans.anchorPoint;
         testPt.x += ap.x * w;
         testPt.y += ap.y * h;

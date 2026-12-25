@@ -52,6 +52,12 @@ export interface SurfaceRenderer {
     detach(surface: WorldSurface): void;
     hasNativeBinding?(nativeObj: NativeBatcher2d): boolean;
 }
+let cancelTouches: ((root: Node) => void) | undefined;
+
+export function setWorldTouchCancel (cancel: (root: Node) => void): void {
+    cancelTouches = cancel;
+}
+
 let renderer: SurfaceRenderer | undefined;
 let surfaces: Map<Node, WorldSurface> | undefined;
 let worldRoots: Set<Node> | undefined;
@@ -83,6 +89,20 @@ export function worldSurfaceOf (node: Node): WorldSurface | undefined {
     for (let parent: Node | null = node; parent; parent = parent.parent) {
         const surface = surfaces.get(parent);
         if (surface) return surface;
+    }
+    return undefined;
+}
+
+/**
+ * Single ancestor walk for input classification: returns the owning active WorldSurface,
+ * `null` if inside a disabled WORLD Canvas, or `undefined` for ordinary screen/HUD UI.
+ */
+export function classifyWorldNode (node: Node): WorldSurface | null | undefined {
+    if (!surfaces && !worldRoots) return undefined;
+    for (let parent: Node | null = node; parent; parent = parent.parent) {
+        const surface = surfaces?.get(parent);
+        if (surface) return surface;
+        if (worldRoots?.has(parent)) return null;
     }
     return undefined;
 }
@@ -203,12 +223,16 @@ export function detachSurface (root: CanvasRoot): void {
     const surface = surfaces?.get(root.node);
     if (!surface || surface.detaching) return;
     surface.detaching = true;
-    renderer?.detach(surface);
-    if (surfaces?.get(root.node) === surface) {
-        if (JSB) cclegacy.director.root.batcher2D.nativeObj.setRootRenderScene(root.node, null);
-        root._sceneGetter = null;
-        surfaces.delete(root.node);
-        if (!surfaces.size) surfaces = undefined;
+    try {
+        cancelTouches?.(root.node);
+    } finally {
+        renderer?.detach(surface);
+        if (surfaces?.get(root.node) === surface) {
+            if (JSB) cclegacy.director.root.batcher2D.nativeObj.setRootRenderScene(root.node, null);
+            root._sceneGetter = null;
+            surfaces.delete(root.node);
+            if (!surfaces.size) surfaces = undefined;
+        }
+        cclegacy.director.root.destroyScene(surface.content);
     }
-    cclegacy.director.root.destroyScene(surface.content);
 }
