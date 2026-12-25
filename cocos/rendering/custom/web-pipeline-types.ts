@@ -9,6 +9,8 @@ import { Camera, CSMLevel, DirectionalLight, Light, LightType, Model, PCFType, P
 import { Root } from '../../root';
 import { SetIndex, supportsR32FloatTexture } from '../define';
 import { InstancedBuffer, instancingCompareFn } from '../instanced-buffer';
+import { USE_WORLD_UI } from '../../2d/world-ui/feature';
+import { recordCanvas } from '../../2d/world-ui/queue-hook';
 import { PipelineStateManager } from '../pipeline-state-manager';
 import { LayoutGraphData } from './layout-graph';
 import { batchParticleDraws } from '../particle-instance-stream';
@@ -819,6 +821,8 @@ export class WebSetter implements Setter {
 }
 
 export class RenderDrawQueue {
+    declare canvasRecorder?: typeof recordCanvas;
+
     instances: Array<DrawInstance> = new Array<DrawInstance>();
 
     empty (): boolean {
@@ -883,9 +887,11 @@ export class RenderDrawQueue {
         offset = 0,
         dynamicOffsets: number[] | null = null,
     ): void {
+        const canvasRecorder = USE_WORLD_UI && recordCanvas !== null ? this.canvasRecorder : null;
         for (let i = 0; i < this.instances.length; ++i) {
             const instance = this.instances[i];
             const subModel = instance.subModel!;
+            if (canvasRecorder?.(subModel, device, renderPass, cmdBuffer)) continue;
 
             const passIdx = instance.passIndex;
             const batch = USE_PARTICLE_BATCH && !dynamicOffsets ? batchParticleDraws(device, this.instances, i, this.instances.length) : null;
@@ -1076,6 +1082,11 @@ export class RenderQueue {
     camera: Camera | null = null;
     sceneFlags: SceneFlags = SceneFlags.NONE;
     lightByteOffset = 0xFFFFFFFF;
+
+    constructor () {
+        if (USE_WORLD_UI && recordCanvas) this.transparentQueue.canvasRecorder = recordCanvas;
+    }
+
     sort (): void {
         this.opaqueQueue.sortOpaqueOrCutout();
         this.transparentQueue.sortTransparent();

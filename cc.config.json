@@ -76,6 +76,12 @@
             },
             "dependentModules": ["2d"]
         },
+        "world-ui": {
+            "modules": ["world-ui"],
+            "intrinsicFlags": { "USE_WORLD_UI": true },
+            "overrideConstants": { "USE_WORLD_UI": true },
+            "dependentModules": ["ui", "3d"]
+        },
         "ui": {
             "modules": ["ui", "2d"]
         },
@@ -332,7 +338,8 @@
             "test": "!context.buildTimeConstants.USE_WORLD_UI",
             "isVirtualModule": false,
             "overrides": {
-                "cocos/2d/world-ui/canvas-root.ts": "cocos/2d/world-ui/canvas-root-empty.ts"
+                "cocos/2d/world-ui/canvas-root.ts": "cocos/2d/world-ui/canvas-root-empty.ts",
+                "cocos/2d/world-ui/queue-hook.ts": "cocos/2d/world-ui/queue-hook-empty.ts"
             }
         }, {
             "test": "true",

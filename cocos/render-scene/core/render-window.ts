@@ -23,9 +23,11 @@
 */
 import { DEBUG } from 'internal:constants';
 import { screenAdapter } from 'pal/screen-adapter';
+import { USE_WORLD_UI } from '../../2d/world-ui/feature';
+import { prepareCanvasFramebuffer } from '../../2d/world-ui/queue-hook';
 import { Orientation } from '../../../pal/screen-adapter/enum-type';
 import {
-    TextureType, TextureUsageBit, Format, RenderPass, Texture, Framebuffer,
+    TextureType, TextureUsageBit, Format, FormatInfos, RenderPass, Texture, Framebuffer,
     RenderPassInfo, Device, TextureInfo, FramebufferInfo, Swapchain, SurfaceTransform, TextureFlagBit, TextureFlags,
 } from '../../gfx';
 import { warn } from '../../core/platform/debug';
@@ -303,6 +305,21 @@ export class RenderWindow {
         for (let j = 0; j < this._cameras.length; j++) {
             const camera = this._cameras[j];
             if (camera.enabled) {
+                if (USE_WORLD_UI && prepareCanvasFramebuffer && !this._swapchain
+                    && !FormatInfos[this._depthStencilTexture?.format ?? Format.UNKNOWN]?.hasStencil) {
+                    // Resolve the attachment before either pipeline creates its render pass.
+                    const replacement = prepareCanvasFramebuffer(this._device!, this._framebuffer!, camera);
+                    if (replacement) {
+                        this._framebuffer!.destroy();
+                        this._depthStencilTexture?.destroy();
+                        this._renderPass!.destroy();
+                        this._framebuffer = replacement;
+                        this._depthStencilTexture = replacement.depthStencilTexture;
+                        this._renderPass = replacement.renderPass;
+                        this._hasOffScreenAttachments = true;
+                        this._isResized = true;
+                    }
+                }
                 camera.update();
                 cameras.push(camera);
             }
