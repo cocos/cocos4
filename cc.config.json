@@ -329,6 +329,12 @@
         }
     },
     "moduleOverrides": [{
+            "test": "!context.buildTimeConstants.USE_WORLD_UI",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/canvas-root.ts": "cocos/2d/world-ui/canvas-root-empty.ts"
+            }
+        }, {
             "test": "true",
             "isVirtualModule": true,
             "overrides": {
@@ -885,6 +891,12 @@
             "comment": "Include draw batching for instanced 3D particle emitters.",
             "type": "boolean",
             "value": "!$BUILD",
+            "internal": true
+        },
+        "USE_WORLD_UI": {
+            "comment": "Include world-space Canvas rendering and picking.",
+            "type": "boolean",
+            "value": false,
             "internal": true
         },
         "USE_SORTING_2D": {

@@ -26,11 +26,12 @@
 import { ccclass, help, disallowMultiple, executeInEditMode,
     executionOrder, menu, tooltip, type, serializable } from 'cc.decorator';
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
+import { USE_WORLD_UI } from '../world-ui/feature';
 import { Camera, CameraEvent } from '../../misc/camera-component';
 import { Widget } from '../../ui/widget';
 import { Vec3, screen, Enum, cclegacy, visibleRect } from '../../core';
 import { toUISpace, view } from '../../ui/view';
-import { RenderRoot2D } from './render-root-2d';
+import { CanvasRoot, CanvasSpace } from '../world-ui/canvas-root';
 
 const _worldPos = new Vec3();
 
@@ -56,7 +57,7 @@ enum CanvasRenderMode {
 @menu('UI/Canvas')
 @executeInEditMode
 @disallowMultiple
-export class Canvas extends RenderRoot2D {
+export class Canvas extends CanvasRoot {
     /**
      * @en
      * The render mode of Canvas.
@@ -134,6 +135,8 @@ export class Canvas extends RenderRoot2D {
 
         if (EDITOR_NOT_IN_PREVIEW) {
             this.fitDesignResolution_EDITOR = (): void => {
+                // The scene editor may request a fit independently of __preload.
+                if (USE_WORLD_UI && (this.space === CanvasSpace.WORLD || (this._alternateLayout && !this._alignCanvasWithScreen))) return;
                 // TODO: support paddings of locked widget
                 this.node.getPosition(this._pos);
                 const nodeSize = view.getDesignResolutionSize();
@@ -171,6 +174,12 @@ export class Canvas extends RenderRoot2D {
     }
 
     public __preload (): void {
+        if (USE_WORLD_UI && this.space === CanvasSpace.WORLD) {
+            view.off('canvas-resize', this._thisOnCameraResized, this);
+            view.off('design-resolution-changed', this._thisOnCameraResized, this);
+            this._prepareWorldSpace();
+            return;
+        }
         // Stretch to matched size during the scene initialization
         const widget = this.getComponent('cc.Widget') as unknown as Widget;
         if (widget) {
@@ -202,6 +211,7 @@ export class Canvas extends RenderRoot2D {
 
     public onEnable (): void {
         super.onEnable();
+        if (USE_WORLD_UI && this.space === CanvasSpace.WORLD) return;
         if (!EDITOR_NOT_IN_PREVIEW && this._cameraComponent) {
             this._cameraComponent.node.on(CameraEvent.TARGET_TEXTURE_CHANGE, this._thisOnCameraResized);
         }
@@ -221,6 +231,7 @@ export class Canvas extends RenderRoot2D {
     }
 
     protected _onResizeCamera (): void {
+        if (USE_WORLD_UI && this.space === CanvasSpace.WORLD) return;
         if (this._cameraComponent && this._alignCanvasWithScreen) {
             if (this._cameraComponent.targetTexture) {
                 this._cameraComponent.orthoHeight = visibleRect.height / 2;

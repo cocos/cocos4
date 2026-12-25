@@ -3237,6 +3237,10 @@ UIMesh.setMeshData: %d vertices / %d indices exceed the accessor cap (%d / %d); 
 
 UIMesh: render data allocation failed for %d vertices / %d indices (accessor cap: %d / %d).
 
+### 9018
+
+Rebuild native with USE_WORLD_UI=ON and matching USE_WORLD_UI_RT bindings.
+
 ### 9100
 
 texture size exceeds current device limits %d/%d
