@@ -23,8 +23,6 @@ export interface ProbeGeometryPose {
     kind: ProbeLightKind;
     range?: number;
     aperture?: ProbeSpotAperture;
-    prediction?: Float32Array;
-    confidence?: number;
 }
 
 export interface ProbeGeometryStatistics {
@@ -286,7 +284,7 @@ export class ProbeGeometryGuideClient {
         const reply = await this.request(
             {
                 type: 'geometry-guide-evaluate',
-                poses: [usesPackagedGeometryWorker && pose.prediction ? { ...pose, prediction: packedBuffer(pose.prediction) } : pose],
+                poses: [pose],
                 cooperative: true,
                 progressive: true,
                 ...(stage && { deferRefinement: true }),
@@ -430,12 +428,9 @@ export class ProbeGeometryGuideClient {
     }
 
     private async evaluateBatch (type: string, poses: readonly ProbeGeometryPose[], coefficientCount: number): Promise<Float32Array[]> {
-        // The inference caller still owns its prediction, so never transfer its backing buffer.
-        const inputs = usesPackagedGeometryWorker ? poses.map(({ prediction, ...pose }) => (prediction
-            ? { ...pose, prediction: packedBuffer(prediction) } : pose)) : poses;
         const cooperative = usesPackagedGeometryWorker;
         const timeout = cooperative && type !== 'geometry-guide-evaluate' ? mobileLocalEvaluationIdleMs : 5_000;
-        const reply = await this.request({ type, poses: inputs, cooperative }, timeout, [], cooperative);
+        const reply = await this.request({ type, poses, cooperative }, timeout, [], cooperative);
         if (reply.type !== 'geometry-guide-result') throw new Error('Invalid geometry-guided probe evaluation reply.');
         return this.decodeEvaluation(reply.values, poses.length, coefficientCount);
     }

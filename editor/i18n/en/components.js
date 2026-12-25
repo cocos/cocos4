@@ -103,11 +103,9 @@ module.exports = {
             intensity: 'Indirect Intensity',
             intensityTip: 'Use 1 for the default or 0 to turn indirect light off. New volumes meter HDR indirect light from the lights and bounds. Existing scenes retain their brightness. Direct light is unaffected.',
             quality: 'Geometry Quality',
-            hybrid: 'Combine Model and Geometry',
             model: 'Model Asset',
             occlusion: 'Model Probe Occlusion',
             lightsTip: 'Leave empty to discover lights in the scene. Bind lights here to limit their contribution to a subset.',
-            hybridTip: 'Off uses the model with optional visibility tests. On solves geometric light transport and blends reliable predictions.',
             showPositions: 'Show Probe Positions',
         },
         geometryProbeVolume: {

@@ -99,11 +99,9 @@ module.exports = {
             intensity: '间接光强度',
             intensityTip: '1 使用默认亮度，0 关闭间接光。新组件根据灯组和范围自动补偿 HDR 间接光。旧场景沿用原有亮度。此倍率不影响直射光。',
             quality: '几何质量',
-            hybrid: '模型结合几何',
             model: '模型资产',
             occlusion: '模型遮挡',
             lightsTip: '留空时自动识别场景中的灯。仅需部分光源参与时，可手动指定灯组。',
-            hybridTip: '关闭时由模型预测间接光，可选几何遮挡。开启时由几何求解反弹光，按模型验证结果混合可信的预测。',
             showPositions: '显示探针位置',
         },
         geometryProbeVolume: {

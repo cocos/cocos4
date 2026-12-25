@@ -79,13 +79,19 @@ export interface NeuralProbeRuntimeState {
     models?: readonly ProbeModel[];
     modelSource?: ProbeModelSource;
     missingLightKinds?: readonly ProbeLightKind[];
-    /** Light kinds whose held-out error disables neural correction when a geometry guide is active. */
+    /** Light kinds currently solved from geometry on the bound probe layout. */
     geometryOnlyKinds?: readonly ProbeLightKind[];
     editorAsset?: ProbeModelEditorReference;
     editorSaveError?: string;
     modelNotice?: string;
     verification?: { values: number; maxError: number };
-    inference?: { position: ProbePoint; kind: ProbeLightKind; lights: number; milliseconds: number; backend: ProbeInference['backend'] };
+    inference?: {
+        position: ProbePoint;
+        kind: ProbeLightKind;
+        lights: number;
+        milliseconds: number;
+        backend: ProbeInference['backend'] | ProbeGeometryGuideClient['backend'];
+    };
     dynamicIndirect?: Readonly<DynamicProbeBounceStats>;
     geometryGuidance?: ({ status: 'ready' } & ProbeGeometryStatistics) | { status: 'fallback'; reason: string };
     localReceivers?: { boxes: number; milliseconds: number };
@@ -125,7 +131,6 @@ interface LightSample {
 }
 
 interface ProbeEvaluation extends LightPose {
-    outsideModel?: boolean;
     light: ProbeLight;
     sample: LightSample;
     epoch: number;
@@ -133,8 +138,7 @@ interface ProbeEvaluation extends LightPose {
 
 interface ActiveModel {
     model: ProbeModel;
-    confidence: number;
-    inference: ProbeInference;
+    inference?: ProbeInference;
     pending?: ProbeEvaluation[];
     refinement?: { request: ProbeEvaluation; stage: ProbeBounceStage };
     failed: boolean;
@@ -216,7 +220,7 @@ function destroyModels (models: Map<ProbeLightKind, ActiveModel> | undefined): v
     if (!models) return;
     for (const item of models.values()) {
         item.refinement?.stage.abort();
-        item.inference.destroy();
+        item.inference?.destroy();
     }
 }
 
@@ -400,57 +404,31 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             && equalPoses(sample.current, request);
     }
 
+    function inferenceFor (item: ActiveModel): ProbeInference {
+        // Geometry only needs the asset's probe layout. Create the evaluator for
+        // model lighting, explicit validation, or a failed geometry solve.
+        return item.inference ??= scenePreview ? createCPUProbeInference(item.model) : createProbeInference(item.model);
+    }
+
     async function evaluateGroup (
         field: ActiveField,
         kind: ProbeLightKind,
         item: ActiveModel,
         group: ProbeEvaluation[],
-        current: () => boolean,
+        fieldCurrent: () => boolean,
         report: (firstBounce: boolean) => void,
-    ): Promise<Array<Float32Array | undefined>> {
+    ): Promise<Float32Array[]> {
         const guide = field.geometryGuide;
-        const localTransport = item.model.format === localTransportFormat;
         if (!guide) {
+            const localTransport = item.model.format === localTransportFormat;
             const ranges = localTransport ? group.map(({ range }) => range) : undefined;
             const apertures = localTransport && kind === 'spot' ? group.map(({ aperture }) => aperture) : undefined;
-            return item.inference.run(group.map(({ input }) => input), undefined, ranges, apertures);
+            return inferenceFor(item).run(group.map(({ input }) => input), undefined, ranges, apertures);
         }
 
-        const { confidence } = item;
-        const poses = group.map(({ input, range, aperture }) => ({
-            input, kind, range, aperture, confidence, prediction: undefined as Float32Array | undefined,
-        }));
-        const predict = (): Promise<void> | undefined => {
-            if (item.failed) return undefined;
-            const inDomain: number[] = [];
-            for (const [index, { outsideModel }] of group.entries()) {
-                if (localTransport || !outsideModel) inDomain.push(index);
-            }
-            if (!inDomain.length) return undefined;
-            const accept = (predicted: Float32Array[]): void => {
-                for (const [result, index] of inDomain.entries()) poses[index].prediction = predicted[result];
-            };
-            const fail = (error: unknown): void => {
-                if (!current()) return;
-                item.failed = true;
-                warn(`Neural probe inference failed. ${String(error)}`);
-            };
-            try {
-                const ranges = localTransport ? inDomain.map((index) => group[index].range) : undefined;
-                const inputs = inDomain.map((index) => group[index].input);
-                const apertures = localTransport && kind === 'spot' ? inDomain.map((index) => group[index].aperture) : undefined;
-                // Send the geometry request before rendering starts. On mini-games
-                // even awaiting a resolved CPU prediction can defer dispatch a frame.
-                if (item.inference.runSync) accept(item.inference.runSync(inputs, ranges, apertures));
-                else return item.inference.run(inputs, undefined, ranges, apertures).then(accept).catch(fail);
-            } catch (error) {
-                fail(error);
-            }
-            return undefined;
-        };
-        const prediction = confidence > 0 && predict();
-        if (prediction) await prediction;
-        if (!current()) return [];
+        const pending = item.pending;
+        const current = (): boolean => item.pending === pending && fieldCurrent();
+        const poses = group.map(({ input, range, aperture }) => ({ input, kind, range, aperture }));
         try {
             // Activation and multi-lamp batches keep one complete result. During motion the
             // packaged Worker can instead refine one moving lamp per model kind after drawing.
@@ -509,25 +487,38 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             }
             return values;
         } catch (error) {
-            if (field.geometryGuide !== guide) return [];
-            if (current() && field.geometryGuide === guide) {
-                field.geometryGuide = undefined;
-                destroyLocalReceivers(field);
-                guide.destroy();
-                const reason = String(error);
-                change({
-                    geometryGuidance: { status: 'fallback', reason },
-                    geometryOnlyKinds: undefined,
-                    localReceivers: undefined,
-                    planarReceivers: undefined,
-                    coarsePlanarReceivers: undefined,
-                    pointShadow: undefined,
-                });
-                warn(`Geometry-guided indirect lighting reverted to the trained probe model. ${reason}`);
+            if (!current() || field.geometryGuide !== guide) return [];
+            field.geometryGuide = undefined;
+            field.receiverSnapshot = undefined;
+            destroyLocalReceivers(field);
+            guide.destroy();
+            const reason = String(error);
+            change({
+                geometryGuidance: { status: 'fallback', reason },
+                geometryOnlyKinds: undefined,
+                inference: undefined,
+                localReceivers: undefined,
+                planarReceivers: undefined,
+                coarsePlanarReceivers: undefined,
+                pointShadow: undefined,
+            });
+            warn(`Geometry-guided indirect lighting reverted to the trained probe model. ${reason}`);
+
+            // The guide was shared by all lights. Discard its history and pending
+            // replies, including stationary lamps whose poses would still match.
+            for (const model of field.models.values()) {
+                model.refinement?.stage.abort();
+                model.refinement = undefined;
+                model.pending = undefined;
             }
-            // The guide failed. Retain the model fallback even when its residual was disabled.
-            if (!confidence && current()) await predict();
-            return poses.map(({ prediction }) => prediction);
+            field.samples.clear();
+            field.dirty = true;
+            // Re-sample against the model domain before evaluating. Dense models
+            // reject out-of-bounds lights, local transport still uses range and aperture.
+            syncSamples(field, sources());
+            await Promise.all(Array.from(field.models, ([key, model]) => infer(field, key, model, fieldCurrent)));
+            if (fieldCurrent()) publishField(field);
+            return [];
         }
     }
 
@@ -538,14 +529,14 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             item.refinement = undefined;
             item.pending = undefined;
         }
-        if (item.failed && !field.geometryGuide) return;
+        if (item.failed) return;
         const batch: ProbeEvaluation[] = [];
         for (const [light, sample] of field.samples) {
             const { current, predicted } = sample;
             if (current && lightKind(light) === kind
                 && (!predicted || predicted.partial || !equalPoses(predicted, current))) {
-                const { input, range, outsideModel, aperture } = current;
-                batch.push({ light, sample, input, range, outsideModel, aperture, epoch: sample.epoch });
+                const { input, range, aperture } = current;
+                batch.push({ light, sample, input, range, aperture, epoch: sample.epoch });
             }
         }
         if (!batch.length) return;
@@ -555,15 +546,16 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const report = (firstBounce: boolean): void => {
             const [x, y, z] = batch[0].input;
             const milliseconds = performance.now() - started;
+            const backend = field.geometryGuide?.backend ?? inferenceFor(item).backend;
             change({
-                inference: { position: [x, y, z], kind, lights: batch.length, milliseconds, backend: item.inference.backend },
+                inference: { position: [x, y, z], kind, lights: batch.length, milliseconds, backend },
                 ...(firstBounce && { firstBounceMs: milliseconds, firstBouncePublications: (state.firstBouncePublications ?? 0) + 1 }),
             });
         };
         try {
             for (let i = 0; i < batch.length; i += probeInferenceBatchSize) {
                 const group = batch.slice(i, i + probeInferenceBatchSize);
-                const synchronous = !field.geometryGuide && item.inference.runSync;
+                const synchronous = !field.geometryGuide && inferenceFor(item).runSync;
                 const values = synchronous
                     ? synchronous(
                         group.map(({ input }) => input),
@@ -571,14 +563,13 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                         kind === 'spot' ? group.map(({ aperture }) => aperture) : undefined,
                     )
                     // eslint-disable-next-line no-await-in-loop -- Reuse inference resources across batches.
-                    : await evaluateGroup(field, kind, item, group, isCurrent, report);
+                    : await evaluateGroup(field, kind, item, group, current, report);
                 if (!isCurrent() || !values.length) return;
                 // The lamp can be disabled or leave the domain while results are in flight.
                 if (!synchronous) syncSamples(field, sources());
                 for (const [index, { light, sample, input, range, aperture, epoch }] of group.entries()) {
                     if (field.samples.get(light) !== sample || !sample.current || sample.epoch !== epoch) continue;
                     const radiance = values[index];
-                    if (!radiance) continue;
                     if (!radiance.every(Number.isFinite)) throw new Error('Neural probe inference produced non-finite coefficients.');
                     const last = sample.predicted;
                     if (field.geometryGuide && last?.partial && equalPoses(last, group[index])) {
@@ -588,16 +579,17 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                         sample.blend ??= new ProbeBounceBlend();
                         sample.blend.acceptMotion(last, group[index], last.radiance, radiance);
                     } else sample.blend = undefined;
-                    // A legacy MLP stops using range if its geometry guide just failed.
-                    sample.predicted = sample.current.range === undefined ? { input, radiance } : { input, range, aperture, radiance };
+                    sample.predicted = { input, range, aperture, radiance };
                     field.dirty = true;
                 }
                 publishField(field);
             }
             report(false);
         } catch (error) {
+            // A geometry failure invalidates its batch before retrying all models.
+            // If that retry also fails, the new field must never be installed.
+            if (!field.data && current()) throw error;
             if (isCurrent()) {
-                if (!field.data) throw error;
                 item.failed = true;
                 for (const [light, sample] of field.samples) {
                     if (lightKind(light) === kind) sample.predicted = undefined;
@@ -1195,12 +1187,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 if (!artifact.placement.positions.every((point, index) => equalValues(point, positions[index]))) {
                     throw new Error('Neural probe models must share the same probe positions.');
                 }
-                const inference = scenePreview ? createCPUProbeInference(artifact) : createProbeInference(artifact);
-                // Squared relative L2 is error energy divided by target energy. A model
-                // no better than zero (or a dark validation set) cannot improve the guide reliably.
-                const error = artifact.metrics.heldoutDiffuseRelativeL2;
-                const confidence = error == null ? 0 : Math.max(0, 1 - error * error);
-                models.set(artifact.lightKind ?? 'omni', { model: artifact, inference, confidence, failed: false });
+                const item: ActiveModel = { model: artifact, failed: false };
+                if (!volume.geometryGuidedIndirect) inferenceFor(item);
+                models.set(artifact.lightKind ?? 'omni', item);
             }
             if (!scenePreview && volume.verifyInference) {
                 let maxError = 0;
@@ -1208,7 +1197,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 for (const item of models.values()) {
                     const verified = { count: 0, maxError: 0 };
                     // eslint-disable-next-line no-await-in-loop -- Keep verification readbacks sequential.
-                    await item.inference.run(item.model.validation.map(({ position }) => position), (actual) => {
+                    await inferenceFor(item).run(item.model.validation.map(({ position }) => position), (actual) => {
                         let error = 0;
                         let count = 0;
                         for (const [i, { expected }] of item.model.validation.entries()) {
@@ -1240,7 +1229,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     () => volume.getProbePlacement(),
                     (light, scale) => {
                         const item = next.models.get(lightKind(light));
-                        if (!item || (item.failed && !next.geometryGuide)) return null;
+                        if (!item || item.failed) return null;
                         // Local transport evaluates the actual source-to-surface distance. Like
                         // geometry, it can illuminate the volume from outside the training box.
                         const useRange = !!next.geometryGuide || item.model.format === localTransportFormat;
@@ -1334,7 +1323,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             change({
                 model,
                 models: ordered,
-                geometryOnlyKinds: next.geometryGuide ? Array.from(models.keys()).filter((kind) => !models.get(kind)!.confidence) : undefined,
+                geometryOnlyKinds: next.geometryGuide ? Array.from(models.keys()) : undefined,
                 modelSource: source,
                 geometryGuidance: next.geometryGuide && preparedGuide.status?.status === 'ready'
                     ? { ...preparedGuide.status, backend: next.geometryGuide.backend, backendReason: next.geometryGuide.backendReason }

@@ -1,6 +1,5 @@
 import { equalBytes } from '../../cache/codec/bytes.mjs';
 import { decodeReceiverCache } from '../../cache/receiver/decode.mjs';
-import { constrainProbePrediction } from '../solvers/hybrid-policy.mjs';
 import { buildTriangleProxy } from '../../geometry/triangle-proxy.mjs';
 import {
     createProbeGeometryGuideFromProxy, createProbeGeometryGuideSteps,
@@ -322,22 +321,19 @@ function createGeometrySession(session) {
                 }
                 const values = [];
                 const progressive = !local && data.cooperative === true && data.progressive === true && data.poses.length === 1;
-                for (const { input, kind, range, aperture, prediction, confidence } of data.poses) {
-                    const predicted = !local && prediction && (data.packaged ? new Float32Array(prediction) : prediction);
+                for (const { input, kind, range, aperture } of data.poses) {
                     const evaluation = guide.evaluateSteps(input, kind, range, undefined, progressive, data.previewSpotRays, aperture);
                     for (let step = evaluation.next(); ; step = evaluation.next()) {
                         if (!step.done && (!progressive || !(step.value instanceof Float32Array))) {
                             yield;
                             continue;
                         }
-                        // Same correction for an early first bounce and the final field.
-                        const result = predicted ? constrainProbePrediction(predicted, step.value, undefined, confidence) : step.value;
                         if (step.done) {
-                            values.push(result);
+                            values.push(step.value);
                             break;
                         }
                         postMessage({ type: 'geometry-guide-first-bounce', id: data.id,
-                            values: [data.packaged ? result.buffer : result] }, [result.buffer]);
+                            values: [data.packaged ? step.value.buffer : step.value] }, [step.value.buffer]);
                         yield awaitFirstBounceDraw;
                     }
                 }

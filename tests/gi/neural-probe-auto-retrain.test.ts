@@ -13,6 +13,8 @@ import type { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import * as dynamicBounce from '../../cocos/gi/light-probe/neural/dynamic-bounce';
 import * as cache from '../../cocos/gi/light-probe/neural/cache';
 import { NeuralProbeSurfaceQuality, ProbeLocalReceivers } from '../../cocos/gi/light-probe/receivers/local-receivers';
+import { captureWarns } from '../utils/log-capture';
+import { createProbeInference } from '../../cocos/gi/light-probe/neural/inference';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/receivers/receiver-visibility';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
@@ -29,11 +31,11 @@ jest.mock('../../cocos/gi/light-probe/neural/creator-preview', () => ({
 }));
 jest.mock('../../cocos/gi/light-probe/neural/inference', () => ({
     probeInferenceBatchSize: 64,
-    createProbeInference: (model: ProbeModel) => ({
+    createProbeInference: jest.fn((model: ProbeModel) => ({
         backend: 'cpu',
-        run: (inputs: unknown[]) => Promise.resolve(inputs.map(() => new Float32Array(model.layers[3]))),
+        run: jest.fn((inputs: unknown[]) => Promise.resolve(inputs.map(() => new Float32Array(model.layers[3])))),
         destroy: jest.fn(),
-    }),
+    })),
 }));
 
 let controller: NeuralProbeController | undefined;
@@ -734,7 +736,7 @@ test('a lamp switched off while inference is pending also clears the previous dy
     expect(bounce.stats.activeProbes).toBe(0);
 });
 
-test('a late hybrid first bounce skips queued spotlight poses, then restores full quality after settling', async () => {
+test('a late geometry first bounce skips queued spotlight poses, then restores full quality after settling', async () => {
     const { state, volume, apply, lightNode, makeModel, snapshot } = await fixture();
     const spot = lightNode.addComponent(SpotLight);
     volume.lights = [spot];
@@ -788,7 +790,9 @@ test('a late hybrid first bounce skips queued spotlight poses, then restores ful
         const replacement = last();
         expect(replacement).toMatchObject({ type: 'geometry-guide-evaluate', previewSpotRays: 48, progressive: true });
         expect(replacement.poses[0].input[0]).toBe(0.3);
-        expect(replacement.poses[0].prediction).toBeInstanceOf(ArrayBuffer);
+        expect(replacement.poses[0]).not.toHaveProperty('prediction');
+        expect(replacement.poses[0]).not.toHaveProperty('confidence');
+        expect(createProbeInference).not.toHaveBeenCalled();
         const calls = worker.postMessage.mock.calls;
         expect(calls[calls.length - 2][0]).toMatchObject({ id: first.id, resume: false, interrupt: true });
         reply(replacement.id, true);
@@ -807,15 +811,8 @@ test('a late hybrid first bounce skips queued spotlight poses, then restores ful
     }
 });
 
-test.each([
-    { supported: true, error: 0.6, confidence: 0.64 },
-    { supported: false, error: 0, confidence: 1 },
-    { supported: true, error: 1.2, confidence: 0 },
-])('packaged hybrid handles deferred bounces $supported with held-out error $error', async ({ supported, error, confidence }) => {
-    const { state, volume, apply, light, lightNode, makeModel, sourceKeyFor, snapshot } = await fixture();
-    const model = makeModel(await sourceKeyFor(snapshot));
-    model.metrics.heldoutDiffuseRelativeL2 = error;
-    volume.modelAsset!.json = serializeProbeModels([model]);
+test.each([true, false])('packaged geometry uses the saved layout without model inference (deferred=%s)', async (supported) => {
+    const { state, volume, apply, light, lightNode } = await fixture();
     Object.defineProperty(light, 'enabledInHierarchy', { value: true });
     jest.spyOn(light, 'luminousFlux', 'get').mockReturnValue(100);
     volume.geometryGuidedIndirect = true;
@@ -849,13 +846,16 @@ test.each([
         const last = () => worker.postMessage.mock.lastCall![0];
         expect(last()).toMatchObject({ type: 'geometry-guide-evaluate', packaged: true });
         expect(last().progressive).toBeUndefined();
-        expect(last().poses[0].confidence).toBeCloseTo(confidence);
-        expect(!!last().poses[0].prediction).toBe(confidence > 0);
+        expect(init.positions).toEqual(volume.modelAsset!.json.models[0].placement.positions);
+        expect(last().poses[0]).not.toHaveProperty('confidence');
+        expect(last().poses[0]).not.toHaveProperty('prediction');
         reply(last().id, 1);
         await startup;
         expect(state.state.phase).toBe('ready');
         expect(state.state.geometryGuidance?.status).toBe('ready');
-        expect(state.state.geometryOnlyKinds).toEqual(confidence ? [] : ['omni']);
+        expect(state.state.geometryOnlyKinds).toEqual(['omni']);
+        expect(state.state.inference?.backend).toBe('worker');
+        expect(createProbeInference).not.toHaveBeenCalled();
         const base = values[0];
         expect(base).toBeGreaterThan(0);
 
@@ -867,8 +867,9 @@ test.each([
         expect(localLights).toHaveBeenCalledTimes(3);
         await flush();
         const moved = last();
-        if (confidence) expect(moved.poses[0].prediction).toBeInstanceOf(ArrayBuffer);
-        else expect(moved.poses[0].prediction).toBeUndefined();
+        expect(moved.poses[0]).not.toHaveProperty('prediction');
+        expect(moved.poses[0]).not.toHaveProperty('confidence');
+        expect(createProbeInference).not.toHaveBeenCalled();
         if (!supported) {
             expect(moved.progressive).toBeUndefined();
             reply(moved.id, 0.6);
@@ -933,11 +934,100 @@ test.each([
         await flush();
         expect(state.state.phase).toBe('ready');
         expect(state.state.geometryGuidance).toBeUndefined();
+        expect(state.state.geometryOnlyKinds).toBeUndefined();
+        expect(createProbeInference).toHaveBeenCalledTimes(1);
+        expect(state.state.inference?.backend).toBe('cpu');
         expect(state.state.models).toBe(bound);
         expect(state.state.modelSource).toBe('asset');
         expect(worker.terminate).toHaveBeenCalled();
     } finally {
         bridge.usesPackagedGeometryWorker = false;
+        workers.restore();
+    }
+});
+
+test.each(['prepare', 'initial', 'motion', 'both'])('geometry fallback respects model bounds and activation errors (%s)', async (phase) => {
+    const { state, volume, apply, light, lightNode } = await fixture();
+    const stationary = new Node('stationary').addComponent(SphereLight);
+    const outside = new Node('outside').addComponent(SphereLight);
+    for (const lamp of [stationary, outside]) {
+        lightNode.scene!.addChild(lamp.node);
+        Object.defineProperty(lamp.node, 'scene', { value: lightNode.scene });
+    }
+    stationary.node.setPosition(-1, 0, 0);
+    outside.node.setPosition(6, 0, 0);
+    volume.lights = [light, stationary, outside];
+    for (const lamp of [light, stationary, outside]) {
+        Object.defineProperty(lamp, 'enabledInHierarchy', { value: true });
+        jest.spyOn(lamp, 'luminousFlux', 'get').mockReturnValue(100);
+    }
+    volume.geometryGuidedIndirect = true;
+    const data = {
+        setRuntimeCoefficients: jest.fn(), setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
+        setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
+    };
+    apply.mockReturnValue(data as unknown as LightProbesData);
+    const workers = mockTrainingWorkers();
+    const warnings = captureWarns();
+    const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+    try {
+        const created = workers.next();
+        const startup = state.start();
+        const worker = await Promise.race([created, startup.then(() => { throw Error(state.state.error); })]);
+        const last = () => worker.postMessage.mock.lastCall![0];
+        const fail = (): void => worker.onmessage?.({ data: {
+            type: 'geometry-guide-error', id: last().id, message: 'geometry unavailable',
+        } });
+        if (phase === 'prepare') fail();
+        else {
+            worker.onmessage?.({ data: {
+                type: 'geometry-guide-ready', id: last().id, statistics: { probeCount: 8 },
+                visibility: { depths: new Uint16Array(8).fill(0xffff), resolution: 1, maxDistance: 30 },
+            } });
+            await flush();
+            expect(last().poses).toHaveLength(3);
+            expect(createProbeInference).not.toHaveBeenCalled();
+            if (phase === 'both') {
+                jest.mocked(createProbeInference).mockImplementationOnce(() => { throw new Error('model unavailable'); });
+                fail();
+                await startup;
+                expect(state.state).toMatchObject({ phase: 'error', error: 'model unavailable' });
+                expect(apply).not.toHaveBeenCalled();
+                return;
+            }
+            if (phase === 'initial') fail();
+            else {
+                worker.onmessage?.({ data: {
+                    type: 'geometry-guide-result', id: last().id, values: last().poses.map(() => new Float32Array(8 * 27).fill(1)),
+                } });
+                await startup;
+                expect(data.setRuntimeCoefficients.mock.lastCall![0][0]).toBeGreaterThan(0);
+                lightNode.setPosition(0.1, 0, 0);
+                state.update();
+                expect(last().poses).toHaveLength(1);
+                fail();
+                await flush();
+                expect(data.setRuntimeLocalReceivers).toHaveBeenLastCalledWith(null);
+                expect(data.setRuntimePlanarReceivers).toHaveBeenLastCalledWith(null);
+                expect(data.setRuntimeCoarsePlaneReceivers).toHaveBeenLastCalledWith(null);
+            }
+        }
+        await startup;
+        expect(state.state.phase).toBe('ready');
+        expect(state.state.geometryGuidance).toMatchObject({ status: 'fallback', reason: expect.stringContaining('geometry unavailable') });
+        expect(state.state.geometryOnlyKinds).toBeUndefined();
+        expect(state.state.inference?.backend).toBe('cpu');
+        expect(state.getContributingLights().map((source) => source.node.name)).toEqual(['light', 'stationary']);
+        expect(data.setRuntimeCoefficients.mock.lastCall![0]).toEqual(new Float32Array(8 * 27));
+        expect(createProbeInference).toHaveBeenCalledTimes(1);
+        const evaluator = jest.mocked(createProbeInference).mock.results[0].value;
+        expect(evaluator.run.mock.calls[0][0]).toEqual([[phase === 'motion' ? 0.1 : 0, 0, 0], [-1, 0, 0]]);
+        for (let frame = 0; frame < 3; ++frame) state.update();
+        expect(evaluator.run).toHaveBeenCalledTimes(1);
+        expect(worker.terminate).toHaveBeenCalledTimes(1);
+        expect(warnings.captured.flat().join(' ')).toContain('geometry unavailable');
+    } finally {
+        warnings.stop();
         workers.restore();
     }
 });

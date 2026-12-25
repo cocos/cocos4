@@ -36,6 +36,25 @@ test('new probes match HDR exposure while old scene and prefab data preserve the
     }
 });
 
+test.each([undefined, false, true])('legacy geometry selection %s survives scene load and prefab instantiation', (guided) => {
+    const node = deserialize([
+        { __type__: 'cc.Node', _components: [{ __id__: 1 }] },
+        {
+            __type__: 'cc.NeuralProbeVolume', node: { __id__: 0 },
+            ...(guided === undefined ? {} : { geometryGuidedIndirect: guided }),
+        },
+    ], undefined, undefined) as Node;
+    const copy = instantiate(node);
+    try {
+        for (const target of [node, copy]) {
+            expect(target.getComponent(NeuralProbeVolume)!.geometryGuidedIndirect).toBe(guided === true);
+        }
+    } finally {
+        copy.destroy();
+        node.destroy();
+    }
+});
+
 test('the exposure convention survives prefab instantiation for both solvers', () => {
     for (const type of ['cc.GeometryProbeVolume', 'cc.NeuralProbeVolume']) {
         for (const automatic of [true, false, undefined]) {

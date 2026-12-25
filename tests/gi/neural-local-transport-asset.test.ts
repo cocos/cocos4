@@ -180,8 +180,14 @@ test.each([false, true])('source crosses the domain continuously and reacts once
             statistics: { probeCount: 8, raysPerProbe: 1, maximumBounces: 1, pathVertices: 1 },
             visibility: { depths: new Uint16Array(8).fill(0xffff), resolution: 1, maxDistance: 30 },
         });
-        // Echo the predictions at the Worker boundary to check position/range routing.
-        jest.spyOn(ProbeGeometryGuideClient.prototype, 'evaluate').mockImplementation(async poses => poses.map(p => p.prediction!));
+        // A surface at the origin receives light only within range. Its response
+        // depends exclusively on the pose that crossed the Worker boundary.
+        jest.spyOn(ProbeGeometryGuideClient.prototype, 'evaluate').mockImplementation(async (poses, width) => poses.map((pose) => {
+            expect(pose).not.toHaveProperty('prediction');
+            expect(pose).not.toHaveProperty('confidence');
+            const distance = Math.hypot(...pose.input);
+            return new Float32Array(width).fill(distance < pose.range! ? 1 / (distance * distance) : 0);
+        }));
     }
     const values: number[] = [];
     jest.spyOn(volume, 'applyPositions').mockReturnValue({

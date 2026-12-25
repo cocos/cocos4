@@ -51,7 +51,7 @@ test('newly arrived visible local terms outrank queued center fallbacks without 
     }
 });
 
-test('hybrid shared box SH matches the CPU blend, preserves donors and clears stale local contributions', () => {
+test('shared box SH matches the CPU blend, preserves donors and clears stale local contributions', () => {
     const data = new LightProbesData();
     data.updateProbes([new Vec3(), new Vec3(4, 0, 0), new Vec3(0, 4, 0), new Vec3(0, 0, 4)]);
     data.updateTetrahedrons();

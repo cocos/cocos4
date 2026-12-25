@@ -327,7 +327,7 @@ test('geometry limits sparse grids to the four nearest eligible planes while ret
     }
 });
 
-test('hybrid prioritizes a sparse wall within its detailed site budget without promoting ordinary walls', async () => {
+test('local receivers prioritize a sparse wall within the detailed site budget without promoting ordinary walls', async () => {
     jest.useFakeTimers();
     const prepare = jest.fn(async (_points: readonly ProbePoint[], _sites: readonly ProbePlanarSite[]) => {});
     const evaluate = jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]);

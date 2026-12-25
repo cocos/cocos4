@@ -45,11 +45,9 @@ class LegacyWorker implements IWorker {
                 resolution: 2, maxDistance: 1, depths: new Uint16Array(4).fill(13).buffer,
             } });
         } else if (payload.type === 'geometry-guide-evaluate') {
-            const prediction = payload.poses[0].prediction;
-            if (prediction) {
-                expect(new Float32Array(prediction)).toEqual(new Float32Array(27).fill(1));
-                expect(transfer).toHaveLength(0);
-            }
+            expect(payload.poses[0]).not.toHaveProperty('prediction');
+            expect(payload.poses[0]).not.toHaveProperty('confidence');
+            expect(transfer).toHaveLength(0);
             respond({
                 type: payload.progressive ? 'geometry-guide-first-bounce' : 'geometry-guide-result',
                 values: [new Float32Array(27).fill(probeSession).buffer],
@@ -133,11 +131,9 @@ test('WeChat geometry clients handle ArrayBuffer replies and one Worker with ind
         expect(host.postMessage.mock.calls[0][0].payload.gpuData).toBe(false);
         expect(mockGPU).not.toHaveBeenCalled();
         const pose = { input: [0, 0, 0], kind: 'omni' as const };
-        const prediction = new Float32Array([0, ...new Float32Array(27).fill(1), 0]).subarray(1, 28);
-        const [first, second] = await Promise.all([a.evaluate([{ ...pose, prediction }], 27), b.evaluate([pose], 27)]);
+        const [first, second] = await Promise.all([a.evaluate([pose], 27), b.evaluate([pose], 27)]);
         expect(first[0][0]).toBe(1);
         expect(second[0][0]).toBe(2);
-        expect(prediction.byteLength).toBe(27 * Float32Array.BYTES_PER_ELEMENT);
         a.destroy();
         expect(host.terminated).toBe(false);
         expect(host.postMessage).toHaveBeenCalledWith({ probeSession: 1, release: true });

@@ -20,8 +20,7 @@ test('geometric transport and the static cache can run without a neural solver',
             visit(target);
         }
     }
-    for (const entry of ['transport/geometry-guide', 'cache/surface/geometry-surface-cache',
-        'light-probe/solvers/hybrid-policy', 'light-probe/placement/adaptive']) {
+    for (const entry of ['transport/geometry-guide', 'cache/surface/geometry-surface-cache', 'light-probe/placement/adaptive']) {
         visit(path.join(gi, entry + '.mjs'));
     }
     assert.ok(seen.has(path.join(gi, 'geometry/static-triangle-bvh.mjs')));

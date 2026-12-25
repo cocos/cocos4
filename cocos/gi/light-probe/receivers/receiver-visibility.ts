@@ -8,7 +8,7 @@ import type { RuntimeProbeVisibility } from '../../visibility/probe-visibility';
 import { prepareReceiverVisibilityCache } from '../../cache/receiver/receiver-visibility-cache';
 
 /**
- * One receiver-to-probe test for geometry, model and hybrid fields. A receiver cache only
+ * One receiver-to-probe test for geometry and model fields. A receiver cache only
  * accelerates triangle queries. A depth-only Worker has no use for its decoded payload.
  */
 export async function prepareReceiverVisibility (

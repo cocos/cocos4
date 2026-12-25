@@ -472,7 +472,7 @@ test('Scene View saves persist and reuse a binary Surface Cache alongside a one-
     assert.equal(prepared, 6);
 });
 
-test('probe inspector keeps only bounds, intensity and neural mode on the first screen', () => {
+test('probe inspector keeps only bounds and intensity on the first screen and hides legacy solver switches', () => {
     const inspector = require('../../editor/inspector/components/probe-volume');
     const prop = require('../../editor/inspector/utils/prop');
     const update = prop.updateCustomPropElements;
@@ -493,7 +493,7 @@ test('probe inspector keeps only bounds, intensity and neural mode on the first 
             const value = Object.fromEntries(fields.map((key) => [key, { visible: true }]));
             panel.update.call({ $ }, { type, value });
             assert.deepEqual($.range.keys, ['boundsCenter', 'boundsSize']);
-            assert.deepEqual($.lighting.keys, geometry ? ['indirectIntensity'] : ['indirectIntensity', 'geometryGuidedIndirect']);
+            assert.deepEqual($.lighting.keys, ['indirectIntensity']);
             assert.deepEqual($.training.keys, geometry ? [] : ['modelAsset']);
             assert.equal($.training.parentElement.hidden, geometry);
             assert.deepEqual($.probes.keys, ['showProbePositions', 'probeCount',

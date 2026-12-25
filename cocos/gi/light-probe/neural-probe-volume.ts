@@ -275,11 +275,12 @@ export class NeuralProbeVolume extends Component {
         if (input.readProperty('matchSceneExposure') === undefined) this.matchSceneExposure = false;
     }
 
-    /** Uses captured static geometry to constrain the trained indirect lighting on Web. */
+    /**
+     * @deprecated Compatibility for saved volumes. When true, use the model's probe layout
+     * with the geometry solver and fall back to the model if that solver is unavailable.
+     * Use GeometryProbeVolume for new geometry-only setups.
+     */
     @serializable
-    @editable
-    @displayName('i18n:ENGINE.components.probeVolume.hybrid')
-    @tooltip('i18n:ENGINE.components.probeVolume.hybridTip')
     public geometryGuidedIndirect = false;
 
     @serializable

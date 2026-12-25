@@ -3,7 +3,7 @@ const preview = require('./neural-probe-volume-footer');
 
 const rangeFields = ['boundsCenter', 'boundsSize'];
 const rangeLimits = ['minPosition', 'maxPosition'];
-const lightingFields = ['indirectIntensity', 'geometryGuidedIndirect'];
+const lightingFields = ['indirectIntensity'];
 const sections = {
     training: ['modelAsset', 'trainingQuality', 'maxTrainingPoses', 'editorAutoRetrain', 'autoRetrainOnEdit', 'autoTrain'],
     probes: ['showProbePositions', 'probeCount', 'layoutPositions', 'geometryQuality', 'dynamicIndirectLighting',
@@ -14,9 +14,9 @@ const sections = {
                'surfaceCacheAsset', 'receiverVisibilityCacheAsset', 'probeVisibilityAsset', 'experimentalProgressiveBounces', 'workerScriptPath'],
 };
 const keys = Object.keys(sections);
-// Exposure is managed by the engine. Older property dumps can still mark the legacy switch visible.
+// Older property dumps can still mark the legacy solver and exposure switches visible.
 const handled = new Set([
-    'uuid', 'enabled', '__scriptAsset', 'matchSceneExposure', 'automaticProbeExposure',
+    'uuid', 'enabled', '__scriptAsset', 'matchSceneExposure', 'automaticProbeExposure', 'geometryGuidedIndirect',
     ...rangeFields, ...rangeLimits, ...lightingFields, ...Object.values(sections).flat(),
 ]);
 
