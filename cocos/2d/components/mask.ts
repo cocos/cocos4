@@ -27,6 +27,7 @@ import { ccclass, help, executionOrder, menu, tooltip, displayOrder,
     type, visible, serializable, range, slide, executeInEditMode } from 'cc.decorator';
 import { JSB } from 'internal:constants';
 import { USE_WORLD_UI } from '../world-ui/feature';
+import { invalidateRT } from '../world-ui/rt-dirty';
 import { clamp, Color, Mat4, Vec2, Vec3, warnID, cclegacy, ccenum, errorID } from '../../core';
 import { Graphics } from './graphics';
 import { TransformBit } from '../../scene-graph/node-enum';
@@ -184,6 +185,7 @@ export class Mask extends Component {
     }
 
     set inverted (value) {
+        if (invalidateRT && this._inverted !== value) invalidateRT(this.node);
         this._inverted = value;
         this.subComp!.stencilStage = this.inverted ? Stage.ENTER_LEVEL_INVERTED : Stage.ENTER_LEVEL;
 
@@ -296,6 +298,7 @@ export class Mask extends Component {
         if (this.type === MaskType.SPRITE_STENCIL && this._sprite) {
             const mat = this._sprite.getMaterialInstance(0)!;
             mat.setProperty('alphaThreshold', this._alphaThreshold);
+            invalidateRT?.(this.node);
         }
     }
 

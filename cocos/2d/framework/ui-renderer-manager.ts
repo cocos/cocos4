@@ -26,6 +26,7 @@ import { DEBUG, JSB } from 'internal:constants';
 import { assert, js } from '../../core';
 import type { UIMesh, UIMeshRenderer } from '../components';
 import { UIRenderer } from './ui-renderer';
+import { invalidateRT } from '../world-ui/rt-dirty';
 
 /** @mangle */
 export class UIRendererManager {
@@ -49,6 +50,7 @@ export class UIRendererManager {
             this._allRenderers[this._allRenderers.length - 1]._internalId = id;
             js.array.fastRemoveAt(this._allRenderers, id);
             uiRenderer._internalId = -1;
+            invalidateRT?.(uiRenderer.node);
             if (uiRenderer._dirtyVersion === this._dirtyVersion) {
                 js.array.fastRemove(this._dirtyRenderers, uiRenderer);
                 uiRenderer._dirtyVersion = -1;
@@ -69,6 +71,7 @@ export class UIRendererManager {
             if (DEBUG) {
                 assert(dirtyRenderers[i]._internalId !== -1);
             }
+            invalidateRT?.(dirtyRenderers[i].node);
             dirtyRenderers[i].updateRenderer();
         }
         this._dirtyRenderers.length = 0;

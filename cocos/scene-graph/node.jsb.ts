@@ -20,7 +20,7 @@
  THE SOFTWARE.
 */
 
-import { EDITOR, EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
+import { EDITOR, EDITOR_NOT_IN_PREVIEW, USE_WORLD_UI_RT } from 'internal:constants';
 import { cclegacy } from '../core/global-exports';
 import { errorID, getError } from '../core/platform/debug';
 import { Component } from './component';
@@ -39,6 +39,7 @@ import * as js from '../core/utils/js';
 import { patch_cc_Node } from '../native-binding/decorators';
 import type { Node as JsbNode } from './node';
 import { DispatcherEventType, NodeEventProcessor } from './node-event-processor';
+import { rtNodeHook } from '../2d/world-ui/rt-node-hook';
 
 const reserveContentsForAllSyncablePrefabTag = Symbol('ReserveContentsForAllSyncablePrefab');
 
@@ -462,11 +463,14 @@ nodeProto._onChildRemoved = function (child) {
         return;
     }
     this._children.splice(removeAt, 1);
+    // Native setParent has already assigned the new parent. Drop the old membership first.
+    rtNodeHook?.reparent(child as Node, null);
     this.emit(NodeEventType.CHILD_REMOVED, child);
 };
 
 nodeProto._onChildAdded = function (child) {
     this._children.push(child);
+    rtNodeHook?.reparent(child as Node, this as Node);
     this.emit(NodeEventType.CHILD_ADDED, child);
 };
 
@@ -1181,6 +1185,12 @@ const NODE_VISIBLE_IN_HIERARCHY_MASK = 0x10;
 const NODE_VISIBLE_MASK = 0x20;
 const NODE_VISIBILITY_DIRTY_MASK = 0x40;
 
+if (USE_WORLD_UI_RT) {
+    nodeProto._onRTVisibilityChanged = function _onRTVisibilityChanged (this: Node): void {
+        rtNodeHook?.visibility?.(this);
+    };
+}
+
 nodeProto._onSubtreeHidden = function _onSubtreeHidden(this: Node): void {
     NodeEventProcessor.callbacksInvoker.emit(DispatcherEventType.SUBTREE_HIDDEN, this);
 };
@@ -1537,6 +1547,7 @@ nodeProto._onSiblingIndexChanged = function (index) {
         } else {
             siblings.push(this);
         }
+        rtNodeHook?.reorder(this as Node);
         this._eventProcessor.onUpdatingSiblingIndex();
     }
 };

@@ -76,6 +76,13 @@
             },
             "dependentModules": ["2d"]
         },
+        "world-ui-rt": {
+            "modules": ["world-ui"],
+            "dependentAssets": ["82bf51d9-df05-4bda-bfe9-71e8b8e3a271"],
+            "intrinsicFlags": { "USE_WORLD_UI": true, "USE_WORLD_UI_RT": true },
+            "overrideConstants": { "USE_WORLD_UI": true, "USE_WORLD_UI_RT": true },
+            "dependentModules": ["world-ui"]
+        },
         "world-ui": {
             "modules": ["world-ui"],
             "intrinsicFlags": { "USE_WORLD_UI": true },
@@ -335,6 +342,20 @@
         }
     },
     "moduleOverrides": [{
+            "test": "!context.buildTimeConstants.USE_WORLD_UI_RT",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/rt-dirty.ts": "cocos/2d/world-ui/rt-dirty-empty.ts",
+                "cocos/2d/world-ui/rt-node-hook.ts": "cocos/2d/world-ui/rt-dirty-empty.ts"
+            }
+        }, {
+            "test": "context.buildTimeConstants.USE_WORLD_UI_RT",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/backend.ts": "cocos/2d/world-ui/texture-surface.ts",
+                "cocos/2d/world-ui/queue-hook.ts": "cocos/2d/world-ui/queue-hook-empty.ts"
+            }
+        }, {
             "test": "!context.buildTimeConstants.USE_WORLD_UI",
             "isVirtualModule": false,
             "overrides": {
@@ -898,6 +919,12 @@
             "comment": "Include draw batching for instanced 3D particle emitters.",
             "type": "boolean",
             "value": "!$BUILD",
+            "internal": true
+        },
+        "USE_WORLD_UI_RT": {
+            "comment": "Use the render-texture backend for world-space Canvas.",
+            "type": "boolean",
+            "value": false,
             "internal": true
         },
         "USE_WORLD_UI": {

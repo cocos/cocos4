@@ -766,4 +766,11 @@ bool Node::isNode(T *obj) {
     return dynamic_cast<Node *>(obj) != nullptr && dynamic_cast<Scene *>(obj) == nullptr;
 }
 
+#if CC_USE_WORLD_UI_RT
+namespace detail {
+// Shared by all tracked RT descendants. No per-node listener or script reference.
+inline void (*onRTVisibilityChanged)(Node *) = nullptr;
+} // namespace detail
+#endif
+
 } // namespace cc
