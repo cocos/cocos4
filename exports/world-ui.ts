@@ -23,5 +23,12 @@
 */
 
 import '../cocos/2d/world-ui/backend';
+import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
+import { Canvas } from '../cocos/2d/framework/canvas';
+import { installCanvasInspector } from '../cocos/2d/world-ui/canvas-inspector';
 
 export { CanvasSpace } from '../cocos/2d/world-ui/canvas-root';
+
+if (EDITOR_NOT_IN_PREVIEW) {
+    installCanvasInspector(Canvas);
+}

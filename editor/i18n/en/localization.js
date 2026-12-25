@@ -369,6 +369,8 @@ module.exports = link(mixin({
         click_events: 'By changing the number to 1 or more, <br>you can set the receiver and the handler for each click event',
     },
     canvas: {
+        space: 'Use screen layout or place the entire Canvas on a panel in the scene. A world-space Canvas cannot contain another Canvas or sit under one. Use a common parent node for multiple panels.',
+        space_disabled: 'World-space UI is disabled in this project. Enable it or switch this Canvas back to SCREEN.',
         camera: '2D rendering camera',
         align: 'Automatically calculate parameters for the camera.',
         design_resolution: 'The resolution of the assets used in the game, in pixels.',
@@ -939,6 +941,10 @@ module.exports = link(mixin({
                 label: '2D',
                 description: '2D',
             },
+            world_ui: {
+                label: 'World-space UI',
+                description: 'Leave both options off for projects that only use screen-space UI.',
+            },
             '3d': {
                 label: '3D',
                 description: '3D',
@@ -1019,6 +1025,14 @@ module.exports = link(mixin({
         base_2d: {
             label: "Basic 2D Features",
             description: "Components and tools that are widely used in general 2D applications.",
+        },
+        world_ui: {
+            label: "Enable World-space UI",
+            description: "Display a Canvas in a 3D scene and handle input. World-space canvases use direct submission by default.",
+        },
+        world_ui_rt: {
+            label: "Use Render Textures (RT)",
+            description: "Selecting this also enables world-space UI. Each world-space Canvas renders to a texture before it is composited into the scene.",
         },
         sorting_2d: {
             label: "2D Rendering Sorting",
