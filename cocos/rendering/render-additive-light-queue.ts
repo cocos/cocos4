@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { isOmniLight } from './shadow/dual-paraboloid';
 import { BatchingSchemes, Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { PipelineStateManager } from './pipeline-state-manager';
@@ -37,7 +38,7 @@ import { SubModel } from '../render-scene/scene/submodel';
 import { getPhaseID } from './pass-phase';
 import { Light, LightType } from '../render-scene/scene/light';
 import { SetIndex, UBOShadow, UNIFORM_SHADOWMAP_BINDING,
-    UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
+    UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, supportsR32FloatTexture, isEnableEffect,
     UBOShadowEnum,
     UBOForwardLightEnum,
     UBOForwardLight } from './define';
@@ -179,7 +180,7 @@ export class RenderAdditiveLightQueue {
             if (descriptorSet) {
                 descriptorSet.getBuffer(UBOShadow.BINDING).destroy();
                 descriptorSet.getTexture(UNIFORM_SHADOWMAP_BINDING).destroy();
-                descriptorSet.getTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING).destroy();
+                descriptorSet.getTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING).destroy();
                 descriptorSet.destroy();
             }
             descriptorSetMap.delete(key);
@@ -375,10 +376,10 @@ export class RenderAdditiveLightQueue {
                 this._shadowUBO[UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 2] = 1.0;
                 this._shadowUBO[UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 3] = 0.0;
 
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 0] = LightType.SPHERE;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 1] = packing;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 2] = 0.0;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 3] = 0.0;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 0] = LightType.SPHERE;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 1] = packing;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 2] = 0.0;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 3] = 0.0;
                 break;
             }
             case LightType.SPOT: {
@@ -423,10 +424,10 @@ export class RenderAdditiveLightQueue {
                 this._shadowUBO[UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 2] = spotLight.shadowPcf;
                 this._shadowUBO[UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 3] = spotLight.shadowBias;
 
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 0] = LightType.SPOT;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 1] = packing;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 2] = spotLight.shadowNormalBias;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 3] = 0.0;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 0] = LightType.SPOT;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 1] = packing;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 2] = spotLight.shadowNormalBias;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 3] = 0.0;
 
                 this._shadowUBO[UBOShadowEnum.SHADOW_PROJ_DEPTH_INFO_OFFSET + 0] = matShadowProj.m10;
                 this._shadowUBO[UBOShadowEnum.SHADOW_PROJ_DEPTH_INFO_OFFSET + 1] = matShadowProj.m14;
@@ -447,7 +448,7 @@ export class RenderAdditiveLightQueue {
                 if (shadowFrameBufferMap.has(light)) {
                     const texture = shadowFrameBufferMap.get(light)?.colorTextures[0];
                     if (texture) {
-                        globalDSManager.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, texture);
+                        descriptorSet.bindTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, texture);
                     }
                 }
                 break;
@@ -463,13 +464,18 @@ export class RenderAdditiveLightQueue {
                 this._shadowUBO[UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 2] = 1.0;
                 this._shadowUBO[UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET + 3] = 0.0;
 
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 0] = LightType.POINT;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 1] = packing;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 2] = 0.0;
-                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET + 3] = 0.0;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 0] = LightType.POINT;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 1] = packing;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 2] = 0.0;
+                this._shadowUBO[UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET + 3] = 0.0;
                 break;
             }
             default:
+            }
+            if (isOmniLight(light) && light.shadowMapEnabled) {
+                PipelineUBO.updateShadowUBOLightView(this._pipeline, this._shadowUBO, light, 0);
+                const texture = shadowFrameBufferMap.get(light)?.colorTextures[0];
+                if (texture) descriptorSet.bindTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, texture);
             }
             Color.toArray(this._shadowUBO, shadowInfo.shadowColor, UBOShadowEnum.SHADOW_COLOR_OFFSET);
 
@@ -510,7 +516,8 @@ export class RenderAdditiveLightQueue {
                 _vec4Array[0] = (light as SphereLight).size;
                 _vec4Array[1] = (light as SphereLight).range;
                 _vec4Array[2] = 0.0;
-                _vec4Array[3] = 0.0;
+                _vec4Array[3] = shadowInfo.enabled && shadowInfo.type === ShadowType.ShadowMap
+                    && (light as SphereLight).shadowMapEnabled ? 1.0 : 0.0;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET);
 
                 // cc_lightColor
@@ -575,7 +582,8 @@ export class RenderAdditiveLightQueue {
                 _vec4Array[0] = 0.0;
                 _vec4Array[1] = (light as PointLight).range;
                 _vec4Array[2] = 0.0;
-                _vec4Array[3] = 0.0;
+                _vec4Array[3] = shadowInfo.enabled && shadowInfo.type === ShadowType.ShadowMap
+                    && (light as PointLight).shadowMapEnabled ? 1.0 : 0.0;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET);
 
                 // cc_lightColor

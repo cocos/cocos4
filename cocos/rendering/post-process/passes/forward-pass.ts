@@ -1,10 +1,11 @@
+import { isOmniLight } from '../../shadow/dual-paraboloid';
 import { Vec4 } from '../../../core';
 
-import { ClearFlagBit, Format } from '../../../gfx';
+import { ClearFlagBit, Format, LoadOp, StoreOp, Viewport } from '../../../gfx';
 import { Camera, ShadowType, SkyBoxFlagValue } from '../../../render-scene/scene';
 import { LightInfo, QueueHint, SceneFlags } from '../../custom/types';
 import { getCameraUniqueID } from '../../custom/define';
-import { Pipeline } from '../../custom/pipeline';
+import { Pipeline, RenderQueueBuilder } from '../../custom/pipeline';
 import { passContext } from '../utils/pass-context';
 import { BasePass, getRTFormatBeforeToneMapping, getShadowMapSampler } from './base-pass';
 import { ShadowPass } from './shadow-pass';
@@ -58,16 +59,17 @@ export class ForwardPass extends BasePass {
 
         const pass = passContext.pass!;
         const shadowPass = passContext.shadowPass as ShadowPass;
+        const isolateLocalShadows = shadowPass?.shadowLights.some(isOmniLight) ?? false;
         if (shadowPass) {
             for (const dirShadowName of shadowPass.mainLightShadows) {
                 if (ppl.containsResource(dirShadowName)) {
                     pass.addTexture(dirShadowName, 'cc_shadowMap', getShadowMapSampler());
                 }
             }
-            for (const spotShadowName of shadowPass.spotLightShadows) {
-                if (ppl.containsResource(spotShadowName)) {
-                    pass.addTexture(spotShadowName, 'cc_spotShadowMap', getShadowMapSampler());
-                }
+        }
+        if (shadowPass && !isolateLocalShadows) {
+            for (const name of shadowPass.spotLightShadows) {
+                if (ppl.containsResource(name)) pass.addTexture(name, 'cc_punctualLightShadowMap', getShadowMapSampler());
             }
         }
         const forwardQueue = pass.addQueue(QueueHint.RENDER_OPAQUE);
@@ -78,7 +80,20 @@ export class ForwardPass extends BasePass {
              | SceneFlags.GEOMETRY,
         );
         const forwardAddQueue = pass.addQueue(QueueHint.RENDER_TRANSPARENT, 'forward-add');
-        passContext.addSceneLights(forwardAddQueue, camera);
+        let lightPassIndex = 0;
+        passContext.addSceneLights(forwardAddQueue, camera, SceneFlags.BLEND, isolateLocalShadows ? (light): RenderQueueBuilder => {
+            const viewport = passContext.passViewport;
+            const lightPass = ppl.addRenderPass(passContext.rasterWidth, passContext.rasterHeight, 'default');
+            lightPass.name = `${this.name}_${cameraID}_Light${lightPassIndex++}`;
+            lightPass.setViewport(new Viewport(viewport.x, viewport.y, viewport.width, viewport.height));
+            lightPass.addRenderTarget(slot0, LoadOp.LOAD, StoreOp.STORE);
+            lightPass.addDepthStencil(slot1, LoadOp.LOAD, StoreOp.STORE);
+            const shadowIndex = shadowPass?.shadowLights.indexOf(light) ?? -1;
+            if (shadowIndex >= 0) {
+                lightPass.addTexture(shadowPass.spotLightShadows[shadowIndex], 'cc_punctualLightShadowMap', getShadowMapSampler());
+            }
+            return lightPass.addQueue(QueueHint.RENDER_TRANSPARENT, 'forward-add');
+        } : undefined);
         const shadowInfo = ppl.pipelineSceneData.shadows;
         if (camera.scene?.mainLight && shadowInfo.enabled && shadowInfo.type === ShadowType.Planar) {
             pass.addQueue(QueueHint.RENDER_TRANSPARENT, 'planar-shadow')

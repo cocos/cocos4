@@ -22,8 +22,9 @@
  THE SOFTWARE.
 */
 
+import { isOmniLight, updateOmniLightShadowUBO } from './shadow/dual-paraboloid';
 import { UBOGlobal, UBOShadow, UBOCamera, UBOCameraEnum, UNIFORM_SHADOWMAP_BINDING,
-    supportsR32FloatTexture, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UBOCSM, isEnableEffect,
+    supportsR32FloatTexture, UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, UBOCSM, isEnableEffect,
     getDefaultShadowTexture,
     UBOShadowEnum,
     UBOGlobalEnum,
@@ -282,7 +283,7 @@ export class PipelineUBO {
                         vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_NEAR_FAR_LINEAR_SATURATION_INFO_OFFSET);
 
                         _vec4ShadowInfo.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, levelCount);
-                        vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET);
+                        vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET);
                     } else {
                         const layerThreshold = this.getPCFRadius(shadowInfo, mainLight);
                         for (let i = 0; i < mainLight.csmLevel; i++) {
@@ -319,7 +320,7 @@ export class PipelineUBO {
                         vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_NEAR_FAR_LINEAR_SATURATION_INFO_OFFSET);
 
                         _vec4ShadowInfo.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, mainLight.csmLevel);
-                        vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET);
+                        vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET);
                     }
                     _vec4ShadowInfo.set(shadowInfo.size.x, shadowInfo.size.y, mainLight.shadowPcf, mainLight.shadowBias);
                     vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET);
@@ -343,6 +344,11 @@ export class PipelineUBO {
         const packing = supportsR32FloatTexture(device) ? 0.0 : 1.0;
         const cap = pipeline.device.capabilities;
         const csmSupported = sceneData.csmSupported;
+        if (isOmniLight(light)) {
+            updateOmniLightShadowUBO(sv, light, level, shadowInfo.size.x, shadowInfo.size.y, device);
+            colorToArray(sv, shadowInfo.shadowColor, UBOShadowEnum.SHADOW_COLOR_OFFSET);
+            return;
+        }
 
         switch (light.type) {
         case LightType.DIRECTIONAL: {
@@ -369,7 +375,7 @@ export class PipelineUBO {
                             levelCount = 1;
                         }
                         _vec4ShadowInfo.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, 0);
-                        vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET);
+                        vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET);
                     } else {
                         const layer = csmLayers.layers[level];
                         matShadowView = layer.matShadowView;
@@ -399,7 +405,7 @@ export class PipelineUBO {
                     vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_NEAR_FAR_LINEAR_SATURATION_INFO_OFFSET);
 
                     _vec4ShadowInfo.set(LightType.DIRECTIONAL, packing, mainLight.shadowNormalBias, levelCount);
-                    vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET);
+                    vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET);
 
                     _vec4ShadowInfo.set(shadowInfo.size.x, shadowInfo.size.y, mainLight.shadowPcf, mainLight.shadowBias);
                     vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET);
@@ -435,7 +441,7 @@ export class PipelineUBO {
                 vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_WIDTH_HEIGHT_PCF_BIAS_INFO_OFFSET);
 
                 _vec4ShadowInfo.set(LightType.SPOT, packing, spotLight.shadowNormalBias, 0.0);
-                vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_NULL_INFO_OFFSET);
+                vec4ToArray(sv, _vec4ShadowInfo, UBOShadowEnum.SHADOW_LIGHT_PACKING_NBIAS_LEVEL_INFO_OFFSET);
             }
             break;
         }
@@ -571,7 +577,7 @@ export class PipelineUBO {
     public updateShadowUBOLight (globalDS: DescriptorSet, light: Light, level = 0): void {
         PipelineUBO.updateShadowUBOLightView(this._pipeline, this._shadowUBO, light, level);
         globalDS.bindTexture(UNIFORM_SHADOWMAP_BINDING, getDefaultShadowTexture(this._pipeline.device));
-        globalDS.bindTexture(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this._pipeline.device));
+        globalDS.bindTexture(UNIFORM_PUNCTUAL_LIGHT_SHADOW_MAP_TEXTURE_BINDING, getDefaultShadowTexture(this._pipeline.device));
         globalDS.update();
         this._pipeline.commandBuffers[0].updateBuffer(globalDS.getBuffer(UBOShadow.BINDING), this._shadowUBO);
     }
