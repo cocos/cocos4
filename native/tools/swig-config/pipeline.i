@@ -62,6 +62,10 @@ using namespace cc;
 
 %ignore cc::pipeline::convertQueueSortFunc;
 %ignore cc::pipeline::RenderPipeline::getFrameGraph;
+%ignore cc::pipeline::RenderPipeline::CameraScale;
+%ignore cc::pipeline::RenderPipeline::getCameraScale;
+%ignore cc::pipeline::RenderPipeline::hasScaledCameras;
+%ignore cc::pipeline::RenderPipeline::presentCamera;
 %ignore cc::pipeline::RenderPipeline::setPipelineRuntime;
 %ignore cc::pipeline::RenderPipeline::getPipelineRuntime;
 %ignore cc::pipeline::PipelineSceneData::getRenderObjects;

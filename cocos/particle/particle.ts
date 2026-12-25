@@ -36,6 +36,54 @@ export class Particle {
     public animatedVelocity: Vec3;
     public ultimateVelocity: Vec3;
     public velocityMultiplier = 1;
+    // VelocityOvertime samples a fresh curve value each step. Keep its accumulated drag
+    // separate so removing that value never leaves an opposing impulse in the base velocity.
+    private _animatedVelocityScale = 1;
+    private _limitDragScale = 1;
+    private _velocitySampled = false;
+
+    /** @internal A zero curve sample still counts as an active VelocityOvertime step. */
+    public resetAnimatedVelocity (): void {
+        if (!this._velocitySampled) {
+            this._animatedVelocityScale = 1;
+            this._limitDragScale = 1;
+        }
+        this._velocitySampled = false;
+        this.animatedVelocity.set(0, 0, 0);
+    }
+
+    /** @internal */
+    public composeVelocity (multiplier: number, sample?: Vec3): void {
+        if (sample) {
+            this._velocitySampled = true;
+            this.animatedVelocity.add(sample);
+        }
+        this.velocityMultiplier = multiplier;
+        Vec3.scaleAndAdd(this.ultimateVelocity, this.velocity, this.animatedVelocity, this._animatedVelocityScale);
+        this.ultimateVelocity.multiplyScalar(multiplier);
+    }
+
+    /** @internal */
+    public scaleVelocityByDrag (factor: number, moduleName?: string): void {
+        if (this.velocityMultiplier === 0) return;
+        this.velocity.multiplyScalar(factor);
+        this._animatedVelocityScale *= factor;
+        if (moduleName === PARTICLE_MODULE_NAME.LIMIT) this._limitDragScale *= factor;
+        this.ultimateVelocity.multiplyScalar(factor);
+    }
+
+    /** @internal Vector attraction can counter field drag, but must preserve earlier LimitVelocity drag. */
+    public blendBaseVelocity (target: Vec3, weight: number): void {
+        Vec3.lerp(this.velocity, this.velocity, target, weight);
+        this._animatedVelocityScale += (this._limitDragScale - this._animatedVelocityScale) * weight;
+        this.composeVelocity(this.velocityMultiplier);
+    }
+
+    /** Add a force in base-velocity units after VelocityOvertime has applied its speed modifier. */
+    public addBaseVelocity (delta: Vec3): void {
+        this.velocity.add(delta);
+        Vec3.scaleAndAdd(this.ultimateVelocity, this.ultimateVelocity, delta, this.velocityMultiplier);
+    }
 
     /** Persist only the change to effective velocity, expressed in base-velocity units. */
     public setEffectiveVelocity (value: Vec3): void {
@@ -102,6 +150,8 @@ export class Particle {
     }
 
     public reset (): void {
+        this._velocitySampled = false;
+        this.resetAnimatedVelocity();
         this.rotation.set(0, 0, 0);
         this.startEuler.set(0, 0, 0);
         this.startRotation.set(0, 0, 0, 1);
@@ -128,8 +178,8 @@ export const PARTICLE_MODULE_ORDER = [
     'sizeModule',
     'colorModule',
     'forceModule',
-    'forceFieldModule',
     'velocityModule',
+    'forceFieldModule',
     'limitModule',
     'rotationModule',
     'textureModule',

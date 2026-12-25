@@ -1176,6 +1176,37 @@ Object.defineProperty(nodeProto, '_active', {
     },
 });
 
+// Keep in sync with the first boolean byte in Node.h.
+const NODE_VISIBLE_IN_HIERARCHY_MASK = 0x10;
+const NODE_VISIBLE_MASK = 0x20;
+const NODE_VISIBILITY_DIRTY_MASK = 0x40;
+
+nodeProto._onSubtreeHidden = function _onSubtreeHidden(this: Node): void {
+    NodeEventProcessor.callbacksInvoker.emit(DispatcherEventType.SUBTREE_HIDDEN, this);
+};
+
+Object.defineProperty(nodeProto, 'visibleInHierarchy', {
+    configurable: true,
+    enumerable: true,
+    get(): boolean {
+        const flags = this._sharedUint8Arr[0];
+        return (flags & NODE_VISIBILITY_DIRTY_MASK) ? this.isVisibleInHierarchy() : (flags & NODE_VISIBLE_IN_HIERARCHY_MASK) !== 0;
+    },
+});
+
+const visibleDescriptor = {
+    configurable: true,
+    enumerable: true,
+    get(this: { _sharedUint8Arr: Uint8Array }): boolean {
+        return (this._sharedUint8Arr[0] & NODE_VISIBLE_MASK) !== 0;
+    },
+    set(this: { setVisible(v: boolean): void }, value: boolean) {
+        this.setVisible(!!value);
+    },
+};
+Object.defineProperty(nodeProto, '_visible', visibleDescriptor);
+Object.defineProperty(nodeProto, 'visible', visibleDescriptor);
+
 Object.defineProperty(nodeProto, 'active', {
     configurable: true,
     enumerable: true,
@@ -1271,7 +1302,8 @@ Object.defineProperty(nodeProto, '_parent', {
         return this._parentRef;
     },
     set(v) {
-        this._parentRef = this._parentInternal = v;
+        this._parentRef = v;
+        this.modifyParent(v);
     },
 });
 
@@ -1563,7 +1595,7 @@ nodeProto._ctor = function (name?: string) {
     this._sharedUint32Arr = new Uint32Array(sharedArrayBuffer, 0, 3);
     // Int32Array with 1 element: siblingIndex
     this._sharedInt32Arr = new Int32Array(sharedArrayBuffer, 12, 1);
-    // Uint8Array with 4 elements: (activeInHierarchy, active, static, localOpacityDirty) uses 1 bytes for booleans, skewType, 2 bytes padding
+    // Uint8Array with 4 elements: (activeInHierarchy, active, static, colorDirty, visibleInHierarchy, visible, visibilityDirty) uses the first byte for booleans, skewType, 2 bytes padding
     this._sharedUint8Arr = new Uint8Array(sharedArrayBuffer, 16, 4);
     // Float32Array with 4 elements: skewX, skewY, localOpacity, finalOpacity
     this._sharedFloat32Arr = new Float32Array(sharedArrayBuffer, 20, 4);

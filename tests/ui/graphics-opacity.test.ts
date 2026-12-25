@@ -48,6 +48,7 @@ describe('Graphics cascaded opacity', () => {
     let previousBatcher: Batcher2D | null;
     let parentOpacity: UIOpacity;
     let graphics: Graphics;
+    let graphicsNode: Node;
     const root = () => director.root as unknown as { _batcher: Batcher2D | null };
 
     beforeEach(() => {
@@ -68,6 +69,7 @@ describe('Graphics cascaded opacity', () => {
         parentOpacity = group.addComponent(UIOpacity);
         const node = new Node('Graphics');
         group.addChild(node);
+        graphicsNode = node;
         graphics = node.addComponent(Graphics);
     });
 
@@ -150,5 +152,29 @@ describe('Graphics cascaded opacity', () => {
         parentOpacity.opacity = 128;
         game.step();
         expectUpload(writes, graphics, 0, replacement, 128 / 255, true);
+    });
+
+    test('node.visible hides the subtree and re-syncs cascaded opacity when shown again', () => {
+        graphics.fillColor = new Color(255, 0, 0, 255);
+        graphics.fillRect(0, 0, 16, 16);
+        const raw = vertices(graphics);
+        const commits = jest.spyOn(batcher, 'commitModel');
+        game.step();
+        expect(commits).toHaveBeenCalled();
+        commits.mockClear();
+
+        graphicsNode.visible = false;
+        game.step();
+        expect(commits).not.toHaveBeenCalled();
+
+        parentOpacity.opacity = 128;
+        game.step();
+        expect(commits).not.toHaveBeenCalled();
+
+        const writes = recordUploads();
+        graphicsNode.visible = true;
+        game.step();
+        expect(commits).toHaveBeenCalled();
+        expectUpload(writes, graphics, 0, raw, 128 / 255, false);
     });
 });

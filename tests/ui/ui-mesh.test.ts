@@ -1,12 +1,18 @@
 import { UIMesh, UIMeshData } from '../../cocos/2d/components/ui-mesh';
 import { UITransform } from '../../cocos/2d';
 import { UIOpacity } from '../../cocos/2d/components/ui-opacity';
+import { RenderRoot2D } from '../../cocos/2d/framework/render-root-2d';
+import { uiRendererManager } from '../../cocos/2d/framework/ui-renderer-manager';
+import { Texture2D } from '../../cocos/asset/assets';
+import { DirectorEvent } from '../../cocos/game/director';
+import { UBOLocalEnum } from '../../cocos/rendering/define';
 import { Node } from '../../cocos/scene-graph/node';
 import { Scene, director } from '../../exports/base';
 import { Batcher2D } from '../../cocos/2d/renderer/batcher-2d';
 import { vfmtPosUvColor4B, vfmtPosUvTwoColor4B } from '../../cocos/2d/renderer/vertex-format';
 import { Vec3 } from '../../cocos/core/math/vec3';
 import { captureErrorIDs } from '../utils/log-capture';
+import { mockEnv } from '../utils/mock-cc-env';
 
 // Mirrors sprite.test.ts: a headless batcher so UIMesh can create its shared
 // StaticVBAccessor and allocate chunks from it.
@@ -227,16 +233,139 @@ function makeDrawnData (vc: number): UIMeshData {
     return data;
 }
 
-describe('UIMesh: per-frame index submission (native cross-frame)', () => {
-    // The native batcher resets every mesh buffer's index tail after upload
-    // (indexOffset = 0, synchronized through shared memory) while only dirty
-    // renderers re-prepare. jest runs with JSB = false, so these tests drive
-    // the JSB pump's two submit paths directly: appendIndexBuffer (static
-    // frame) and _prepareNativeDrawInfos (dirty frame) -- each runs exactly
-    // once per frame. The helper below performs the post-upload reset.
-    const nextFrame = (buf: any): void => {
-        buf.indexOffset = 0;   // the post-upload index-tail reset
+test('UIMesh: unbatched Web draws refresh the local matrix after a hidden frame with no batches', () => {
+    const { mesh, node } = createUIMesh();
+    const root = node.addComponent(RenderRoot2D);
+    const data = makeMeshData(4);
+    data.segments[0].texture = new Texture2D();
+    mesh.setMeshData(data);
+    const batcher = director.root!.batcher2D as Batcher2D;
+    const finishFrame = (): void => {
+        batcher.uploadBuffers();
+        batcher.reset();
+        Node.resetHasChangedFlags();
     };
+
+    batcher.update();
+    expect(batcher.batches.array[0].useLocalData).toBe(node);
+    const local = (batcher as any)._descriptorSetCache._localDescriptorSetCache[0];
+    let uploadedX: number | undefined;
+    const upload = jest.spyOn(local._localBuffer, 'update').mockImplementation((matrix) => {
+        uploadedX = (matrix as Float32Array)[UBOLocalEnum.MAT_WORLD_OFFSET + 12];
+    });
+    try {
+        finishFrame();
+        expect(uploadedX).toBe(0);
+        node.visible = false;
+        node.setPosition(125, 0, 0);
+        expect(node.worldMatrix.m12).toBe(125);
+        batcher.update();
+        expect(batcher.batches.length).toBe(0);
+        finishFrame();
+        node.visible = true;
+        batcher.update();
+        finishFrame();
+        expect(uploadedX).toBe(125);
+    } finally {
+        upload.mockRestore();
+        root.enabled = false;
+    }
+});
+
+describe('UIMesh: per-frame index submission (native cross-frame)', () => {
+    // Jest runs without JSB. Simulate the native batcher's frame-end reset.
+    const nextFrame = (buf: any): void => {
+        buf.indexOffset = 0;
+    };
+
+    test('native meshes submit once in registration order after UI updates', () => {
+        const meshes = ['A', 'B', 'C'].map((name) => {
+            const { mesh, anyMesh } = createUIMesh();
+            mesh.setMeshData(makeDrawnData(4));
+            mesh.enabled = false;
+            return { name, mesh, anyMesh, entity: mesh.renderEntity };
+        });
+        const [{ mesh: a }, { mesh: b }] = meshes;
+        const submissions: string[] = [];
+        uiRendererManager.updateAllDirtyRenderers();
+        const env = mockEnv('JSB', true);
+        const draw = (): string => {
+            director.emit(DirectorEvent.BEFORE_DRAW);
+            uiRendererManager.updateAllDirtyRenderers();
+            return submissions.splice(0).join('');
+        };
+        try {
+            for (const { name, mesh, anyMesh } of meshes) {
+                anyMesh._renderEntity = { clearDynamicRenderDrawInfos () {}, clearRenderDrawInfos () {} };
+                const record = (): void => { submissions.push(name); };
+                anyMesh._prepareNativeDrawInfos = record;
+                anyMesh.appendIndexBuffer = record;
+                mesh.enabled = true;
+            }
+            expect(draw()).toBe('ABC');
+            b.markForUpdateRenderData();
+            b.markForUpdateRenderData();
+            expect(draw()).toBe('ABC');
+            b.updateRenderer();
+            expect(submissions).toHaveLength(0);
+            expect(draw()).toBe('ABC');
+            b.node.visible = false;
+            expect(draw()).toBe('AC');
+            director.once(DirectorEvent.BEFORE_DRAW, () => { b.node.visible = true; });
+            expect(draw()).toBe('ABC');
+            a.enabled = false;
+            expect(draw()).toBe('BC');
+            a.enabled = true;
+            expect(draw()).toBe('ABC');
+        } finally {
+            for (const { mesh, anyMesh, entity } of meshes) {
+                mesh.enabled = false;
+                anyMesh._renderEntity = entity;
+                delete anyMesh._prepareNativeDrawInfos;
+                delete anyMesh.appendIndexBuffer;
+            }
+            env.restore();
+        }
+    });
+
+    test('re-enabling a static mesh rebuilds its chunk after the base renderer update', () => {
+        const { mesh } = createUIMesh();
+        mesh.setMeshData(makeDrawnData(4));
+        mesh.updateRenderer();
+        mesh._submitNative();
+        expect(mesh.renderData!.chunk).toBeTruthy();
+        mesh.enabled = false;
+        mesh.enabled = true;
+        mesh.updateRenderer();
+        mesh._submitNative();
+        expect(mesh.renderData!.chunk).toBeTruthy();
+    });
+
+    test('a hidden mesh submits no indices and resumes at the start of the buffer', () => {
+        const parent = new Node('parent');
+        scene.addChild(parent);
+        const { mesh, anyMesh } = createUIMesh(parent);
+        const data = makeDrawnData(4096);
+        mesh.setMeshData(data);
+        anyMesh._submitNative();
+        const buf = anyMesh._renderData.getMeshBuffer();
+        const capacity = buf.iData.length;
+        nextFrame(buf);
+        parent.visible = false;
+        for (let frame = 0; frame < 60; ++frame) {
+            anyMesh._submitNative();
+        }
+        expect(buf.indexOffset).toBe(0);
+        expect(buf.iData.length).toBe(capacity);
+
+        mesh.updateRenderer(); // The base renderer can restore _renderFlag while still hidden.
+        const submit = jest.spyOn(anyMesh._renderEntity, 'setDynamicRenderDrawInfo');
+        parent.visible = true;
+        anyMesh._submitNative();
+        expect(submit).toHaveBeenCalledTimes(1);
+        expect(buf.indexOffset).toBe(data.indexCount);
+        expect(anyMesh._drawInfoList[0]._indexOffset).toBe(0);
+    });
 
     test('a paused mesh keeps drawing its own triangles while a sibling updates', () => {
         const a = createUIMesh();
@@ -367,7 +496,7 @@ describe('UIMesh: batched bake applies the full world matrix', () => {
 
         // The JSB staleness poll must track the full matrix the bake consumes:
         // a paused mesh that moves in Z or rotates in X/Y still has to re-bake.
-        // The capture after a batched prepare is exactly what _onBeforeDraw
+        // The capture after a batched prepare is exactly what _submitNative
         // compares against on the next frame.
         expect(Math.abs(wm.m02)).toBeGreaterThan(0.5); // the rotations are live
         expect(anyMesh._pollWorldMatrix.strictEquals(wm)).toBe(true);

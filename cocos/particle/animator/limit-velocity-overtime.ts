@@ -23,11 +23,11 @@
 */
 
 import { ccclass, tooltip, displayOrder, range, type, serializable, visible } from 'cc.decorator';
-import { lerp, pseudoRandom, Vec3, Mat4, Quat } from '../../core';
+import { pseudoRandom, Vec3, Mat4, Quat } from '../../core';
 import { ParticleSpace, ParticleModuleRandSeed } from '../enum';
 import { Particle, ParticleModuleBase, PARTICLE_MODULE_NAME } from '../particle';
 import CurveRange from './curve-range';
-import { calculateTransform, isCurveTwoValues } from '../particle-general-function';
+import { applyParticleDrag, calculateTransform, isCurveTwoValues } from '../particle-general-function';
 
 const LIMIT_VELOCITY_RAND_OFFSET = ParticleModuleRandSeed.LIMIT;
 
@@ -144,10 +144,26 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @tooltip('i18n:limitVelocityOvertimeModule.space')
     public space = ParticleSpace.Local;
 
-    // TODO:functions related to drag are temporarily not supported
-    public drag = null;
+    /** @en Drag applied after limiting velocity. @zh 限速后施加的阻力。 */
+    @type(CurveRange)
+    @serializable
+    @displayOrder(8)
+    @range([0, Number.POSITIVE_INFINITY, 0.01])
+    @tooltip('i18n:limitVelocityOvertimeModule.drag')
+    public drag = new CurveRange();
+
+    /** @en Scale drag by particle size. @zh 阻力随粒子大小缩放。 */
+    @serializable
+    @displayOrder(9)
+    @tooltip('i18n:forceFieldModule.multiplyDragByParticleSize')
     public multiplyDragByParticleSize = false;
+
+    /** @en Scale drag by particle speed. @zh 阻力随粒子速率缩放。 */
+    @serializable
+    @displayOrder(10)
+    @tooltip('i18n:forceFieldModule.multiplyDragByParticleVelocity')
     public multiplyDragByParticleVelocity = false;
+
     public name = PARTICLE_MODULE_NAME.LIMIT;
     private rotation: Quat;
     private toModule = new Quat();
@@ -211,6 +227,10 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
             );
         }
         p.setEffectiveVelocity(dampedVel);
+        // Legacy data can explicitly set drag to null.
+        if (!this.drag) return;
+        const randDrag = isCurveTwoValues(this.drag) ? pseudoRandom(p.randomSeed + LIMIT_VELOCITY_RAND_OFFSET) : 0;
+        applyParticleDrag(p, this, this.drag.evaluate(normalizedTime, randDrag), dt);
     }
 }
 

@@ -52,6 +52,8 @@ struct RenderTargetAttachment final {
 
         gfx::AccessFlags beginAccesses{gfx::AccessFlagBit::NONE};
         gfx::AccessFlags endAccesses{gfx::AccessFlagBit::NONE};
+        // The output is sampled across pixels or reused by another pass outside this graph.
+        bool syncExternalAccess{false};
     };
 
     struct Sorter {

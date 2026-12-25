@@ -335,6 +335,7 @@ public:
     inline bool isWindowSize() const { return _isWindowSize; }
     inline void setWindowSize(bool val) { _isWindowSize = val; }
 
+    // Legacy scaling copies only color. Subsequent passes cannot rely on the target's depth or stencil.
     inline float getScreenScale() const { return _screenScale; }
     inline void setScreenScale(float val) { _screenScale = val; }
 
