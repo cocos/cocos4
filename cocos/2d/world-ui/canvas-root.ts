@@ -25,13 +25,15 @@
 import { ccclass, serializable, type } from 'cc.decorator';
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { Enum, CCObjectFlags, cclegacy, Quat, Size, Vec2, Vec3 } from '../../core';
+import type { EventMouse, EventTouch } from '../../input/types';
 import { Node } from '../../scene-graph/node';
 import { PropertyOverrideInfo, TargetInfo } from '../../scene-graph/prefab/prefab-info';
 import { Camera } from '../../misc/camera-component';
 import { view } from '../../ui/view';
 import type { Widget } from '../../ui/widget';
 import { RenderRoot2D } from '../framework/render-root-2d';
-import { attachSurface, detachSurface, markWorldSurfaceDirty, setWorldRoot, surfaceLayer } from './surface';
+import { attachSurface, detachSurface, markWorldSurfaceDirty, setWorldRoot, surfaceLayer, worldSurfaceOfRoot } from './surface';
+import { pointerLocalPosition } from './picking';
 
 /**
  * @en Coordinate space in which a Canvas renders and receives pointer input.
@@ -195,6 +197,20 @@ export abstract class CanvasRoot extends RenderRoot2D {
      */
     public markWorldDirty (): void {
         markWorldSurfaceDirty(this.node);
+    }
+
+    /**
+     * @en Convert a touch or mouse position to the anchor-relative coordinates of a node in this Canvas.
+     * Available with the world-ui feature in both SCREEN and WORLD. This does not test bounds or masks.
+     * Returns false and leaves out unchanged if the node belongs to another root or projection fails.
+     * @zh 将触摸或鼠标位置转换为本 Canvas 内节点相对锚点的局部坐标。启用世界空间 UI 后两种空间均可用。
+     * 不检查边界和遮罩。节点不属于当前根或转换失败时返回 false，保持 out 不变。
+     */
+    public getLocalPosition (event: EventTouch | EventMouse, node: Node, out: Vec2): boolean {
+        if ((!this.enabledInHierarchy && !this._disabling) || !node.isValid || !node.isChildOf(this.node)) return false;
+        const surface = this._space === CanvasSpace.WORLD ? worldSurfaceOfRoot(this.node) : undefined;
+        if (this._space === CanvasSpace.WORLD && !surface) return false;
+        return pointerLocalPosition(event, node, surface, out);
     }
 
     public abstract get cameraComponent (): Camera | null;

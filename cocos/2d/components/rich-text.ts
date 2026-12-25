@@ -35,6 +35,8 @@ import { Sprite } from './sprite';
 import { UITransform } from '../framework';
 import { Component } from '../../scene-graph/component';
 import { NodeEventType } from '../../scene-graph/node-event';
+import { USE_WORLD_UI } from '../world-ui/feature';
+import { worldSurfaceOf } from '../world-ui/surface';
 import {
     BASELINE_RATIO,
     fragmentText,
@@ -769,11 +771,15 @@ export class RichText extends Component {
 
     protected _onTouchEnded (event: EventTouch): void {
         const components = this.node.getComponents(Component);
+        // A projected text run cannot be tested against a screen-space UI point.
+        const screenPoint = USE_WORLD_UI && worldSurfaceOf(this.node) ? event.getLocation() : null;
 
         this._segments.forEach((seg) => {
             const clickHandler = seg.clickHandler;
             const clickParam = seg.clickParam;
-            if (clickHandler && this._containsTouchLocation(seg, event.touch!.getUILocation())) {
+            if (clickHandler && (screenPoint
+                ? seg.node._getUITransformComp()?.hitTest(screenPoint, event.windowId)
+                : this._containsTouchLocation(seg, event.touch!.getUILocation()))) {
                 components.forEach((component) => {
                     const func = component[clickHandler];
                     if (component.enabledInHierarchy && func) {

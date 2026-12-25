@@ -29,6 +29,8 @@ import { Vec2 } from '../core/math/vec2';
 import type { Node } from './node';
 import { cclegacy } from '../core/global-exports';
 import { Component } from './component';
+import { USE_WORLD_UI } from '../2d/world-ui/feature';
+import { captureWorldTouch, clearWorldHits } from '../2d/world-ui/picking';
 import { NodeEventType } from './node-event';
 import { InputEventType, SystemEventTypeUnion } from '../input/types/event-enum';
 import { Pool, js } from '../core';
@@ -467,6 +469,7 @@ export class NodeEventProcessor {
         event.getLocation(pos);
 
         if (uiTransformComp.hitTest(pos, event.windowId)) {
+            if (USE_WORLD_UI) clearWorldHits();
             event.type = NodeEventType.MOUSE_DOWN;
             event.bubbles = true;
             node.dispatchEvent(event);
@@ -486,6 +489,7 @@ export class NodeEventProcessor {
         event.getLocation(pos);
 
         const hit = uiTransformComp.hitTest(pos, event.windowId);
+        if (USE_WORLD_UI && (hit || this.previousMouseIn)) clearWorldHits();
         if (hit) {
             if (!this.previousMouseIn) {
                 // Fix issue when hover node switched, previous hovered node won't get MOUSE_LEAVE notification
@@ -529,6 +533,7 @@ export class NodeEventProcessor {
         event.getLocation(pos);
 
         if (uiTransformComp.hitTest(pos, event.windowId)) {
+            if (USE_WORLD_UI) clearWorldHits();
             event.type = NodeEventType.MOUSE_UP;
             event.bubbles = true;
             node.dispatchEvent(event);
@@ -548,6 +553,7 @@ export class NodeEventProcessor {
         event.getLocation(pos);
 
         if (uiTransformComp.hitTest(pos, event.windowId)) {
+            if (USE_WORLD_UI) clearWorldHits();
             event.type = NodeEventType.MOUSE_WHEEL;
             event.bubbles = true;
             node.dispatchEvent(event);
@@ -601,7 +607,8 @@ export class NodeEventProcessor {
         return true;
     }
 
-    private _releaseTouch (claim: ClaimedTouch): void {
+    /** @internal */
+    public _releaseTouch (claim: ClaimedTouch): void {
         const touches = this._touches!;
         if (touches.length === 1) {
             touches.pop();
@@ -651,7 +658,8 @@ export class NodeEventProcessor {
         }
     }
 
-    private _claimTouch (event: EventTouch): ClaimedTouch {
+    /** @internal */
+    public _claimTouch (event: Pick<EventTouch, 'touch' | 'windowId'>): ClaimedTouch {
         const claim: ClaimedTouch = { touch: event.touch!, windowId: event.windowId, state: 'starting' };
         const touches = this._touches ??= [];
         if (touches.length) {
@@ -679,6 +687,7 @@ export class NodeEventProcessor {
             event.bubbles = true;
             // Hiding during START captures the new finger before it can receive MOVE.
             const claim = this._claimTouch(event);
+            if (USE_WORLD_UI) captureWorldTouch(node, pos, event.windowId, claim.touch);
             node.dispatchEvent(event);
             claim.state = 'active';
             if (!this.isEnabled && this._touches?.includes(claim)) {
