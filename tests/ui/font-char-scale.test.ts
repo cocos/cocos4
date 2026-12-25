@@ -30,6 +30,8 @@ test('the actual CHAR draw path scales the size, not a unit-like substring in th
     const atlas = {
         fontDefDictionary: { letterDefinitions: {} },
         insertLetterTexture: jest.fn(() => null),
+        // the atlas makes its tiles anew when the scale of the view changes
+        _followViewScale: jest.fn(),
     } as unknown as LetterAtlas;
     try {
         LetterAtlas.prototype.getLetterDefinitionForChar.call(atlas, 'X', info);

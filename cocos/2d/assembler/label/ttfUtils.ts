@@ -98,6 +98,7 @@ export class TTFUtils {
 
         layout.horizontalAlign = comp.horizontalAlign; // render Only
         layout.verticalAlign = comp.verticalAlign; // render Only
+        layout.direction = comp.direction;
     }
 
     getAssemblerData (): ISharedLabelData {

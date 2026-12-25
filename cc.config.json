@@ -260,6 +260,12 @@
                 "PROCEDURAL_ANIMATION": true
             }
         },
+        "rtl-text": {
+            "modules": [],
+            "intrinsicFlags": {
+                "RTL_TEXT": true
+            }
+        },
         "custom-pipeline": {
             "modules": ["custom-pipeline"],
             "dependentAssets": [
@@ -522,6 +528,18 @@
             "overrides": {
                 "cocos/spine/lib/spine-version.ts": "cocos/spine/lib/spine-version-4.2.ts",
                 "cocos/spine/lib/spine-instantiate.ts": "cocos/spine/lib/spine-instantiate-4.2.ts"
+            }
+        },
+        {
+            "test": "!context.buildTimeConstants.RTL_TEXT",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/assembler/label/text-layout-rtl.ts": "cocos/2d/assembler/label/text-layout-rtl-empty.ts",
+                "cocos/2d/components/rich-text-rtl.ts": "cocos/2d/components/rich-text-rtl-empty.ts",
+                "cocos/2d/utils/text-bidi.ts": "cocos/2d/utils/text-bidi-empty.ts",
+                "cocos/2d/utils/text-direction.ts": "cocos/2d/utils/text-direction-empty.ts",
+                "cocos/2d/utils/text-characters.ts": "cocos/2d/utils/text-characters-empty.ts",
+                "cocos/2d/utils/text-joining.ts": "cocos/2d/utils/text-joining-empty.ts"
             }
         },
         {

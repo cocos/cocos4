@@ -271,6 +271,16 @@ void CanvasRenderingContext2DDelegate::setTextBaseline(TextBaseline baseline) {
     _textBaseLine = baseline;
 }
 
+// The text drawing of GDI reads from the left unless DT_RTLREADING is given; a font with the glyphs of a
+// right-to-left script is needed for it.
+void CanvasRenderingContext2DDelegate::setTextDirection(TextDirection direction) {
+    _textDirection = direction;
+}
+
+CanvasRenderingContext2DDelegate::TextDirection CanvasRenderingContext2DDelegate::getTextDirection() const {
+    return _textDirection;
+}
+
 void CanvasRenderingContext2DDelegate::setFillStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     _fillStyle = {r / 255.0F, g / 255.0F, b / 255.0F, a / 255.0F};
 }
@@ -335,6 +345,9 @@ int CanvasRenderingContext2DDelegate::drawText(const ccstd::string &text, int x,
         CC_BREAK_IF(text.empty());
 
         DWORD dwFmt = DT_SINGLELINE | DT_NOPREFIX;
+        if (_textDirection == TextDirection::RTL) {
+            dwFmt |= DT_RTLREADING;
+        }
 
         int bufferLen = 0;
         pwszBuffer = utf8ToUtf16(text, &bufferLen);
@@ -374,6 +387,10 @@ CanvasRenderingContext2DDelegate::Size CanvasRenderingContext2DDelegate::sizeWit
 
         RECT rc = {0, 0, 0, 0};
         DWORD dwCalcFmt = DT_CALCRECT | DT_NOPREFIX;
+        // measured as it is drawn
+        if (_textDirection == TextDirection::RTL) {
+            dwCalcFmt |= DT_RTLREADING;
+        }
 
         // measure text size
         DrawTextW(_DC, pszText, nLen, &rc, dwCalcFmt);
