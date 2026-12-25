@@ -1246,7 +1246,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                         const useRange = !!next.geometryGuide || item.model.format === localTransportFormat;
                         return sampleLight(light, item.model.lightDomain, volume.indirectIntensity * scale, useRange, volume.matchSceneExposure);
                     },
-                    model.geometry.diffuseReflectance,
+                    model.geometry.diffuseReflectance ?? preparedGuide.receiverSnapshot?.diffuseReflectance,
                 ),
                 // During retraining both fields can be live. Each bounce must
                 // use the same calibration as its own static probe samples.

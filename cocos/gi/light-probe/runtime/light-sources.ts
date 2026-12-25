@@ -203,6 +203,7 @@ export function probeSpotAperture (cosOuter: number, radius: number, range: numb
 }
 
 const legacyIndirectScale = 0.08;
+const legacyIntensityLimit = 100;
 
 function emission (light: ProbeLight): number {
     if (!light.enabledInHierarchy || light.baked) return 0;
@@ -240,12 +241,46 @@ interface LightVolume {
     readonly node: { readonly scene: Scene | null };
     readonly automaticProbeExposure: boolean;
     readonly matchSceneExposure?: boolean;
+    readonly indirectIntensity?: number;
+    readonly lights?: readonly (Light | null)[];
+    readonly light?: Light | null;
     getLightIndirectScale(light: ProbeLight): number;
+}
+
+interface ProbeCalibration {
+    intensity: number;
+    legacyPower?: WeakMap<ProbeLight, number>;
+}
+
+// A field can be rebuilt after a fade, retrain or solver change. Meter the
+// authored units once per component, not the first non-black sample of a lamp.
+const calibrations = new WeakMap<LightVolume, ProbeCalibration>();
+
+export function captureProbeCalibration (volume: LightVolume): ProbeCalibration {
+    const intensity = Math.max(1, volume.indirectIntensity ?? 1);
+    const calibration: ProbeCalibration = { intensity };
+    // Old scenes at or above the former slider maximum already supply
+    // their own unit conversion. Leave those, and non-HDR assets, alone.
+    if (!volume.automaticProbeExposure && volume.matchSceneExposure !== false && intensity < legacyIntensityLimit && getPipelineSceneData().isHDR) {
+        const lamps = volume.lights?.length ? volume.lights : volume.light ? [volume.light]
+            : volume.node.scene?.getComponentsInChildren(Light) ?? [];
+        const powers = new WeakMap<ProbeLight, number>();
+        for (const light of lamps) {
+            if (isProbeLight(light)) {
+                // Capture each lamp separately, including switched-off ones.
+                // Only emitting samples contribute to the live sum below.
+                powers.set(light, light instanceof DirectionalLight ? light.illuminance : light.luminousFlux);
+            }
+        }
+        calibration.legacyPower = powers;
+    }
+    calibrations.set(volume, calibration);
+    return calibration;
 }
 
 /** One batch per field so a replacement can warm up while the old field is still visible. */
 export class ProbeLightBatch {
-    // A null meter remembers a legacy volume's opt-out until metering is reset.
+    // A null meter remembers an unavailable domain until metering is reset.
     public exposure?: ProbeExposure | null;
     private samples?: readonly (ProbeLightSample | null)[];
 
@@ -254,15 +289,17 @@ export class ProbeLightBatch {
         private readonly bounds: () => ProbeBounds | null,
         private readonly read: ReadLight,
         private readonly diffuseReflectance?: number,
+        private readonly owner: LightVolume = volume,
     ) {}
 
     public sync (lights: readonly ProbeLight[]): void {
         const { volume } = this;
-        if (!volume.automaticProbeExposure || volume.matchSceneExposure === false || !getPipelineSceneData().isHDR) {
+        if (this.owner.matchSceneExposure === false || !getPipelineSceneData().isHDR) {
             this.exposure = undefined;
         } else if (this.exposure === undefined && lights.length) {
-            const bounds = this.bounds();
-            this.exposure = bounds && new ProbeExposure(volume.node.scene, bounds, this.diffuseReflectance);
+            const calibration = calibrations.get(this.owner) ?? captureProbeCalibration(this.owner);
+            const bounds = this.owner.automaticProbeExposure || calibration.legacyPower ? this.bounds() : null;
+            this.exposure = bounds && new ProbeExposure(volume.node.scene, bounds, this.diffuseReflectance, calibration);
         }
         // Even an empty list must invalidate the previous metering revision.
         this.samples = this.exposure?.sync(lights, this.read, volume);
@@ -289,6 +326,7 @@ export class ProbeExposure {
         private readonly scene: Scene | null,
         private readonly bounds: ProbeBounds,
         private readonly diffuseReflectance?: number,
+        private readonly calibration: ProbeCalibration = { intensity: 1 },
     ) {}
 
     /** The returned array is scratch storage, valid only until the next sync. */
@@ -317,6 +355,7 @@ export class ProbeExposure {
             weights[type] = Math.max(weights[type] || 0, weight);
         }
         const exposure = cameraExposure(this.scene);
+        const { intensity, legacyPower } = this.calibration;
         for (let i = 0; i < lights.length; ++i) {
             const sample = samples[i];
             if (!sample) continue;
@@ -337,7 +376,15 @@ export class ProbeExposure {
                 lamp.range = range;
                 lamp.angle = angle;
                 lamp.size = size;
-                lamp.scale = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance, reference, exposure) ?? 1;
+                // Re-evaluate the protection when the camera or cone changes.
+                // A dimmer changes the live sum, never the authored calibration.
+                const recovery = legacyPower ? this.legacyRecovery(light, legacyPower.get(light) ?? 0, exposure) : 1;
+                lamp.scale = 1;
+                if (recovery > 0) {
+                    const strength = legacyPower ? 1 : intensity;
+                    const gain = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance, reference, exposure, strength) ?? 1;
+                    lamp.scale = legacyPower ? 1 + Math.max(0, gain / intensity - 1) * recovery : gain;
+                }
             }
             lamp.revision = this.revision;
             const { tint } = sample;
@@ -346,6 +393,17 @@ export class ProbeExposure {
             tint[2] *= lamp.scale;
         }
         return samples;
+    }
+
+    private legacyRecovery (light: ProbeLight, power: number, exposure: number): number {
+        // Only bridge a severe deficit relative to the authored units.
+        // Blend over 8–10 stops and taper to zero over the last stop of
+        // the old intensity slider. Unknown lamp units stay untouched.
+        const { intensity } = this.calibration;
+        const gain = meterProbeExposure(this.scene, light, this.bounds, this.diffuseReflectance, power, exposure, intensity) ?? 1;
+        const deficit = clamp01((Math.log2(gain / intensity) - 8) / 2);
+        const t = Math.min(deficit, clamp01(Math.log2(legacyIntensityLimit / intensity)));
+        return t * t * (3 - 2 * t);
     }
 
     /** Dynamic and custom receivers must not resurrect a rejected sample at unit gain. */
@@ -363,6 +421,7 @@ export function meterProbeExposure (
     diffuseReflectance?: number,
     reference = emission(light),
     exposure = cameraExposure(scene),
+    intensity = 1,
 ): number | undefined {
     if (!scene || !getPipelineSceneData().isHDR) return 1;
     if (!(reference > 0)) return undefined;
@@ -397,10 +456,17 @@ export function meterProbeExposure (
     const diffuse = Math.max(gray * gray, rho * rho * (1 + rho + rho * rho));
     const response = Math.max(gray * gray * concentration, diffuse);
     const reflected = lux * exposure * response / Math.PI;
-    // At low flux retain a linear response. Limit the lift to 14 stops on
-    // gray and progressively less on highly reflective surfaces.
-    const maxLift = 2 ** 14;
-    const lift = gray / Math.hypot(reflected, diffuse / (gray * maxLift));
+    const floor = diffuse / (gray * 2 ** 14);
+    const base = gray / Math.hypot(reflected, floor);
+    // Reserve at most two extra stops for dark diffuse surfaces below
+    // the metering knee. Fade out at twice the knee and at middle gray
+    // reflectance. No dependence on pose, visibility or previous frames.
+    const dark = rho > 0 ? clamp01(1 - reflected / (2 * floor)) ** 2 * (1 - clamp01(rho / gray)) : 0;
+    if (!dark || intensity >= 4) return Math.max(1, base / legacyIndirectScale);
+    const shadow = gray / Math.hypot(reflected, floor * (1 - 0.75 * dark));
+    // Fade the *additional* lift out over the same two authored stops.
+    // intensity * lift interpolates from shadow to 4 * base, never decreasing.
+    const lift = base + (shadow - base) * ((4 / Math.max(1, intensity) - 1) / 3);
     return Math.max(1, lift / legacyIndirectScale);
 }
 

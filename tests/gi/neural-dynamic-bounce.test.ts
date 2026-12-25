@@ -8,7 +8,9 @@ import { director } from '../../cocos/game/director';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { createDynamicProbeBounce } from '../../cocos/gi/light-probe/neural/dynamic-bounce';
-import { meterProbeExposure, ProbeExposure, ProbeLightBatch, sampleLight } from '../../cocos/gi/light-probe/runtime/light-sources';
+import {
+    captureProbeCalibration, meterProbeExposure, ProbeExposure, ProbeLightBatch, sampleLight,
+} from '../../cocos/gi/light-probe/runtime/light-sources';
 import type { ProbeLight } from '../../cocos/gi/light-probe/runtime/light-sources';
 import type { ProbeBounds } from '../../cocos/gi/light-probe/runtime/types';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
@@ -222,6 +224,114 @@ test('automatic HDR metering follows material and camera, never the light pose o
         expect(read()).toBe(1);
     } finally {
         pipeline.isHDR = previousHDR;
+        cleanup();
+    }
+});
+
+test('shadow headroom needs measured dark surfaces and leaves bright fields and authored gains alone', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const hdr = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const light = lamp.addComponent(PointLight);
+        light.range = 60;
+        const bounds: ProbeBounds = { min: [-40, -8, -8], max: [40, 8, 8] };
+        const gain = (rho?: number, intensity = 1): number => meterProbeExposure(scene, light, bounds, rho, undefined, undefined, intensity)!;
+        light.luminousFlux = 50000;
+        const base = gain();
+        expect(gain(0.04)).toBeGreaterThan(base);
+        expect(gain(0.04)).toBeLessThan(4 * base);
+        expect(gain(0.04, 4)).toBe(base);
+        expect(gain(0.5)).toBe(gain(0.5, 4));
+        expect(gain(NaN)).toBe(base);
+        let last = 0;
+        for (let ev = -8; ev < 16; ev += 0.125) {
+            light.luminousFlux = 50000 * 2 ** ev;
+            const energy = gain(0.04) * light.luminousFlux;
+            expect(energy).toBeGreaterThanOrEqual(last);
+            last = energy;
+        }
+        expect(gain(0.04)).toBe(gain());
+    } finally {
+        pipeline.isHDR = hdr;
+        cleanup();
+    }
+});
+
+test('legacy HDR recovery is independent of the first visible frame, dimmer, and solver rebuilds', () => {
+    const { scene, lamp, cleanup } = createFixture();
+    const pipeline = getPipelineSceneData();
+    const hdr = pipeline.isHDR;
+    try {
+        pipeline.isHDR = true;
+        const light = lamp.addComponent(PointLight);
+        light.luminousFlux = 75000;
+        light.range = 55;
+        const bounds: ProbeBounds = { min: [-48, -11, -10], max: [48, 11, 10] };
+        const volume = {
+            node: lamp,
+            automaticProbeExposure: false,
+            matchSceneExposure: true,
+            lights: [light],
+            indirectIntensity: 38.5,
+            getLightIndirectScale: (): number => 1,
+        };
+        const read = (source: ProbeLight, scale: number): ReturnType<typeof sampleLight> => sampleLight(
+            source,
+            bounds,
+            volume.indirectIntensity * scale,
+            true,
+            true,
+        );
+        const create = (paired = false): ProbeLightBatch => new ProbeLightBatch(
+            paired ? { ...volume, automaticProbeExposure: true } : volume,
+            () => bounds,
+            read,
+            0.04,
+            volume,
+        );
+        const tint = (batch: ProbeLightBatch): number => {
+            batch.sync([light]);
+            return batch.sample(light, 0)?.tint[0] ?? 0;
+        };
+        light.enabled = false;
+        captureProbeCalibration(volume);
+        const field = create();
+        expect(tint(field)).toBe(0);
+        light.enabled = true;
+        const target = sampleLight(light, bounds, meterProbeExposure(scene, light, bounds, 0.04)!, true, true)!;
+        expect(tint(field)).toBeCloseTo(target.tint[0], 6);
+        light.luminousFlux *= 100;
+        const paired = create(true);
+        expect(tint(paired)).toBeCloseTo(tint(field), 6);
+        light.luminousFlux /= 100;
+        expect(tint(paired)).toBeCloseTo(target.tint[0], 6);
+        volume.indirectIntensity = 0;
+        expect(tint(field)).toBe(0);
+        volume.indirectIntensity = 19.25;
+        expect(tint(create())).toBeCloseTo(target.tint[0] / 2, 6);
+        const camera = { enabled: true, cameraUsage: CameraUsage.GAME, exposure: Camera.standardExposureValue };
+        const view = { renderScene: { cameras: [camera] } } as unknown as Scene;
+        const metered = new ProbeExposure(view, bounds, 0.04, captureProbeCalibration(volume));
+        const sample = (): number => metered.sync([light], read, volume)[0]!.tint[0];
+        const baseline = sample();
+        expect(baseline).toBeGreaterThan(read(light, 1)!.tint[0]);
+        camera.exposure *= 1024;
+        expect(sample()).toBe(read(light, 1)!.tint[0]);
+        camera.enabled = false;
+        expect(sample()).toBe(baseline);
+        for (const authored of [100, 240]) {
+            volume.indirectIntensity = authored;
+            captureProbeCalibration(volume);
+            volume.indirectIntensity = 12;
+            expect(tint(create(true))).toBe(read(light, 1)!.tint[0]);
+        }
+        light.luminousFlux = 2e8;
+        captureProbeCalibration(volume);
+        expect(tint(create())).toBe(read(light, 1)!.tint[0]);
+    } finally {
+        pipeline.isHDR = hdr;
         cleanup();
     }
 });

@@ -50,7 +50,7 @@ import type { NeuralProbeController, NeuralProbeRuntimeState } from './neural/co
 import { prepareReceiverVisibility } from './receivers/receiver-visibility';
 import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './solvers/geometry-guide-client';
 import type { ProbeSurfaceCacheStatistics } from './solvers/geometry-guide-client';
-import { getProbeLightTint, isEmittingProbeLight, isProbeLight, sampleTrainingLightPath } from './runtime/light-sources';
+import { captureProbeCalibration, getProbeLightTint, isEmittingProbeLight, isProbeLight, sampleTrainingLightPath } from './runtime/light-sources';
 import { getProbePlanarRayCount, NeuralProbeSurfaceQuality } from './receivers/local-receivers';
 import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from './neural/model-asset';
 import { drawProbeDiagnostics, removeProbeDiagnostics } from './neural/preview-diagnostics';
@@ -212,7 +212,7 @@ export class NeuralProbeVolume extends Component {
     /** Returns the same exposed light tint used by the probe field for custom lighting paths. */
     public getLightIndirectTint (light: Light, intensity = this.indirectIntensity): ProbePoint | null {
         if (!isProbeLight(light) || !isEmittingProbeLight(light)) return null;
-        const scale = this.automaticProbeExposure && this.matchSceneExposure && getPipelineSceneData().isHDR
+        const scale = this.matchSceneExposure && getPipelineSceneData().isHDR
             ? (this._controller?.exposureScale(light) ?? 1) : 1;
         return getProbeLightTint(light, intensity * scale * this.getLightIndirectScale(light), this.matchSceneExposure);
     }
@@ -650,6 +650,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     protected onLoad (): void {
+        captureProbeCalibration(this);
         if (isEditorSceneView()) director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
     }
 

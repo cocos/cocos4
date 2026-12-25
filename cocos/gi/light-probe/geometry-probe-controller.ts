@@ -38,6 +38,7 @@ import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './solvers/geom
 import type { ProbeGeometryPose, ProbeGeometryStatistics } from './solvers/geometry-guide-client';
 import type { ProbeGeometryBackendName, ProbeGeometryResidentResult } from './solvers/geometry-gpu-contract';
 import { equalPoses, equalValues, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from './runtime/light-sources';
+import type { NeuralProbeVolume } from './neural-probe-volume';
 import type { ProbeLight } from './runtime/light-sources';
 import { accumulateProbeLighting, nominalProbeSpacing, ProbeLocalReceivers } from './receivers/local-receivers';
 import { ProbeBounceBlend, ProbeBounceStage } from './runtime/probe-bounce-stage';
@@ -274,6 +275,8 @@ export class GeometryProbeController implements ProbeSolver {
             const query = await prepareReceiverVisibility(worldPositions, prepared, client, this.volume.receiverVisibilityCacheAsset, current);
             if (!query || !current()) return null;
             data.setRuntimeMovableVisibility(query);
+            // Solvers sharing an authored light domain must agree on its HDR units.
+            const paired = this.volume.lightDomain && this.volume.node.getComponent(legacyComponent) as NeuralProbeVolume | null;
             next = {
                 scene,
                 client,
@@ -282,16 +285,10 @@ export class GeometryProbeController implements ProbeSolver {
                 snapshot: retained,
                 lightBatch: new ProbeLightBatch(
                     this.volume,
-                    () => {
-                        // A geometry solver sharing an authored neural volume's domain
-                        // must keep its legacy scale for older assets.
-                        const paired = this.volume.lightDomain && this.volume.node.getComponent(legacyComponent) as {
-                            automaticProbeExposure?: boolean;
-                        } | null;
-                        return paired?.automaticProbeExposure === false ? null : input.bounds;
-                    },
+                    () => input.bounds,
                     (light, scale) => sampleLight(light, input.bounds, this.volume.indirectIntensity * scale, true, true),
                     snapshot.diffuseReflectance,
+                    paired ?? this.volume,
                 ),
                 positions,
                 origin,

@@ -41,6 +41,7 @@ import { GeometryProbeController } from './geometry-probe-controller';
 import type { GeometryProbeInputs, GeometryProbeRuntimeState } from './geometry-probe-controller';
 import { getEditorTrainingInputRevision } from './neural-scene';
 import type { ProbeGeometryBackendPreference } from './solvers/geometry-gpu-contract';
+import { captureProbeCalibration } from './runtime/light-sources';
 import type { ProbeBounds, ProbePoint } from './runtime/types';
 import { drawProbePositionGizmos } from './probe-position-gizmo';
 
@@ -359,6 +360,7 @@ export class GeometryProbeVolume extends Component {
     }
 
     protected onLoad (): void {
+        captureProbeCalibration(this);
         if (isSceneView()) director.on(Director.EVENT_BEFORE_COMMIT, this.drawEditorBounds, this);
     }
 
