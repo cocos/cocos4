@@ -1,22 +1,17 @@
-import { BUILD, WEBGPU } from 'internal:constants';
 import type { ProbePlanarSite, ProbePlanarRayCount, ProbeSurfaceCacheSites, ProbeSurfaceCacheStatistics } from '../../cache/surface/types';
 import type { IWorker } from '../../../misc/worker';
 import { warn } from '../../../core';
 import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeSpotAperture } from '../runtime/types';
 import type { ProbeDepthVisibilityData } from '../../visibility/probe-visibility';
 import type { ProbeReceiverOccluders } from '../../visibility/exact-probe-visibility';
-import type { PackagedGeometryGPUData, ProbeGeometryBackendName, ProbeGeometryBackendPreference, ProbeGeometryGPUBackend,
-    ProbeGeometryGPUData, ProbeGeometryResidentResult } from './geometry-gpu-contract';
 import { usesPackagedGeometryWorker } from '../runtime/probe-worker';
-import { createWebGPUProbeGeometry } from './geometry-webgpu';
 import type { ProbeBounceStage } from '../runtime/probe-bounce-stage';
 
 export { copyProbeSceneSnapshot } from '../../cache/surface/types';
 export type { ProbePlanarSite, ProbePlanarRayCount, ProbeSurfaceCacheSites, ProbeSurfaceCacheStatistics } from '../../cache/surface/types';
 
-// Keep the build-time choice outside the downlevel async state machine, so
-// non-WebGPU targets can discard the resident solver and its WGSL entirely.
-const residentSolver = BUILD && !WEBGPU ? null : createWebGPUProbeGeometry;
+// Keep accepting requests from projects authored with the experimental backend.
+export type ProbeGeometryBackendPreference = 'worker' | 'webgpu-resident';
 
 export interface ProbeGeometryPose {
     input: readonly number[];
@@ -32,7 +27,7 @@ export interface ProbeGeometryStatistics {
     maximumBounces: number;
     spotRays?: number;
     receiverVisibility?: 'triangles' | 'depth';
-    backend?: ProbeGeometryBackendName;
+    backend?: 'worker';
     backendReason?: string;
     surfaceCache?: ProbeSurfaceCacheStatistics;
 }
@@ -76,7 +71,7 @@ type ProbeReceiverVisibilityReply =
 type GuideEvaluationValues = (Float32Array | ArrayBuffer)[];
 type GuideReply =
     | ({ type: 'geometry-guide-ready'; id: number; deferredBounces?: boolean; positions?: ProbePoint[];
-        statistics: ProbeGeometryStatistics; gpuData?: PackagedGeometryGPUData }
+        statistics: ProbeGeometryStatistics }
         & ProbeReceiverVisibilityReply)
     | ({ type: 'geometry-guide-occlusion-ready'; id: number; surfaceCache?: ProbeSurfaceCacheStatistics } & ProbeReceiverVisibilityReply)
     | { type: 'geometry-guide-receivers-ready'; id: number; statistics: ProbeGeometryStatistics }
@@ -141,11 +136,13 @@ export class ProbeGeometryGuideClient {
     private readonly pending = new Map<number, PendingRequest>();
     private nextId = 0;
     private closed = false;
-    private gpu: ProbeGeometryGPUBackend | null = null;
-    private fallbackReason?: string;
     private deferredBounces = false;
+    public readonly backendReason?: string;
 
-    constructor (private readonly worker: IWorker, private readonly preferred: ProbeGeometryBackendPreference = 'worker') {
+    constructor (private readonly worker: IWorker, preferred: ProbeGeometryBackendPreference = 'worker') {
+        if (preferred === 'webgpu-resident') {
+            this.backendReason = 'The experimental WebGPU geometry backend is unavailable. Using the geometry Worker.';
+        }
         worker.onMessage((data: GuideReply | GuideProgress) => {
             const request = this.pending.get(data?.id);
             if (!request) return;
@@ -171,8 +168,7 @@ export class ProbeGeometryGuideClient {
 
     // Packaged games may still have the Worker from an older build template.
     public get supportsDeferredBounces (): boolean { return this.deferredBounces; }
-    public get backend (): ProbeGeometryBackendName { return this.gpu?.backend ?? 'worker'; }
-    public get backendReason (): string | undefined { return this.fallbackReason; }
+    public get backend (): 'worker' { return 'worker'; }
 
     public async prepare (
         snapshot: ProbeSceneSnapshot,
@@ -190,7 +186,6 @@ export class ProbeGeometryGuideClient {
             receiverDistance,
             options: guideOptions,
             surfaceCache,
-            gpuData: !!residentSolver && this.preferred === 'webgpu-resident',
             cooperative: usesPackagedGeometryWorker,
         };
         const reply = await this.request(message, 30_000, encoded.transfer, usesPackagedGeometryWorker);
@@ -207,7 +202,6 @@ export class ProbeGeometryGuideClient {
         if ((reply.statistics.maximumBounces ?? 3) !== (options?.maximumBounces ?? 3)) {
             throw new Error('Geometry Worker returned a different bounce count. Rebuild the packaged Worker.');
         }
-        if (this.preferred === 'webgpu-resident') await this.prepareGPU(reply.gpuData);
         const statistics = { ...reply.statistics, backend: this.backend, backendReason: this.backendReason };
         return { statistics, positions: layout, ...decodeReceiverVisibility(reply) };
     }
@@ -308,73 +302,6 @@ export class ProbeGeometryGuideClient {
         this.worker.postMessage({ type: 'geometry-guide-continue-bounces', id: data.id, resume, packaged: usesPackagedGeometryWorker });
     }
 
-    public async evaluateResident (poses: readonly ProbeGeometryPose[]): Promise<ProbeGeometryResidentResult | null> {
-        const gpu = this.gpu;
-        if (this.closed || !gpu) return null;
-        try {
-            const result = await gpu.evaluateResident(poses, (error) => {
-                if (!this.closed && this.gpu === gpu) this.useWorker(error);
-            });
-            if (!this.closed && this.gpu === gpu) return result;
-            result.release();
-        } catch (error) {
-            if (!this.closed && this.gpu === gpu) this.useWorker(error);
-        }
-        return null;
-    }
-
-    public fallbackFromResident (error: unknown): void {
-        if (!this.closed && this.backend === 'webgpu-resident') this.useWorker(error);
-    }
-
-    private async prepareGPU (packed?: PackagedGeometryGPUData): Promise<void> {
-        if (this.closed) return;
-        if (!residentSolver) {
-            this.useWorker('This build does not include WebGPU.');
-            return;
-        }
-        if (!packed) {
-            this.useWorker('Static geometry exceeds the GPU experiment limit.');
-            return;
-        }
-        const data: ProbeGeometryGPUData = {
-            paths: new Float32Array(packed.paths),
-            offsets: new Uint32Array(packed.offsets),
-            weights: new Float32Array(packed.weights),
-            positions: new Float32Array(packed.positions),
-            bounds: new Float32Array(packed.bounds),
-            links: new Int32Array(packed.links),
-            triangles: new Float32Array(packed.triangles),
-            materials: new Float32Array(packed.materials),
-            surfaceBias: packed.surfaceBias,
-            raysPerProbe: packed.raysPerProbe,
-            spotRays: packed.spotRays,
-        };
-        try {
-            const gpu = await residentSolver(data);
-            if (this.closed) gpu.destroy();
-            else this.gpu = gpu;
-        } catch (error) {
-            if (!this.closed) this.useWorker(error);
-        }
-    }
-
-    private useWorker (error: unknown): void {
-        this.releaseGPU();
-        this.fallbackReason = String(error);
-        warn(`[NeuralProbeGeometry] WebGPU resident fell back to the CPU Worker. ${this.fallbackReason}`);
-    }
-
-    private releaseGPU (): void {
-        const gpu = this.gpu;
-        this.gpu = null;
-        try {
-            gpu?.destroy();
-        } catch (error) {
-            warn(`[NeuralProbeGeometry] GPU evaluator cleanup failed. ${String(error)}`);
-        }
-    }
-
     public async prepareReceiverScene (
         snapshot: ProbeSceneSnapshot,
         surfaceCache?: ArrayBuffer | null,
@@ -450,7 +377,6 @@ export class ProbeGeometryGuideClient {
         if (this.closed) return;
         this.closed = true;
         try {
-            this.releaseGPU();
             this.worker.terminate();
         } finally {
             for (const request of this.pending.values()) {

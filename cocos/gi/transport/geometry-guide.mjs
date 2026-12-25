@@ -729,22 +729,10 @@ function* createGeometryGuideSteps(proxy, positions, options) {
         return output;
     }
 
-    function packGPUPaths() {
-        return {
-            paths: Float32Array.from(paths),
-            offsets: offsets.slice(),
-            weights: weights.slice(),
-            positions: Float32Array.from(positions.flat()),
-            raysPerProbe,
-            spotRays: coneRayCount,
-        };
-    }
-
     return {
         evaluate: (input, kind, range, output, aperture) =>
             finishGeometryWork(evaluateSteps(input, kind, range, output, false, undefined, aperture)),
         evaluateSteps,
         statistics,
-        packGPUPaths,
     };
 }

@@ -8,7 +8,6 @@ import type { LocalReceiverLighting } from '../../gi/light-probe/receivers/local
 import { finishProbeVisibilityWork, limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../gi/visibility/probe-visibility';
 import type { RuntimeProbeWeights } from '../../gi/visibility/probe-visibility';
 import type { BakedReceiverVisibility } from '../../gi/cache/receiver/receiver-visibility-cache';
-import type { RuntimeProbeGPUReceiverRange } from '../../gi/light-probe/runtime/gpu-coefficients';
 import { USE_PREVIEW_NEURAL_RECEIVER_BUDGET } from '../../gi/light-probe/receivers/settings';
 import { LARGE_RECEIVER_EXTENT } from '../../gi/light-probe/receivers/shape';
 import type { NeuralBoxSamples, NeuralSurfaceSamples } from '../../gi/light-probe/receivers/shape';
@@ -350,7 +349,7 @@ export class NeuralSurfaceProbeSamples {
             this.coarseReceiver = data.registerCoarsePlaneReceiver(samples.points, samples.normal, this.weights);
             this.coarseWeights = this.coarseReceiver ? interpolateCoarsePlane(blockers) : null;
             this.localReceiver = data.registerLocalPlaneReceiver(samples.points, samples.normal);
-            if (!data.hasRuntimePlanarReceivers && !data.runtimeGPUCoefficients && !blockers.length && this.contributingProbes.length > 1) {
+            if (!data.hasRuntimePlanarReceivers && !blockers.length && this.contributingProbes.length > 1) {
                 // Planes do not need a third projection row. Its zero default keeps old layouts unchanged.
                 const loss = surfaceProbeBandwidthLoss(data, samples.edgeU, samples.edgeV, gridCellWidth, this.weights);
                 this.values[UBONeuralSurfaceSH.BOX_PROJECTION_OFFSET] = loss;
@@ -378,13 +377,6 @@ export class NeuralSurfaceProbeSamples {
         return this.revision !== this.data.revision
             || this.localRevision !== (this.localReceiver?.revision ?? -1)
             || this.coarseRevision !== (this.coarseReceiver?.revision ?? -1);
-    }
-
-    /** Keeps masks, plane projections and blockers in the original shader layout. */
-    public get gpuRanges (): RuntimeProbeGPUReceiverRange[] {
-        const ranges: RuntimeProbeGPUReceiverRange[] = [{ offset: 8, samples: this.weights }];
-        if (this.contributingProbes.length) ranges.push({ offset: UBONeuralSurfaceSH.PROBE_SH_OFFSET, samples: this.contributingProbes });
-        return ranges;
     }
 
     public get hasLocalLighting (): boolean {

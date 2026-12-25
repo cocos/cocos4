@@ -2,12 +2,10 @@ import { minigame } from 'pal/minigame';
 import { resetWorkerBackendCache } from '../../cocos/misc/worker';
 import type { IWorker } from '../../cocos/misc/worker';
 import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
-import { createWebGPUProbeGeometry } from '../../cocos/gi/light-probe/solvers/geometry-webgpu';
+import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-volume';
 import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/runtime/probe-worker';
 import type { ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 
-jest.mock('../../cocos/gi/light-probe/solvers/geometry-webgpu', () => ({ createWebGPUProbeGeometry: jest.fn() }));
-const mockGPU = jest.mocked(createWebGPUProbeGeometry);
 const workerFactory = jest.fn(() => new LegacyWorker());
 const platform = minigame as unknown as Record<string, unknown>;
 
@@ -38,10 +36,8 @@ class LegacyWorker implements IWorker {
             expect(payload.snapshot.positions).toBeInstanceOf(ArrayBuffer);
             expect(new Float32Array(payload.snapshot.positions)).toEqual(new Float32Array(9));
             expect(transfer).toHaveLength(0);
-            const gpuData = payload.gpuData ? Object.fromEntries(
-                ['paths', 'offsets', 'weights', 'positions', 'bounds', 'links', 'triangles', 'materials'].map((key) => [key, new ArrayBuffer(16)]),
-            ) : undefined;
-            respond({ type: 'geometry-guide-ready', statistics: { probeCount: 1 }, gpuData, visibility: {
+            expect(payload).not.toHaveProperty('gpuData');
+            respond({ type: 'geometry-guide-ready', statistics: { probeCount: 1 }, visibility: {
                 resolution: 2, maxDistance: 1, depths: new Uint16Array(4).fill(13).buffer,
             } });
         } else if (payload.type === 'geometry-guide-evaluate') {
@@ -71,41 +67,25 @@ const snapshot: ProbeSceneSnapshot = {
 
 beforeEach(() => {
     workerFactory.mockClear();
-    mockGPU.mockReset();
     platform.createWorker = workerFactory;
     platform.getFileSystemManager = () => ({ accessSync: (): void => {}, statSync: () => ({ size: 128 }) });
     resetWorkerBackendCache();
 });
 
-test('a failed resident solve leaves the same prepared CPU Worker available', async () => {
-    const destroy = jest.fn();
-    const lease = {
-        device: {} as GPUDevice,
-        buffer: {} as GPUBuffer,
-        probeCount: 1,
-        lightCount: 1,
-        release: jest.fn(),
-    };
-    const evaluateResident = jest.fn()
-        .mockResolvedValueOnce(lease)
-        .mockRejectedValueOnce(new Error('GPU context lost'));
-    mockGPU.mockResolvedValue({ backend: 'webgpu-resident', evaluateResident, destroy });
-    const client = new ProbeGeometryGuideClient(openProbeWorker(), 'webgpu-resident');
+test('legacy geometry backend requests use the Worker without requesting GPU resources', async () => {
+    const volume = new GeometryProbeVolume();
+    expect(volume.experimentalGeometryBackend).toBe('worker');
+    volume.experimentalGeometryBackend = 'webgpu-resident';
+    const client = new ProbeGeometryGuideClient(openProbeWorker(), volume.experimentalGeometryBackend);
     const host = workerFactory.mock.results[0].value as LegacyWorker;
     try {
-        await client.prepare(snapshot, [[0, 0, 0]], 1);
-        expect(client.backend).toBe('webgpu-resident');
-        const first = { input: [0, 0, 0], kind: 'omni' as const };
-        expect(await client.evaluateResident([first])).toBe(lease);
-        lease.release();
-        expect(host.postMessage).toHaveBeenCalledTimes(1);
-        const moved = { ...first, input: [0.2, 0.3, 0.4] };
-        expect(await client.evaluateResident([moved])).toBeNull();
+        const { statistics } = await client.prepare(snapshot, [[0, 0, 0]], 1);
         expect(client.backend).toBe('worker');
-        expect(client.backendReason).toContain('GPU context lost');
-        expect((await client.evaluate([moved], 27))[0][0]).toBe(1);
-        expect(host.postMessage.mock.calls[1][0].payload).toMatchObject({ type: 'geometry-guide-evaluate', poses: [moved] });
-        expect(destroy).toHaveBeenCalledTimes(1);
+        expect(client.backendReason).toMatch(/WebGPU.*unavailable.*Worker/);
+        expect(statistics).toMatchObject({ backend: 'worker', backendReason: client.backendReason });
+        const pose = { input: [0.2, 0.3, 0.4], kind: 'omni' as const };
+        expect((await client.evaluate([pose], 27))[0][0]).toBe(1);
+        expect(host.postMessage.mock.calls[1][0].payload).toMatchObject({ type: 'geometry-guide-evaluate', poses: [pose] });
         expect(workerFactory).toHaveBeenCalledTimes(1);
     } finally {
         client.destroy();
@@ -128,8 +108,7 @@ test('WeChat geometry clients handle ArrayBuffer replies and one Worker with ind
         const layout = await a.prepare(snapshot, [[0, 0, 0]], 1);
         expect(layout.visibility?.depths).toEqual(new Uint16Array(4).fill(13));
         expect(layout.statistics.backend).toBe('worker');
-        expect(host.postMessage.mock.calls[0][0].payload.gpuData).toBe(false);
-        expect(mockGPU).not.toHaveBeenCalled();
+        expect(layout.statistics.backendReason).toBeUndefined();
         const pose = { input: [0, 0, 0], kind: 'omni' as const };
         const [first, second] = await Promise.all([a.evaluate([pose], 27), b.evaluate([pose], 27)]);
         expect(first[0][0]).toBe(1);

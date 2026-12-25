@@ -137,23 +137,17 @@ export function buildTriangleProxy(snapshot, options = {}) {
         return hit.triangle < 0 ? null : surfaceHitAt(hit.triangle, direction, distance);
     }
 
-    function packReceiverOccluders(includeMaterials = false) {
+    function packReceiverOccluders() {
         // Keep the main-thread copy bounded. Large scenes still have the depth atlas.
         if (validCount > 16_384) return undefined;
         const { bounds, links } = packNodes();
         const triangles = new Float32Array(validCount * 9);
-        const materials = includeMaterials ? new Float32Array(validCount * 7) : undefined;
         for (let i = 0; i < validCount; ++i) {
             const triangle = order[i];
             triangles.set(positions.subarray(triangle * 9, triangle * 9 + 3), i * 9);
             triangles.set(edges.subarray(triangle * 6, triangle * 6 + 6), i * 9 + 3);
-            if (materials) {
-                materials.set(normals.subarray(triangle * 3, triangle * 3 + 3), i * 7);
-                materials.set(albedos.subarray(triangle * 3, triangle * 3 + 3), i * 7 + 3);
-                materials[i * 7 + 6] = twoSided?.[triangle] ?? 0;
-            }
         }
-        return { bounds, links, triangles, surfaceBias, ...(materials ? { materials } : {}) };
+        return { bounds, links, triangles, surfaceBias };
     }
 
     const directionalEnd = [0, 0, 0];

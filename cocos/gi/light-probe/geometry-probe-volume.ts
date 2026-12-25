@@ -40,7 +40,7 @@ import type { LightProbesData } from './light-probe';
 import { GeometryProbeController } from './geometry-probe-controller';
 import type { GeometryProbeInputs, GeometryProbeRuntimeState } from './geometry-probe-controller';
 import { getEditorTrainingInputRevision } from './neural-scene';
-import type { ProbeGeometryBackendPreference } from './solvers/geometry-gpu-contract';
+import type { ProbeGeometryBackendPreference } from './solvers/geometry-guide-client';
 import { captureProbeCalibration } from './runtime/light-sources';
 import type { ProbeBounds, ProbePoint } from './runtime/types';
 import { drawProbePositionGizmos } from './probe-position-gizmo';
@@ -221,7 +221,10 @@ export class GeometryProbeVolume extends Component {
     @displayName('i18n:ENGINE.components.probeVolume.workerScriptPath')
     public workerScriptPath = 'workers/neural-probe.js';
 
-    /** @engineInternal Selects the experimental evaluator on the next refresh. */
+    /**
+     * @engineInternal
+     * @deprecated Older projects may request a backend. Check runtimeState.backend for the active Worker.
+     */
     public experimentalGeometryBackend: ProbeGeometryBackendPreference = 'worker';
 
     @serializable

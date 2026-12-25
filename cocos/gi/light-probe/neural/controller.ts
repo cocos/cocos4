@@ -480,12 +480,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             } else {
                 values = await guide.evaluate(poses, field.coefficients.length);
             }
-            if (field.geometryGuide !== guide) return [];
-            const status = state.geometryGuidance;
-            if (current() && field === active && status?.status === 'ready' && status.backend !== guide.backend) {
-                change({ geometryGuidance: { ...status, backend: guide.backend, backendReason: guide.backendReason } });
-            }
-            return values;
+            return field.geometryGuide === guide ? values : [];
         } catch (error) {
             if (!current() || field.geometryGuide !== guide) return [];
             field.geometryGuide = undefined;
@@ -1325,9 +1320,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 models: ordered,
                 geometryOnlyKinds: next.geometryGuide ? Array.from(models.keys()) : undefined,
                 modelSource: source,
-                geometryGuidance: next.geometryGuide && preparedGuide.status?.status === 'ready'
-                    ? { ...preparedGuide.status, backend: next.geometryGuide.backend, backendReason: next.geometryGuide.backendReason }
-                    : preparedGuide.client ? state.geometryGuidance : preparedGuide.status,
+                // Preserve a fallback reported during the first solve.
+                geometryGuidance: preparedGuide.client && !next.geometryGuide ? state.geometryGuidance : preparedGuide.status,
                 phase: 'ready',
                 activationMs: performance.now() - activationStarted,
                 totalMs: performance.now() - started,

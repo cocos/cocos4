@@ -609,16 +609,17 @@ test('browser geometry Worker reuses the scene for a light range change', async 
     assert.equal(result.values[0].length, placement.count * 27);
     assert.ok(result.values[0].some(value => value !== 0));
 
-    // Transferring cache copies to a GPU client must keep the original Worker solver usable.
+    // Older clients may request GPU paths. Only transfer receiver data and
+    // keep the Worker solver usable after the buffers have been detached.
     receive({ data: { id: 6, type: 'geometry-guide-init', snapshot, positions, receiverDistance: 6 } });
     receive({ data: { id: 7, type: 'geometry-guide-evaluate', poses: [pose] } });
     const reference = Array.from(result.values[0]);
     self.postMessage = (message, transfer) => { result = structuredClone(message, { transfer: Array.from(transfer) }); };
     receive({ data: { id: 8, type: 'geometry-guide-init', snapshot, positions, receiverDistance: 6, gpuData: true } });
     assert.equal(result.type, 'geometry-guide-ready');
-    assert.equal(result.gpuData.materials.byteLength, snapshot.positions.length / 9 * 7 * Float32Array.BYTES_PER_ELEMENT);
-    assert.equal(new Uint32Array(result.gpuData.offsets).at(-1), new Float32Array(result.gpuData.paths).length);
-    assert.equal(result.gpuData.bounds, result.occluders.bounds.buffer);
+    assert.equal(Object.hasOwn(result, 'gpuData'), false);
+    assert.equal(Object.hasOwn(result.occluders, 'materials'), false);
+    assert.equal(result.occluders.triangles.length, snapshot.positions.length);
     receive({ data: { id: 9, type: 'geometry-guide-evaluate', poses: [pose] } });
     assert.equal(result.type, 'geometry-guide-result');
     assert.deepEqual(Array.from(result.values[0]), reference);

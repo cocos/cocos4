@@ -262,24 +262,12 @@ function createGeometrySession(session) {
                     (scene, points, count) => samplePilotField(scene, points, count, maximumBounces)).positions;
                 geometryGuide = yield* createProbeGeometryGuideSteps(proxy, positions, { spotRays, maximumBounces });
                 initializeReceiverScene(geometryGuide);
-                const packedGeometry = data.gpuData ? geometryGuide.receiverOccluders(true) : undefined;
-                const occluders = data.receiverDistance === undefined ? undefined : packedGeometry ?? geometryGuide.receiverOccluders();
+                const occluders = data.receiverDistance === undefined ? undefined : geometryGuide.receiverOccluders();
                 const visibility = occluders || data.receiverDistance === undefined ? undefined : geometryGuide.receiverVisibility(data.receiverDistance);
                 const statistics = surfaceCache ? { ...geometryGuide.statistics, surfaceCache: surfaceCache.statistics } : geometryGuide.statistics;
                 const reply = { type: 'geometry-guide-ready', id: data.id, positions, statistics };
                 if (data.packaged) reply.deferredBounces = true;
                 const transfer = attachReceiverVisibility(reply, occluders, visibility, data.packaged);
-                if (packedGeometry?.materials) {
-                    const { bounds, links, triangles, materials, surfaceBias } = packedGeometry;
-                    const { paths, offsets, weights, positions: probePositions, raysPerProbe, spotRays: coneRays } = geometryGuide.packGPUPaths();
-                    reply.gpuData = {
-                        paths: paths.buffer, offsets: offsets.buffer, weights: weights.buffer, positions: probePositions.buffer,
-                        bounds: bounds.buffer, links: links.buffer, triangles: triangles.buffer, materials: materials.buffer,
-                        surfaceBias, raysPerProbe, spotRays: coneRays,
-                    };
-                    transfer.push(paths.buffer, offsets.buffer, weights.buffer, probePositions.buffer, materials.buffer);
-                    if (!occluders) transfer.push(bounds.buffer, links.buffer, triangles.buffer);
-                }
                 postMessage(reply, transfer);
             } else if (data.type === 'geometry-guide-init-receiver-scene') {
                 const { proxy, surfaceCache } = prepareSceneProxy(data, session);

@@ -125,7 +125,7 @@ test('surface cache reuses the BVH and Float64 paths for each receiver layout an
     const decoded = decodeGeometrySurfaceCache(bytes, structuredClone(snapshot));
     assert.deepEqual(decoded.entries, legacy.entries);
     const warmed = buildTriangleProxy(snapshot, { surfaceCache: decoded });
-    assert.deepEqual(warmed.packReceiverOccluders(true), noCache.packReceiverOccluders(true));
+    assert.deepEqual(warmed.packReceiverOccluders(), noCache.packReceiverOccluders());
     assert.deepEqual(warmed.patches, noCache.patches);
     const cached = prepare(warmed);
     assert.equal(cached.grade(), 0);
@@ -215,7 +215,8 @@ test('surface cache matches scene bytes, rejects corrupt or unsafe data, and fal
     const rebuilt = buildTriangleProxy(snapshot, { surfaceCache: untrusted });
     assert.equal(untrusted.statistics.bvhHits, 0);
     assert.equal(untrusted.statistics.entryCount, 0);
-    assert.deepEqual(rebuilt.packReceiverOccluders(true), proxy.packReceiverOccluders(true));
+    assert.deepEqual(rebuilt.packReceiverOccluders(), proxy.packReceiverOccluders());
+    assert.deepEqual(rebuilt.patches, proxy.patches);
     snapshot.positions[0] += 0.5;
     assert.equal(buildTriangleProxy(snapshot, { surfaceCache: cache }).surfaceCache, undefined);
 });
