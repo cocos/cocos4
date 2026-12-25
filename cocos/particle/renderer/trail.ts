@@ -51,7 +51,6 @@ const enum EdgeOrientation {
     Separate,
 }
 
-const _temp_trailEle = { position: new Vec3(), velocity: new Vec3() } as ITrailElement;
 const _renderSample = { velocity: new Vec3() } as ITrailElement;
 const _tempTransform = new Mat4();
 const _temp_vec3 = new Vec3();
@@ -81,6 +80,11 @@ class TrailSegment {
     public start: number;
     public end: number;
     public trailElements: ITrailElement[];
+    // Recomputed for each draw, including segments recycled from the pool.
+    public renderCount = 0;
+    public readonly head = { position: new Vec3(), velocity: new Vec3() } as ITrailElement;
+    public connectHead = false;
+    public separateEdge = false;
     public reversedStart = false;
     public lengthReversal = false;
 
@@ -358,6 +362,7 @@ export default class TrailModule {
     private _psTransform = new Mat4();
     private _headTransform = new Mat4();
     private _headTransformDirty = false;
+    // Triples of vertex data offset, index offset and the current camera decision.
     private readonly _reversedPairs: number[] = [];
     private _ribbonEnd = 0;
     private _iaVertCount = 0;
@@ -590,7 +595,7 @@ export default class TrailModule {
         }
         if (lastSeg) {
             trail.iterateElement(this, this._updateTrailElement, p, scaledDt);
-            if (Vec3.squaredDistance(lastSeg.position, _temp_vec3) < this._minSquaredDistance) {
+            if (trail.count() > 0 && Vec3.squaredDistance(lastSeg.position, _temp_vec3) < this._minSquaredDistance) {
                 return;
             }
         }
@@ -655,18 +660,55 @@ export default class TrailModule {
         }
     }
 
+    private _prepareRibbons (): number {
+        const movedAfterSimulation = this._needTransform && !Mat4.strictEquals(this._psTransform, this._headTransform);
+        let vertexCount = 0;
+        let connectorVertices = 0;
+        for (const [p, trail] of this._particleTrail) {
+            trail.renderCount = 0;
+            const count = trail.count();
+            if (!count || vertexCount + count * 2 > MAX_RIBBON_VERTICES) continue;
+            const last = trail.getElement(trail.end - 1)!;
+            const sampledHead = movedAfterSimulation && last.lifetime === 0
+                && Vec3.strictEquals(last.position, Vec3.transformMat4(_temp_vec3, p.position, this._psTransform));
+            // Motion after simulation cannot create the first ribbon. An older sample
+            // can still form a short ribbon below minParticleDistance.
+            if (sampledHead && count === 1) continue;
+            const head = trail.head;
+            if (this._needTransform) Vec3.transformMat4(head.position, p.position, this._headTransform);
+            else Vec3.copy(head.position, p.position);
+            Vec3.subtract(head.velocity, head.position, last.position);
+            trail.connectHead = sampledHead && !Vec3.strictEquals(head.velocity, Vec3.ZERO);
+            trail.separateEdge = false;
+            // Keep short ribbons' distance test. Reject late jitter before normalizing it.
+            if (trail.connectHead && Vec3.equals(head.velocity, Vec3.ZERO)) {
+                head.velocity.set(0, 0, 0);
+            } else if (trail.connectHead || count > 2) {
+                Vec3.normalize(head.velocity, head.velocity);
+            }
+            const hasHead = !Vec3.equals(head.velocity, Vec3.ZERO);
+            const vertices = (count + (hasHead ? 1 : 0)) * 2;
+            if (vertexCount + vertices > MAX_RIBBON_VERTICES) continue;
+            trail.renderCount = count;
+            vertexCount += vertices;
+            if (!trail.connectHead || !hasHead) continue;
+
+            // The shader expands the ribbon perpendicular to the view ray. Only collinear
+            // tangents can safely share an edge for every camera, including a reversed turn.
+            const previous = trail.getElement(trail.end - 2)!;
+            const incoming = Vec3.subtract(_temp_vec3, last.position, previous.position);
+            trail.separateEdge = Vec3.strictEquals(incoming, Vec3.ZERO)
+                || !Vec3.strictEquals(Vec3.cross(_temp_vec3_1, incoming, head.velocity), Vec3.ZERO);
+            if (trail.separateEdge) connectorVertices += 2;
+        }
+        return vertexCount + connectorVertices;
+    }
+
     public updateRenderData (): void {
         this._reversedPairs.length = 0;
         this.vbOffset = 0;
         this.ibOffset = 0;
-        let vertexCount = 0;
-        for (const trail of this._particleTrail.values()) {
-            const count = trail.count();
-            if (!count) continue;
-            vertexCount += (count + 1) * 2;
-            if (count === 2 && trail.reversedStart) vertexCount += 2;
-        }
-        if (!this._ensureBufferCapacity(Math.min(vertexCount, MAX_VERTICES_WITH_EDGES))) {
+        if (!this._ensureBufferCapacity(this._prepareRibbons())) {
             this.updateIA(0);
             if (this._trailModel) this._trailModel.enabled = false;
             return;
@@ -674,13 +716,10 @@ export default class TrailModule {
         const paused = this._particleSystem?.isPaused;
         const headMoved = this._needTransform && !Mat4.strictEquals(this._headTransform, this._psTransform);
         for (const [p, trailSeg] of this._particleTrail) {
-            if (trailSeg.start === -1) {
-                continue;
-            }
+            const trailNum = trailSeg.renderCount;
+            if (!trailNum) continue;
             const indexOffset = this.vbOffset * 4 / this._vertSize;
-            const end = trailSeg.start >= trailSeg.end ? trailSeg.end + trailSeg.trailElements.length : trailSeg.end;
-            const trailNum = end - trailSeg.start;
-            if (indexOffset + (trailNum + 1) * 2 > MAX_RIBBON_VERTICES) continue;
+            const end = trailSeg.start + trailNum;
             // const lastSegRatio = vec3.distance(trailSeg.getTailElement()!.position, p.position) / this._minParticleDistance;
             const textCoordSeg = 1 / (trailNum /* - 1 + lastSegRatio */);
             const firstIndex = this.ibOffset;
@@ -698,12 +737,6 @@ export default class TrailModule {
                     PRE_TRIANGLE_INDEX | NEXT_TRIANGLE_INDEX,
                 );
             }
-            if (this._needTransform) {
-                Vec3.transformMat4(_temp_trailEle.position, p.position, this._headTransform);
-            } else {
-                Vec3.copy(_temp_trailEle.position, p.position);
-            }
-
             // refresh particle node position to update emit position
             const trailModel = this._trailModel;
             if (trailModel) {
@@ -711,8 +744,10 @@ export default class TrailModule {
             }
 
             const lastSample = trailSeg.getElement(trailSeg.end - 1)!;
-            if (trailNum === 1 || trailNum === 2) {
-                const lastSecondTrailVelocity = Vec3.subtract(_temp_trailEle.velocity, _temp_trailEle.position, lastSample.position);
+            const { head, connectHead, separateEdge } = trailSeg;
+            let headIndex = trailNum;
+            if (trailNum <= 2 && !connectHead) {
+                const lastSecondTrailVelocity = head.velocity;
                 const vbF32 = this._vbF32!;
                 const vbOffset = this.vbOffset;
                 const vertSizeDiv4 = this._vertSize / 4;
@@ -722,17 +757,17 @@ export default class TrailModule {
                 vbF32[vbOffset - 4] = lastSecondTrailVelocity.x;
                 vbF32[vbOffset - 3] = lastSecondTrailVelocity.y;
                 vbF32[vbOffset - 2] = lastSecondTrailVelocity.z;
-                _temp_trailEle.direction = lastSample.direction;
+                head.direction = lastSample.direction;
                 // The live edge can still be a turn. Resolve its visible orientation only in the vertex buffer.
                 if (trailNum === 2 && trailSeg.reversedStart && startSegEle.width > 0 && lastSample.width > 0) {
-                    this._reversedPairs.push(indexOffset * vertSizeDiv4, firstIndex);
+                    this._reversedPairs.push(indexOffset * vertSizeDiv4, firstIndex, EdgeOrientation.Forward);
                 }
-            } else if (trailNum > 2) {
+            } else {
                 const lastThirdTrail = trailSeg.getElement(trailSeg.end - 2)!;
                 let lastSecondTrail = lastSample;
                 if (paused || headMoved) {
                     // Only the simulation-time head may set the direction inherited by later samples.
-                    if (!paused) {
+                    if (!paused && trailNum > 2) {
                         Vec3.transformMat4(_temp_vec3, p.position, this._psTransform);
                         this._updateLastSample(lastSample, lastThirdTrail, _temp_vec3);
                     }
@@ -741,34 +776,44 @@ export default class TrailModule {
                     _renderSample.color = lastSample.color;
                     lastSecondTrail = _renderSample;
                 }
-                this._updateLastSample(lastSecondTrail, lastThirdTrail, _temp_trailEle.position);
+                if (connectHead) {
+                    // Late motion must not bend the last sampled edge or change its stored direction.
+                    Vec3.subtract(lastSecondTrail.velocity, lastSample.position, lastThirdTrail.position).normalize();
+                    this._checkDirectionReverse(lastSecondTrail, lastThirdTrail);
+                } else {
+                    this._updateLastSample(lastSecondTrail, lastThirdTrail, head.position);
+                }
                 // refresh last trail segment data
                 this.vbOffset -= this._vertSize / 4 * 2;
                 this.ibOffset -= 6;
                 // _bcIdx = (_bcIdx - 6 + 9) % 9;  // <wireframe debug>
+                this._checkDirectionReverse(head, lastSecondTrail);
+                const sampleColor = this.colorOverTrail.evaluate(textCoordSeg, 1);
                 this._fillVertexBuffer(
                     lastSecondTrail,
-                    this.colorOverTrail.evaluate(textCoordSeg, 1),
+                    sampleColor,
                     indexOffset,
                     textCoordSeg,
                     trailNum - 1,
-                    PRE_TRIANGLE_INDEX | NEXT_TRIANGLE_INDEX,
+                    separateEdge ? PRE_TRIANGLE_INDEX : PRE_TRIANGLE_INDEX | NEXT_TRIANGLE_INDEX,
                 );
-                Vec3.subtract(_temp_trailEle.velocity, _temp_trailEle.position, lastSecondTrail.position);
-                Vec3.normalize(_temp_trailEle.velocity, _temp_trailEle.velocity);
-                this._checkDirectionReverse(_temp_trailEle, lastSecondTrail);
+                if (separateEdge) {
+                    // Keep the sampled ribbon intact. Only the new quad uses the outgoing tangent at both ends.
+                    this._fillVertexBuffer(lastSecondTrail, sampleColor, indexOffset, textCoordSeg, trailNum, NEXT_TRIANGLE_INDEX, head);
+                    ++headIndex;
+                }
             }
             if (this.widthFromParticle) {
-                _temp_trailEle.width = p.size.x * this.widthRatio.evaluate(0, 1)!;
+                head.width = p.size.x * this.widthRatio.evaluate(0, 1)!;
             } else {
-                _temp_trailEle.width = this.widthRatio.evaluate(0, 1)!;
+                head.width = this.widthRatio.evaluate(0, 1)!;
             }
-            _temp_trailEle.color = p.color;
+            head.color = p.color;
 
-            if (Vec3.equals(_temp_trailEle.velocity, Vec3.ZERO)) {
+            if (Vec3.equals(head.velocity, Vec3.ZERO)) {
                 this.ibOffset -= 3;
             } else {
-                this._fillVertexBuffer(_temp_trailEle, this.colorOverTrail.evaluate(0, 1), indexOffset, 0, trailNum, PRE_TRIANGLE_INDEX);
+                this._fillVertexBuffer(head, this.colorOverTrail.evaluate(0, 1), indexOffset, 0, headIndex, PRE_TRIANGLE_INDEX);
             }
         }
         if (this._trailModel) {
@@ -811,15 +856,30 @@ export default class TrailModule {
             this._ribbonEnd = this.vbOffset;
         } else if (!this._reversedPairs.length) return;
         // Cameras can move while paused. Only update the displayed side, never the sampled history.
-        const vb = this._vbF32!;
         const stride = this._vertSize / 4;
-        const indices = this._iBuffer!;
         this.vbOffset = this._ribbonEnd;
-        for (let i = 0; i < this._reversedPairs.length; i += 2) {
+        let vertices = this.vbOffset / stride;
+        for (let i = 0; i < this._reversedPairs.length; i += 3) {
+            const first = this._reversedPairs[i];
+            const orientation = this._edgeOrientation(first, first + 2 * stride);
+            this._reversedPairs[i + 2] = orientation;
+            if (orientation === EdgeOrientation.Separate) vertices += 2;
+        }
+        if (vertices > this.vbOffset / stride && !this._ensureBufferCapacity(vertices)) {
+            this.vbOffset = 0;
+            this.ibOffset = 0;
+            this.updateIA(0);
+            if (this._trailModel) this._trailModel.enabled = false;
+            this._headTransformDirty = true;
+            return;
+        }
+        const vb = this._vbF32!;
+        const indices = this._iBuffer!;
+        for (let i = 0; i < this._reversedPairs.length; i += 3) {
             const first = this._reversedPairs[i];
             const firstIndex = this._reversedPairs[i + 1];
             const second = first + 2 * stride;
-            const orientation = this._edgeOrientation(first, second);
+            const orientation = this._reversedPairs[i + 2];
             const side = orientation === EdgeOrientation.Reversed ? 1 - vb[second + 3] : vb[second + 3];
             let end = second;
             if (orientation === EdgeOrientation.Separate) {
@@ -847,10 +907,6 @@ export default class TrailModule {
     }
 
     private _edgeOrientation (first: number, second: number): EdgeOrientation {
-        // Match CC_USE_WORLD_SPACE even if the space was changed while simulation was paused.
-        if (this.space !== ParticleSpace.World && this._particleSystem?.simulationSpace !== ParticleSpace.World) {
-            return EdgeOrientation.Reversed;
-        }
         const model = this._trailModel!;
         const cameras = model.scene?.cameras;
         if (!cameras?.length) return EdgeOrientation.Reversed;
@@ -858,6 +914,14 @@ export default class TrailModule {
         const vb = this._vbF32!;
         Vec3.fromArray(_firstPosition, vb, first);
         Vec3.fromArray(_secondPosition, vb, second);
+        // Match the trail vertex shader before testing either edge against a world-space camera.
+        const ps = this._particleSystem!;
+        let transform: Readonly<Mat4> | undefined;
+        if (!this._historyInWorld) {
+            transform = this._usesParticleMatrix(this._material) ? ps.getParticleWorldMatrix(_tempTransform) : ps.node.worldMatrix;
+            Vec3.transformMat4(_firstPosition, _firstPosition, transform);
+            Vec3.transformMat4(_secondPosition, _secondPosition, transform);
+        }
         Vec3.subtract(_edge, _secondPosition, _firstPosition);
         for (const camera of cameras) {
             const mask = camera.visibility;
@@ -867,6 +931,10 @@ export default class TrailModule {
             const b = Vec3.subtract(_temp_vec3_1, _secondPosition, camera.position);
             Vec3.fromArray(_firstOffset, vb, first + 7);
             Vec3.fromArray(_secondOffset, vb, second + 7);
+            if (transform) {
+                Vec3.transformMat4Normal(_firstOffset, _firstOffset, transform);
+                Vec3.transformMat4Normal(_secondOffset, _secondOffset, transform);
+            }
             Vec3.cross(_firstOffset, a, _firstOffset).normalize().multiplyScalar(vb[first + 4] * 0.5);
             Vec3.cross(_secondOffset, b, _secondOffset).normalize().multiplyScalar(vb[second + 4] * 0.5);
             // Both orientations have the same four corners. Ignore cameras that cannot see this edge.
@@ -888,11 +956,39 @@ export default class TrailModule {
     private _ensureBufferCapacity (vertexCount: number): boolean {
         if (!this._subMeshData || vertexCount > MAX_VERTICES_WITH_EDGES) return false;
         // A preallocated buffer can fit 65536 vertices even though its indices cannot.
-        const wide = vertexCount > MAX_UINT16_VERTICES;
-        if (vertexCount <= this._iaVertCount && (!wide || this._iBuffer instanceof Uint32Array)) return true;
+        const promote = vertexCount > MAX_UINT16_VERTICES && this._iBuffer instanceof Uint16Array;
+        if (vertexCount <= this._iaVertCount && !promote) return true;
         const capacity = vertexCount > MAX_RIBBON_VERTICES ? MAX_VERTICES_WITH_EDGES
             : Math.min(MAX_RIBBON_VERTICES, Math.max(vertexCount, this._iaVertCount * 2));
-        return this.rebuild(capacity, wide);
+        if (promote) return this.rebuild(capacity, true);
+
+        // Resize in place when the index format has not changed.
+        const vb = this._subMeshData.vertexBuffers[0];
+        const ib = this._subMeshData.indexBuffer;
+        const vertexBytes = capacity * this._vertSize * (ib ? 1 : 3);
+        const indexBytes = capacity * 3 * this._iBuffer!.BYTES_PER_ELEMENT;
+        if (vb.size < vertexBytes) vb.resize(vertexBytes);
+        if (ib && ib.size < indexBytes) ib.resize(indexBytes);
+        if (vb.size < vertexBytes || vb.isAllocated === false || (ib && (ib.size < indexBytes || ib.isAllocated === false))) {
+            this._iaVertCount = 0;
+            return false;
+        }
+        this._allocateStorage(capacity, this._iBuffer instanceof Uint32Array, !!ib);
+        return true;
+    }
+
+    private _allocateStorage (capacity: number, wide: boolean, indexed: boolean): void {
+        const vertices = new Uint32Array(capacity * this._vertSize / 4);
+        const indices = wide ? new Uint32Array(capacity * 3) : new Uint16Array(capacity * 3);
+        // A second view may require an extra edge after the sampled ribbons have been packed.
+        if (this.vbOffset) vertices.set(this._vbUint32!.subarray(0, this.vbOffset));
+        if (this.ibOffset) indices.set(this._iBuffer!.subarray(0, this.ibOffset));
+        this._vbUint32 = vertices;
+        this._vbF32 = new Float32Array(vertices.buffer);
+        this._iBuffer = indices;
+        this._expandedVertices = indexed ? null : new Uint32Array(vertices.length * 3);
+        this._iaVertCount = capacity;
+        this._iaIndexCount = indices.length;
     }
 
     private rebuild (capacity = Math.min((this._trailNum + 1) * 2, MAX_RIBBON_VERTICES), wide = false): boolean {
@@ -925,13 +1021,7 @@ export default class TrailModule {
             indexBuffer.destroy();
             return false;
         }
-        const vBuffer = new ArrayBuffer(self._vertSize * capacity);
-        self._vbF32 = new Float32Array(vBuffer);
-        self._vbUint32 = new Uint32Array(vBuffer);
-        self._expandedVertices = indexed ? null : new Uint32Array(vertexBytes / 4);
-        self._iBuffer = new IndexArray(indexCount);
-        self._iaVertCount = capacity;
-        self._iaIndexCount = indexCount;
+        self._allocateStorage(capacity, wide, indexed);
 
         const previous = self._subMeshData;
         self._subMeshData = new RenderingSubMesh([vertexBuffer], self._vertAttrs, PrimitiveMode.TRIANGLE_LIST, indexBuffer);
@@ -973,12 +1063,13 @@ export default class TrailModule {
         xTexCoord: number,
         trailEleIdx: number,
         indexSet: number,
+        orientation = trailSeg,
     ): void {
-        const velocity = trailEleIdx === 0 ? Vec3.normalize(_temp_vec3, trailSeg.velocity) : trailSeg.velocity;
+        const velocity = trailEleIdx === 0 ? Vec3.normalize(_temp_vec3, orientation.velocity) : orientation.velocity;
         this._vbF32![this.vbOffset++] = trailSeg.position.x;
         this._vbF32![this.vbOffset++] = trailSeg.position.y;
         this._vbF32![this.vbOffset++] = trailSeg.position.z;
-        this._vbF32![this.vbOffset++] = trailSeg.direction;
+        this._vbF32![this.vbOffset++] = orientation.direction;
         this._vbF32![this.vbOffset++] = trailSeg.width;
         this._vbF32![this.vbOffset++] = xTexCoord;
         this._vbF32![this.vbOffset++] = 0;
@@ -995,7 +1086,7 @@ export default class TrailModule {
         this._vbF32![this.vbOffset++] = trailSeg.position.x;
         this._vbF32![this.vbOffset++] = trailSeg.position.y;
         this._vbF32![this.vbOffset++] = trailSeg.position.z;
-        this._vbF32![this.vbOffset++] = 1 - trailSeg.direction;
+        this._vbF32![this.vbOffset++] = 1 - orientation.direction;
         this._vbF32![this.vbOffset++] = trailSeg.width;
         this._vbF32![this.vbOffset++] = xTexCoord;
         this._vbF32![this.vbOffset++] = 1;
