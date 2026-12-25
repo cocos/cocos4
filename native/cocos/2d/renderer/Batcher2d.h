@@ -64,6 +64,11 @@ public:
     void setCanvasProxy(scene::SubModel* model, scene::RenderScene* content); // NOLINT(readability-convert-member-functions-to-static)
     static bool recordCanvas(const scene::SubModel* model, gfx::RenderPass* renderPass, gfx::CommandBuffer* commands, uint32_t subpass);
 #endif
+#if CC_USE_WORLD_UI_RT
+    gfx::DescriptorSetLayout* getWorldUISetLayout(scene::Pass* reference); // NOLINT(readability-convert-member-functions-to-static)
+    void bindWorldUIBuffers(scene::Pass* reference, gfx::DescriptorSet* descriptors, gfx::Buffer* globals, gfx::Buffer* view); // NOLINT(readability-convert-member-functions-to-static)
+    void drawWorldUIBatches(scene::RenderScene* content, scene::Pass* reference, gfx::RenderPass* renderPass, gfx::CommandBuffer* commands); // NOLINT(readability-convert-member-functions-to-static)
+#endif
 #if CC_USE_WORLD_UI
     void setRootRenderScene(Node* root, scene::RenderScene* scene);
 #endif

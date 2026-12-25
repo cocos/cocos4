@@ -230,6 +230,40 @@ bool Batcher2d::recordCanvas(const scene::SubModel *model, gfx::RenderPass *rend
 
 #endif
 
+#if CC_USE_WORLD_UI_RT
+gfx::DescriptorSetLayout* Batcher2d::getWorldUISetLayout(scene::Pass* reference) { // NOLINT(readability-convert-member-functions-to-static)
+    return reference->getPipelineLayout()->getSetLayouts()[pipeline::globalSet];
+}
+
+void Batcher2d::bindWorldUIBuffers(scene::Pass* reference, gfx::DescriptorSet* descriptors, gfx::Buffer* globals, gfx::Buffer* view) { // NOLINT(readability-convert-member-functions-to-static)
+    for (const auto& block : reference->getShaderVariant()->getBlocks()) {
+        if (block.set != pipeline::globalSet) continue;
+        if (block.name == "CCCamera") descriptors->bindBuffer(block.binding, view);
+        if (block.name == "CCGlobal") descriptors->bindBuffer(block.binding, globals);
+    }
+    descriptors->update();
+}
+
+void Batcher2d::drawWorldUIBatches(scene::RenderScene* content, scene::Pass* reference, gfx::RenderPass* renderPass, gfx::CommandBuffer* commands) { // NOLINT(readability-convert-member-functions-to-static)
+    for (auto* batch : content->getBatches()) {
+        if (!batch->getVisFlags()) continue;
+        auto* ia = batch->getInputAssembler();
+        const auto& passes = batch->getPasses();
+        const auto& shaders = batch->getShaders();
+        for (size_t i = 0; i < shaders.size(); ++i) {
+            const scene::Pass* pass = passes[i];
+            if (pass->getPhaseID() != reference->getPhaseID() || pass->getPhase() != reference->getPhase()) continue;
+            auto* pso = pipeline::PipelineStateManager::getOrCreatePipelineState(pass, shaders[i], ia, renderPass);
+            commands->bindPipelineState(pso);
+            commands->bindDescriptorSet(pipeline::materialSet, pass->getDescriptorSet());
+            commands->bindDescriptorSet(pipeline::localSet, batch->getDescriptorSet());
+            commands->bindInputAssembler(ia);
+            commands->draw(batch->getDrawInfo());
+        }
+    }
+}
+#endif
+
 #if CC_USE_WORLD_UI
 void Batcher2d::setRootRenderScene(Node* root, scene::RenderScene* scene) {
     if (scene) {
