@@ -23,6 +23,7 @@
 ****************************************************************************/
 
 #include "core/Root.h"
+#include <algorithm>
 #include "2d/renderer/Batcher2d.h"
 #include "application/ApplicationManager.h"
 #include "bindings/event/EventDispatcher.h"

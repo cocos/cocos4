@@ -68,6 +68,7 @@
 %ignore cc::RenderDrawInfo::getEnumDrawInfoType;
 %ignore cc::RenderDrawInfo::resetDrawInfo;
 
+%ignore cc::Batcher2d::recordCanvas;
 %ignore cc::Batcher2d::addVertDirtyRenderer;
 %ignore cc::Batcher2d::getMeshBuffer;
 %ignore cc::Batcher2d::getDevice;
@@ -187,6 +188,12 @@
 %import "core/assets/Asset.h"
 %import "core/assets/Material.h"
 %import "core/scene-graph/Node.h"
+#if CC_USE_WORLD_UI
+%import "scene/RenderScene.h"
+#endif
+#if CC_USE_WORLD_UI_DIRECT
+%import "scene/SubModel.h"
+#endif
 
 %import "2d/renderer/StencilManager.h"
 %import "math/Color.h"

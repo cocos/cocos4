@@ -23,6 +23,7 @@
 */
 
 import { cclegacy } from './core/global-exports';
+import { USE_WORLD_UI } from './2d/world-ui/feature';
 import { DataPoolManager } from './3d/skeletal-animation/data-pool-manager';
 import { Device, deviceManager } from './gfx';
 import { settings, Settings, warnID, Pool, macro, log, debug } from './core';
@@ -233,6 +234,8 @@ rootProto.onGlobalPipelineStateChanged = function() {
 
 const oldFrameMove = rootProto.frameMove;
 rootProto.frameMove = function (deltaTime: number) {
+    // UI updates have finished. Freeze the versions before native collection and BeforeCommit callbacks.
+    if (USE_WORLD_UI) this._batcher?.update();
     oldFrameMove.call(this, deltaTime, cclegacy.director.getTotalFrames());
 };
 
