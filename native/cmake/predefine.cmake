@@ -298,6 +298,9 @@ function(cc_gen_swig_files cfg_directory output_dir)
         -I${CMAKE_CURRENT_LIST_DIR}/cocos
         -o
     )
+    if(USE_WORLD_UI)
+        list(INSERT SWIG_ARGS 0 -DCC_USE_WORLD_UI=1 "-D${WORLD_UI_BACKEND_DEFINE}")
+    endif()
     file(GLOB cfg_files ${cfg_directory}/*.i)
 
     list(FILTER cfg_files EXCLUDE REGEX ".*template.*")
@@ -313,6 +316,12 @@ function(cc_gen_swig_files cfg_directory output_dir)
 
         cc_parse_cfg_include_files(${cfg} dep_files)
 
+        if(mod_name STREQUAL "2d")
+            # Makefile generators must also regenerate the bindings on a backend switch.
+            set(world_ui_stamp "${output_dir}/world-ui-binding-mode.txt")
+            file(GENERATE OUTPUT "${world_ui_stamp}" CONTENT "${USE_WORLD_UI}:${WORLD_UI_BACKEND_DEFINE}")
+            list(APPEND dep_files "${world_ui_stamp}")
+        endif()
         add_custom_command(
             OUTPUT
                 ${output_hfile}

@@ -86,6 +86,16 @@ gfx::DepthStencilState* StencilManager::getDepthStencilState(StencilStage stage,
         key = ((static_cast<uint32_t>(stage)) << 16) | (_maskStackSize);
     }
 
+#if CC_USE_WORLD_UI_DIRECT
+    if (_worldSpace) {
+        // Fullscreen stencil clear quads sit at z_ndc = 0 (window depth 0.5 in GL/GLES)
+        // and write only stencil bits, so they must bypass scene depth testing.
+        depthTest = stage != StencilStage::CLEAR && stage != StencilStage::CLEAR_INVERTED;
+        depthWrite = false;
+        depthFunc = gfx::ComparisonFunc::LESS_EQUAL;
+        key |= 0x80000000U;
+    }
+#endif
     auto iter = cacheMap->find(key);
     if (iter != cacheMap->end()) {
         return iter->second;

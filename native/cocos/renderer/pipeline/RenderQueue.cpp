@@ -22,8 +22,12 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#if CC_USE_WORLD_UI_DIRECT
+#include "2d/renderer/Batcher2d.h"
+#endif
 #include "RenderQueue.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 #include "PipelineSceneData.h"
@@ -90,6 +94,18 @@ bool RenderQueue::insertRenderPass(const RenderObject &renderObj, uint32_t subMo
 }
 
 void RenderQueue::sort() {
+#if CC_USE_WORLD_UI
+    if (_passDesc.isTransparent) {
+#if CC_PLATFORM != CC_PLATFORM_LINUX && CC_PLATFORM != CC_PLATFORM_QNX
+        std::stable_sort(_queue.begin(), _queue.end(), _passDesc.sortFunc);
+#else
+        std::stable_sort(_queue.begin(), _queue.end(), [this](const RenderPass &a, const RenderPass &b) -> bool {
+            return _passDesc.sortFunc(a, b);
+        });
+#endif
+        return;
+    }
+#endif
 #if CC_PLATFORM != CC_PLATFORM_LINUX && CC_PLATFORM != CC_PLATFORM_QNX
     std::sort(_queue.begin(), _queue.end(), _passDesc.sortFunc);
 #else
@@ -106,6 +122,9 @@ void RenderQueue::recordCommandBuffer(gfx::Device * /*device*/, scene::Camera *c
     auto *queryPool = _pipeline->getQueryPools()[0];
     for (auto &i : _queue) {
         const auto *subModel = i.subModel;
+#if CC_USE_WORLD_UI_DIRECT
+        if (_passDesc.isTransparent && Batcher2d::recordCanvas(subModel, renderPass, cmdBuff, subpassIndex)) continue;
+#endif
         if (enableOcclusionQuery) {
             cmdBuff->beginQuery(queryPool, subModel->getId());
         }
