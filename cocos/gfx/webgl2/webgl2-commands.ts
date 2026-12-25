@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { BYTEDANCE } from 'internal:constants';
 import { systemInfo } from 'pal/system-info';
 import {
     BufferUsageBit, ColorMask, CullMode, DynamicStateFlagBit, Filter, Format, TextureType, Type, FormatInfo,
@@ -2871,13 +2872,19 @@ export function WebGL2CmdFuncBlitTexture (
     regionIndices.sort((a, b): number => regions[a].srcSubres.mipLevel - regions[b].srcSubres.mipLevel);
 
     const { mask: srcMask, attachment: srcAttachment } = blitInfo(FormatInfos[src.format]);
-    const { mask: dstMask, attachment: dstAttachment } = blitInfo(FormatInfos[dst.format]);
+    const { attachment: dstAttachment } = blitInfo(FormatInfos[dst.format]);
+    const depthBlit = srcAttachment !== WebGLConstants.COLOR_ATTACHMENT0;
 
     if (cache.glReadFramebuffer !== srcFramebuffer) {
         gl.bindFramebuffer(WebGLConstants.READ_FRAMEBUFFER, srcFramebuffer);
         cache.glReadFramebuffer = srcFramebuffer;
     }
 
+    // The shared blit FBOs may still have color attachments with a different
+    // sample count or size. Keep depth blits isolated from color blits.
+    if (depthBlit) {
+        gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, WebGLConstants.COLOR_ATTACHMENT0, WebGLConstants.RENDERBUFFER, null);
+    }
     if (src.glTexture) {
         gl.framebufferTexture2D(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, src.glTarget, src.glTexture, srcMip);
     } else {
@@ -2895,6 +2902,9 @@ export function WebGL2CmdFuncBlitTexture (
     } else {
         if (cache.glFramebuffer !== dstFramebuffer) {
             bindDrawFramebuffer(gl, dstFramebuffer, cache);
+        }
+        if (depthBlit) {
+            gl.framebufferRenderbuffer(WebGLConstants.DRAW_FRAMEBUFFER, WebGLConstants.COLOR_ATTACHMENT0, WebGLConstants.RENDERBUFFER, null);
         }
         if (dst.glTexture) {
             gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, dstAttachment, dst.glTarget, dst.glTexture, dstMip);
@@ -2927,6 +2937,18 @@ export function WebGL2CmdFuncBlitTexture (
             srcMask,
             glFilter,
         );
+    }
+
+    if (depthBlit) {
+        gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, WebGLConstants.RENDERBUFFER, null);
+        if (!isSwapchain) {
+            gl.framebufferRenderbuffer(WebGLConstants.DRAW_FRAMEBUFFER, dstAttachment, WebGLConstants.RENDERBUFFER, null);
+        }
+    } else if (BYTEDANCE && src.samples > SampleCount.X1 && !isSwapchain && dst.glTexture) {
+        // On ByteDance, reusing the blit FBOs for depth can corrupt the
+        // resolved color. Detach both color attachments before reuse.
+        gl.framebufferTexture2D(WebGLConstants.DRAW_FRAMEBUFFER, dstAttachment, dst.glTarget, null, 0);
+        gl.framebufferRenderbuffer(WebGLConstants.READ_FRAMEBUFFER, srcAttachment, WebGLConstants.RENDERBUFFER, null);
     }
 
     // restore fbo state

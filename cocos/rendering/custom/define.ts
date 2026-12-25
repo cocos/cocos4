@@ -44,7 +44,7 @@ import {
 } from './types';
 import { Vec4, geometry, toRadian, cclegacy, RecyclePool } from '../../core';
 import { RenderWindow } from '../../render-scene/core/render-window';
-import { RasterPass, RenderData, RenderGraph } from './render-graph';
+import { RasterPass, RenderData, RenderGraph, ResourceGraph } from './render-graph';
 import { WebPipeline } from './web-pipeline';
 import { DescriptorSetData, LayoutGraphData } from './layout-graph';
 import { AABB } from '../../core/geometry';
@@ -926,10 +926,11 @@ export function processPassMG (pass: RasterPass): void {
     passOrders.push(pass);
 }
 
-export function genHashValue (pass: RasterPass): void {
+export function genHashValue (pass: RasterPass, resources: ResourceGraph, used: Set<string>): void {
     const hashCodeParts: string[] = [];
     const combineHashParts: string[] = [];
     for (const [name, raster] of pass.rasterViews) {
+        used.add(name);
         const commonParts = [
             hashCombineKey(name),
             hashCombineKey(raster.slotName),
@@ -941,7 +942,12 @@ export function genHashValue (pass: RasterPass): void {
             hashCombineKey(raster.shaderStageFlags),
         ];
 
+        // Within one graph the name identifies the attachment, but its format
+        // or sample count can change between frames when toggling HDR or MSAA.
+        const desc = resources.getDesc(resources.vertex(name));
         const extraParts = [
+            hashCombineKey(desc.format),
+            hashCombineKey(desc.sampleCount),
             hashCombineKey(raster.loadOp),
             hashCombineKey(raster.clearColor.x),
             hashCombineKey(raster.clearColor.y),
@@ -949,10 +955,9 @@ export function genHashValue (pass: RasterPass): void {
             hashCombineKey(raster.clearColor.w),
         ];
 
-        const fullHash = commonParts.concat(extraParts).join('');
         const combineHash = commonParts.join('');
 
-        hashCodeParts.push(fullHash);
+        hashCodeParts.push(combineHash, extraParts.join(''));
         combineHashParts.push(combineHash);
     }
 
@@ -960,6 +965,7 @@ export function genHashValue (pass: RasterPass): void {
     for (const v of subpassGraph.v()) {
         const resolvePairs = subpassGraph.getSubpass(v).resolvePairs;
         for (const resolve of resolvePairs) {
+            used.add(resolve.target);
             const commonParts = [
                 hashCombineKey(resolve.source),
                 hashCombineKey(resolve.target),

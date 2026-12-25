@@ -34,6 +34,7 @@ import intersect from '../../core/geometry/intersect';
 import { Sphere } from '../../core/geometry/sphere';
 import {
     AccessFlagBit,
+    API,
     Attribute,
     Buffer,
     BufferInfo,
@@ -49,6 +50,7 @@ import {
     deviceManager,
     DispatchInfo,
     Feature,
+    Filter,
     Format,
     Framebuffer,
     FramebufferInfo,
@@ -61,11 +63,13 @@ import {
     Rect,
     RenderPass,
     RenderPassInfo,
+    ResolveMode,
     SamplerInfo,
     StoreOp,
     SurfaceTransform,
     Swapchain,
     Texture,
+    TextureBlit,
     TextureInfo,
     TextureType,
     TextureUsageBit,
@@ -118,7 +122,7 @@ import {
     AccessType,
     AttachmentType,
     QueueHint,
-    ResolvePair,
+    ResolveFlags,
     ResourceDimension,
     ResourceFlags,
     ResourceResidency,
@@ -138,17 +142,11 @@ import {
 import { LightResource, SceneCulling } from './scene-culling';
 import { Pass, RenderScene } from '../../render-scene';
 import { recordCommand } from './web-pipeline-types';
+import type { WebPipeline } from './web-pipeline';
 import { SpotLight, SphereLight } from '../../render-scene/scene';
 
 class ResourceVisitor implements ResourceGraphVisitor {
-    name: string;
-    constructor (resName = '') {
-        this.name = resName;
-        if (context) {
-            const ppl = context.pipeline as any;
-            ppl.resourceUses.push(resName);
-        }
-    }
+    name = '';
     set resName (value: string) {
         this.name = value;
     }
@@ -756,12 +754,13 @@ class RenderPassLayoutInfo {
 const profilerViewport = new Viewport();
 const renderPassArea = new Rect();
 const resourceVisitor = new ResourceVisitor();
+const depthBlitRegions = [new TextureBlit()];
 class DeviceRenderPass implements RecordingInterface {
     protected _renderPass: RenderPass;
     protected _framebuffer!: Framebuffer;
     protected _clearColor: Color[] = [];
     protected _deviceQueues: Map<number, DeviceRenderQueue> = new Map();
-    protected _resolveTextures: Map<string, DeviceTexture> = new Map();
+    private _depthStencilResolve: Texture | null = null;
     protected _clearDepth = 1;
     protected _clearStencil = 0;
     protected _passID: number;
@@ -770,16 +769,6 @@ class DeviceRenderPass implements RecordingInterface {
     protected _layoutName: string;
     protected _viewport: Viewport | null = null;
     private _layout: RenderPassLayoutInfo | null = null;
-
-    private _traversalResolves (callback: (resolvePair: ResolvePair) => void): void {
-        const subpassGraph = this._rasterPass.subpassGraph;
-        for (const v of subpassGraph.v()) {
-            const resolvePairs = subpassGraph.getSubpass(v).resolvePairs;
-            for (const resolve of resolvePairs) {
-                callback(resolve);
-            }
-        }
-    }
 
     private _getOrCreateDeviceTex (resName: string): DeviceTexture {
         let resTex = context.deviceTextures.get(resName);
@@ -803,19 +792,25 @@ class DeviceRenderPass implements RecordingInterface {
     }
 
     private _applyResolve (srcName: string, srcTex: Texture | null): void {
-        if (!srcTex) {
+        if (!srcTex || srcTex.samples <= 1) {
             return;
         }
-        const resolvedTexes = this._resolveTextures;
-        // resolve msaa
-        this._traversalResolves((resolvePair: ResolvePair) => {
-            const resolvedTex = this._getOrCreateDeviceTex(resolvePair.target);
-            resolvedTexes.set(resolvePair.source, resolvedTex);
-        });
-        const currResolved = resolvedTexes.get(srcName);
-        if (currResolved) {
-            const gpuTex = (srcTex as any).gpuTexture;
-            gpuTex.resolveTex = (currResolved.getGPUTexture() as any).gpuTexture;
+        // Cached passes may reuse the same attachments with different resolve targets.
+        const gpuTex = (srcTex as any).gpuTexture;
+        if (gpuTex) gpuTex.resolveTex = null;
+        const subpassGraph = this._rasterPass.subpassGraph;
+        for (const v of subpassGraph.v()) {
+            for (const pair of subpassGraph.getSubpass(v).resolvePairs) {
+                if (pair.source !== srcName) continue;
+                const dst = this._getOrCreateDeviceTex(pair.target);
+                if (gpuTex && pair.resolveFlags === ResolveFlags.COLOR) {
+                    gpuTex.resolveTex = (dst.getGPUTexture() as any).gpuTexture;
+                } else if (context.device.gfxAPI === API.WEBGL2
+                    && pair.resolveFlags === (ResolveFlags.DEPTH | ResolveFlags.STENCIL)
+                    && pair.mode === ResolveMode.SAMPLE_ZERO && pair.mode1 === ResolveMode.SAMPLE_ZERO) {
+                    this._depthStencilResolve = dst.texture;
+                }
+            }
         }
     }
 
@@ -987,6 +982,15 @@ class DeviceRenderPass implements RecordingInterface {
         if (!this.passMergeInfo.needEndRP) return;
         const cmdBuff = context.commandBuffer;
         cmdBuff.endRenderPass();
+        // WebGL2 resolves color at endRenderPass. Packed depth/stencil requires
+        // a same-size NEAREST blit before the next pass can sample the result.
+        if (this._depthStencilResolve && this.framebuffer.depthStencilTexture) {
+            const depth = this.framebuffer.depthStencilTexture;
+            const { srcExtent, dstExtent } = depthBlitRegions[0];
+            srcExtent.width = dstExtent.width = depth.width;
+            srcExtent.height = dstExtent.height = depth.height;
+            cmdBuff.blitTexture(depth, this._depthStencilResolve, depthBlitRegions, Filter.POINT);
+        }
     }
     // record common buffer
     record (): void {
@@ -1026,6 +1030,7 @@ class DeviceRenderPass implements RecordingInterface {
     resetResource (id: number, pass: RasterPass): void {
         this._rasterID = id;
         this._rasterPass = pass;
+        this._depthStencilResolve = null;
         this._layoutName = context.renderGraph.getLayout(id);
         this._passID = cclegacy.rendering.getPassID(this._layoutName);
         this._deviceQueues.clear();
@@ -1676,46 +1681,28 @@ export class Executor {
     }
 
     private _removeDeviceResource (): void {
-        const pipeline: any = context.pipeline;
-        const resourceUses = pipeline.resourceUses;
-        const deletes: string[] = [];
-        const deviceTexs = context.deviceTextures;
-        for (const [name, dTex] of deviceTexs) {
-            const resId = context.resourceGraph.vertex(name);
-            const trait = context.resourceGraph.getTraits(resId);
-            if (!resourceUses.includes(name)) {
-                switch (trait.residency) {
-                case ResourceResidency.MANAGED:
-                    deletes.push(name);
-                    break;
-                default:
-                }
+        const used = (context.pipeline as WebPipeline).resourceUses;
+        for (const [name, resource] of context.deviceTextures) {
+            const residency = resource.trait!.residency;
+            if (residency !== ResourceResidency.MANAGED && residency !== ResourceResidency.MEMORYLESS) continue;
+
+            // Resize can change the dimensions but not the format or sample count.
+            const texture = resource.texture;
+            const desc = resource.description!;
+            if ((residency === ResourceResidency.MANAGED && !used.has(name))
+                || (texture && (texture.format !== desc.format || texture.samples !== desc.sampleCount))) {
+                resource.release();
+                context.deviceTextures.delete(name);
             }
-        }
-        for (const name of deletes) {
-            deviceTexs.get(name)!.release();
-            deviceTexs.delete(name);
         }
 
-        const deletesBuff: string[] = [];
-        const deviceBuffs = context.deviceBuffers;
-        for (const [name, dBuff] of deviceBuffs) {
-            const resId = context.resourceGraph.vertex(name);
-            const trait = context.resourceGraph.getTraits(resId);
-            if (!resourceUses.includes(name)) {
-                switch (trait.residency) {
-                case ResourceResidency.MANAGED:
-                    deletesBuff.push(name);
-                    break;
-                default:
-                }
+        const graph = context.resourceGraph;
+        for (const [name, buffer] of context.deviceBuffers) {
+            if (!used.has(name) && graph.getTraits(graph.vertex(name)).residency === ResourceResidency.MANAGED) {
+                buffer.release();
+                context.deviceBuffers.delete(name);
             }
         }
-        for (const name of deletesBuff) {
-            deviceBuffs.get(name)!.release();
-            deviceBuffs.delete(name);
-        }
-        resourceUses.length = 0;
     }
 
     execute (rg: RenderGraph): void {
@@ -1871,13 +1858,10 @@ class PreRenderVisitor extends BaseRenderVisitor implements RenderGraphVisitor {
             this.currQueue = deviceQueue;
             this.currPass!.addQueue(deviceQueue);
         }
-        const layoutName = this.rg.getLayout(this.queueID);
-        if (layoutName) {
-            const layoutGraph = context.layoutGraph;
-            if (this.currPass!.renderLayout) {
-                const layoutId = layoutGraph.locateChild(this.currPass!.renderLayout.layoutID, layoutName);
-                this.currQueue.layoutID = layoutId;
-            }
+        // The cached attachment layout may still belong to a previous pass.
+        // Queue initialization already resolved the phase against the current pass ID.
+        if (this.rg.getLayout(this.queueID) && this.currPass!.renderLayout && deviceQueue.phaseID !== 0xFFFFFFFF) {
+            deviceQueue.layoutID = deviceQueue.phaseID;
         }
         this.currQueue.preRecord();
     }

@@ -1390,6 +1390,14 @@ module.exports = link(mixin({
         aoSaturation: 'The saturation of ambient occlusion, the higher the value, the darker.',
         needBlur: 'Turn on for a softer effect with less noise, but it consumes some performance.',
     },
+    ssr: {
+        enable: 'Enable screen space reflections on surfaces using the opaque-ssr technique of the built-in standard material.',
+        quality: 'Low, Medium and High trace up to 12, 24 and 48 steps per ray. More steps help capture fine details at a higher GPU cost.',
+        intensity: 'Controls how much screen space reflections replace environment reflections. Set to zero to skip SSR.',
+        maxRoughness: 'Reflections start fading at half this roughness. Surfaces at or above this roughness skip tracing.',
+        maxDistance: 'Maximum ray length from the reflecting surface in scene units. Longer rays can miss small objects at the same step count.',
+        thickness: 'Base depth tolerance in scene units. Short rays and widely spaced samples use a larger tolerance to reduce gaps. High values can cause false reflections.',
+    },
     bloom: {
         enableAlphaMask: 'Transparent channel flag bit, if you turn on this function, please also reduce the object material intrinsic color a channel output, a value of less than 1 object will not have a flood light',
         useHdrIlluminance: 'To use scene HDR brightness to filter flooded areas, both HDR mode and the CC_USE_FLOAT_OUTPUT macro must be enabled.',

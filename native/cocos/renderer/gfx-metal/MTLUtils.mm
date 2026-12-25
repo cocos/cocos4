@@ -356,8 +356,8 @@ MTLStoreAction mu::toMTLStoreAction(StoreOp op) {
 
 MTLStoreAction mu::toMTLMSAAStoreAction(StoreOp op) {
     switch (op) {
-        case StoreOp::STORE: return MTLStoreActionMultisampleResolve;
-        case StoreOp::DISCARD: return MTLStoreActionStoreAndMultisampleResolve;
+        case StoreOp::STORE: return MTLStoreActionStoreAndMultisampleResolve;
+        case StoreOp::DISCARD: return MTLStoreActionMultisampleResolve;
         default: return MTLStoreActionUnknown;
     }
 }
