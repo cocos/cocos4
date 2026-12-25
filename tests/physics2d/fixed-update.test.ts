@@ -1,5 +1,6 @@
 import { Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
+import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
 import { Component, Node, Scene } from '../../cocos/scene-graph';
 import '../../exports/physics-2d-builtin';
@@ -14,7 +15,7 @@ let node: Node;
 
 beforeAll(async () => {
     game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
-    await waitForBox2dWasmInstantiation();
+    await Promise.all([waitForBox2dWasmInstantiation(), waitForBox2D3()]);
     PhysicsSystem2D.constructAndRegister();
     system = PhysicsSystem2D.instance;
 });
@@ -36,7 +37,7 @@ function setup (backend = 'box2d'): void {
 
 afterEach(() => { jest.restoreAllMocks(); });
 
-test.each(['builtin', 'box2d', 'box2d-wasm'])('%s does not schedule existing fixedUpdate helpers', (backend) => {
+test.each(['builtin', 'box2d', 'box2d-wasm', 'box2d-v3'])('%s does not schedule existing fixedUpdate helpers', (backend) => {
     setup(backend);
     const calls: string[] = [];
     class LegacyController extends Component {
@@ -106,7 +107,7 @@ test.each(['builtin', 'box2d', 'box2d-wasm'])('%s invokes fixedUpdate once immed
     expect(calls).toEqual(['update', 'late', ...pair]);
 });
 
-test.each(['box2d', 'box2d-wasm'])('%s applies each velocity to the corresponding substep', (backend) => {
+test.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s applies each velocity to the corresponding substep', (backend) => {
     setup(backend);
     const body = node.addComponent(RigidBody2D);
     let speed = 0;
@@ -118,7 +119,7 @@ test.each(['box2d', 'box2d-wasm'])('%s applies each velocity to the correspondin
     expect(node.worldPosition.x).toBeCloseTo((1 + 2) * dt * PHYSICS_2D_PTM_RATIO);
 });
 
-test.each(['box2d', 'box2d-wasm'])('%s can spawn a moving body before the first step', (backend) => {
+test.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s can spawn a moving body before the first step', (backend) => {
     setup(backend);
     const stepping: boolean[] = [];
     class Spawner extends PhysicsComponent2D {
@@ -226,4 +227,29 @@ test('respects script execution order and drops callbacks when changing scenes',
     director.runSceneImmediate(new Scene('next'));
     director.tick(2 * dt);
     expect(calls).toHaveLength(6);
+});
+
+test.each([1, 4, 8])('v3 calls fixedUpdate once per automatic tick with %i internal solver substeps', (substeps) => {
+    setup('box2d-v3');
+    system.configureSolver({ solverSubStepCount: substeps });
+    const calls: string[] = [];
+    class Probe extends PhysicsComponent2D {
+        protected fixedUpdate (delta: number): void {
+            expect(system.stepping).toBe(false);
+            expect(delta).toBe(dt);
+            calls.push('fixed');
+        }
+    }
+    node.addComponent(Probe);
+    const world = system.physicsWorld;
+    const step = world.step.bind(world);
+    jest.spyOn(world, 'step').mockImplementation((delta) => {
+        calls.push('step');
+        step(delta);
+    });
+    director.tick(2 * dt);
+    expect(calls).toEqual(['fixed', 'step', 'fixed', 'step']);
+    calls.length = 0;
+    system.step(dt);
+    expect(calls).toEqual(['step']);
 });

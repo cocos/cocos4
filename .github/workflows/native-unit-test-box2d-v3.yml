@@ -1,0 +1,92 @@
+name: <Native> Box2D v3 Unit Tests
+
+on:
+  pull_request:
+    paths:
+      # v3 backend, public entry points and dedicated tests
+      - 'cocos/physics-2d/box2d-v3/**/*.ts'
+      - 'cocos/physics-2d/framework/box2d-v3-*.ts'
+      - 'cocos/physics-2d/framework/components/colliders/capsule-collider-2d*.ts'
+      - 'cocos/physics-2d/spec/i-box2d-v3.ts'
+      - 'exports/physics-2d-box2d-v3.ts'
+      - 'tests/physics2d/box2d-v3*.test.ts*'
+      - 'tests/physics2d/capsule.test.ts'
+      - 'tests/physics2d/impact-api.test.ts'
+      - 'tests/physics2d/surface-material.test.ts'
+      # Native bridge, JSB registration and the CocosTest entry point
+      - 'native/cocos/bindings/manual/box2d-v3/**/*.c*'
+      - 'native/cocos/bindings/manual/box2d-v3/**/*.h'
+      - 'native/cocos/bindings/manual/box2d-v3/CMakeLists.txt'
+      - 'native/cocos/bindings/manual/jsb_box2d_v3.*'
+      - 'native/cocos/bindings/manual/jsb_module_register.*'
+      - 'native/cocos/bindings/jswrapper/*.h'
+      - 'native/cocos/bindings/jswrapper/*.cpp'
+      - 'native/cocos/bindings/jswrapper/v8/*.h'
+      - 'native/cocos/bindings/jswrapper/v8/*.cpp'
+      - 'native/tests/unit-test/src/box2d_v3*.cpp'
+      - 'native/tests/unit-test/src/main.cpp'
+      # CMake inputs used by the macOS tests and the external Box2D source version
+      - 'native/CMakeLists.txt'
+      - 'native/cmake/predefine.cmake'
+      - 'native/tests/unit-test/CMakeLists.txt*'
+      - 'native/tests/unit-test/src/CMakeLists.txt'
+      - 'templates/cmake/common.cmake'
+      - 'templates/cmake/apple.cmake'
+      - 'native/external-config.json'
+      - '.github/workflows/get-native-external-version.js'
+      - '.github/workflows/native-unit-test-box2d-v3.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  box2d-v3:
+    name: Run on macOS (Box2D v3)
+    if: (! contains(github.event.pull_request.body, '[X] does not change any runtime related code or build configuration'))
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lukka/get-cmake@latest
+        with:
+          cmakeVersion: 3.28.3
+          useLocalCache: false
+          useCloudCache: false
+
+      - name: Download external libraries
+        shell: bash
+        run: |
+          version=$(node ../.github/workflows/get-native-external-version.js)
+          git clone --branch "$version" --depth 1 https://github.com/cocos/cocos-engine-external external
+
+      - name: Run Unit Tests
+        shell: bash
+        run: |
+          cmake -B tests/unit-test/build -S tests/unit-test -GXcode \
+            -DUSE_BOX2D_V3=ON -DUSE_BOX2D_JSB=OFF
+          cd tests/unit-test/build
+          xcodebuild -project CocosTest.xcodeproj -scheme CocosTest -jobs "$(sysctl -n hw.ncpu)" \
+            -arch arm64 -configuration Release build CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+          ./src/Release/CocosTest --gtest_output=xml:results.xml
+
+      # A successful run can still omit every v3 test if the feature guard is off.
+      - name: Verify Box2D v3 tests ran
+        shell: python3 {0}
+        run: |
+          import xml.etree.ElementTree as ET
+
+          expected = {"ShapeCastThroughJSB", "CleansUpWorldsOnRestart", "ReportsBreakInOverflowSolver"}
+          report = ET.parse("tests/unit-test/build/results.xml")
+          completed = {
+              test.get("name") for test in report.iter("testcase")
+              if test.get("classname") == "Box2DV3" and test.get("result") == "completed"
+          }
+          missing = expected - completed
+          if missing:
+              raise SystemExit("Missing or skipped Box2DV3 tests: " + ", ".join(sorted(missing)))

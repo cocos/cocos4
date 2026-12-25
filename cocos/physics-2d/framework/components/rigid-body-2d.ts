@@ -23,12 +23,14 @@
 */
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
+import type { IBox2D3Body } from '../../spec/i-box2d-v3';
 import { IRigidBody2D } from '../../spec/i-rigid-body';
 import { _decorator, Vec2, IVec2Like, CCBoolean, CCFloat, isValid, js } from '../../../core';
 import { ERigidBody2DType } from '../physics-types';
 import { createRigidBody } from '../physics-selector';
 import { PhysicsGroup } from '../../../physics/framework/physics-enum';
-import { Component } from '../../../scene-graph';
+import { Box2D3BodyBase } from '../box2d-v3-options';
+import { HAS_BOX2D_V3 } from '../box2d-v3-support';
 import { help, serializable, tooltip } from '../../../core/data/decorators';
 import type { Collider2D } from './colliders/collider-2d';
 
@@ -37,7 +39,7 @@ const { type, menu, ccclass } = _decorator;
 @ccclass('cc.RigidBody2D')
 @help('i18n:cc.RigidBody2D')
 @menu('Physics2D/RigidBody2D')
-export class RigidBody2D extends Component {
+export class RigidBody2D extends Box2D3BodyBase {
     /**
      * @en
      * Gets or sets the group of the rigid body.
@@ -589,6 +591,10 @@ export class RigidBody2D extends Component {
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
             this._body = createRigidBody();
+            if (HAS_BOX2D_V3 && (this._box2dV3.lockPositionX || this._box2dV3.lockPositionY)
+                && !(this._body as IBox2D3Body).setTranslationLocks) {
+                throw new Error('RigidBody2D translation locks require the Box2D v3 backend.');
+            }
             this._body.initialize(this);
             this._attachedColliders?.forEach((collider) => collider.apply());
         }

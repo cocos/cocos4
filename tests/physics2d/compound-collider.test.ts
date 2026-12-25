@@ -1,5 +1,7 @@
+import { Box2D3 } from '../../exports/physics-2d-box2d-v3';
 import { Rect, Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
+import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { instantiate } from '../../cocos/serialization';
@@ -7,7 +9,7 @@ import '../../exports/physics-2d-builtin';
 import '../../exports/physics-2d-box2d';
 import '../../exports/physics-2d-box2d-wasm';
 import {
-    BoxCollider2D, CircleCollider2D, Contact2DType, ERaycast2DType, ERigidBody2DType, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D,
+    BoxCollider2D, CapsuleCollider2D, CircleCollider2D, Contact2DType, ERaycast2DType, ERigidBody2DType, PHYSICS_2D_PTM_RATIO, PhysicsSystem2D,
     PolygonCollider2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
 
@@ -42,11 +44,11 @@ function expectPoint (actual: Readonly<Vec2>, x: number, y: number): void {
 
 beforeAll(async () => {
     game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
-    await waitForBox2dWasmInstantiation();
+    await Promise.all([waitForBox2dWasmInstantiation(), waitForBox2D3()]);
     PhysicsSystem2D.constructAndRegister();
 });
 
-describe.each(['box2d', 'box2d-wasm'])('%s compound colliders', (backend) => {
+describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s compound colliders', (backend) => {
     beforeEach(() => setup(backend));
 
     test('a rotated and scaled child box, a sibling circle and a polygon share one moving body', () => {
@@ -257,6 +259,22 @@ describe.each(['box2d', 'box2d-wasm'])('%s compound colliders', (backend) => {
         expect(pendingBody.getMass()).toBeCloseTo(Math.PI * 144 / 1024, 4);
     });
 
+    test('invalid unapplied surface data leaves the live attachment intact and does not block owner destruction', () => {
+        const owner = addNode(0, 0).addComponent(RigidBody2D);
+        const next = addNode(120, 0).addComponent(RigidBody2D);
+        const part = addNode(24, 0).addComponent(BoxCollider2D);
+        part.attachedRigidBody = owner;
+        Box2D3.collider(part).rollingResistance = -1;
+
+        expect(() => { part.attachedRigidBody = next; }).toThrow();
+        expect(part.attachedRigidBody === owner).toBe(true);
+        expect(system.testPoint(new Vec2(24, 0)).includes(part)).toBe(true);
+        owner.destroy();
+        advance(2);
+        expect(part.body).toBeNull();
+        expect(system.testPoint(new Vec2(24, 0)).includes(part)).toBe(false);
+    });
+
     test('compounds still report the original collider and defer a rebind requested inside a manual contact callback', () => {
         const first = addNode(0, 24).addComponent(RigidBody2D);
         first.enabledContactListener = true;
@@ -278,7 +296,7 @@ describe.each(['box2d', 'box2d-wasm'])('%s compound colliders', (backend) => {
         const ends: string[] = [];
         part.on(Contact2DType.BEGIN_CONTACT, (self: BoxCollider2D, other: BoxCollider2D) => {
             expect(self === part && supports.includes(other)).toBe(true);
-            expect(system.stepping).toBe(false);
+            expect(system.stepping).toBe(backend === 'box2d-v3');
             if (!begins.length) {
                 part.attachedRigidBody = second;
                 part.apply();
@@ -394,6 +412,22 @@ test('the serialized attachment of an instantiated compound refers to its cloned
     const collider = clone.children[0].getComponent(BoxCollider2D)!;
     expect(collider.attachedRigidBody === clone.getComponent(RigidBody2D)).toBe(true);
     expect(collider.attachedRigidBody === original).toBe(false);
+});
+
+test('v3 capsule fixtures also translate and rotate with a body on a different node', () => {
+    setup('box2d-v3');
+    const body = addNode(0, 0).addComponent(RigidBody2D);
+    const node = addNode(32, 0);
+    node.angle = 90;
+    const capsule = node.addComponent(CapsuleCollider2D);
+    capsule.height = 40;
+    capsule.radius = 6;
+    capsule.attachedRigidBody = body;
+    expect(system.testPoint(new Vec2(48, 0)).includes(capsule)).toBe(true);
+    body.node.angle = 90;
+    advance(2);
+    expect(system.testPoint(new Vec2(0, 48)).includes(capsule)).toBe(true);
+    expect(system.testPoint(new Vec2(48, 0)).includes(capsule)).toBe(false);
 });
 
 test('Builtin rejects an explicit compound owner', () => {

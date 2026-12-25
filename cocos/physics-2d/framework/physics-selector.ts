@@ -28,12 +28,13 @@ import { IRigidBody2D } from '../spec/i-rigid-body';
 import { IBoxShape, ICircleShape, IPolygonShape, IBaseShape } from '../spec/i-physics-shape';
 import { IPhysicsWorld } from '../spec/i-physics-world';
 import { debug, errorID, log } from '../../core';
+import { HAS_BOX2D_V3 } from './box2d-v3-support';
 import { ECollider2DType, EJoint2DType  } from './physics-types';
 import { IJoint2D, IDistanceJoint, ISpringJoint, IFixedJoint, IMouseJoint,
     IRelativeJoint, ISliderJoint, IWheelJoint, IHingeJoint } from '../spec/i-physics-joint';
 
 // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
-export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm'| string;
+export type IPhysicsEngineId = 'builtin' | 'box2d' | 'box2d-wasm' | 'box2d-v3' | string;
 
 interface IPhysicsWrapperObject {
     PhysicsWorld: any,
@@ -54,6 +55,13 @@ interface IPhysicsWrapperObject {
 }
 
 interface IPhysicsBackend { [key: string]: IPhysicsWrapperObject; }
+
+let initializeV3World: ((world: IPhysicsWorld) => void) | undefined;
+
+/** @engineInternal */
+export function setV3WorldInitializer (initialize: typeof initializeV3World): void {
+    initializeV3World = initialize;
+}
 
 export interface IPhysicsSelector {
     /**
@@ -90,18 +98,16 @@ export interface IPhysicsSelector {
 
     /**
      * @en
-     * To register the backend, the system will use the last backend registered before initialization,
-     * and the registration after that needs to be switched manually.
-     * @zh
-     * 注册后端，系统将使用在初始化前注册的最后一个后端，此后注册的需要手动切换。
+     * Register a backend. The last legacy backend registered before initialization takes precedence.
+     * @zh 注册后端。系统优先使用初始化前最后注册的传统后端。
      */
     register: (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject) => void,
 
     /**
-     * @en
-     * Switch to the physics backend corresponding to the id in the registry.
-     * @zh
-     * 切换为注册表里对应 id 的物理后端。
+     * @en Recreate the world with a registered backend after releasing the previous scene's physics components.
+     * Choose Box2D v2 or v3 in Feature Cropping. A game cannot switch between these versions at runtime.
+     * @zh 释放旧场景的物理组件之后，使用已注册的后端重建物理世界。
+     * 请在功能裁剪中选择 Box2D v2 或 v3，游戏运行时不能切换这两个版本。
      */
     switchTo: (id: IPhysicsEngineId) => void,
 
@@ -109,10 +115,19 @@ export interface IPhysicsSelector {
     [x: string]: any,
 }
 
+function checkBackendSelection (id: IPhysicsEngineId): void {
+    // The editor and source-level tests may inspect more than one implementation.
+    if (!EDITOR && !TEST && selector.id && id !== selector.id && (id === 'box2d-v3' || selector.id === 'box2d-v3')) {
+        throw new Error('Select Box2D v3 in Feature Cropping. Switching to or from v3 at runtime is unsupported.');
+    }
+}
+
 function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
+    checkBackendSelection(id);
     if (!EDITOR && !TEST) debug(`[PHYSICS2D]: register ${id}.`);
     selector.backend[id] = wrapper;
-    if (!selector.physicsWorld || selector.id === id) {
+    const selectableAtStartup = !selector.physicsWorld && (id !== 'box2d-v3' || !selector.id);
+    if (selectableAtStartup || selector.id === id) {
         const mutableSelector = selector as Mutable<IPhysicsSelector>;
         mutableSelector.id = id;
         mutableSelector.wrapper = wrapper;
@@ -120,18 +135,41 @@ function register (id: IPhysicsEngineId, wrapper: IPhysicsWrapperObject): void {
 }
 
 function switchTo (id: IPhysicsEngineId): void {
-    //if (!selector.runInEditor) return;
+    checkBackendSelection(id);
     const mutableSelector = selector as Mutable<IPhysicsSelector>;
-    if (selector.physicsWorld && id !== selector.id && selector.backend[id] != null) {
-        //selector.physicsWorld.destroy();//todo
-        if (!TEST) debug(`[PHYSICS2D]: switch from ${selector.id} to ${id}.`);
+    const previousWorld = selector.physicsWorld;
+    const previousId = selector.id;
+    const previousWrapper = selector.wrapper;
+    const nextWrapper = previousWorld && id !== previousId ? selector.backend[id] : undefined;
+    if (nextWrapper) {
+        if (!TEST) debug(`[PHYSICS2D]: switch from ${previousId} to ${id}.`);
+        // Legacy factories consult the selector during construction.
         mutableSelector.id = id;
-        mutableSelector.wrapper = selector.backend[id];
-        mutableSelector.physicsWorld = createPhysicsWorld();
-    } else {
-        if (!EDITOR && !TEST) debug(`[PHYSICS2D]: using ${mutableSelector.id}.`);
-        mutableSelector.physicsWorld = createPhysicsWorld();
+        mutableSelector.wrapper = nextWrapper;
+    } else if (!EDITOR && !TEST) {
+        debug(`[PHYSICS2D]: using ${previousId}.`);
     }
+    let nextWorld: IPhysicsWorld | undefined;
+    try {
+        nextWorld = createPhysicsWorld();
+        if (HAS_BOX2D_V3 && previousWorld && selector.id === 'box2d-v3') initializeV3World?.(nextWorld);
+    } catch (error) {
+        const failedV3 = selector.id === 'box2d-v3';
+        mutableSelector.id = previousId;
+        mutableSelector.wrapper = previousWrapper;
+        if (HAS_BOX2D_V3 && failedV3) destroyV3World(nextWorld);
+        throw error;
+    }
+    if (HAS_BOX2D_V3 && previousId === 'box2d-v3') destroyV3World(previousWorld);
+    mutableSelector.physicsWorld = nextWorld;
+    // Only the editor and comparison tests can load v3 alongside another backend.
+    if ((TEST || EDITOR) && nextWrapper && (previousId === 'box2d-v3' || id === 'box2d-v3')) {
+        CREATE_JOINT_PROXY.INITED = false;
+    }
+}
+
+function destroyV3World (world: IPhysicsWorld | null | undefined): void {
+    (world as (IPhysicsWorld & { destroy?(): void }) | null | undefined)?.destroy?.();
 }
 
 /**
@@ -177,8 +215,9 @@ export function checkPhysicsModule (obj: any): boolean {
 }
 
 export function createPhysicsWorld (): IPhysicsWorld {
-    if (DEBUG && checkPhysicsModule(selector.wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
-    return new selector.wrapper.PhysicsWorld();
+    const { wrapper } = selector;
+    if (DEBUG && checkPhysicsModule(wrapper.PhysicsWorld)) { return ENTIRE_WORLD; }
+    return new wrapper.PhysicsWorld();
 }
 
 const EntireBody: IRigidBody2D = {
@@ -244,6 +283,9 @@ export function createRigidBody (): IRigidBody2D {
 }
 
 // shapes
+// Backend-specific shapes must not extend the shared ECollider2DType in cc.d.ts.
+export const createShapeKey = /* @__PURE__ */ Symbol('createPhysicsShape2D');
+
 const CREATE_COLLIDER_PROXY = { INITED: false };
 
 interface IEntireShape extends IBoxShape, ICircleShape, IPolygonShape { }
