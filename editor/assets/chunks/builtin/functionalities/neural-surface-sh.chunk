@@ -1,0 +1,409 @@
+// Layout shared with UBONeuralSurfaceSH (4 × 4 points, seven vec4 values per point).
+#pragma builtin(local)
+layout(set = 2, binding = 16) uniform CCNeuralSurfaceSH {
+    highp vec4 cc_neural_surface_u;
+    highp vec4 cc_neural_surface_v;
+    highp vec4 cc_neural_surface_sh[112];
+    highp vec4 cc_neural_surface_info;
+    highp vec4 cc_neural_surface_blockers[32];
+    highp vec4 cc_neural_surface_diffuse[16];
+    highp vec4 cc_neural_surface_probe_indices[16];
+    highp vec4 cc_neural_surface_probe_weights[16];
+    highp vec4 cc_neural_surface_probe_sh[336];
+    highp uvec4 cc_neural_surface_probe_masks[384];
+    highp vec4 cc_neural_surface_box_w;
+};
+
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+// Keep the declaration on separate lines so the native GLSL4 binding scanner skips this WebGL2-only block.
+#pragma builtin(local)
+layout(set = 2, binding = 18) uniform
+CCNeuralVolumeSH {
+    highp vec4 cc_neural_volume_probe_sh[896];
+};
+
+// Shared with packSharedPlaneCells and UBONeuralVolumeSH.MAX_PROBES.
+const int SHARED_CELL_DONORS = 16;
+const int SHARED_CELL_IDS = 144;
+const int SHARED_CELL_COUNTS = 180;
+const int SHARED_BLOCKER_COUNTS = 183;
+const int SHARED_BLOCKER_IDS = 186;
+const int SHARED_VOLUME_PROBES = 128;
+#endif
+
+struct CCNeuralSurfaceCell {
+    ivec4 offsets;
+    highp vec4 weights;
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+    int planeCell;
+    highp vec2 uv;
+#else
+    bool filtered;
+    ivec4 probeOffsets[4];
+    highp vec4 probeWeights[4];
+#endif
+};
+
+#if CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+struct CCNeuralSurfaceBands {
+    highp vec4 linearR;
+    highp vec4 linearG;
+    highp vec4 linearB;
+    highp vec4 quadraticR;
+    highp vec4 quadraticG;
+    highp vec4 quadraticB;
+    highp vec4 quadraticA;
+};
+#endif
+
+highp float SHSurfaceCross(highp vec2 a, highp vec2 b)
+{
+    return a.x * b.y - a.y * b.x;
+}
+
+bool SHSurfaceCrossesBlocker(highp vec2 receiver, highp vec2 samplePoint, highp vec4 blocker, inout bool crossed)
+{
+    highp vec2 direction = samplePoint - receiver;
+    highp vec2 edge = blocker.zw - blocker.xy;
+    highp float determinant = SHSurfaceCross(direction, edge);
+    if (abs(determinant) < 1e-8) return false;
+    highp vec2 relative = blocker.xy - receiver;
+    highp float t = SHSurfaceCross(relative, edge) / determinant;
+    highp float s = SHSurfaceCross(relative, direction) / determinant;
+    // A donor on an interior wall has no unambiguous side. Match reachesCoarseSample.
+    if (t <= 1e-5 || t > 1.00001 || s < -1e-5 || s > 1.00001) return false;
+    crossed = crossed || t < 0.99999;
+    return true;
+}
+
+// A 1-bit mask cannot describe sub-texel edges. Filter a 3x3 neighbourhood
+// with [1,2,1] before bilinear reconstruction, using four packed rows.
+// Keep the original geometric cut-off so light never crosses a blocked edge.
+struct CCNeuralMaskFilter {
+    ivec4 rows;
+    ivec4 words;
+    highp uvec4 bits;
+    highp vec2 fraction;
+    highp vec4 wx;
+    highp vec4 wy;
+    bool wide;
+};
+
+highp vec4 SHSurfaceMaskWeights(highp float t)
+{
+    return vec4(1.0 - t, 2.0 - t, 1.0 + t, t) * 0.25;
+}
+
+CCNeuralMaskFilter SHSurfaceMaskFilter(highp vec2 uv)
+{
+    CCNeuralMaskFilter kernel;
+    kernel.wide = cc_neural_surface_info.w == 64.0;
+    int resolution = kernel.wide ? 64 : 32;
+    highp vec2 position = uv * float(resolution) - 0.5;
+    ivec2 base = ivec2(floor(position));
+    ivec4 offsets = ivec4(-1, 0, 1, 2);
+    ivec4 last = ivec4(resolution - 1);
+    ivec4 columns = clamp(ivec4(base.x) + offsets, ivec4(0), last);
+    kernel.rows = clamp(ivec4(base.y) + offsets, ivec4(0), last);
+    kernel.bits = uvec4(1u) << uvec4(columns % 32);
+    kernel.words = columns / 32;
+    kernel.fraction = fract(position);
+    kernel.wx = SHSurfaceMaskWeights(kernel.fraction.x);
+    kernel.wy = SHSurfaceMaskWeights(kernel.fraction.y);
+    return kernel;
+}
+
+highp vec4 SHSurfaceMaskRow(int start, int row, CCNeuralMaskFilter kernel)
+{
+    highp uvec4 words;
+    if (kernel.wide) {
+        highp uvec4 rows = cc_neural_surface_probe_masks[start + row / 2];
+        highp uvec2 pair = row % 2 == 0 ? rows.xy : rows.zw;
+        words = uvec4(pair[kernel.words.x], pair[kernel.words.y], pair[kernel.words.z], pair[kernel.words.w]);
+    } else {
+        highp uvec4 rows = cc_neural_surface_probe_masks[start + row / 4];
+        words = uvec4(rows[row % 4]);
+    }
+    return vec4(equal(words & kernel.bits, uvec4(0u)));
+}
+
+highp float SHSurfaceProbeVisibility(int probeSlot, CCNeuralMaskFilter kernel)
+{
+    int start = probeSlot * (kernel.wide ? 32 : 8);
+    highp vec4 lower = SHSurfaceMaskRow(start, kernel.rows.y, kernel);
+    highp vec4 upper = SHSurfaceMaskRow(start, kernel.rows.z, kernel);
+    highp vec2 visible = mix(lower.yz, upper.yz, kernel.fraction.y);
+    highp float raw = mix(visible.x, visible.y, kernel.fraction.x);
+    if (raw <= 0.5) return 0.0;
+    highp vec4 first = SHSurfaceMaskRow(start, kernel.rows.x, kernel);
+    highp vec4 last = SHSurfaceMaskRow(start, kernel.rows.w, kernel);
+    highp vec4 horizontal = vec4(dot(kernel.wx, first), dot(kernel.wx, lower), dot(kernel.wx, upper), dot(kernel.wx, last));
+    highp float coverage = dot(kernel.wy, horizontal);
+    return smoothstep(0.5, 1.0, min(raw, coverage));
+}
+
+
+CCNeuralSurfaceCell SHNeuralSurfaceCell(highp vec3 worldPosition)
+{
+    highp vec4 point = vec4(worldPosition, 1.0);
+    highp vec2 projected = vec2(dot(cc_neural_surface_u, point), dot(cc_neural_surface_v, point));
+    CCNeuralSurfaceCell cell;
+#if !CC_USE_SHARED_NEURAL_SURFACE_SH
+    cell.filtered = false;
+#endif
+    if (cc_neural_surface_info.z > 0.0) {
+        highp vec3 local = vec3(projected, dot(cc_neural_surface_box_w, point)) - vec3(0.5);
+        highp vec3 extent = abs(local);
+        int axis = extent.x >= extent.y && extent.x >= extent.z ? 0 : (extent.y >= extent.z ? 1 : 2);
+        int side = local[axis] >= 0.0 ? 1 : 0;
+        cell.offsets = ivec4((axis * 2 + side) * 7);
+        cell.weights = vec4(1.0, 0.0, 0.0, 0.0);
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+        cell.planeCell = -1;
+        cell.uv = vec2(0.0);
+#endif
+        return cell;
+    }
+    highp vec2 uv = clamp(projected, 0.0, 1.0);
+    highp vec2 position = uv * 3.0;
+    ivec2 base = min(ivec2(position), ivec2(2));
+    int start = (base.x + base.y * 4) * 7;
+    cell.offsets = ivec4(start, start + 7, start + 28, start + 35);
+    highp vec2 fraction = position - vec2(base);
+    highp vec2 remainder = vec2(1.0) - fraction;
+    cell.weights = vec4(remainder.x * remainder.y, fraction.x * remainder.y, remainder.x * fraction.y, fraction.x * fraction.y);
+    int blockerCount = int(cc_neural_surface_info.x);
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+    int gridIndex = base.x + base.y * 3;
+    int packedCount = int(cc_neural_surface_probe_sh[SHARED_BLOCKER_COUNTS + gridIndex / 4][gridIndex % 4]);
+    if (packedCount > 0) blockerCount = min(blockerCount, packedCount - 1);
+#endif
+    if (blockerCount > 0) {
+        bool crossed = false;
+        highp vec2 corner = vec2(base) / 3.0;
+        highp vec2 stepSize = vec2(1.0 / 3.0);
+        for (int i = 0; i < blockerCount; ++i) {
+            int blockerIndex = i;
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+            if (packedCount > 0) {
+                blockerIndex = int(cc_neural_surface_probe_sh[SHARED_BLOCKER_IDS + gridIndex * 8 + i / 4][i % 4]);
+            }
+#endif
+            highp vec4 blocker = cc_neural_surface_blockers[blockerIndex];
+            if (any(greaterThan(min(blocker.xy, blocker.zw), corner + stepSize + 1e-5))
+                || any(lessThan(max(blocker.xy, blocker.zw), corner - 1e-5))) continue;
+            if (cell.weights.x > 0.0 && SHSurfaceCrossesBlocker(uv, corner, blocker, crossed)) cell.weights.x = 0.0;
+            if (cell.weights.y > 0.0 && SHSurfaceCrossesBlocker(uv, corner + vec2(stepSize.x, 0.0), blocker, crossed)) cell.weights.y = 0.0;
+            if (cell.weights.z > 0.0 && SHSurfaceCrossesBlocker(uv, corner + vec2(0.0, stepSize.y), blocker, crossed)) cell.weights.z = 0.0;
+            if (cell.weights.w > 0.0 && SHSurfaceCrossesBlocker(uv, corner + stepSize, blocker, crossed)) cell.weights.w = 0.0;
+        }
+        highp float weightSum = dot(cell.weights, vec4(1.0));
+        // A cut through the cell can leave a disappearing donor. At an aligned wall
+        // only the ambiguous edge was removed, so preserve the receiving side's brightness.
+        cell.weights /= max(weightSum, crossed ? 0.5 : 1e-5);
+    }
+
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+    cell.planeCell = gridIndex;
+    cell.uv = uv;
+#else
+    if (cc_neural_surface_info.y > 0.0) {
+        CCNeuralMaskFilter kernel = SHSurfaceMaskFilter(uv);
+        for (int corner = 0; corner < 4; ++corner) {
+#if CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+            if (cell.weights[corner] <= 0.0) {
+                cell.probeOffsets[corner] = ivec4(0);
+                cell.probeWeights[corner] = vec4(0.0);
+                continue;
+            }
+#endif
+            int gridPoint = cell.offsets[corner] / 7;
+            ivec4 probeIndices = ivec4(cc_neural_surface_probe_indices[gridPoint]);
+            highp vec4 contributions = cc_neural_surface_probe_weights[gridPoint] * cell.weights[corner];
+            for (int i = 0; i < 4; ++i) {
+                if (contributions[i] <= 0.0) continue;
+                highp float visibility = SHSurfaceProbeVisibility(probeIndices[i], kernel);
+                contributions[i] *= visibility;
+                cell.filtered = cell.filtered || visibility < 1.0;
+            }
+            cell.probeOffsets[corner] = probeIndices * 7;
+            cell.probeWeights[corner] = contributions;
+        }
+    }
+#endif
+    return cell;
+}
+
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+void SHNeuralAccumulateDonor(inout CCNeuralSurfaceBands bands, int offset, highp float weight)
+{
+    bands.linearR += cc_neural_volume_probe_sh[offset] * weight;
+    bands.linearG += cc_neural_volume_probe_sh[offset + 1] * weight;
+    bands.linearB += cc_neural_volume_probe_sh[offset + 2] * weight;
+    bands.quadraticR += cc_neural_volume_probe_sh[offset + 3] * weight;
+    bands.quadraticG += cc_neural_volume_probe_sh[offset + 4] * weight;
+    bands.quadraticB += cc_neural_volume_probe_sh[offset + 5] * weight;
+    bands.quadraticA += cc_neural_volume_probe_sh[offset + 6] * weight;
+}
+
+CCNeuralSurfaceBands SHNeuralSurfaceSampleBands(CCNeuralSurfaceCell cell)
+{
+    CCNeuralSurfaceBands bands = CCNeuralSurfaceBands(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    if (cell.planeCell < 0) {
+        int face = cell.offsets.x;
+        int site = face / 7;
+        ivec4 offsets = ivec4(cc_neural_surface_probe_indices[site]) * 7;
+        highp vec4 weights = cc_neural_surface_probe_weights[site];
+        for (int i = 0; i < 4; ++i) {
+            if (weights[i] > 0.0) SHNeuralAccumulateDonor(bands, offsets[i], weights[i]);
+        }
+#if CC_USE_OPTIMIZED_NEURAL_SURFACE_SH && CC_USE_SHARED_NEURAL_LOCAL_BLEND
+        // The last lane on a box face carries local confidence, not an SH component.
+        highp vec4 localA = cc_neural_surface_sh[face + 6];
+        if (localA.w > 0.0) {
+            bands.linearR = mix(bands.linearR, cc_neural_surface_sh[face], localA.w);
+            bands.linearG = mix(bands.linearG, cc_neural_surface_sh[face + 1], localA.w);
+            bands.linearB = mix(bands.linearB, cc_neural_surface_sh[face + 2], localA.w);
+            bands.quadraticR = mix(bands.quadraticR, cc_neural_surface_sh[face + 3], localA.w);
+            bands.quadraticG = mix(bands.quadraticG, cc_neural_surface_sh[face + 4], localA.w);
+            bands.quadraticB = mix(bands.quadraticB, cc_neural_surface_sh[face + 5], localA.w);
+            bands.quadraticA.rgb = mix(bands.quadraticA.rgb, localA.rgb, localA.w);
+        }
+        bands.quadraticA.w = 0.0;
+#endif
+        return bands;
+    }
+
+    bool hasMasks = cc_neural_surface_info.y > 0.0;
+    CCNeuralMaskFilter kernel;
+    if (hasMasks) kernel = SHSurfaceMaskFilter(cell.uv);
+    // packSharedPlaneCells stores each donor once. Accumulate it immediately so
+    // mobile GPUs do not need two dynamically indexed temporary arrays per pixel.
+    int planeCell = cell.planeCell;
+    int donorCount = int(cc_neural_surface_probe_sh[SHARED_CELL_COUNTS + planeCell / 4][planeCell % 4]);
+    for (int group = 0; group * 4 < donorCount; ++group) {
+        ivec4 ids = ivec4(cc_neural_surface_probe_sh[SHARED_CELL_IDS + planeCell * 4 + group]);
+        int first = group * 4;
+        for (int lane = 0; lane < min(4, donorCount - first); ++lane) {
+            int donor = first + lane;
+            highp float weight = dot(cc_neural_surface_probe_sh[planeCell * SHARED_CELL_DONORS + donor], cell.weights);
+            if (weight <= 0.0) continue;
+            int id = ids[lane];
+            int maskSlot = id / SHARED_VOLUME_PROBES - 1;
+            if (hasMasks && maskSlot >= 0) {
+                weight *= SHSurfaceProbeVisibility(maskSlot, kernel);
+                if (weight <= 0.0) continue;
+            }
+            SHNeuralAccumulateDonor(bands, (id % SHARED_VOLUME_PROBES) * 7, weight);
+        }
+    }
+    return bands;
+}
+#elif CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+highp vec4 SHNeuralSurfaceSiteBand(ivec4 offsets, highp vec4 weights)
+{
+    return cc_neural_surface_sh[offsets.x] * weights.x + cc_neural_surface_sh[offsets.y] * weights.y
+        + cc_neural_surface_sh[offsets.z] * weights.z + cc_neural_surface_sh[offsets.w] * weights.w;
+}
+
+highp vec4 SHNeuralSurfaceDonorBand(ivec4 offsets, highp vec4 weights)
+{
+    return cc_neural_surface_probe_sh[offsets.x] * weights.x + cc_neural_surface_probe_sh[offsets.y] * weights.y
+        + cc_neural_surface_probe_sh[offsets.z] * weights.z + cc_neural_surface_probe_sh[offsets.w] * weights.w;
+}
+
+CCNeuralSurfaceBands SHNeuralSurfaceSampleBands(CCNeuralSurfaceCell cell)
+{
+    ivec4 sites = cell.offsets;
+    if (!cell.filtered) {
+        if (sites.x == sites.y) {
+            // A box contributes a single face, already interpolated in its local SH.
+            int face = sites.x;
+            return CCNeuralSurfaceBands(cc_neural_surface_sh[face], cc_neural_surface_sh[face + 1],
+                cc_neural_surface_sh[face + 2], cc_neural_surface_sh[face + 3], cc_neural_surface_sh[face + 4],
+                cc_neural_surface_sh[face + 5], cc_neural_surface_sh[face + 6]);
+        }
+        highp vec4 weights = cell.weights;
+        return CCNeuralSurfaceBands(SHNeuralSurfaceSiteBand(sites, weights),
+            SHNeuralSurfaceSiteBand(sites + 1, weights), SHNeuralSurfaceSiteBand(sites + 2, weights),
+            SHNeuralSurfaceSiteBand(sites + 3, weights), SHNeuralSurfaceSiteBand(sites + 4, weights),
+            SHNeuralSurfaceSiteBand(sites + 5, weights), SHNeuralSurfaceSiteBand(sites + 6, weights));
+    }
+
+    CCNeuralSurfaceBands bands = CCNeuralSurfaceBands(vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    for (int corner = 0; corner < 4; ++corner) {
+        highp vec4 weights = cell.probeWeights[corner];
+        if (!any(greaterThan(weights, vec4(0.0)))) continue;
+        ivec4 offsets = cell.probeOffsets[corner];
+        bands.linearR += SHNeuralSurfaceDonorBand(offsets, weights);
+        bands.linearG += SHNeuralSurfaceDonorBand(offsets + 1, weights);
+        bands.linearB += SHNeuralSurfaceDonorBand(offsets + 2, weights);
+        bands.quadraticR += SHNeuralSurfaceDonorBand(offsets + 3, weights);
+        bands.quadraticG += SHNeuralSurfaceDonorBand(offsets + 4, weights);
+        bands.quadraticB += SHNeuralSurfaceDonorBand(offsets + 5, weights);
+        bands.quadraticA += SHNeuralSurfaceDonorBand(offsets + 6, weights);
+    }
+    return bands;
+}
+#endif
+
+highp vec4 SHNeuralSurfaceBand(CCNeuralSurfaceCell cell, int index)
+{
+#if CC_USE_SHARED_NEURAL_SURFACE_SH
+    CCNeuralSurfaceBands bands = SHNeuralSurfaceSampleBands(cell);
+    if (index == 0) return bands.linearR;
+    if (index == 1) return bands.linearG;
+    if (index == 2) return bands.linearB;
+    if (index == 3) return bands.quadraticR;
+    if (index == 4) return bands.quadraticG;
+    if (index == 5) return bands.quadraticB;
+    return bands.quadraticA;
+#else
+    if (cell.filtered) {
+        highp vec4 band = vec4(0.0);
+        for (int corner = 0; corner < 4; ++corner) {
+            ivec4 offset = cell.probeOffsets[corner] + ivec4(index);
+            highp vec4 weight = cell.probeWeights[corner];
+            band += cc_neural_surface_probe_sh[offset.x] * weight.x + cc_neural_surface_probe_sh[offset.y] * weight.y
+                + cc_neural_surface_probe_sh[offset.z] * weight.z + cc_neural_surface_probe_sh[offset.w] * weight.w;
+        }
+        return band;
+    }
+    ivec4 offset = cell.offsets + ivec4(index);
+    return cc_neural_surface_sh[offset.x] * cell.weights.x + cc_neural_surface_sh[offset.y] * cell.weights.y
+        + cc_neural_surface_sh[offset.z] * cell.weights.z + cc_neural_surface_sh[offset.w] * cell.weights.w;
+#endif
+}
+
+highp vec4 SHNeuralSurfacePlanarSample(CCNeuralSurfaceCell cell)
+{
+#if CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+    if (cc_neural_surface_info.z > 0.0) return vec4(0.0);
+#endif
+    // The local values already include geometric visibility. Interpolate through
+    // the in-plane blocker weights without applying the distant probe masks again.
+    ivec4 sites = cell.offsets / 7;
+    highp vec4 diffuse = cc_neural_surface_diffuse[sites.x] * cell.weights.x
+        + cc_neural_surface_diffuse[sites.y] * cell.weights.y
+        + cc_neural_surface_diffuse[sites.z] * cell.weights.z
+        + cc_neural_surface_diffuse[sites.w] * cell.weights.w;
+    // Normalize only the local blend confidence. RGB already has the same bounded support
+    // as the probe bands, so a disappearing donor cannot relight the entire cell.
+    diffuse.a /= max(dot(cell.weights, vec4(1.0)), 1e-5);
+    return diffuse;
+}
+
+#if CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+highp vec3 SHNeuralSurfaceDiffuse(highp vec4 local, highp vec3 probeDiffuse)
+{
+    return probeDiffuse * (1.0 - clamp(local.w, 0.0, 1.0)) + local.rgb;
+}
+#endif
+
+highp vec3 SHNeuralSurfaceDiffuse(CCNeuralSurfaceCell cell, highp vec3 probeDiffuse)
+{
+    // RGB is premultiplied by local confidence so a coarse site with no support
+    // leaves its portion of the fallback contribution intact.
+    highp vec4 local = SHNeuralSurfacePlanarSample(cell);
+    return probeDiffuse * (1.0 - clamp(local.w, 0.0, 1.0)) + local.rgb;
+}

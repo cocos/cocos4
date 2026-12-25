@@ -46,6 +46,12 @@ vec4 CCStandardShadingAdditive (StandardSurface s, vec4 shadowPos) {
       att = GetDistAtt(distSqr, attRadiusSqrInv) * edgeAttenuation;
 
       if (IS_SPOT_LIGHT(cc_lightPos[i].w)) {
+        #if CC_USE_PROBE_SPOT_LIGHTING
+          if (cc_lightBoundingSizeVS[i].y > 0.5) {
+            att = CCProbeSpotDistance(distSqr, cc_lightSizeRangeAngle[i].xyz, cc_lightBoundingSizeVS[i].x, illum);
+            illum = 1.0;
+          }
+        #endif
         float cosInner = max(dot(-cc_lightDir[i].xyz, SL), 0.01);
         float cosOuter = cc_lightSizeRangeAngle[i].z;
         float strength = clamp(cc_lightBoundingSizeVS[i].w, 0.0, 1.0);
@@ -55,11 +61,25 @@ vec4 CCStandardShadingAdditive (StandardSurface s, vec4 shadowPos) {
       }
     }
 
+    // A zero contribution needs no shadow-map taps or radial probe shadow lookup.
+    #if CC_USE_PROBE_SPOT_LIGHTING || CC_USE_NEURAL_POINT_SHADOW
+      if (att <= 0.0 || SNL <= 0.0) continue;
+    #endif
     // shadows
     float shadow = 1.0;
     #if CC_RECEIVE_SHADOW  && CC_SHADOW_TYPE == CC_SHADOW_MAP
       if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightSizeRangeAngle[i].w > 0.0) {
-        shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);
+        #if CC_USE_PROBE_SPOT_LIGHTING
+          vec4 receiverPos = cc_lightBoundingSizeVS[i].y > 0.5 ? CCProbeSpotShadowPosition(shadowPos, N, SNL, s.shadowBias.y) : shadowPos;
+          shadow = CCSpotShadowFactorBase(receiverPos, position, s.shadowBias);
+        #else
+          shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);
+        #endif
+      }
+    #endif
+    #if CC_USE_NEURAL_POINT_SHADOW && !USE_INSTANCING && defined(CC_NEURAL_POINT_SHADOW_INCLUDED)
+      if (IS_POINT_LIGHT(cc_lightPos[i].w)) {
+        shadow = CCNeuralPointShadowFactor(position, N, cc_lightPos[i].xyz, cc_lightSizeRangeAngle[i].y);
       }
     #endif
 

@@ -45,6 +45,11 @@ export class SpotLight extends Light {
     get artisticSoftEdge (): number { return this._artisticSoftEdge; }
     set artisticSoftEdge (value: number) { this._artisticSoftEdge = value; }
 
+    /** @engineInternal Whether this spot light drives an active runtime probe volume. */
+    public get usesProbeLighting (): boolean {
+        return this.node?.scene?.globals.lightProbeInfo.usesRuntimeProbeLight(this) ?? false;
+    }
+
     protected _dir: Vec3 = new Vec3(1.0, -1.0, -1.0);
 
     protected _range = 5.0;

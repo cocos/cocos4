@@ -1,0 +1,77 @@
+#ifndef CC_NEURAL_POINT_SHADOW_INCLUDED
+#define CC_NEURAL_POINT_SHADOW_INCLUDED
+
+#if CC_USE_NEURAL_POINT_SHADOW && !USE_INSTANCING
+// Layout shared with UBONeuralPointShadow. The worker emits depths in row-major octahedral order.
+#pragma builtin(local)
+layout(set = 2, binding = 17) uniform CCNeuralPointShadow {
+    highp vec4 cc_neural_point_shadow_position_range;
+    highp uvec4 cc_neural_point_shadow_depth[512];
+};
+
+highp vec2 CCNeuralShadowSignNotZero(highp vec2 value)
+{
+    return vec2(value.x < 0.0 ? -1.0 : 1.0, value.y < 0.0 ? -1.0 : 1.0);
+}
+
+highp vec2 CCNeuralShadowOctEncode(highp vec3 direction)
+{
+    highp vec2 oct = direction.xy / dot(abs(direction), vec3(1.0));
+    if (direction.z < 0.0) oct = (1.0 - abs(oct.yx)) * CCNeuralShadowSignNotZero(oct);
+    return oct;
+}
+
+highp vec3 CCNeuralShadowOctDecode(highp vec2 oct)
+{
+    highp vec3 direction = vec3(oct, 1.0 - abs(oct.x) - abs(oct.y));
+    if (direction.z < 0.0) direction.xy = (1.0 - abs(oct.yx)) * CCNeuralShadowSignNotZero(oct);
+    return normalize(direction);
+}
+
+highp float CCNeuralPointShadowTap(ivec2 texel, highp vec3 normal, highp float planeDistance,
+    highp float receiverDistance, highp float range, highp float bias)
+{
+    int index = texel.y * 64 + texel.x;
+    highp uvec4 packedDepth = cc_neural_point_shadow_depth[index / 8];
+    highp uint word = packedDepth[(index % 8) / 2];
+    highp uint depth = (word >> (uint(index % 2) * 16u)) & 65535u;
+
+    // Compare each texel along its own ray. This avoids self-shadow from an oblique receiving plane on a coarse grid.
+    highp vec3 tapDirection = CCNeuralShadowOctDecode((vec2(texel) + 0.5) * (2.0 / 64.0) - 1.0);
+    highp float facing = dot(normal, tapDirection);
+    highp float expected = receiverDistance;
+    if (abs(facing) > 0.08 && facing * planeDistance > 0.0) {
+        expected = clamp(planeDistance / facing, receiverDistance * 0.88, receiverDistance * 1.12);
+    }
+    return step(expected - bias, float(depth) * (range / 65535.0));
+}
+
+highp float CCNeuralPointShadowFactor(highp vec3 worldPosition, highp vec3 normal,
+    highp vec3 lightPosition, highp float lightRange)
+{
+    highp vec4 captured = cc_neural_point_shadow_position_range;
+    if (captured.w <= 0.0 || abs(captured.w - lightRange) > max(0.001, lightRange * 0.001)) return 1.0;
+    highp float poseDelta = length(lightPosition - captured.xyz);
+    highp float texelDistance = clamp(captured.w / 64.0, 0.06, 0.32);
+    highp float weight = 1.0 - smoothstep(texelDistance, texelDistance * 2.0, poseDelta);
+    highp vec3 delta = worldPosition - captured.xyz;
+    highp float distanceToLight = length(delta);
+    if (weight <= 0.0 || distanceToLight <= 1e-4 || distanceToLight >= captured.w) return 1.0;
+
+    highp vec2 pixel = (CCNeuralShadowOctEncode(delta) * 0.5 + 0.5) * 64.0 - 0.5;
+    ivec2 base = ivec2(floor(pixel));
+    ivec2 lower = clamp(base, ivec2(0), ivec2(63));
+    ivec2 upper = clamp(base + ivec2(1), ivec2(0), ivec2(63));
+    highp vec2 fraction = fract(pixel);
+    highp float bias = max(0.015, 2.0 * captured.w / 65535.0) + distanceToLight * 0.006;
+    highp float planeDistance = dot(normal, delta);
+    highp float lowerLeft = CCNeuralPointShadowTap(lower, normal, planeDistance, distanceToLight, captured.w, bias);
+    highp float lowerRight = CCNeuralPointShadowTap(ivec2(upper.x, lower.y), normal, planeDistance, distanceToLight, captured.w, bias);
+    highp float upperLeft = CCNeuralPointShadowTap(ivec2(lower.x, upper.y), normal, planeDistance, distanceToLight, captured.w, bias);
+    highp float upperRight = CCNeuralPointShadowTap(upper, normal, planeDistance, distanceToLight, captured.w, bias);
+    highp float visibility = mix(mix(lowerLeft, lowerRight, fraction.x), mix(upperLeft, upperRight, fraction.x), fraction.y);
+    return mix(1.0, visibility, weight);
+}
+#endif
+
+#endif

@@ -1,5 +1,7 @@
 #if (CC_PIPELINE_TYPE == CC_PIPELINE_TYPE_FORWARD || CC_FORCE_FORWARD_SHADING)
   #if CC_FORWARD_ADD
+    #include <builtin/functionalities/neural-point-shadow>
+
     void CCSurfacesLighting(inout LightingResult lightingResultAccumulated, in SurfacesMaterialData surfaceData, in vec2 shadowBias)
     {
       vec3 worldPos;
@@ -48,6 +50,11 @@
           vec4 shadowPos = vec4(0.0), shadowPosWithDepthBias = vec4(0.0);
           if (CCSurfacesLightingEnableShadow(lightingData.NoL)) {
             shadowPos = cc_matLightViewProj * vec4(worldPos, 1.0);
+            #if CC_USE_PROBE_SPOT_LIGHTING
+              if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightBoundingSizeVS[i].y > 0.5) {
+                shadowPos = CCProbeSpotShadowPosition(shadowPos, lightingData.N, lightingData.NoL, shadowBias.y);
+              }
+            #endif
             shadow = CCSpotShadowFactorBase(shadowPosWithDepthBias, shadowPos, worldPos, shadowBias);
           }
           #if CC_SURFACES_LIGHTING_TRANSMIT_DIFFUSE && CC_SURFACES_LIGHTING_USE_SHADOWMAP_TRANSMIT
@@ -58,6 +65,11 @@
             lightingData.shadowPosAndDepth.z = isExceedShadowMap ? 0.0 : GetViewSpaceDepthFromNDCDepth_Perspective(shadowNDCPos.z, shadowPosWithDepthBias.w, cc_shadowInvProjDepthInfo.x, cc_shadowInvProjDepthInfo.y);
             lightingData.shadowPosAndDepth.w = isExceedShadowMap ? lightingData.shadowPosAndDepth.w : GetViewSpaceDepthFromNDCDepth_Perspective(SampleShadowMapSoft(shadowNDCPos, cc_spotShadowMap, cc_shadowWHPBInfo.xy), shadowPosWithDepthBias.w, cc_shadowInvProjDepthInfo.x, cc_shadowInvProjDepthInfo.y);
           #endif
+        }
+      #endif
+      #if CC_USE_NEURAL_POINT_SHADOW && !USE_INSTANCING
+        if (IS_POINT_LIGHT(cc_lightPos[i].w)) {
+          shadow = CCNeuralPointShadowFactor(worldPos, lightingData.N, cc_lightPos[i].xyz, cc_lightSizeRangeAngle[i].y);
         }
       #endif
 
@@ -72,6 +84,10 @@
         float distAtt = 1.0;
         if(IS_RANGED_DIRECTIONAL_LIGHT(cc_lightPos[i].w)) {
           distAtt = GetOutOfRange(worldPos, cc_lightPos[i].xyz, cc_lightDir[i].xyz, cc_lightSizeRangeAngle[i].xyz, cc_lightBoundingSizeVS[i].xyz);
+        #if CC_USE_PROBE_SPOT_LIGHTING
+        } else if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightBoundingSizeVS[i].y > 0.5) {
+          distAtt = CCProbeSpotDistance(lightingData.distToLightSqr, cc_lightSizeRangeAngle[i].xyz, cc_lightBoundingSizeVS[i].x, 1.0);
+        #endif
         } else {
           distAtt = CCSurfacesLightingCalculateDistanceAttenuation(lightingData, cc_lightSizeRangeAngle[i], cc_lightBoundingSizeVS[i].xyz, cc_lightPos[i].w);
         }

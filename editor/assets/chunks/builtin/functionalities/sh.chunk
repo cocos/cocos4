@@ -1,6 +1,14 @@
 #pragma define-meta CC_USE_LIGHT_PROBE default(false)
+#pragma define-meta CC_USE_NEURAL_SURFACE_SH default(false)
+#pragma define-meta CC_USE_SHARED_NEURAL_SURFACE_SH default(false)
+#pragma define-meta CC_USE_OPTIMIZED_NEURAL_SURFACE_SH default(false)
+#pragma define-meta CC_USE_SHARED_NEURAL_LOCAL_BLEND default(false)
 
 #if CC_USE_LIGHT_PROBE
+#if CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
+    #include <builtin/functionalities/neural-surface-sh>
+#endif
+
 vec3 SHEvaluate(vec3 normal)
 {
     vec3 result;
@@ -27,6 +35,8 @@ vec3 SHEvaluate(vec3 normal)
     result.g += dot(cc_sh_quadratic_g, n14);
     result.b += dot(cc_sh_quadratic_b, n14);
     result += (cc_sh_quadratic_a.rgb * n5);
+    // Neural probe reconstructions can ring below zero. Keep the diffuse contribution additive.
+    if (cc_sh_quadratic_a.w > 0.5) result = max(result, vec3(0.0));
 #endif
 
   #if CC_USE_HDR
@@ -37,4 +47,72 @@ vec3 SHEvaluate(vec3 normal)
 
   return result;
 }
+
+#if CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
+highp vec3 SHReconstructSurfaceDiffuse(vec3 normal, highp vec4 lr, highp vec4 lg, highp vec4 lb,
+    highp vec4 qr, highp vec4 qg, highp vec4 qb, highp vec3 qa)
+{
+    vec4 normal4 = vec4(normal, 1.0);
+    vec4 n14 = normal.xyzz * normal.yzzx;
+    float n5 = normal.x * normal.x - normal.y * normal.y;
+    highp vec3 base = vec3(dot(lr, normal4), dot(lg, normal4), dot(lb, normal4));
+    highp vec3 result = base + vec3(dot(qr, n14), dot(qg, n14), dot(qb, n14)) + qa * n5;
+    if (cc_neural_surface_info.z == 0.0 && cc_neural_surface_box_w.x > 0.0) {
+        // The packed constant also contains -1/3 of the z² coefficient. Recover
+        // the isotropic term before filtering the two directional bands.
+        highp vec3 intercept = vec3(lr.w, lg.w, lb.w);
+        highp vec3 dc = intercept + vec3(qr.z, qg.z, qb.z) / 3.0;
+        highp vec3 first = base - intercept;
+        highp vec3 second = result - dc - first;
+        highp vec3 filtered = result - cc_neural_surface_box_w.x * first - cc_neural_surface_box_w.y * second;
+        // Preserve the geometric support. Do not spread an opposing lobe or
+        // a clipped negative reconstruction into a dark receiver.
+        highp vec3 support = smoothstep(vec3(0.0), max(dc * 0.125, vec3(1e-8)), min(result, dc + first));
+        result = mix(result, clamp(filtered, min(result, dc), max(result, dc)), support);
+    }
+    return max(result, vec3(0.0));
+}
 #endif
+
+#if (CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH) && CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
+vec3 SHEvaluateSurface(vec3 normal, float geometricContactAO, CCNeuralSurfaceBands bands, highp vec4 local)
+{
+    vec3 result = SHReconstructSurfaceDiffuse(normal, bands.linearR, bands.linearG, bands.linearB,
+        bands.quadraticR, bands.quadraticG, bands.quadraticB, bands.quadraticA.rgb);
+    result = SHNeuralSurfaceDiffuse(local, result * geometricContactAO);
+    #if CC_USE_HDR
+        result *= cc_exposure.w * cc_exposure.x;
+    #endif
+    return result;
+}
+#endif
+
+vec3 SHEvaluate(vec3 normal, highp vec3 worldPosition, float geometricContactAO)
+{
+#if CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
+    CCNeuralSurfaceCell cell = SHNeuralSurfaceCell(worldPosition);
+    #if CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+        return SHEvaluateSurface(normal, geometricContactAO, SHNeuralSurfaceSampleBands(cell), SHNeuralSurfacePlanarSample(cell));
+    #else
+        vec3 result = SHReconstructSurfaceDiffuse(normal,
+            SHNeuralSurfaceBand(cell, 0), SHNeuralSurfaceBand(cell, 1), SHNeuralSurfaceBand(cell, 2),
+            SHNeuralSurfaceBand(cell, 3), SHNeuralSurfaceBand(cell, 4), SHNeuralSurfaceBand(cell, 5),
+            SHNeuralSurfaceBand(cell, 6).rgb);
+        result = SHNeuralSurfaceDiffuse(cell, result * geometricContactAO);
+        #if CC_USE_HDR
+            result *= cc_exposure.w * cc_exposure.x;
+        #endif
+        return result;
+    #endif
+#else
+    return SHEvaluate(normal) * geometricContactAO;
+#endif
+}
+
+vec3 SHEvaluate(vec3 normal, highp vec3 worldPosition)
+{
+    return SHEvaluate(normal, worldPosition, 1.0);
+}
+#endif
+
+#include <builtin/functionalities/neural-probe-specular>

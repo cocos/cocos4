@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import type { IPlatformWorkerBackend } from 'pal/worker';
+import type { IPlatformWorkerBackend } from './worker-types';
 import {
     WorkerTask, IWorker, getOptimalWorkerCount,
     getWorkerBackend, resetWorkerBackendCache,

@@ -27,3 +27,8 @@ export * from './delaunay';
 export * from './sh';
 export * from './light-probe';
 export * from './light-probe-group';
+export * from './geometry-probe-volume';
+export * from './geometry-point-shadow';
+export * from './neural-probe-volume';
+export type { NeuralProbeVisibilityAssetData } from './neural/probe-visibility-asset';
+export * from './neural-planar-mirror';

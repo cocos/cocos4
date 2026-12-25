@@ -242,6 +242,9 @@ export class Light extends Component {
         this._lightType = scene.Light;
     }
 
+    /** @engineInternal Match the render light itself. Multiple lights may share a node. */
+    public ownsRenderLight (light: object): boolean { return this._light === light; }
+
     public onLoad (): void {
         this._createLight();
     }

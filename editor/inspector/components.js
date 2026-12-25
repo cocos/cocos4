@@ -21,6 +21,8 @@ module.exports = {
     'cc.WebView': join(__dirname, './components/webview.js'),
     'cc.Widget': join(__dirname, './components/widget.js'),
     'cc.Class': join(__dirname, './components/class.js'),
+    'cc.GeometryProbeVolume': join(__dirname, './components/probe-volume.js'),
+    'cc.NeuralProbeVolume': join(__dirname, './components/probe-volume.js'),
     'cc.LODGroup': join(__dirname, './components/lod-group/index.js'),
     'cc.BlockInputEvents': join(__dirname, './components/block-input-events.js'),
 };

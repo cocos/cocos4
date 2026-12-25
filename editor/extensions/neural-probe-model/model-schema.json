@@ -1,0 +1,22 @@
+{
+  "layouts": {
+    "omni": {
+      "format": "cocos-neural-probe-radiance-sh-mlp-f32-v2",
+      "input": 3,
+      "hidden": 18
+    },
+    "spot": {
+      "format": "cocos-neural-probe-spot-radiance-sh-mlp-f32-v1",
+      "input": 8,
+      "hidden": 48
+    },
+    "directional": {
+      "format": "cocos-neural-probe-directional-radiance-sh-mlp-f32-v1",
+      "input": 3,
+      "hidden": 32
+    }
+  },
+  "probeStride": 27,
+  "localStride": 32,
+  "localTransportFormat": "cocos-probe-local-transport-v1"
+}

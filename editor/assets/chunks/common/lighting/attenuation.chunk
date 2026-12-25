@@ -1,3 +1,5 @@
+#pragma define-meta CC_USE_PROBE_SPOT_LIGHTING default(false)
+
 // base
 float SmoothDistAtt2 (float distSqr, float invSqrAttRadius) {
   float factor = distSqr * invSqrAttRadius; // ^2
@@ -12,6 +14,26 @@ float SmoothDistAtt (float distSqr, float invSqrAttRadius) {
   float smoothFactor = clamp(1.0 - factor * factor, 0.0, 1.0);
   return smoothFactor * smoothFactor;
 }
+
+// Probe volumes sample radiant flux. The engine's spot uniform contains
+// luminance (flux divided by 4 * PI^2 * radius^2). Recover the area once,
+// concentrate it in the emitted cone, and integrate a finite near field.
+// As distance grows, illumination follows inverse square, not inverse fourth.
+#if CC_USE_PROBE_SPOT_LIGHTING
+highp float CCProbeSpotDistance(highp float d2, highp vec3 sizeRangeCos, highp float softEdge, highp float physicalScale)
+{
+  highp float r2 = sizeRangeCos.x * sizeRangeCos.x;
+  highp float fraction = max(0.0001, 0.5 * (1.0 - clamp(sizeRangeCos.z, 0.0, 1.0)));
+  highp float range2 = max(sizeRangeCos.y * sizeRangeCos.y, 0.0001);
+  highp float falloff = SmoothDistAtt(d2, 1.0 / range2);
+  highp float calibrated = falloff * r2 / max(0.00000001, r2 + fraction * d2);
+  // Preserve the probe response at the default edge. At zero use the pipeline's
+  // unsoftened response (legacy shaders also apply their light area factor).
+  if (softEdge >= 1.0) return calibrated;
+  highp float physical = PI / max(d2, 0.01 * 0.01) * falloff * physicalScale;
+  return mix(physical, calibrated, softEdge);
+}
+#endif
 
 float GetDistAtt (float distSqr, float invSqrAttRadius) {
   // nit->lux
