@@ -419,7 +419,7 @@ export class Camera {
      * @zh 默认局部光源使用的亮度单位缩放。
      */
     public static get standardLightMeterScale (): number {
-        return 1.0;
+        return 10000.0;
     }
 
     /**
@@ -813,9 +813,10 @@ export class Camera {
     public isWindowSize = true;
 
     /**
-     * @en Scale of the internal buffer size,
-     * set to 1 to keep the same with the canvas size.
-     * @zh 相机内部缓冲尺寸的缩放值, 1 为与 canvas 尺寸相同。
+     * @en Internal buffer scale. 1 requests full resolution. Legacy scaling copies only color.
+     * Do not rely on the target's depth or stencil after scaling.
+     * @zh 相机内部缓冲的缩放比例，1 表示请求原分辨率。旧管线缩放时仅写回颜色，
+     * 后续渲染不能依赖目标中的深度或模板。
      */
     public screenScale: number = 1;
 

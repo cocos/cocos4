@@ -162,6 +162,33 @@ void CCVKCommandBuffer::beginRenderPass(RenderPass *renderPass, Framebuffer *fbo
 
     _curGPUFBO = static_cast<CCVKFramebuffer *>(fbo)->gpuFBO();
     _curGPURenderPass = static_cast<CCVKRenderPass *>(renderPass)->gpuRenderPass();
+    // A global subpass dependency orders accesses but cannot change a sampled image's layout
+    // before a partial clear or LOAD. Only reconcile whole images with an explicit external dependency.
+    const auto &deps = _curGPURenderPass->dependencies;
+    if (!deps.empty() && deps.front().srcSubpass == SUBPASS_EXTERNAL && deps.front().generalBarrier) {
+        for (size_t i = 0; i < _curGPURenderPass->colorAttachments.size(); ++i) {
+            const auto &attachment = _curGPURenderPass->colorAttachments[i];
+            if (attachment.loadOp == LoadOp::DISCARD || !attachment.barrier ||
+                attachment.barrier->getInfo().prevAccesses != AccessFlagBit::COLOR_ATTACHMENT_WRITE) continue;
+            const auto &view = _curGPUFBO->gpuColorViews[i];
+            const auto *texture = view->gpuTexture.get();
+            if (texture->swapchain || texture->mipLevels != view->levelCount || texture->arrayLayers != view->layerCount) continue;
+            const auto &before = texture->currentAccessTypes;
+            const bool sampled = before.size() == 1 && before.front() == THSVS_ACCESS_FRAGMENT_SHADER_READ_SAMPLED_IMAGE_OR_UNIFORM_TEXEL_BUFFER;
+            if (!sampled && (!before.empty() || texture->externalVKImage)) continue;
+            const ThsvsAccessType next[]{THSVS_ACCESS_COLOR_ATTACHMENT_READ, THSVS_ACCESS_COLOR_ATTACHMENT_WRITE};
+            ThsvsImageBarrier barrier{};
+            barrier.prevAccessCount = utils::toUint(before.size());
+            barrier.pPrevAccesses = before.data();
+            barrier.nextAccessCount = 2;
+            barrier.pNextAccesses = next;
+            barrier.prevLayout = barrier.nextLayout = THSVS_IMAGE_LAYOUT_OPTIMAL;
+            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = texture->vkImage;
+            barrier.subresourceRange = {texture->aspectMask, view->baseLevel, view->levelCount, view->baseLayer, view->layerCount};
+            cmdFuncCCVKImageMemoryBarrier(_gpuCommandBuffer, barrier);
+        }
+    }
     VkFramebuffer framebuffer{_curGPUFBO->vkFramebuffer};
     if (!_curGPUFBO->isOffscreen) {
         framebuffer = _curGPUFBO->vkFrameBuffers[_curGPUFBO->swapchain->curImageIndex];

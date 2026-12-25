@@ -20,18 +20,25 @@ float SmoothDistAtt (float distSqr, float invSqrAttRadius) {
 // concentrate it in the emitted cone, and integrate a finite near field.
 // As distance grows, illumination follows inverse square, not inverse fourth.
 #if CC_USE_PROBE_SPOT_LIGHTING
-highp float CCProbeSpotDistance(highp float d2, highp vec3 sizeRangeCos)
+highp float CCProbeSpotDistance(highp float d2, highp vec3 sizeRangeCos, highp float softEdge, highp float physicalScale)
 {
   highp float r2 = sizeRangeCos.x * sizeRangeCos.x;
   highp float fraction = max(0.0001, 0.5 * (1.0 - clamp(sizeRangeCos.z, 0.0, 1.0)));
   highp float range2 = max(sizeRangeCos.y * sizeRangeCos.y, 0.0001);
-  return SmoothDistAtt(d2, 1.0 / range2) * r2 / max(0.00000001, r2 + fraction * d2);
+  highp float falloff = SmoothDistAtt(d2, 1.0 / range2);
+  highp float calibrated = falloff * r2 / max(0.00000001, r2 + fraction * d2);
+  // Preserve the probe response at the default edge. At zero use the pipeline's
+  // unsoftened response (legacy shaders also apply their light area factor).
+  if (softEdge >= 1.0) return calibrated;
+  highp float physical = PI / max(d2, 0.01 * 0.01) * falloff * physicalScale;
+  return mix(physical, calibrated, softEdge);
 }
 #endif
 
 float GetDistAtt (float distSqr, float invSqrAttRadius) {
-  float attenuation = 1.0 / max(distSqr, 0.01*0.01);
-  attenuation *= SmoothDistAtt(distSqr , invSqrAttRadius);
+  // nit->lux
+  float attenuation = PI / max(distSqr, 0.01*0.01);
+  attenuation *= SmoothDistAtt(distSqr, invSqrAttRadius);
   return attenuation;
 }
 
@@ -54,15 +61,16 @@ float GetOutOfRange (vec3 worldPos, vec3 lightPos, vec3 lookAt, vec3 right, vec3
 }
 
 // advanced
-float CalculateDistanceAttenuation(float distToLightSqr, float lightRadius, float lightRange, float lightType)
+float CalculateDistanceAttenuation(float distToLightSqr, float lightRadius, float lightRange, vec3 attenuationParameters, float lightType)
 {
   // physical attenuation
   float attRadiusSqrInv = 1.0 / max(lightRange, 0.01);
   attRadiusSqrInv *= attRadiusSqrInv;
 
-  // artical soft edge fading
+  // artistic soft edge fading
   float litRadiusSqr = lightRadius * lightRadius;
   float edgeAttenuation = (IS_POINT_LIGHT(lightType) || IS_RANGED_DIRECTIONAL_LIGHT(lightType)) ? 1.0 : litRadiusSqr / max(litRadiusSqr, distToLightSqr);
+  edgeAttenuation = lerp(1.0, edgeAttenuation / PI, attenuationParameters.x);
 
   return GetDistAtt(distToLightSqr, attRadiusSqrInv) * edgeAttenuation;
 }

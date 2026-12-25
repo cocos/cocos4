@@ -253,6 +253,7 @@ export function readSavedProbeLayout (value: unknown, bounds: ProbeBounds, light
         || !hasNumbers(min, 3) || !hasNumbers(max, 3) || !min.every((coordinate, axis) => coordinate < max[axis])) {
         throw new Error('Invalid saved probe layout or bounds.');
     }
-    const [model] = deserializeProbeModels(value, { min, max, count }, lightDomain).values();
+    // Deserialization rejects empty assets. Avoid array destructuring a Map iterator in loose builds.
+    const model = deserializeProbeModels(value, { min, max, count }, lightDomain).values().next().value as ProbeModel;
     return model.placement.positions;
 }

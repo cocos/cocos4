@@ -75,12 +75,6 @@ interface RecordedRendererInfo {
     opacityDirty: boolean;
 }
 
-const recordedRendererInfoPool = new RecyclePool<RecordedRendererInfo>(() => ({
-    uiRenderer: null,
-    finalOpacity: 0,
-    opacityDirty: false,
-}), 128);
-
 /**
  * @en UI rendering process
  * @zh UI 渲染流程
@@ -156,6 +150,13 @@ export class Batcher2D implements IBatcher {
     private _maskClearMtl: Material | null = null;
     private _maskModelMesh: RenderingSubMesh | null = null;
 
+    private readonly _recordedRendererInfoPool = USE_SORTING_2D
+        ? new RecyclePool<RecordedRendererInfo>(() => ({
+            uiRenderer: null,
+            finalOpacity: 0,
+            opacityDirty: false,
+        }), 128)
+        : null;
     private _recordedRendererInfoQueue: RecordedRendererInfo[] = [];
 
     constructor (private _root: Root) {
@@ -174,6 +175,9 @@ export class Batcher2D implements IBatcher {
 
     public destroy (): void {
         this._recordedRendererInfoQueue.length = 0;
+        if (USE_SORTING_2D) {
+            this._recordedRendererInfoPool?.destroy();
+        }
 
         for (let i = 0; i < this._batches.length; i++) {
             if (this._batches.array[i]) {
@@ -275,6 +279,10 @@ export class Batcher2D implements IBatcher {
             return;
         }
 
+        if (USE_SORTING_2D) {
+            // Keep the completed frame's count available to the periodic pool trim.
+            this._recordedRendererInfoPool?.reset();
+        }
         const screens = this._screens;
         let offset = 0;
         for (let i = 0; i < screens.length; ++i) {
@@ -312,10 +320,6 @@ export class Batcher2D implements IBatcher {
                     scene.addBatch(batch);
                 }
             }
-        }
-
-        if (USE_SORTING_2D && sorting2DCount > 0) {
-            recordedRendererInfoPool.reset();
         }
     }
 
@@ -870,7 +874,7 @@ export class Batcher2D implements IBatcher {
     private _recordUIRenderer (render: UIRenderer, finalOpacity: number, opacityDirty: boolean): RecordedRendererInfo {
         if (!USE_SORTING_2D) return null!;
         const queue = this.getRecordedRendererInfoQueue();
-        const info = recordedRendererInfoPool.add();
+        const info = this._recordedRendererInfoPool!.add();
         info.uiRenderer = render;
         info.finalOpacity = finalOpacity;
         info.opacityDirty = opacityDirty;
@@ -905,6 +909,12 @@ export class Batcher2D implements IBatcher {
 
     public walk (node: Node, level = 0): void {
         if (!node.activeInHierarchy) {
+            return;
+        }
+        if (!node.visibleInHierarchy) {
+            if (this._opacityDirty) {
+                node._uiProps.colorDirty = true;
+            }
             return;
         }
         const children = node.children;
@@ -1089,7 +1099,7 @@ class LocalDescriptorSet  {
     private _textureHash = 0;
     private _samplerHash = 0;
     private _localBuffer: Buffer | null = null;
-    private _transformUpdate = true;
+    private _flagChangedVersion = -1;
     private declare _localData: Float32Array | null;
 
     // NOTE: Internal modules should avoid using getter/setter accessors since we're using babel to convert TS to JS
@@ -1123,13 +1133,13 @@ class LocalDescriptorSet  {
         this._descriptorSet.bindTexture(binding, batch.texture!);
         this._descriptorSet.bindSampler(binding, batch.sampler!);
         this._descriptorSet.update();
-        this._transformUpdate = true;
+        this._flagChangedVersion = -1;
     }
 
     public updateTransform (transform: Node): void {
         if (transform === this._transform) return;
         this._transform = transform;
-        this._transformUpdate = true;
+        this._flagChangedVersion = -1;
         this.uploadLocalData();
     }
 
@@ -1163,11 +1173,8 @@ class LocalDescriptorSet  {
 
     public uploadLocalData (): void {
         const node = this._transform!;
-        if (node.hasChangedFlags || node.isTransformDirty()) {
-            node.updateWorldTransform();
-            this._transformUpdate = true;
-        }
-        if (this._transformUpdate) {
+        // Frames without UI batches skip uploads, so per-frame dirty flags may have expired.
+        if (this._flagChangedVersion !== node.flagChangedVersion || node.hasChangedFlags || node.isTransformDirty()) {
             const worldMatrix = node.worldMatrix;
             Mat4.toArray(this._localData!, worldMatrix, UBOLocalEnum.MAT_WORLD_OFFSET);
 
@@ -1183,7 +1190,7 @@ class LocalDescriptorSet  {
             }
             Mat4.toArray(this._localData!, m4_1, UBOLocalEnum.MAT_WORLD_IT_OFFSET);
             this._localBuffer!.update(this._localData!);
-            this._transformUpdate = false;
+            this._flagChangedVersion = node.flagChangedVersion;
         }
     }
 }

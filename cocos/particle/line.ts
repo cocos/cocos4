@@ -24,6 +24,7 @@
 
 import { ccclass, help, executeInEditMode, menu, tooltip, displayOrder, type, serializable,
     range, visible, override, displayName } from 'cc.decorator';
+import { property } from '../core/data/class-decorator';
 import { Material, Texture2D } from '../asset/assets';
 import { Vec3, cclegacy, Vec4, Vec2, CCBoolean, Color } from '../core';
 import { LineModel } from './models/line-model';
@@ -77,15 +78,19 @@ export class Line extends ModelRenderer {
         this.setSharedMaterial(val, 0);
     }
 
+    // NOTE: Reflect is used instead of `super.sharedMaterials` because the engine is built with
+    // babel's `loose` mode, where `super.x` becomes `<Base>.prototype.x` (the base getter would run
+    // with the prototype as `this`) and `super.x = v` becomes `this.x = v` (which would recurse
+    // into this very setter). See #355.
     @override
     @visible(false)
     @serializable
     get sharedMaterials (): (Material | null)[] {
-        return super.sharedMaterials;
+        return Reflect.get(ModelRenderer.prototype, 'sharedMaterials', this);
     }
 
     set sharedMaterials (val) {
-        super.sharedMaterials = val;
+        Reflect.set(ModelRenderer.prototype, 'sharedMaterials', val, this);
     }
 
     @serializable
@@ -139,7 +144,10 @@ export class Line extends ModelRenderer {
      * @zh 线段的宽度。
      * @en Width of this line.
      */
-    @type(CurveRange)
+    @property({
+        type: CurveRange,
+        userData: { allowedModes: [CurveRange.Mode.Constant, CurveRange.Mode.Curve] },
+    })
     @range([0, 1])
     @displayOrder(3)
     @tooltip('i18n:line.width')
@@ -162,7 +170,10 @@ export class Line extends ModelRenderer {
      * @zh 线段颜色。
      * @en Color of this line.
      */
-    @type(GradientRange)
+    @property({
+        type: GradientRange,
+        userData: { allowedModes: [GradientRange.Mode.Color, GradientRange.Mode.Gradient] },
+    })
     @displayOrder(6)
     @tooltip('i18n:line.color')
     get color (): GradientRange {

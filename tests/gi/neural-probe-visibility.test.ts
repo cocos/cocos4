@@ -7,8 +7,10 @@ import { createProbeDepthVisibility } from '../../cocos/gi/visibility/probe-visi
 import { API } from '../../cocos/gfx';
 import type { Device } from '../../cocos/gfx';
 import { Model } from '../../cocos/render-scene/scene/model';
+import { SpotLight } from '../../cocos/render-scene/scene/spot-light';
 import type { SubModel } from '../../cocos/render-scene/scene/submodel';
-import { UBOSHEnum } from '../../cocos/rendering/define';
+import { SetLightUBO } from '../../cocos/rendering/custom/define';
+import { UBOForwardLightEnum, UBOSHEnum } from '../../cocos/rendering/define';
 import { Node } from '../../cocos/scene-graph/node';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
 import { Scene } from '../../cocos/scene-graph/scene';
@@ -26,6 +28,34 @@ function createField (): LightProbesData {
     data.setRuntimeCoefficients(coefficients);
     return data;
 }
+
+test('spot lights pack the runtime probe flag independently of soft edge and angle attenuation', () => {
+    const scene = new Scene('probe-spot-test');
+    const light = new SpotLight();
+    const node = new Node('spot');
+    scene.addChild(node);
+    director.runSceneImmediate(scene);
+    light.node = node;
+    light.angleAttenuationStrength = 0.25;
+    const buffer = new Float32Array(UBOForwardLightEnum.COUNT);
+    const offset = UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET;
+    const read = (): number[] => {
+        SetLightUBO(light, false, 1, null, buffer, 0, buffer.length);
+        return Array.from(buffer.subarray(offset, offset + 4));
+    };
+    expect(read()).toEqual([1, 0, 0, 0.25]);
+    const info = scene.globals.lightProbeInfo;
+    info.setNeuralProbeField({
+        data: createField(), owner: light, id: 'spot', priority: 0, min: new Vec3(), max: new Vec3(4, 4, 4),
+        usesLight: (candidate) => candidate === light,
+    });
+    light.artisticSoftEdge = 0;
+    expect(read()).toEqual([0, 1, 0, 0.25]);
+    light.artisticSoftEdge = 0.75;
+    expect(read()).toEqual([0.75, 1, 0, 0.25]);
+    info.clearNeuralProbeField(light);
+    expect(read()).toEqual([0.75, 0, 0, 0.25]);
+});
 
 test('renormalizes the visible vertices and keeps their selection across updates to SH', () => {
     const data = createField();

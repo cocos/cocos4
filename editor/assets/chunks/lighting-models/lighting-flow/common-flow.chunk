@@ -51,7 +51,7 @@
           if (CCSurfacesLightingEnableShadow(lightingData.NoL)) {
             shadowPos = cc_matLightViewProj * vec4(worldPos, 1.0);
             #if CC_USE_PROBE_SPOT_LIGHTING
-              if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightBoundingSizeVS[i].x > 0.5) {
+              if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightBoundingSizeVS[i].y > 0.5) {
                 shadowPos = CCProbeSpotShadowPosition(shadowPos, lightingData.N, lightingData.NoL, shadowBias.y);
               }
             #endif
@@ -84,17 +84,16 @@
         float distAtt = 1.0;
         if(IS_RANGED_DIRECTIONAL_LIGHT(cc_lightPos[i].w)) {
           distAtt = GetOutOfRange(worldPos, cc_lightPos[i].xyz, cc_lightDir[i].xyz, cc_lightSizeRangeAngle[i].xyz, cc_lightBoundingSizeVS[i].xyz);
+        #if CC_USE_PROBE_SPOT_LIGHTING
+        } else if (IS_SPOT_LIGHT(cc_lightPos[i].w) && cc_lightBoundingSizeVS[i].y > 0.5) {
+          distAtt = CCProbeSpotDistance(lightingData.distToLightSqr, cc_lightSizeRangeAngle[i].xyz, cc_lightBoundingSizeVS[i].x, 1.0);
+        #endif
         } else {
-          distAtt = CCSurfacesLightingCalculateDistanceAttenuation(lightingData, cc_lightSizeRangeAngle[i], cc_lightPos[i].w);
+          distAtt = CCSurfacesLightingCalculateDistanceAttenuation(lightingData, cc_lightSizeRangeAngle[i], cc_lightBoundingSizeVS[i].xyz, cc_lightPos[i].w);
         }
 
         float angleAtt = 1.0;
         if (IS_SPOT_LIGHT(cc_lightPos[i].w)) {
-          #if CC_USE_PROBE_SPOT_LIGHTING
-            if (cc_lightBoundingSizeVS[i].x > 0.5) {
-              distAtt = CCProbeSpotDistance(lightingData.distToLightSqr, cc_lightSizeRangeAngle[i].xyz);
-            }
-          #endif
           angleAtt = CCSurfacesLightingCalculateAngleAttenuationWithStrength(lightingData, cc_lightSizeRangeAngle[i], -cc_lightDir[i].xyz, cc_lightBoundingSizeVS[i].w);
         }
 

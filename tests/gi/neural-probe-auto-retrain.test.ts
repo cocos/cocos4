@@ -213,6 +213,7 @@ test('scene save bakes the bound model positions before a different requested pr
     const positions = saved.models[0].placement.positions;
     volume.probeCount = 128;
     const { min, max } = volume.getProbePlacement();
+    expect(readSavedProbeLayout(saved, { min, max }, volume.getLightDomain())).toEqual(positions);
     expect(() => readSavedProbeLayout(saved, { min, max: [Infinity, max[1], max[2]] }, volume.getLightDomain())).toThrow();
     expect(() => readSavedProbeLayout(saved, { min: [0, min[1], min[2]], max }, volume.getLightDomain())).toThrow();
     expect(() => readSavedProbeLayout(saved, { min, max }, { min, max: [max[0] + 1, max[1], max[2]] })).toThrow();

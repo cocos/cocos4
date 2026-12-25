@@ -123,14 +123,15 @@ vec4 CCClusterShadingAdditive (StandardSurface s, vec4 shadowPos) {
     float illum = PI * (litRadiusSqr / max(litRadiusSqr , distSqr));
     float attRadiusSqrInv = 1.0 / max(light.cc_lightSizeRangeAngle.y, 0.01);
     attRadiusSqrInv *= attRadiusSqrInv;
-    float att = GetDistAtt(distSqr, attRadiusSqrInv);
+    float edgeAttenuation = lerp(1.0, 1.0 / PI, light.cc_lightBoundingSizeVS.x);
+    float att = GetDistAtt(distSqr, attRadiusSqrInv) * edgeAttenuation;
     vec3 lspec = specular * CalcSpecular(s.roughness, SNH, SH, N);
 
     if (IS_SPOT_LIGHT(light.cc_lightPos.w)) {
       #if CC_USE_PROBE_SPOT_LIGHTING
-        if (light.cc_lightBoundingSizeVS.x > 0.5) {
+        if (light.cc_lightBoundingSizeVS.y > 0.5) {
+          att = CCProbeSpotDistance(distSqr, light.cc_lightSizeRangeAngle.xyz, light.cc_lightBoundingSizeVS.x, illum);
           illum = 1.0;
-          att = CCProbeSpotDistance(distSqr, light.cc_lightSizeRangeAngle.xyz);
         }
       #endif
       float cosInner = max(dot(-light.cc_lightDir.xyz, SL), 0.01);
@@ -146,7 +147,7 @@ vec4 CCClusterShadingAdditive (StandardSurface s, vec4 shadowPos) {
     #if CC_RECEIVE_SHADOW && CC_SHADOW_TYPE == CC_SHADOW_MAP
       if (IS_SPOT_LIGHT(light.cc_lightPos.w)  && light.cc_lightSizeRangeAngle.w > 0.0) {
         #if CC_USE_PROBE_SPOT_LIGHTING
-          vec4 receiverPos = light.cc_lightBoundingSizeVS.x > 0.5 ? CCProbeSpotShadowPosition(shadowPos, N, SNL, s.shadowBias.y) : shadowPos;
+          vec4 receiverPos = light.cc_lightBoundingSizeVS.y > 0.5 ? CCProbeSpotShadowPosition(shadowPos, N, SNL, s.shadowBias.y) : shadowPos;
           shadow = CCSpotShadowFactorBase(receiverPos, position, s.shadowBias);
         #else
           shadow = CCSpotShadowFactorBase(shadowPos, position, s.shadowBias);

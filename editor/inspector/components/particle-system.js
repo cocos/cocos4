@@ -104,7 +104,45 @@ exports.template = /* html*/`
             <ui-prop type="dump" key="shapeModule.value.randomPositionAmount"></ui-prop>
         </ui-section>
         <ui-section key="velocityOvertimeModule" autoflag="true" cache-expand="particle-system-velocityOvertimeModule"></ui-section>
-        <ui-section key="forceFieldModule" showflag="!renderer.value.useGPU" autoflag="true" cache-expand="particle-system-forceFieldModule"></ui-section>
+        <ui-section key="forceFieldModule" showflag="!renderer.value.useGPU" autoExpand cache-expand="particle-system-forceFieldModule">
+            <ui-prop slot="header" no-label class="header" type="dump" key="forceFieldModule.value.enable"
+                labelflag="forceFieldModule" empty="true">
+                <ui-checkbox></ui-checkbox><ui-label></ui-label>
+            </ui-prop>
+            <ui-label class="force-field-group" value="i18n:ENGINE.forceFieldModule.groups.shape"></ui-label>
+            <ui-prop type="dump" key="forceFieldModule.value.shape"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.startRange"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.endRange"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.length"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.space"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.center"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.falloff"></ui-prop>
+
+            <ui-label class="force-field-group" value="i18n:ENGINE.forceFieldModule.groups.direction"></ui-label>
+            <ui-prop type="dump" key="forceFieldModule.value.directionX" displayName="X"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.directionY" displayName="Y"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.directionZ" displayName="Z"></ui-prop>
+
+            <ui-label class="force-field-group" value="i18n:ENGINE.forceFieldModule.groups.gravity"></ui-label>
+            <ui-prop type="dump" key="forceFieldModule.value.gravity" displayName="Strength"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.gravityFocus" displayName="Focus"></ui-prop>
+
+            <ui-label class="force-field-group" value="i18n:ENGINE.forceFieldModule.groups.rotation"></ui-label>
+            <ui-prop type="dump" key="forceFieldModule.value.rotationSpeed" displayName="Speed"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.rotationAttraction" displayName="Attraction"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.rotationRandomness" displayName="Randomness"></ui-prop>
+
+            <ui-label class="force-field-group" value="i18n:ENGINE.forceFieldModule.groups.drag"></ui-label>
+            <ui-prop type="dump" key="forceFieldModule.value.drag" displayName="Strength"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.multiplyDragByParticleSize" displayName="Multiply by Size"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.multiplyDragByParticleVelocity" displayName="Multiply by Velocity"></ui-prop>
+
+            <ui-label class="force-field-group" value="i18n:ENGINE.forceFieldModule.groups.vectorField"></ui-label>
+            <ui-prop type="dump" key="forceFieldModule.value.volumeTexture"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.volumeDepth"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.vectorFieldSpeed" displayName="Speed"></ui-prop>
+            <ui-prop type="dump" key="forceFieldModule.value.vectorFieldAttraction" displayName="Attraction"></ui-prop>
+        </ui-section>
         <ui-section key="forceOvertimeModule" autoflag="true" cache-expand="particle-system-forceOvertimeModule"></ui-section>
         <ui-section empty="true" key="sizeOvertimeModule"
             cache-expand="particle-system-sizeOvertimeModule">
@@ -146,6 +184,9 @@ exports.template = /* html*/`
             <ui-prop type="dump" key="limitVelocityOvertimeModule.value.limitX"></ui-prop>
             <ui-prop type="dump" key="limitVelocityOvertimeModule.value.limitY"></ui-prop>
             <ui-prop type="dump" key="limitVelocityOvertimeModule.value.limitZ"></ui-prop>
+            <ui-prop type="dump" key="limitVelocityOvertimeModule.value.drag" displayName="Drag"></ui-prop>
+            <ui-prop type="dump" key="limitVelocityOvertimeModule.value.multiplyDragByParticleSize" displayName="Multiply by Size"></ui-prop>
+            <ui-prop type="dump" key="limitVelocityOvertimeModule.value.multiplyDragByParticleVelocity" displayName="Multiply by Velocity"></ui-prop>
         </ui-section>
         <ui-section empty="true" showflag="!renderer.value.useGPU" key="trailModule"
             cache-expand="particle-system-trailModule">
@@ -494,6 +535,10 @@ const uiElements = {
          */
         update(eventInstigatorKey) {
             this.$.baseProps.forEach((element) => {
+                // A hidden CPU-only module may have no child dumps when GPU simulation is selected.
+                if (element.parentElement?.hasAttribute('showflag') && element.parentElement.style.display === 'none') {
+                    return;
+                }
                 const key = element.getAttribute('key');
                 const isEmpty = element.getAttribute('empty');
                 let isShow = !key || this.getObjectByKey(this.dump.value, key).visible;
@@ -701,6 +746,11 @@ exports.style = /* css */`
     }
     .particle-system-component ui-section .header ui-checkbox {
         margin-right: 4px;
+    }
+    .particle-system-component .force-field-group {
+        display: block;
+        margin-top: 6px;
+        font-weight: bold;
     }
     .trail-material[state-disabled] {
         opacity: 0.5;

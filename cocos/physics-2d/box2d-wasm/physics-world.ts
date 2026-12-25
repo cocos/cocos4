@@ -66,6 +66,9 @@ export class B2PhysicsWorld implements IPhysicsWorld {
     private _tempB2AABB: B2.AABB;
     public tempB2FixtureDefPtr: number;
 
+    readonly setContinuousCollision?: (enabled: boolean) => void;
+    readonly setWarmStarting?: (enabled: boolean) => void;
+
     get impl (): B2.World {
         return this._world;
     }
@@ -76,6 +79,13 @@ export class B2PhysicsWorld implements IPhysicsWorld {
 
     constructor () {
         this._world = new B2.World({ x: 0, y: -10 });
+        // Older external packages omit these methods from both the binary and the declarations.
+        const world: B2.World & {
+            SetContinuousPhysics?(flag: boolean): void;
+            SetWarmStarting?(flag: boolean): void;
+        } = this._world;
+        this.setContinuousCollision = world.SetContinuousPhysics?.bind(world);
+        this.setWarmStarting = world.SetWarmStarting?.bind(world);
         this._physicsGroundBody = this._world.CreateBody(new B2.BodyDef() as B2.BodyDef);
         PhysicsContactListener._BeginContact = this._onBeginContact;
         PhysicsContactListener._EndContact = this._onEndContact;
@@ -175,6 +185,10 @@ export class B2PhysicsWorld implements IPhysicsWorld {
 
     setAllowSleep (v: boolean): void {
         this._world.SetAllowSleeping(true);
+    }
+
+    isLocked (): boolean {
+        return this._world.IsLocked();
     }
 
     step (deltaTime: number, velocityIterations = 10, positionIterations = 10): void {

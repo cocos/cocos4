@@ -43,6 +43,7 @@
 namespace cc {
 
 struct CustomEvent;
+struct PcmData;
 
 class IAudioPlayer;
 class AudioPlayerProvider;
@@ -82,6 +83,8 @@ public:
     std::vector<uint8_t> getOriginalPCMBuffer(const char *url, uint32_t channelID);
 
 private:
+    bool decodePcm(const ccstd::string &fullPath, PcmData &data);
+
     // engine interfaces
     SLObjectItf _engineObject;
     SLEngineItf _engineEngine;

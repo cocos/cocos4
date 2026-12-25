@@ -48,6 +48,10 @@ ccstd::hash_t RenderPass::computeHash() {
     ccstd::hash_combine(seed, _depthStencilResolveAttachment);
 
     ccstd::hash_combine(seed, _subpasses);
+    // Vulkan requires matching subpass dependencies for both pipelines and framebuffers.
+    if (!_dependencies.empty()) {
+        ccstd::hash_combine(seed, _dependencies);
+    }
     return seed;
 }
 

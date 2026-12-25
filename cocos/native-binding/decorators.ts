@@ -676,6 +676,8 @@ export function patch_cc_Node(ctx: cc_Node_Context_Args, apply = defaultExec) {
   const nameDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'name');
   const childrenDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'children');
   const activeDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'active');
+  const visibleDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'visible');
+  const visibleInHierarchyDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'visibleInHierarchy');
   const activeInHierarchyDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'activeInHierarchy');
   const parentDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'parent');
   const eulerAnglesDescriptor = Object.getOwnPropertyDescriptor(Node.prototype, 'eulerAngles');
@@ -686,11 +688,14 @@ export function patch_cc_Node(ctx: cc_Node_Context_Args, apply = defaultExec) {
   apply(() => { $.editable(Node.prototype, 'name',  nameDescriptor); }, 'editable', 'name');
   apply(() => { $.editable(Node.prototype, 'children',  childrenDescriptor); }, 'editable', 'children');
   apply(() => { $.editable(Node.prototype, 'active',  activeDescriptor); }, 'editable', 'active');
+  apply(() => { $.editable(Node.prototype, 'visible',  visibleDescriptor); }, 'editable', 'visible');
+  apply(() => { $.editable(Node.prototype, 'visibleInHierarchy',  visibleInHierarchyDescriptor); }, 'editable', 'visibleInHierarchy');
   apply(() => { $.editable(Node.prototype, 'activeInHierarchy',  activeInHierarchyDescriptor); }, 'editable', 'activeInHierarchy');
   apply(() => { $.editable(Node.prototype, 'parent',  parentDescriptor); }, 'editable', 'parent');
   apply(() => { $.serializable(Node.prototype, '_parent',  () => { return null; }); }, 'serializable', '_parent');
   apply(() => { $.serializable(Node.prototype, '_children',  () => { return []; }); }, 'serializable', '_children');
   apply(() => { $.serializable(Node.prototype, '_active',  () => { return true; }); }, 'serializable', '_active');
+  apply(() => { $.serializable(Node.prototype, '_visible',  () => { return true; }); }, 'serializable', '_visible');
   apply(() => { $.serializable(Node.prototype, '_components',  () => { return []; }); }, 'serializable', '_components');
   apply(() => { $.serializable(Node.prototype, '_prefab',  () => { return null; }); }, 'serializable', '_prefab');
   apply(() => { $.serializable(Node.prototype, '_lpos',  () => { return new Vec3(); }); }, 'serializable', '_lpos');

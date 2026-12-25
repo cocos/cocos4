@@ -40,7 +40,12 @@ const _matViewProjInv = new Mat4();
  * @zh 渲染场景中的聚光灯抽象，可以照亮光源方向上的一个锥形区域，支持生成阴影。
  */
 export class SpotLight extends Light {
-    /** @engineInternal Stored in the spot light's unused bounding-size X channel. */
+    protected _artisticSoftEdge = 1;
+
+    get artisticSoftEdge (): number { return this._artisticSoftEdge; }
+    set artisticSoftEdge (value: number) { this._artisticSoftEdge = value; }
+
+    /** @engineInternal Whether this spot light drives an active runtime probe volume. */
     public get usesProbeLighting (): boolean {
         return this.node?.scene?.globals.lightProbeInfo.usesRuntimeProbeLight(this) ?? false;
     }
@@ -266,6 +271,7 @@ export class SpotLight extends Light {
 
     public initialize (): void {
         super.initialize();
+        this._artisticSoftEdge = 1;
 
         const size = 0.15;
         this.size = size;

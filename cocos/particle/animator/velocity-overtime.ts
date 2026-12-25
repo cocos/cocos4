@@ -161,12 +161,6 @@ export default class VelocityOvertimeModule extends ParticleModuleBase {
         if (this.needTransform) {
             Vec3.transformQuat(vel, vel, this.rotation);
         }
-        Vec3.add(p.animatedVelocity, p.animatedVelocity, vel);
-        Vec3.add(p.ultimateVelocity, p.velocity, p.animatedVelocity);
-        Vec3.multiplyScalar(
-            p.ultimateVelocity,
-            p.ultimateVelocity,
-            this.speedModifier.evaluate(1 - p.remainingLifetime / p.startLifetime, randSpeed)!,
-        );
+        p.composeVelocity(this.speedModifier.evaluate(normalizedTime, randSpeed)!, vel);
     }
 }

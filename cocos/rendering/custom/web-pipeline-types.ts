@@ -522,40 +522,36 @@ export class WebSetter implements Setter {
     }
 
     public static setMat4 (lg: LayoutGraphData, data: RenderData, name: string, mat: Mat4, idx = 0): void {
-        const info =  WebSetter.getConstantInfo(lg, data, name);
-        Mat4.toArray(info.dataArr, mat, idx * 16);
-        data.constants.set(info.constantID, info.dataArr);
+        const values = WebSetter.getConstantValues(lg, data, name);
+        Mat4.toArray(values, mat, idx * 16);
     }
 
     public setQuaternion (name: string, quat: Quat, idx = 0): void {
         WebSetter.setQuaternion(this._lg, this._data, name, quat, idx);
     }
     public static setQuaternion (lg: LayoutGraphData, data: RenderData, name: string, quat: Quat, idx = 0): void {
-        const info =  WebSetter.getConstantInfo(lg, data, name);
-        Quat.toArray(info.dataArr, quat, idx * 4);
-        data.constants.set(info.constantID, info.dataArr);
+        const values = WebSetter.getConstantValues(lg, data, name);
+        Quat.toArray(values, quat, idx * 4);
     }
     public setColor (name: string, color: Color, idx = 0): void {
         WebSetter.setColor(this._lg, this._data, name, color, idx);
     }
 
     public static setColor (lg: LayoutGraphData, data: RenderData, name: string, color: Color, idx = 0): void {
-        const info =  WebSetter.getConstantInfo(lg, data, name);
+        const values = WebSetter.getConstantValues(lg, data, name);
         const currIdx = idx * 4;
-        info.dataArr[0 + currIdx] = color.x;
-        info.dataArr[1 + currIdx] = color.y;
-        info.dataArr[2 + currIdx] = color.z;
-        info.dataArr[3 + currIdx] = color.w;
-        data.constants.set(info.constantID, info.dataArr);
+        values[currIdx] = color.x;
+        values[currIdx + 1] = color.y;
+        values[currIdx + 2] = color.z;
+        values[currIdx + 3] = color.w;
     }
 
     public setMathColor (name: string, color: CoreColor, idx = 0): void {
         WebSetter.setMathColor(this._lg, this._data, name, color, idx);
     }
-    public static setMathColor (lg: LayoutGraphData, data: RenderData,  name: string, color: CoreColor, idx = 0): void {
-        const info =  WebSetter.getConstantInfo(lg, data, name);
-        CoreColor.toArray(info.dataArr, color, idx * 4);
-        data.constants.set(info.constantID, info.dataArr);
+    public static setMathColor (lg: LayoutGraphData, data: RenderData, name: string, color: CoreColor, idx = 0): void {
+        const values = WebSetter.getConstantValues(lg, data, name);
+        CoreColor.toArray(values, color, idx * 4);
     }
     public static getConstantInfo (lg: LayoutGraphData, data: RenderData, name: string): { constantID: number, dataArr: Array<number>} {
         const constantID = lg.constantIndex.get(name)!;
@@ -565,30 +561,39 @@ export class WebSetter implements Setter {
         const dataArr = data.constants.get(constantID)! || [];
         return { constantID, dataArr };
     }
+    private static getConstantValues (lg: LayoutGraphData, data: RenderData, name: string): number[] {
+        const constantID = lg.constantIndex.get(name);
+        if (constantID === undefined) {
+            throw new Error(`Constant with name ${name} not found.`);
+        }
+        let dataArr = data.constants.get(constantID);
+        if (!dataArr) {
+            dataArr = [];
+            data.constants.set(constantID, dataArr);
+        }
+        return dataArr;
+    }
     public setVec4 (name: string, vec: Vec4, idx = 0): void {
         WebSetter.setVec4(this._lg, this._data, name, vec, idx);
     }
     public static setVec4 (lg: LayoutGraphData, data: RenderData, name: string, vec: Vec4, idx = 0): void {
-        const info =  WebSetter.getConstantInfo(lg, data, name);
-        Vec4.toArray(info.dataArr, vec, idx * 4);
-        data.constants.set(info.constantID, info.dataArr);
+        const values = WebSetter.getConstantValues(lg, data, name);
+        Vec4.toArray(values, vec, idx * 4);
     }
     public setVec2 (name: string, vec: Vec2, idx = 0): void {
         WebSetter.setVec2(this._lg, this._data, name, vec, idx);
     }
     public static setVec2 (lg: LayoutGraphData, data: RenderData, name: string, vec: Vec2, idx = 0): void {
-        const info =  WebSetter.getConstantInfo(lg, data, name);
-        Vec2.toArray(info.dataArr, vec, idx * 2);
-        data.constants.set(info.constantID, info.dataArr);
+        const values = WebSetter.getConstantValues(lg, data, name);
+        Vec2.toArray(values, vec, idx * 2);
     }
 
     public setFloat (name: string, v: number, idx = 0): void {
         WebSetter.setFloat(this._lg, this._data, name, v, idx);
     }
     public static setFloat (lg: LayoutGraphData, data: RenderData, name: string, v: number, idx = 0): void {
-        const info =  WebSetter.getConstantInfo(lg, data, name);
-        info.dataArr[0 + idx] = v;
-        data.constants.set(info.constantID, info.dataArr);
+        const values = WebSetter.getConstantValues(lg, data, name);
+        values[idx] = v;
     }
     public setArrayBuffer (name: string, arrayBuffer: ArrayBuffer): void {
         WebSetter.setArrayBuffer(this._lg, this._data, name, arrayBuffer);
@@ -690,6 +695,8 @@ export class WebSetter implements Setter {
             _uboVec.w = (light).luminance;
         }
         this.setVec4('cc_lightColor', _uboVec);
+        _uboVec.set(light.artisticSoftEdge, 0, 0, 0);
+        this.setVec4('cc_lightBoundingSizeVS', _uboVec);
     }
     public setBuiltinSpotLightConstants (light: SpotLight, camera: Camera): void {
         const director = cclegacy.director;
@@ -723,7 +730,7 @@ export class WebSetter implements Setter {
             _uboVec.w = (light).luminance;
         }
         this.setVec4('cc_lightColor', _uboVec);
-        _uboVec.set(light.usesProbeLighting ? 1 : 0, 0, 0, light.angleAttenuationStrength);
+        _uboVec.set(light.artisticSoftEdge, light.usesProbeLighting ? 1 : 0, 0, light.angleAttenuationStrength);
         this.setVec4('cc_lightBoundingSizeVS', _uboVec);
     }
     public setBuiltinPointLightConstants (light: PointLight, camera: Camera): void {
@@ -749,6 +756,8 @@ export class WebSetter implements Setter {
         }
         _uboVec.set(light.color.x, light.color.y, light.color.z, 0);
         this.setVec4('cc_lightColor', _uboVec);
+        _uboVec.set(light.artisticSoftEdge, 0, 0, 0);
+        this.setVec4('cc_lightBoundingSizeVS', _uboVec);
     }
     public setBuiltinRangedDirectionalLightConstants (light: RangedDirectionalLight, camera: Camera): void {
         const director = cclegacy.director;
@@ -932,7 +941,7 @@ export class RenderInstancingQueue {
     }
 
     clear (): void {
-        this.passInstances.clear();
+        if (this.passInstances.size) this.passInstances.clear();
         const instanceBuffers = this.instanceBuffers;
         instanceBuffers.forEach((instance) => {
             instance.clear();
@@ -1056,6 +1065,9 @@ export function recordCommand (
 }
 
 export class RenderQueue {
+    frustumCullingID = 0xFFFFFFFF;
+    lightBoundsCullingID = 0xFFFFFFFF;
+    phaseLayoutID = 0xFFFFFFFF;
     probeQueue: ProbeHelperQueue = new ProbeHelperQueue();
     opaqueQueue: RenderDrawQueue = new RenderDrawQueue();
     transparentQueue: RenderDrawQueue = new RenderDrawQueue();
@@ -1072,6 +1084,9 @@ export class RenderQueue {
     }
 
     update (): void {
+        this.frustumCullingID = 0xFFFFFFFF;
+        this.lightBoundsCullingID = 0xFFFFFFFF;
+        this.phaseLayoutID = 0xFFFFFFFF;
         this.probeQueue.clear();
         this.opaqueQueue.clear();
         this.transparentQueue.clear();

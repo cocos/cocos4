@@ -329,6 +329,7 @@ static bool js_scene_Node_registerListeners(cc::Node *cobj) // NOLINT(readabilit
     registerOnChildAdded(cobj);
     registerOnChildRemoved(cobj);
 
+    NODE_DISPATCH_EVENT_TO_JS(cc::Node::SubtreeHidden, _onSubtreeHidden);
     NODE_DISPATCH_EVENT_TO_JS(cc::Node::Reattach, _onReAttach);
     NODE_DISPATCH_EVENT_TO_JS(cc::Node::RemovePersistRootNode, _onRemovePersistRootNode);
 

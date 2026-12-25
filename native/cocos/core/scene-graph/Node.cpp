@@ -55,6 +55,9 @@ Node::Node(const ccstd::string &name) {
     _active = 1;
     _isStatic = 0;
     _colorDirty = 1;
+    _visibleInHierarchy = 1;
+    _visibilityDirty = 1;
+    _visible = 1;
 
 #define NODE_SHARED_MEMORY_BYTE_LENGTH (36)
 #ifdef __clang__
@@ -80,7 +83,7 @@ Node::~Node() {
     if (!_children.empty()) {
         // Reset children's _parent to nullptr to avoid dangerous pointer
         for (const auto &child : _children) {
-            child->_parent = nullptr;
+            child->modifyParent(nullptr);
         }
     }
 }
@@ -113,7 +116,7 @@ Node *Node::instantiate(Node *cloned, bool isSyncedNode) {
     //        cloned._name += ' (Clone)';
     //    }
     //}
-    cloned->_parent = nullptr;
+    cloned->modifyParent(nullptr);
     cloned->onBatchCreated(isSyncedNode);
     return cloned;
 }
@@ -164,6 +167,41 @@ void Node::setActive(bool isActive) {
     }
 }
 
+void Node::setVisible(bool isVisible) {
+    const uint8_t isVisibleU8 = isVisible ? 1 : 0;
+    if (_visible != isVisibleU8) {
+        const bool hiding = !isVisible && (!_parent || _parent->isVisibleInHierarchy());
+        _visible = isVisibleU8;
+        invalidateVisibility();
+        if (hiding) {
+            emit<SubtreeHidden>();
+        }
+    }
+}
+
+void Node::invalidateVisibility() { // NOLINT(misc-no-recursion)
+    if (_visibilityDirty) {
+        return;
+    }
+    _visibilityDirty = 1;
+    for (const auto &child : _children) {
+        if (child && child->isVisible()) {
+            child->invalidateVisibility();
+        }
+    }
+}
+
+bool Node::isVisibleInHierarchy() { // NOLINT(misc-no-recursion)
+    if (_visibilityDirty) {
+        _visibleInHierarchy = isVisible() && (!_parent || _parent->isVisibleInHierarchy());
+        // ParentChanged runs before insertion. Only cache once invalidation can reach us.
+        const auto index = static_cast<size_t>(_siblingIndex);
+        _visibilityDirty = isVisible() && _parent &&
+                           (_parent->_visibilityDirty || index >= _parent->_children.size() || _parent->_children[index].get() != this);
+    }
+    return _visibleInHierarchy != 0;
+}
+
 void Node::setParent(Node *parent, bool isKeepWorld /* = false */) {
     if (isKeepWorld) {
         updateWorldTransform();
@@ -175,12 +213,13 @@ void Node::setParent(Node *parent, bool isKeepWorld /* = false */) {
 
     Node *oldParent = _parent;
     Node *newParent = parent;
+    const bool wasVisible = isVisibleInHierarchy();
 #if CC_DEBUG > 0
     if (oldParent && (oldParent->_objFlags & Flags::DEACTIVATING) == Flags::DEACTIVATING) {
         debug::errorID(3821);
     }
 #endif
-    _parent = newParent;
+    modifyParent(newParent);
     _siblingIndex = 0;
     onSetParent(oldParent, isKeepWorld);
     emit<ParentChanged>(oldParent);
@@ -211,6 +250,10 @@ void Node::setParent(Node *parent, bool isKeepWorld /* = false */) {
         newParent->emit<ChildAdded>(this);
     }
     onHierarchyChanged(oldParent);
+    // Callbacks fired above may have changed the visibility of either parent.
+    if (wasVisible && !isVisibleInHierarchy()) {
+        emit<SubtreeHidden>();
+    }
 }
 
 void Node::walk(const WalkCallback &preFunc) {

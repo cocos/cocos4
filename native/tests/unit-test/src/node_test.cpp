@@ -24,6 +24,10 @@
  ****************************************************************************/
 
 //#include "core/Director.h"
+#include "2d/renderer/Batcher2d.h"
+#include "2d/renderer/RenderEntity.h"
+#include "2d/renderer/UIMeshBuffer.h"
+#include "bindings/jswrapper/SeApi.h"
 #include "core/scene-graph/Node.h"
 #include "core/Root.h"
 //#include "core/platform/event-manager/Events.h"
@@ -384,6 +388,197 @@ TEST(NodeTest, setWorldScaleSignChangeRefreshesWorldRotation) {
     child->setWorldScale(-2.F, 3.F, 4.F);
     EXPECT_TRUE(child->getRotation().approxEquals(Quaternion::identity()));
     EXPECT_TRUE(child->getWorldRotation().approxEquals(Quaternion::identity()));
+}
+
+TEST(NodeTest, visibilityNotificationAfterPropagation) {
+    cc::IntrusivePtr<Node> parent(new Node());
+    cc::IntrusivePtr<Node> child(new Node());
+    cc::IntrusivePtr<Node> leaf(new Node());
+    leaf->setParent(child);
+    parent->setVisible(false);
+    int notifications = 0;
+    child->on<Node::ParentChanged>([&](Node *node, Node *) {
+        EXPECT_FALSE(node->isVisibleInHierarchy());
+        EXPECT_FALSE(leaf->isVisibleInHierarchy());
+    });
+    child->on<Node::SubtreeHidden>([&](Node *node) {
+        EXPECT_FALSE(leaf->isVisibleInHierarchy());
+        EXPECT_EQ(parent->getChildren().front().get(), node);
+        ++notifications;
+    });
+    child->setParent(parent);
+    child->setVisible(false);
+    child->setVisible(true);
+    EXPECT_EQ(notifications, 1);
+    parent->setVisible(true);
+    child->setVisible(false);
+    EXPECT_EQ(notifications, 2);
+}
+
+TEST(NodeTest, visibilityAfterReparentWithCachedDescendants) {
+    cc::IntrusivePtr<Node> parent(new Node());
+    cc::IntrusivePtr<Node> child(new Node());
+    cc::IntrusivePtr<Node> leaf(new Node());
+    leaf->setParent(child);
+    parent->setVisible(false);
+    EXPECT_TRUE(leaf->isVisibleInHierarchy());
+    child->setParent(parent);
+    EXPECT_FALSE(leaf->isVisibleInHierarchy());
+    child->setParent(nullptr);
+    EXPECT_TRUE(leaf->isVisibleInHierarchy());
+
+    child->on<Node::ParentChanged>([&](Node *, Node *) {
+        EXPECT_FALSE(leaf->isVisibleInHierarchy());
+        parent->setVisible(true);
+        EXPECT_TRUE(leaf->isVisibleInHierarchy());
+    });
+    child->setParent(parent);
+    EXPECT_TRUE(leaf->isVisibleInHierarchy());
+}
+
+TEST(NodeTest, visibilitySharedFlags) {
+    cc::IntrusivePtr<Node> root(new Node());
+    cc::IntrusivePtr<Node> branch(new Node());
+    cc::IntrusivePtr<Node> sibling(new Node());
+    cc::IntrusivePtr<Node> leaf(new Node());
+    branch->setParent(root);
+    sibling->setParent(root);
+    leaf->setParent(branch);
+    ASSERT_TRUE(leaf->isVisibleInHierarchy());
+    ASSERT_TRUE(sibling->isVisibleInHierarchy());
+
+    // These are the byte offset and masks consumed by node.jsb.ts.
+    uint8_t *data = nullptr;
+    size_t size = 0;
+    ASSERT_TRUE(leaf->_getSharedArrayBufferObject()->getArrayBufferData(&data, &size));
+    ASSERT_EQ(size, 36U);
+    ASSERT_NE(data, nullptr);
+    const uint8_t &flags = data[16];
+    EXPECT_EQ(flags & 0x70, 0x30);
+    sibling->setVisible(false);
+    EXPECT_EQ(flags & 0x40, 0);
+    branch->setVisible(false);
+    EXPECT_NE(flags & 0x40, 0);
+    EXPECT_FALSE(leaf->isVisibleInHierarchy());
+    EXPECT_EQ(flags & 0x70, 0x20);
+    branch->setVisible(true);
+    EXPECT_NE(flags & 0x40, 0);
+    EXPECT_TRUE(leaf->isVisibleInHierarchy());
+    EXPECT_EQ(flags & 0x70, 0x30);
+
+    leaf->setVisible(false);
+    branch->setVisible(false);
+    EXPECT_FALSE(leaf->isVisibleInHierarchy());
+    EXPECT_EQ(flags & 0x70, 0);
+    branch->setVisible(true);
+    EXPECT_EQ(flags & 0x70, 0);
+    leaf->setVisible(true);
+    EXPECT_TRUE(leaf->isVisibleInHierarchy());
+}
+
+TEST(NodeTest, visibilityResetsMeshIndicesWithoutDrawBatches) {
+    UIMeshBuffer mesh;
+    mesh.initialize({}, true);
+    Batcher2d batcher;
+    batcher.syncMeshBuffersToNative(0, {&mesh});
+    // Middleware can submit indices before a later callback hides the node.
+    mesh.setIndexOffset(6);
+    batcher.uploadBuffers();
+    batcher.reset();
+    EXPECT_EQ(mesh.getIndexOffset(), 0U);
+}
+
+TEST(NodeTest, visibilityRefreshesWorldVerticesAfterHiddenTransform) {
+    UIMeshBuffer mesh;
+    mesh.initialize({}, true);
+    IntrusivePtr<Node> parent(new Node());
+    IntrusivePtr<Node> node(new Node());
+    node->setParent(parent);
+    parent->setActiveInHierarchy(true);
+    node->setActiveInHierarchy(true);
+
+    IntrusivePtr<RenderEntity> entity(new RenderEntity(RenderEntityType::STATIC));
+    entity->setNode(node);
+    uint8_t *data = nullptr;
+    size_t size = 0;
+    ASSERT_TRUE(entity->getEntitySharedBufferForJS()->getArrayBufferData(&data, &size));
+    ASSERT_EQ(size, sizeof(EntityAttrLayout));
+    reinterpret_cast<EntityAttrLayout *>(data)->enabledIndex = 1;
+
+    Render2dLayout local{};
+    local.position.x = 1.F;
+    float vertex[9]{};
+    uint16_t index = 0;
+    uint16_t output = 0;
+    entity->setStaticDrawInfoSize(1);
+    auto *info = entity->getStaticRenderDrawInfo(0);
+    info->setMeshBuffer(&mesh);
+    info->setStride(9);
+    info->setVbCount(1);
+    info->setIbCount(1);
+    info->setRender2dBufferToNative(reinterpret_cast<uint8_t *>(&local));
+    info->setVbBuffer(vertex);
+    info->setIbBuffer(&index);
+    info->setIDataBuffer(&output);
+    info->setVertDirty(true);
+
+    Batcher2d batcher;
+    auto frame = [&]() {
+        mesh.reset();
+        batcher.walk(parent, 1.F, false);
+        Node::resetChangedFlags();
+    };
+    frame();
+    EXPECT_FLOAT_EQ(vertex[0], 1.F);
+    parent->setVisible(false);
+    parent->setPosition(125.F, 0.F, 0.F);
+    node->setScale(2.F, 2.F, 1.F);
+    // Reading the matrix clears transform dirtiness before the next visible frame.
+    EXPECT_FLOAT_EQ(node->getWorldMatrix().m[12], 125.F);
+    frame();
+    EXPECT_EQ(mesh.getIndexOffset(), 0U);
+    parent->setVisible(true);
+    frame();
+    EXPECT_EQ(mesh.getIndexOffset(), 1U);
+    EXPECT_FLOAT_EQ(vertex[0], 127.F);
+    entity->setNode(nullptr);
+}
+
+TEST(NodeTest, visibilityHierarchy) {
+    cc::IntrusivePtr<cc::Node> parent(new Node());
+    cc::IntrusivePtr<cc::Node> child(new Node());
+    cc::IntrusivePtr<cc::Node> grandChild(new Node());
+    child->setParent(parent);
+    grandChild->setParent(child);
+
+    EXPECT_TRUE(parent->isVisible());
+    EXPECT_TRUE(parent->isVisibleInHierarchy());
+    EXPECT_TRUE(child->isVisibleInHierarchy());
+    EXPECT_TRUE(grandChild->isVisibleInHierarchy());
+
+    parent->setVisible(false);
+    EXPECT_FALSE(parent->isVisible());
+    EXPECT_FALSE(parent->isVisibleInHierarchy());
+    EXPECT_TRUE(child->isVisible());
+    EXPECT_FALSE(child->isVisibleInHierarchy());
+    EXPECT_FALSE(grandChild->isVisibleInHierarchy());
+
+    child->setVisible(false);
+    parent->setVisible(true);
+    EXPECT_TRUE(parent->isVisibleInHierarchy());
+    EXPECT_FALSE(child->isVisibleInHierarchy());
+    EXPECT_FALSE(grandChild->isVisibleInHierarchy());
+
+    cc::IntrusivePtr<cc::Node> otherParent(new Node());
+    child->setParent(otherParent);
+    EXPECT_FALSE(child->isVisibleInHierarchy());
+    child->setVisible(true);
+    EXPECT_TRUE(child->isVisibleInHierarchy());
+    EXPECT_TRUE(grandChild->isVisibleInHierarchy());
+
+    otherParent->setVisible(false);
+    EXPECT_FALSE(child->isVisibleInHierarchy());
+    EXPECT_FALSE(grandChild->isVisibleInHierarchy());
 }
 
 } // namespace
