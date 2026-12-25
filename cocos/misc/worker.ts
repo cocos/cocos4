@@ -23,7 +23,7 @@
 */
 
 import { createWorkerBackend } from 'pal/worker';
-import type { IWorker, IPlatformWorkerBackend, IWorkerCapabilities } from 'pal/worker';
+import type { IWorker, IPlatformWorkerBackend, IWorkerCapabilities } from './worker-types';
 import { getError } from '../core/platform/debug';
 
 export type { IWorker };

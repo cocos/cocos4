@@ -69,8 +69,8 @@ export function drawProbeDiagnostics (volume: NeuralProbeVolume, entry: HTMLElem
     const lights = volume.getContributingLights().map((light) => {
         const { node, color: { r, g, b } } = light;
         const { x, y, z } = node.worldPosition;
-        const strength = 'luminousFlux' in light && typeof light.luminousFlux === 'number'
-            ? ` · ${Math.round(light.luminousFlux).toLocaleString()} lm` : '';
+        const flux = 'luminousFlux' in light && (light as typeof light & { luminousFlux: unknown }).luminousFlux;
+        const strength = typeof flux === 'number' ? ` · ${Math.round(flux).toLocaleString()} lm` : '';
         return `${node.name} (${x.toFixed(2)}, ${y.toFixed(2)}, ${z.toFixed(2)}) · RGB ${r}, ${g}, ${b}${strength}`;
     });
     const scene = volume.node.scene;

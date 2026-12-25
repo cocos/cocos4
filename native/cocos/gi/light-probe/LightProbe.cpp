@@ -42,9 +42,9 @@ namespace gi {
 namespace {
 
 bool normalizeInteriorWeights(Vec4 &weights) {
-    constexpr float epsilon = static_cast<float>(mathutils::EPSILON);
     const float values[] = {weights.x, weights.y, weights.z, weights.w};
     if (!std::all_of(std::begin(values), std::end(values), [](float value) {
+            constexpr auto epsilon = static_cast<float>(mathutils::EPSILON);
             return value >= -epsilon && value <= 1.0F + epsilon;
         })) {
         return false;

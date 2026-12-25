@@ -715,9 +715,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     }
                 });
                 worker.onError((error: unknown): void => {
-                    const message = error && typeof error === 'object' && 'message' in error && typeof error.message === 'string'
-                        ? error.message : 'Neural probe Worker failed.';
-                    fail(new Error(message));
+                    const message = typeof error === 'object' && error && 'message' in error && (error as { message: unknown }).message;
+                    fail(new Error(typeof message === 'string' ? message : 'Neural probe Worker failed.'));
                 });
                 trackProgress();
                 const { sampleCache, focusPoses, previous, fixedPlacement, localTransport } = options;

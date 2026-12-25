@@ -81,7 +81,7 @@ test('build validation accepts stored Float32 models and rejects invalid weights
 });
 
 test('Scene View preview button edits the numeric property while the model check is pending', async (t) => {
-    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.timers.enable();
     const previousEditor = global.Editor;
     t.after(() => {
         if (previousEditor) global.Editor = previousEditor;

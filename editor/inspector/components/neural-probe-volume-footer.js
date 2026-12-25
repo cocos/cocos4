@@ -105,7 +105,7 @@ async function checkStatus(panel) {
 
 function scheduleCheck(panel) {
     ++panel.modelRevision;
-    clearTimeout(panel.modelCheckTimer);
+    if (panel.modelCheckTimer != null) clearTimeout(panel.modelCheckTimer);
     panel.modelCheckTimer = null;
     if (panel.actionPending) {
         showStatus(panel, 'actionPending');

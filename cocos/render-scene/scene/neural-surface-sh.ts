@@ -1,8 +1,6 @@
 import { cclegacy, Mat4, Vec3, Vec4, warn } from '../../core';
 import { API, BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../gfx';
 import type { Buffer, Device } from '../../gfx';
-import type { WebGPUBuffer } from '../../gfx/webgpu/webgpu-buffer';
-import type { WebGPUDevice } from '../../gfx/webgpu/webgpu-device';
 import type { LightProbesData } from '../../gi/light-probe/light-probe';
 import type { LocalReceiverLighting } from '../../gi/light-probe/receivers/local-receivers';
 import { finishProbeVisibilityWork, limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../gi/visibility/probe-visibility';
@@ -186,11 +184,15 @@ function interpolateCoarsePlane (blockers: readonly number[]): Float32Array {
     return weights;
 }
 
+// Keep the native TS packer from following imports into the browser-only WebGPU backend.
+type ProbeUploadDevice = Device & { readonly nativeDevice?: GPUDevice | null };
+type ProbeUploadBuffer = Buffer & { readonly gpuBuffer?: { gpuBuffer: GPUBuffer | null; gpuOffset: number } | null };
+
 /** Uploads a dedicated runtime probe UBO before scene draws are submitted. */
 export function uploadRuntimeProbeSH (device: Device, buffer: Buffer, source: ArrayBuffer, size = source.byteLength): void {
     if (device.gfxAPI === API.WEBGPU) {
-        const queue = (device as WebGPUDevice).nativeDevice?.queue;
-        const target = (buffer as WebGPUBuffer).gpuBuffer;
+        const queue = (device as ProbeUploadDevice).nativeDevice?.queue;
+        const target = (buffer as ProbeUploadBuffer).gpuBuffer;
         if (queue && target?.gpuBuffer && target.gpuOffset === 0 && size <= buffer.size && size % 4 === 0) {
             // Avoid a separate staging buffer and command submission for every receiver.
             queue.writeBuffer(target.gpuBuffer, 0, source, 0, size);

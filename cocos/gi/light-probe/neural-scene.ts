@@ -105,7 +105,7 @@ function sampleTexture (texture: Texture2D): TextureAverage | null {
             const canvas = document.createElement('canvas');
             canvas.width = canvas.height = textureSampleSide;
             const context = canvas.getContext('2d', { willReadFrequently: true });
-            if (!context) return null;
+            if (!context || !('drawImage' in context)) return null;
             context.drawImage(source, 0, 0, canvas.width, canvas.height);
             pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
             sampleWidth = sampleHeight = textureSampleSide;

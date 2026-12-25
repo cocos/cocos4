@@ -161,7 +161,7 @@ export class ProbeGeometryGuideClient {
             else request.resolve(data);
         });
         worker.onError((error: unknown) => {
-            const message = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error);
+            const message = String(error && typeof error === 'object' && 'message' in error ? (error as { message: unknown }).message : error);
             this.destroy(new Error(`Geometry-guided probe Worker failed: ${message}`));
         });
     }
@@ -414,7 +414,7 @@ export class ProbeGeometryGuideClient {
                         id,
                         resume: false,
                         interrupt: true,
-                        ...(usesPackagedGeometryWorker && { packaged: true }),
+                        ...(usesPackagedGeometryWorker ? { packaged: true } : {}),
                     });
                 } catch (error) {
                     this.destroy(new Error(`Could not interrupt a geometry probe refinement: ${String(error)}`));
