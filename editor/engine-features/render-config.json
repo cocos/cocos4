@@ -170,6 +170,10 @@
                         }
                     }
                 },
+                "physics-box2d": {
+                    "label": "i18n:ENGINE.features.physics_box2d.label",
+                    "description": "i18n:ENGINE.features.physics_box2d.description"
+                },
                 "physics-cannon": {
                     "label": "i18n:ENGINE.features.physics_cannon.label",
                     "description": "i18n:ENGINE.features.physics_cannon.description"

@@ -1008,6 +1008,10 @@ module.exports = link(mixin({
             label: "Bullet Based Physics System",
             description: "Physics system that based on Bullet.",
         },
+        physics_box2d: {
+            label: "Box2D Based Physics System",
+            description: "Use Box2D for XZ-plane physics with 3D components. Height is ignored.",
+        },
         physics_physx: {
             label: "PhysX Based Physics System",
             description: "Physics system that based on PhysX.",

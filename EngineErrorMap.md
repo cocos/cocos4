@@ -3330,6 +3330,22 @@ Can't getGFXSampler with out device
 
 [Physics] Failed to find ear. There might be self-intersection in the polygon.
 
+### 9645
+
+[Physics][Box2D] The solver is missing from this build.
+
+### 9646
+
+[Physics][Box2D] Could not allocate a physics world.
+
+### 9647
+
+[Physics][Box2D] %s only supports the Y axis.
+
+### 9648
+
+[Physics][Box2D] %s
+
 ### 10001
 
 The sub-mesh contains %d vertices, which beyonds the capability (%d vertices most) of renderer of your platform.
