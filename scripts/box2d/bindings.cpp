@@ -38,11 +38,13 @@ void store(Handle id) {
     values[1] = id.revision;
 }
 
-// Reuse one buffer per world for variable-length results. JS snapshots the
+// Reuse storage per world for variable-length results. JS snapshots the
 // records before dispatching events, which may destroy bodies or grow memory.
 struct Buffer {
     void *data{};
     size_t capacity{};
+
+    ~Buffer() { std::free(data); }
 
     template <class T>
     T *reserve(size_t count) {
@@ -61,8 +63,13 @@ struct Buffer {
     }
 };
 
-Buffer *buffer(b2WorldId world) {
-    return static_cast<Buffer *>(b2World_GetUserData(world));
+struct WorldBuffers {
+    Buffer results;
+    Buffer drives;
+};
+
+WorldBuffers *buffers(b2WorldId world) {
+    return static_cast<WorldBuffers *>(b2World_GetUserData(world));
 }
 
 // A zero collision mask must still allow ray and shape queries. Keep the
@@ -78,12 +85,18 @@ struct Pose {
     float x, z, cosine, sine;
 };
 
+struct Drive {
+    Handle id;
+    b2Vec2 velocity;
+};
+
 struct Pair {
     Handle a, b;
     Word contact[3];
 };
 
 static_assert(sizeof(Pose) == 6 * sizeof(Word));
+static_assert(sizeof(Drive) == 4 * sizeof(Word));
 static_assert(sizeof(Pair) == 7 * sizeof(Word));
 
 template <typename Event>
@@ -115,7 +128,7 @@ EMSCRIPTEN_KEEPALIVE Word createWorld(float gx, float gz, bool sleep) {
     def.restitutionCallback = [](float a, uint64_t, float b, uint64_t) { return a * b; };
     const auto world = b2CreateWorld(&def);
     if (B2_IS_NON_NULL(world)) {
-        b2World_SetUserData(world, new Buffer());
+        b2World_SetUserData(world, new WorldBuffers());
     }
     return b2StoreWorldId(world);
 }
@@ -123,9 +136,7 @@ EMSCRIPTEN_KEEPALIVE Word createWorld(float gx, float gz, bool sleep) {
 EMSCRIPTEN_KEEPALIVE void destroyWorld(Word id) {
     const auto world = b2LoadWorldId(id);
     if (b2World_IsValid(world)) {
-        auto *storage = buffer(world);
-        std::free(storage->data);
-        delete storage;
+        delete buffers(world);
         b2DestroyWorld(world);
     }
 }
@@ -138,15 +149,36 @@ EMSCRIPTEN_KEEPALIVE void enableSleeping(Word id, bool enabled) {
     b2World_EnableSleeping(b2LoadWorldId(id), enabled);
 }
 
-EMSCRIPTEN_KEEPALIVE Pose *step(Word id, float dt, int substeps) {
+EMSCRIPTEN_KEEPALIVE Drive *reserveDrives(Word id, Word count) {
+    return buffers(b2LoadWorldId(id))->drives.reserve<Drive>(count);
+}
+
+EMSCRIPTEN_KEEPALIVE Pose *step(Word id, float dt, int substeps, Word count) {
     const auto world = b2LoadWorldId(id);
+    auto *storage = buffers(world);
+    auto *drives = static_cast<Drive *>(storage->drives.data);
+    // Only the internal node targets are batched. Read the current velocity
+    // after all user operations and reuse the input slots for restoration.
+    for (Word i = 0; i < count; ++i) {
+        auto &drive = drives[i];
+        const auto b = body(drive.id.index, drive.id.revision);
+        const auto target = drive.velocity;
+        drive.velocity = b2Body_GetLinearVelocity(b);
+        b2Body_SetLinearVelocity(b, target);
+    }
     b2World_Step(world, dt, substeps);
     const auto events = b2World_GetBodyEvents(world);
-    auto *poses = buffer(world)->reserve<Pose>(events.moveCount);
+    auto *poses = storage->results.reserve<Pose>(events.moveCount);
     for (int i = 0; i < events.moveCount; ++i) {
         const auto &move = events.moveEvents[i];
         const auto &t = move.transform;
         poses[i] = {Handle(b2StoreBodyId(move.bodyId)), t.p.x, t.p.y, t.q.c, t.q.s};
+    }
+    // Publish the same snapshot as the scalar path, with velocities already
+    // restored by the time a transform listener can change them.
+    for (Word i = 0; i < count; ++i) {
+        const auto &drive = drives[i];
+        b2Body_SetLinearVelocity(body(drive.id.index, drive.id.revision), drive.velocity);
     }
     values[0] = events.moveCount;
     return poses;
@@ -311,7 +343,7 @@ EMSCRIPTEN_KEEPALIVE Pair *readEvents(Word id, bool sensor) {
     const auto world = b2LoadWorldId(id);
     const auto copy = [world](const auto &events, auto convert) {
         const int count = events.beginCount + events.endCount;
-        Pair *pairs = buffer(world)->reserve<Pair>(count);
+        Pair *pairs = buffers(world)->results.reserve<Pair>(count);
         for (int i = 0; i < events.beginCount; ++i) {
             pairs[i] = convert(events.beginEvents[i]);
         }
@@ -469,7 +501,7 @@ struct Cast {
 extern "C" EMSCRIPTEN_KEEPALIVE void *cast(Word id, double x, double z, double dx, double dz, Word mask,
                                           bool includeSensors, bool closest, int count, double radius) {
     const auto world = b2LoadWorldId(id);
-    Cast query{buffer(world), x, z, dx, dz, includeSensors, closest, radius};
+    Cast query{&buffers(world)->results, x, z, dx, dz, includeSensors, closest, radius};
     const b2Vec2 origin{static_cast<float>(x), static_cast<float>(z)};
     const b2Vec2 delta{static_cast<float>(dx), static_cast<float>(dz)};
     const b2QueryFilter filter{QUERY_BIT | UINT32_MAX, mask};

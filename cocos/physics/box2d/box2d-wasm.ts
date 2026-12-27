@@ -7,7 +7,7 @@ import type {
 export type Box2DFactory = (imports: WebAssembly.Imports) => Box2DExports;
 export type LoadBinary = () => Promise<{ default: string | Box2DFactory }>;
 
-// Scalar ABI in scripts/box2d/bindings.cpp. The module never exposes internal
+// ABI in scripts/box2d/bindings.cpp. The module never exposes internal
 // Box2D structs or borrowed pointers to body or contact event arrays.
 export interface Box2DExports extends WebAssembly.Exports {
     readonly memory: WebAssembly.Memory;
@@ -17,7 +17,8 @@ export interface Box2DExports extends WebAssembly.Exports {
     destroyWorld (world: WorldId): void;
     setGravity (world: WorldId, x: number, z: number): void;
     enableSleeping (world: WorldId, enabled: boolean): void;
-    step (world: WorldId, dt: number, substeps: number): number;
+    reserveDrives (world: WorldId, count: number): number;
+    step (world: WorldId, dt: number, substeps: number, driveCount: number): number;
     createBody (
         world: WorldId, type: B2BodyType, x: number, z: number, c: number, s: number,
         linear: number, angular: number, gravity: number, bullet: boolean, sleep: boolean,
@@ -64,6 +65,7 @@ export interface Box2DExports extends WebAssembly.Exports {
 }
 
 const POSE_WORDS = 6;
+const DRIVE_WORDS = 4;
 const PAIR_WORDS = 7;
 const HIT_VALUES = 7;
 const EMPTY_EVENTS = { begin: [], end: [] };
@@ -74,6 +76,8 @@ export class WasmBox2D3 {
     private _moves?: Uint32Array;
     private _poseWords = new Uint32Array(0);
     private _poseFloats = new Float32Array(0);
+    private _driveWords!: Uint32Array;
+    private _driveFloats!: Float32Array;
 
     constructor (private readonly _wasm: Box2DExports) {
         this._offset = _wasm.scratch();
@@ -99,8 +103,28 @@ export class WasmBox2D3 {
     enableSleeping (w: WorldId, v: boolean): void { this._wasm.enableSleeping(w, v); }
     setGravity (w: WorldId, gx: number, gz: number): void { this._wasm.setGravity(w, gx, gz); }
 
-    step (w: WorldId, dt: number, substeps: number): number {
-        const offset = this._wasm.step(w, dt, substeps);
+    // Only used between the last user operation and step. A previous step,
+    // query or another world may have grown memory and detached our views.
+    reserveDrives (w: WorldId, count: number): void {
+        const offset = this._wasm.reserveDrives(w, count);
+        const buffer = this._wasm.memory.buffer;
+        const words = this._driveWords;
+        const size = count * DRIVE_WORDS;
+        if (words?.buffer === buffer && words.byteOffset === offset && words.length >= size) return;
+        this._driveWords = new Uint32Array(buffer, offset, size);
+        this._driveFloats = new Float32Array(buffer, offset, size);
+    }
+
+    writeDrive (index: number, b: BodyId, x: number, z: number): void {
+        const i = index * DRIVE_WORDS;
+        this._driveWords[i] = b.index1;
+        this._driveWords[i + 1] = b.revision;
+        this._driveFloats[i + 2] = x;
+        this._driveFloats[i + 3] = z;
+    }
+
+    step (w: WorldId, dt: number, substeps: number, driveCount = 0): number {
+        const offset = this._wasm.step(w, dt, substeps, driveCount);
         const count = this.scratch[0];
         if (!count) return 0;
         const size = count * POSE_WORDS;

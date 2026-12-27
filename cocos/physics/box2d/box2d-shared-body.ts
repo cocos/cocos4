@@ -73,8 +73,11 @@ export class Box2DSharedBody {
     private _velocityPending = false;
     private _vx = 0;
     private _vz = 0;
+    private _driveLimitSq = 0.25;
 
     private _kinematic: { x: number; z: number; angle: number; moved: boolean; stop: boolean } | null = null;
+    // Allocated once, only on bodies actually driven by node translations.
+    private _drive: { dx: number; dz: number; queued: boolean; applied: boolean } | null = null;
 
     set reference (v: boolean) {
         this._ref += v ? 1 : -1;
@@ -83,6 +86,7 @@ export class Box2DSharedBody {
 
     set bodyEnabled (v: boolean) {
         this._enabled = v;
+        if (!v && this._drive) this.cancelDrive();
         // An enabled collider keeps the shared body in the world independently of RigidBody.
         if (this.bodyId) {
             if (!this.shapes.length) this.world.impl?.bodyEnable(this.bodyId, v);
@@ -224,6 +228,7 @@ export class Box2DSharedBody {
     addShape (shape: Box2DShape): void {
         if (this.shapes.indexOf(shape) !== -1) return;
         this.shapes.push(shape);
+        this.invalidateDriveLimit();
         this.refreshYaw();
         this.world.whenReady(() => {
             if (!this._ref || shape.impl || this.shapes.indexOf(shape) < 0) return;
@@ -237,6 +242,7 @@ export class Box2DSharedBody {
         const i = this.shapes.indexOf(shape);
         if (i < 0) return;
         this.shapes.splice(i, 1);
+        this.invalidateDriveLimit();
         shape.destroyOnBody();
         if (!this._enabled && !this.shapes.length && this.bodyId) this.world.impl?.bodyEnable(this.bodyId, false);
         this.refreshYaw();
@@ -245,6 +251,7 @@ export class Box2DSharedBody {
     setType (v: ERigidBodyType): void {
         const t = bodyType(v);
         if (!this.bodyId || !this.world.impl || this._bodyType === t) return;
+        if (this._drive) this.cancelDrive();
         this._bodyType = t;
         this.world.impl.bodySetType(this.bodyId, t);
         if (this._kinematic || t === B2BodyType.Kinematic) {
@@ -344,9 +351,9 @@ export class Box2DSharedBody {
         return Math.abs(Math.cos(angle) - this._cos) > 1e-6 || Math.abs(Math.sin(angle) - this._sin) > 1e-6;
     }
 
-    syncSceneToPhysics (): void {
+    syncSceneToPhysics (teleport = false): void {
         const flags = this.node.hasChangedFlags;
-        if (!flags || !this.bodyId || !this.world.impl) return;
+        if ((!flags && !teleport) || !this.bodyId || !this.world.impl) return;
         const api = this.world.impl;
         const node = this.node;
         this._localWrite = this.world.isLocalWrite(node);
@@ -366,9 +373,24 @@ export class Box2DSharedBody {
         const readRotation = this._needYaw && !!(flags & TransformBit.ROTATION);
         const angle = readRotation ? readYaw(node) : 0;
         const rotate = readRotation && this.yawChanged(angle);
+        // Multiple synchronizations can precede one fixed step. Last target wins.
+        if (this._drive && (this._drive.queued || teleport)) this.cancelDrive();
         // JSB can expose a double local position and a float world position.
-        if (!rotate && ((x === this._poseX && z === this._poseZ)
-            || (Math.fround(x) === Math.fround(this._poseX) && Math.fround(z) === Math.fround(this._poseZ)))) return;
+        const moved = (x !== this._poseX || z !== this._poseZ)
+            && (Math.fround(x) !== Math.fround(this._poseX) || Math.fround(z) !== Math.fround(this._poseZ));
+        // While a step is being published the cached pose may still be from
+        // the preceding step. A teleport back to that pose must reach Box2D.
+        const override = teleport && this.world.overridePendingPose(this);
+        if (!rotate && !moved && !override) return;
+        if (!teleport && moved && this._bodyType === B2BodyType.Dynamic && this._enabled
+            && (this.wrappedBody?.nodeDriveAsVelocity ?? this.world.nodeDriveAsVelocity)
+            && this.queueDrive(x - this._poseX, z - this._poseZ)) {
+            if (rotate) {
+                api.bodySetTransform(this.bodyId, this._poseX, this._poseZ, angle);
+                this.rememberPose(this._poseX, this._poseZ, angle);
+            }
+            return;
+        }
         const yaw = readRotation ? angle : Math.atan2(this._sin, this._cos);
         api.bodySetTransform(this.bodyId, x, z, yaw);
         this.rememberPose(x, z, yaw);
@@ -376,6 +398,54 @@ export class Box2DSharedBody {
         if (this._bodyType === B2BodyType.Dynamic && !api.bodyIsAwake(this.bodyId)) {
             api.bodySetAwake(this.bodyId, true);
         }
+    }
+
+    invalidateDriveLimit (): void {
+        // A scale change can resize all shapes on a compound. Rescan just once on the next drive.
+        this._driveLimitSq = -1;
+    }
+
+    private refreshDriveLimit (): void {
+        let extent = 0;
+        for (let i = 0; i < this.shapes.length; i++) extent = Math.max(extent, this.shapes[i].maxExtent);
+        const limit = extent > 0 ? 2 * extent : 0.5;
+        this._driveLimitSq = limit * limit;
+    }
+
+    private queueDrive (dx: number, dz: number): boolean {
+        if (this._driveLimitSq < 0) this.refreshDriveLimit();
+        if (dx * dx + dz * dz > this._driveLimitSq) return false;
+        const d = this._drive || (this._drive = { dx: 0, dz: 0, queued: false, applied: false });
+        if (!d.queued) {
+            d.queued = true;
+            this.world.enqueueDrive(this);
+        }
+        d.dx = dx;
+        d.dz = dz;
+        return true;
+    }
+
+    private cancelDrive (): void {
+        const d = this._drive!;
+        d.dx = d.dz = 0;
+        d.applied = false;
+    }
+
+    beginDrive (dt: number, index: number): number {
+        const d = this._drive!;
+        d.queued = false;
+        const id = this.bodyId;
+        if (!id || (!d.dx && !d.dz)) return index;
+        // Divide before writing f32 to retain the scalar path's rounding.
+        this.world.impl!.writeDrive(index, id, d.dx / dt, d.dz / dt);
+        d.applied = true;
+        d.dx = d.dz = 0;
+        return index + 1;
+    }
+
+    finishDrive (): void {
+        // A blocked or locked body may have no move event. Undo the node's requested position.
+        if (this._drive!.applied && this.bodyId) this.syncPhysicsPose(this._poseX, this._poseZ, this._cos, this._sin);
     }
 
     // Queries see the target immediately. Start the step at the previous pose to avoid integrating twice.
@@ -414,7 +484,8 @@ export class Box2DSharedBody {
 
     syncPhysicsPose (x: number, z: number, c: number, s: number): void {
         if (this._bodyType !== B2BodyType.Dynamic) return;
-        const posChanged = x !== this._poseX || z !== this._poseZ;
+        const posChanged = x !== this._poseX || z !== this._poseZ || !!this._drive?.applied;
+        if (this._drive) this._drive.applied = false;
         const yawChanged = this._needYaw && (c !== this._cos || s !== this._sin);
         this._poseX = x;
         this._poseZ = z;

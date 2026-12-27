@@ -10,8 +10,8 @@ selection and its Box2D implementations are unchanged.
 
 Use this backend when objects at different heights should still collide. Motion,
 gravity and forces are projected onto XZ. Rotation is around Y. The node keeps
-its height. Kinematic bodies follow their nodes. A change to a dynamic node's
-position teleports the body and preserves its velocity.
+its height. Kinematic bodies follow their nodes. Dynamic bodies use
+short node translations as one-step velocity inputs by default.
 
 - Boxes use rectangles. Spheres and Y-axis capsules, cylinders and cones use
   circles. Use upright colliders. Meshes, terrain, planes, simplex colliders,
@@ -21,6 +21,27 @@ position teleports the body and preserves its velocity.
   callback returns.
 - Each physics step uses four Box2D substeps. A different solver can produce
   different contacts, impulses and trajectories from a full 3D simulation.
+
+## Moving dynamic bodies
+
+Dynamic nodes moved with `setPosition` or `setWorldPosition` use the collision
+solver automatically. No project code or configuration is required. To restore
+the previous teleport behavior for all node translations, set
+`physics.nodeDriveAsVelocity` to `false` before world creation.
+
+You can also override the policy on a single Box2D rigid body. Set
+`nodeDriveAsVelocity` on `rigidBody.body` to `true` or `false`, or to
+`undefined` to inherit the world setting. Use the backend's `teleport(position)`
+with a world position for an immediate move of any distance.
+
+- A move up to the largest projected collider width, depth or diameter is
+  submitted as a velocity for one physics step. Bodies without shapes use
+  0.5 units. Larger moves still teleport. Rotation is applied directly.
+- The last target before the step wins. Queries see the current physics
+  position until the step runs. Damping, locks and contacts affect the result.
+- The backend restores the previous linear velocity before dispatching events.
+  Use one movement source per body. For movement that needs accumulated
+  impulses or gravity, use regular velocity or force control.
 
 ## Platform support
 
@@ -40,6 +61,14 @@ mini-game and runtime targets. JavaScript is typically slower. The loader does
 not download a second solver at runtime.
 
 ## Engine maintenance
+
+Node drive uses a per-world buffer of 16-byte records. Each record contains
+the two body handle words and the XZ velocity components. The adapter divides
+by the actual step duration before rounding to float32. The solver binding
+saves the current velocity in the same slot, steps the world, snapshots the
+poses and restores the saved velocities before calling back into the engine.
+Direct velocity writes and impulses still take effect immediately.
+Update the TypeScript adapter and all three solver assets together.
 
 The feature is `physics-box2d`. Its 3D selector ID is `box2d`.
 Wasm builds load through `pal/wasm`. Run the integration

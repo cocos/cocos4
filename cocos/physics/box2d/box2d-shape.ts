@@ -35,6 +35,10 @@ export abstract class Box2DShape<T extends Collider = Collider> implements IBase
         return !this._circle || this._center.x !== 0 || this._center.z !== 0;
     }
 
+    get maxExtent (): number {
+        return Math.max(this._halfX, this._halfZ);
+    }
+
     get attachedRigidBody (): RigidBody | null {
         return this.sharedBody.wrappedBody ? this.sharedBody.wrappedBody.rigidBody : null;
     }
@@ -195,7 +199,9 @@ export abstract class Box2DShape<T extends Collider = Collider> implements IBase
         this.halfExtents(_bounds, scale);
         const hx = _bounds.x;
         const hz = _bounds.z;
-        if (ox === this._offsetX && oz === this._offsetZ && hx === this._halfX && hz === this._halfZ) return false;
+        const resized = hx !== this._halfX || hz !== this._halfZ;
+        if (!resized && ox === this._offsetX && oz === this._offsetZ) return false;
+        if (resized) this.sharedBody.invalidateDriveLimit();
         this._offsetX = ox;
         this._offsetZ = oz;
         this._halfX = hx;

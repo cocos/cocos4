@@ -12,6 +12,13 @@ export class Box2DRigidBody implements IRigidBody {
     get impl (): BodyId | null { return this.sharedBody?.bodyId ?? null; }
     rigidBody!: RigidBody;
     sharedBody!: Box2DSharedBody;
+    // Undefined inherits the world's policy.
+    nodeDriveAsVelocity?: boolean;
+
+    teleport (position: IVec3Like): void {
+        this.sharedBody.node.setWorldPosition(position.x, position.y, position.z);
+        this.sharedBody.syncSceneToPhysics(true);
+    }
     private _enabled = false;
     private _ccd = false;
     private _sleepThreshold = 0.1;

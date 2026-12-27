@@ -1,4 +1,4 @@
-import { error, geometry, IQuatLike, IVec3Like, Quat, RecyclePool, Vec3 } from '../../core';
+import { error, geometry, IQuatLike, IVec3Like, Quat, RecyclePool, settings, Vec3 } from '../../core';
 import { Collider, EPhysicsDrawFlags, IContactEquation, PhysicsMaterial, PhysicsRayResult, PhysicsSystem } from '../framework';
 import { IPhysicsWorld, IRaycastOptions } from '../spec/i-physics-world';
 import { Node } from '../../scene-graph';
@@ -114,6 +114,10 @@ export class Box2DWorld implements IPhysicsWorld {
     dampingStep = (PhysicsSystem.instance?.fixedTimeStep || 1 / 60) / SOLVER_SUB_STEPS;
     private readonly _dampedBodies = new Set<Box2DSharedBody>();
     private readonly _kinematicBodies = new Set<Box2DSharedBody>();
+    nodeDriveAsVelocity = settings.querySettings('physics', 'nodeDriveAsVelocity') !== false;
+    private readonly _drivenBodies: Box2DSharedBody[] = [];
+    private _publishingPoses = false;
+    private _overriddenPoses: Set<Box2DSharedBody> | null = null;
     private readonly _matrix = new Int32Array(32);
 
     constructor () {
@@ -169,6 +173,18 @@ export class Box2DWorld implements IPhysicsWorld {
     trackKinematic (body: Box2DSharedBody, enabled: boolean): void {
         if (enabled) this._kinematicBodies.add(body);
         else this._kinematicBodies.delete(body);
+    }
+
+    enqueueDrive (body: Box2DSharedBody): void {
+        this._drivenBodies.push(body);
+    }
+
+    // A transform listener can teleport another body before its pose is published.
+    overridePendingPose (body: Box2DSharedBody): boolean {
+        if (!this._publishingPoses) return false;
+        if (!this._overriddenPoses) this._overriddenPoses = new Set();
+        this._overriddenPoses.add(body);
+        return true;
     }
 
     trackDamping (body: Box2DSharedBody, enabled: boolean): void {
@@ -246,10 +262,32 @@ export class Box2DWorld implements IPhysicsWorld {
         }
         const kinematic = this._kinematicBodies;
         if (kinematic.size) for (const body of kinematic) body.beginKinematic(fixedTimeStep);
-        const moveCount = api.step(this.worldId, fixedTimeStep, SOLVER_SUB_STEPS);
+        const driven = this._drivenBodies;
+        const count = driven.length;
+        let driveCount = 0;
+        if (count) {
+            api.reserveDrives(this.worldId, count);
+            // A target can be cancelled or destroyed between sync and step.
+            for (let i = 0; i < count; i++) driveCount = driven[i].beginDrive(fixedTimeStep, driveCount);
+        }
+        const moveCount = api.step(this.worldId, fixedTimeStep, SOLVER_SUB_STEPS, driveCount);
         if (kinematic.size) for (const body of kinematic) body.finishKinematic();
-        // Publish poses before callbacks can modify or destroy the bodies.
-        api.forEachPose(moveCount, this._applyPose);
+        this._publishingPoses = true;
+        try {
+            api.forEachPose(moveCount, this._applyPose);
+        } finally {
+            this._publishingPoses = false;
+            this._overriddenPoses = null;
+        }
+        if (count && !this._destroyed) {
+            for (let i = 0; i < count; i++) {
+                driven[i].finishDrive();
+                if (this._destroyed) return;
+            }
+            // Keep targets queued by transform listeners for the next step.
+            if (driven.length > count) driven.copyWithin(0, count);
+            driven.length -= count;
+        }
     }
 
     syncSceneToPhysics (): void {
@@ -456,6 +494,7 @@ export class Box2DWorld implements IPhysicsWorld {
         this._flush.length = 0;
         this._dampedBodies.clear();
         this._kinematicBodies.clear();
+        this._drivenBodies.length = 0;
         this._lastParent = null;
         this._bodies.length = 0;
         this._bodySlot.length = 0;
@@ -472,7 +511,7 @@ export class Box2DWorld implements IPhysicsWorld {
 
     private readonly _applyPose = (index: number, revision: number, x: number, z: number, c: number, s: number): void => {
         const body = this._bodySlot[index];
-        if (body?.bodyId?.revision === revision) body.syncPhysicsPose(x, z, c, s);
+        if (body?.bodyId?.revision === revision && !this._overriddenPoses?.has(body)) body.syncPhysicsPose(x, z, c, s);
     };
 
     private _cast (

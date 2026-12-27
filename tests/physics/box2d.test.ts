@@ -5,6 +5,8 @@ import { builtinResMgr } from '../../exports/base';
 import { physics, PhysicsMaterial, PhysicsSystem } from '../../exports/physics-framework';
 import '../../exports/physics-box2d';
 import { waitForBox2D3 } from '../../cocos/physics/box2d/box2d-loader';
+import type { Box2DRigidBody } from '../../cocos/physics/box2d/box2d-rigid-body';
+import type { Box2DWorld } from '../../cocos/physics/box2d/box2d-world';
 
 // The test PAL resolves external URLs from disk and runs the shipped Wasm.
 jest.mock('external:../../cocos/physics/box2d/vendor/box2d3.wasm', () => ({
@@ -196,4 +198,217 @@ test('honors a late collision listener and does not retain a destroyed collider 
     step();
     expect(received).toHaveLength(2);
     expect(received[1]).toBe(replacement);
+});
+
+test.each([30, 60])('node drive stops against a wall and can reverse at %i Hz', (hz) => {
+    addBox(0, 0).size = new Vec3(0.84, 4, 50);
+    const vehicle = (z: number): physics.RigidBody => {
+        const node = new Node();
+        node.setPosition(-3.2, 5, z);
+        root.addChild(node);
+        const body = node.addComponent(physics.RigidBody);
+        body.angularFactor = Vec3.ZERO;
+        body.linearDamping = 0.1;
+        node.addComponent(physics.CylinderCollider).radius = 1.8;
+        return body;
+    };
+    const body = vehicle(0);
+    const reference = vehicle(-10);
+    const node = body.node;
+    step();
+    const move = (dx: number, dz: number): void => {
+        node.setWorldPosition(node.worldPosition.x + dx, 5, node.worldPosition.z + dz);
+        system.syncSceneToPhysics();
+        system.step(1 / hz);
+    };
+    for (let i = 0; i < hz; i++) {
+        reference.setLinearVelocity(new Vec3(18, 0, 0));
+        move(18 / hz, 0);
+        expect(node.worldPosition.x).toBeCloseTo(reference.node.worldPosition.x, 4);
+        expect(node.worldPosition.x).toBeLessThan(-1.8);
+    }
+    expect(node.worldPosition.x).toBeLessThan(-2.1);
+    expect(node.worldPosition.x).toBeGreaterThan(-2.3);
+    for (let i = 0; i < hz; i++) move(18 / hz, 12 / hz);
+    expect(node.worldPosition.x).toBeLessThan(-2.1);
+    expect(node.worldPosition.z).toBeGreaterThan(1);
+    move(-0.5, 0);
+    expect(node.worldPosition.x).toBeLessThan(-2.6);
+    const stopped = node.worldPosition.clone();
+    step();
+    expect(node.worldPosition.x).toBeCloseTo(stopped.x, 5);
+    expect(node.worldPosition.z).toBeCloseTo(stopped.z, 5);
+});
+
+test('node drive consumes the last target once and preserves prior velocity and height', () => {
+    const body = addBox(0, 0).node.addComponent(physics.RigidBody);
+    body.linearDamping = 0;
+    const world = system.physicsWorld as Box2DWorld;
+    expect(world.nodeDriveAsVelocity).toBe(true);
+    body.setLinearVelocity(new Vec3(3, 0, 0));
+    body.node.setPosition(0.2, 6, 0);
+    system.syncSceneToPhysics();
+    body.node.setPosition(0.4, 7, 0);
+    system.syncSceneToPhysics();
+    system.syncSceneToPhysics();
+    system.step(1 / 30);
+    expect(body.node.position.x).toBeCloseTo(0.4, 5);
+    expect(body.node.position.y).toBe(7);
+    const v = new Vec3();
+    body.getLinearVelocity(v);
+    expect(v.x).toBeCloseTo(3, 5);
+    step();
+    expect(body.node.position.x).toBeCloseTo(0.45, 5);
+});
+
+test('opt-out, explicit and large teleports preserve velocity and supersede queued targets', () => {
+    const body = addBox(0, 0).node.addComponent(physics.RigidBody);
+    const backend = body.body as Box2DRigidBody;
+    body.linearDamping = 0;
+    backend.nodeDriveAsVelocity = false;
+    body.setLinearVelocity(new Vec3(6, 0, 0));
+    body.node.setPosition(0.2, 5, 0);
+    step();
+    expect(body.node.position.x).toBeCloseTo(0.3, 5);
+    backend.nodeDriveAsVelocity = undefined;
+    body.node.setPosition(0.6, 5, 0);
+    system.syncSceneToPhysics();
+    backend.teleport(new Vec3(0.7, 5, 0));
+    step();
+    expect(body.node.position.x).toBeCloseTo(0.8, 5);
+    body.node.setPosition(1.2, 5, 0);
+    system.syncSceneToPhysics();
+    body.node.setPosition(10, 5, 0);
+    step();
+    expect(body.node.position.x).toBeCloseTo(10.1, 5);
+});
+
+test('drive wakes a sleeping body, respects locks and cancels targets on type changes', () => {
+    const body = addBox(0, 0).node.addComponent(physics.RigidBody);
+    body.linearDamping = 0;
+    body.linearFactor = new Vec3(0, 0, 1);
+    body.sleep();
+    body.node.setPosition(0.3, 5, 0.2);
+    step();
+    expect(body.node.position.x).toBeCloseTo(0, 5);
+    expect(body.node.position.z).toBeCloseTo(0.2, 5);
+    body.node.setPosition(0, 5, 0.5);
+    system.syncSceneToPhysics();
+    body.type = physics.RigidBody.Type.STATIC;
+    body.type = physics.RigidBody.Type.DYNAMIC;
+    system.step(1 / 60);
+    const velocity = new Vec3();
+    body.getLinearVelocity(velocity);
+    expect(velocity.z).toBe(0);
+    body.node.setPosition(0, 5, 0.2);
+    step();
+    expect(body.node.position.z).toBeCloseTo(0.2, 5);
+});
+
+test('a cancelled drive leaves no gap and each driven body restores its own latest velocity', () => {
+    const bodies = [0, 4, 8].map((z) => {
+        const body = addBox(0, z).node.addComponent(physics.RigidBody);
+        body.linearDamping = 0;
+        body.node.setPosition(0.25, 5, z);
+        return body;
+    });
+    system.syncSceneToPhysics();
+    (bodies[1].body as Box2DRigidBody).teleport(new Vec3(-2, 5, 4));
+    // Changes after sync must be observed when the actual step starts.
+    bodies[0].setLinearVelocity(new Vec3(3, 0, 0));
+    bodies[2].setLinearVelocity(new Vec3(-6, 0, 0));
+    system.step(1 / 60);
+    const v = new Vec3();
+    for (const [i, vx] of [3, 0, -6].entries()) {
+        bodies[i].getLinearVelocity(v);
+        expect(v.x).toBe(vx);
+        expect(bodies[i].node.position.x).toBeCloseTo(i === 1 ? -2 : 0.25, 5);
+    }
+    system.step(1 / 60);
+    expect(bodies[0].node.position.x).toBeCloseTo(0.3, 5);
+    expect(bodies[2].node.position.x).toBeCloseTo(0.15, 5);
+});
+
+test.each([0, 20])('a transform listener can teleport a body awaiting pose publication to x=%i', (x) => {
+    const bodies = [0, 4].map((z) => {
+        const body = addBox(0, z).node.addComponent(physics.RigidBody);
+        body.linearDamping = 0;
+        body.setLinearVelocity(new Vec3(3, 0, 0));
+        return body;
+    });
+    // Whichever transform is published first overrides the other body's pending pose.
+    let target = -1;
+    bodies.forEach((body, i) => {
+        body.node.on(Node.EventType.TRANSFORM_CHANGED, () => {
+            if (target !== -1) return;
+            target = 1 - i;
+            (bodies[target].body as Box2DRigidBody).teleport(new Vec3(x, 5, 4 * target));
+        });
+    });
+    system.syncSceneToPhysics();
+    system.step(1 / 60);
+    expect(target).not.toBe(-1);
+    expect(bodies[target].node.worldPosition.x).toBeCloseTo(x, 5);
+    system.step(1 / 60);
+    expect(bodies[target].node.worldPosition.x).toBeCloseTo(x + 0.05, 5);
+});
+
+test('node drive tracks the largest enabled XZ footprint as a compound changes', () => {
+    const box = addBox(0, 0);
+    const node = box.node;
+    const body = node.addComponent(physics.RigidBody);
+    body.linearFactor = new Vec3(0, 0, 1);
+    // The X lock blocks a driven displacement, but a teleport bypasses it.
+    const move = (dx: number, expectedX: number): void => {
+        node.setPosition(node.position.x + dx, 5, 0);
+        step();
+        expect(node.position.x).toBeCloseTo(expectedX, 5);
+    };
+    move(1, 0);
+    move(1.5, 1.5);
+    const sphere = node.addComponent(physics.SphereCollider);
+    sphere.radius = 1;
+    move(1.5, 1.5);
+    sphere.enabled = false;
+    move(1.5, 3);
+    sphere.enabled = true;
+    move(1.5, 3);
+    sphere.radius = 0.25;
+    move(1.5, 4.5);
+    node.setScale(1, 1, 2);
+    move(2, 4.5);
+    node.setScale(1, 1, 1);
+    move(1.5, 6);
+    box.enabled = false;
+    sphere.enabled = false;
+    move(0.5, 6);
+    move(0.75, 6.75);
+});
+
+test('collision listeners can set the next velocity and resized bodies use the new drive limit', () => {
+    const shape = addBox(-3, 0);
+    const body = shape.node.addComponent(physics.RigidBody);
+    body.linearDamping = 0;
+    body.angularFactor = Vec3.ZERO;
+    addBox(0, 0);
+    let hits = 0;
+    shape.on('onCollisionEnter', () => {
+        hits++;
+        body.setLinearVelocity(new Vec3(-6, 0, 0));
+    });
+    step();
+    shape.size = new Vec3(2, 1, 1);
+    body.node.setPosition(-1.5, 5, 0);
+    step();
+    if (!hits) {
+        body.node.setPosition(-1.4, 5, 0);
+        step();
+    }
+    expect(hits).toBe(1);
+    const velocity = new Vec3();
+    body.getLinearVelocity(velocity);
+    expect(velocity.x).toBe(-6);
+    const start = body.node.position.x;
+    step();
+    expect(body.node.position.x).toBeLessThan(start - 0.09);
 });
