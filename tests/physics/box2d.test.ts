@@ -240,6 +240,58 @@ test.each([30, 60])('node drive stops against a wall and can reverse at %i Hz', 
     expect(node.worldPosition.z).toBeCloseTo(stopped.z, 5);
 });
 
+test.each([1, 20])('a node target moves through the solver at full linear damping (%i)', (damping) => {
+    addBox(2, 0).size = new Vec3(1, 4, 10);
+    const body = addBox(0, 0).node.addComponent(physics.RigidBody);
+    body.useGravity = false;
+    body.linearDamping = damping;
+    body.linearFactor = new Vec3(1, 0, 0);
+    const node = body.node;
+    node.setWorldRotationFromEuler(0, 90, 0);
+    node.setWorldPosition(0.25, 5, 0.1);
+    step();
+    expect(node.worldPosition.x).toBeCloseTo(0.25, 5);
+    expect(node.worldPosition.z).toBeCloseTo(0, 5);
+    for (let i = 0; i < 20; i++) {
+        node.setWorldPosition(node.worldPosition.x + 0.25, 5, 0);
+        step();
+    }
+    expect(node.worldPosition.x).toBeCloseTo(1, 1);
+    node.setWorldPosition(0.5, 5, 0);
+    step();
+    expect(node.worldPosition.x).toBeCloseTo(0.5, 5);
+    // A subsequent velocity-only step still uses the original full damping.
+    body.setLinearVelocity(new Vec3(-10, 0, 0));
+    step();
+    expect(node.worldPosition.x).toBeCloseTo(0.5, 5);
+    const velocity = new Vec3();
+    body.getLinearVelocity(velocity);
+    expect(velocity.x).toBeCloseTo(0, 5);
+});
+
+test('only an active node target bypasses full damping and pose listeners can change it', () => {
+    const driven = addBox(0, 0).node.addComponent(physics.RigidBody);
+    const passive = addBox(0, 4).node.addComponent(physics.RigidBody);
+    passive.linearDamping = 1;
+    passive.setLinearVelocity(new Vec3(6, 0, 0));
+    driven.linearFactor = new Vec3(1, 0, 0);
+    driven.node.setPosition(0.25, 5, 0.1);
+    system.syncSceneToPhysics();
+    driven.linearDamping = 20;
+    const onPose = (): void => {
+        driven.node.off(Node.EventType.TRANSFORM_CHANGED, onPose);
+        driven.linearDamping = 0;
+        driven.setLinearVelocity(new Vec3(6, 0, 0));
+    };
+    driven.node.on(Node.EventType.TRANSFORM_CHANGED, onPose);
+    system.step(1 / 60);
+    expect(driven.linearDamping).toBe(0);
+    expect(passive.node.position.x).toBeCloseTo(0, 5);
+    expect(driven.node.position.x).toBeCloseTo(0.25, 5);
+    system.step(1 / 60);
+    expect(driven.node.position.x).toBeCloseTo(0.35, 5);
+});
+
 test('node drive consumes the last target once and preserves prior velocity and height', () => {
     const body = addBox(0, 0).node.addComponent(physics.RigidBody);
     body.linearDamping = 0;

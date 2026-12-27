@@ -2,12 +2,12 @@ import { error, geometry, IQuatLike, IVec3Like, Quat, RecyclePool, settings, Vec
 import { Collider, EPhysicsDrawFlags, IContactEquation, PhysicsMaterial, PhysicsRayResult, PhysicsSystem } from '../framework';
 import { IPhysicsWorld, IRaycastOptions } from '../spec/i-physics-world';
 import { Node } from '../../scene-graph';
-import { ContactManifold, ContactPair, ShapeId, WorldId, idKey } from './box2d-types';
+import { BodyId, ContactManifold, ContactPair, ShapeId, WorldId, idKey } from './box2d-types';
 import type { WasmBox2D3 } from './box2d-wasm';
 import { SweepFootprint } from './box2d-query';
 import { getBox2D3, waitForBox2D3 } from './box2d-loader';
 import type { Box2DRigidBody } from './box2d-rigid-body';
-import { Box2DSharedBody } from './box2d-shared-body';
+import { Box2DSharedBody, FULL_DAMPING_COEFFICIENT } from './box2d-shared-body';
 import type { Box2DShape } from './box2d-shape';
 
 // Integrate damping over the same fixed number of substeps as the solver.
@@ -116,6 +116,7 @@ export class Box2DWorld implements IPhysicsWorld {
     private readonly _kinematicBodies = new Set<Box2DSharedBody>();
     nodeDriveAsVelocity = settings.querySettings('physics', 'nodeDriveAsVelocity') !== false;
     private readonly _drivenBodies: Box2DSharedBody[] = [];
+    private readonly _suspendedDamping: BodyId[] = [];
     private _publishingPoses = false;
     private _overriddenPoses: Set<Box2DSharedBody> | null = null;
     private readonly _matrix = new Int32Array(32);
@@ -264,13 +265,21 @@ export class Box2DWorld implements IPhysicsWorld {
         if (kinematic.size) for (const body of kinematic) body.beginKinematic(fixedTimeStep);
         const driven = this._drivenBodies;
         const count = driven.length;
-        let driveCount = 0;
-        if (count) {
-            api.reserveDrives(this.worldId, count);
-            // A target can be cancelled or destroyed between sync and step.
-            for (let i = 0; i < count; i++) driveCount = driven[i].beginDrive(fixedTimeStep, driveCount);
+        const suspended = this._suspendedDamping;
+        let moveCount: number;
+        try {
+            let driveCount = 0;
+            if (count) {
+                api.reserveDrives(this.worldId, count);
+                // A target can be cancelled or destroyed between sync and step.
+                for (let i = 0; i < count; i++) driveCount = driven[i].beginDrive(fixedTimeStep, driveCount, suspended);
+            }
+            moveCount = api.step(this.worldId, fixedTimeStep, SOLVER_SUB_STEPS, driveCount);
+        } finally {
+            // Pose listeners can change damping or destroy a body. Restore before publishing.
+            for (let i = 0; i < suspended.length; i++) api.bodySetLinearDamping(suspended[i], FULL_DAMPING_COEFFICIENT);
+            suspended.length = 0;
         }
-        const moveCount = api.step(this.worldId, fixedTimeStep, SOLVER_SUB_STEPS, driveCount);
         if (kinematic.size) for (const body of kinematic) body.finishKinematic();
         this._publishingPoses = true;
         try {

@@ -11,6 +11,9 @@ import type { Box2DWorld } from './box2d-world';
 const _pos = new Vec3();
 const _scale = new Vec3();
 
+// Avoid passing infinity to the solver for full damping.
+export const FULL_DAMPING_COEFFICIENT = 1e30;
+
 function bodyType (v: ERigidBodyType): B2BodyType {
     return v === ERigidBodyType.DYNAMIC ? B2BodyType.Dynamic
         : v === ERigidBodyType.KINEMATIC ? B2BodyType.Kinematic : B2BodyType.Static;
@@ -19,8 +22,7 @@ function bodyType (v: ERigidBodyType): B2BodyType {
 // Match the per-second velocity retention of 1 - d using Box2D damping over one substep.
 function dampingCoefficient (d: number, h: number): number {
     if (!(d > 0)) return 0;
-    // Avoid passing infinity to the solver for full damping.
-    if (d >= 1) return 1e30;
+    if (d >= 1) return FULL_DAMPING_COEFFICIENT;
     return Math.expm1(-h * Math.log1p(-d)) / h;
 }
 
@@ -431,11 +433,17 @@ export class Box2DSharedBody {
         d.applied = false;
     }
 
-    beginDrive (dt: number, index: number): number {
+    beginDrive (dt: number, index: number, suspendedDamping: BodyId[]): number {
         const d = this._drive!;
         d.queued = false;
         const id = this.bodyId;
         if (!id || (!d.dx && !d.dz)) return index;
+        // Full damping would erase a node target before the first solver substep.
+        // Keep the drive in the solver so contacts and motion locks still apply.
+        if (this._linearDamping === 1 && ((!this._lockX && d.dx !== 0) || (!this._lockZ && d.dz !== 0))) {
+            suspendedDamping.push(id);
+            this.world.impl!.bodySetLinearDamping(id, 0);
+        }
         // Divide before writing f32 to retain the scalar path's rounding.
         this.world.impl!.writeDrive(index, id, d.dx / dt, d.dz / dt);
         d.applied = true;

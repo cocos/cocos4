@@ -38,7 +38,12 @@ with a world position for an immediate move of any distance.
   submitted as a velocity for one physics step. Bodies without shapes use
   0.5 units. Larger moves still teleport. Rotation is applied directly.
 - The last target before the step wins. Queries see the current physics
-  position until the step runs. Damping, locks and contacts affect the result.
+  position until the step runs. Motion locks and contacts constrain the move.
+- Linear damping below 1 still affects the move. At 1 or above, full damping
+  would erase the temporary velocity. For a target that moves an unlocked
+  axis, the backend suspends linear damping on that body for the driven step
+  and restores it before publishing transforms. This also affects forces and
+  gravity during that step. Velocity-only steps retain full damping.
 - The backend restores the previous linear velocity before dispatching events.
   Use one movement source per body. For movement that needs accumulated
   impulses or gravity, use regular velocity or force control.
