@@ -397,6 +397,14 @@
             "category": "3d",
             "dependencies": ["light-probe"]
         },
+        "neural-probe-inference-only": {
+            "default": false,
+            "label": "i18n:ENGINE.features.neuralProbeInferenceOnly.label",
+            "description": "i18n:ENGINE.features.neuralProbeInferenceOnly.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["neural-probes"]
+        },
         "neural-probe-training": {
             "default": false,
             "label": "i18n:ENGINE.features.neuralProbeTraining.label",

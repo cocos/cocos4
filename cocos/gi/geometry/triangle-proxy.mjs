@@ -15,9 +15,7 @@ function readDomain(value) {
     return { min: Array.from(min), max: Array.from(max) };
 }
 
-/** Occlusion uses the full mesh. A separate bounded quadrature approximates
- * Lambertian surface exchange so triangle count does not square the solve. */
-export function buildTriangleProxy(snapshot, options = {}) {
+function prepareTriangles(snapshot, options) {
     const { positions, albedos, twoSided } = snapshot;
     const lightDomain = readDomain(snapshot.lightDomain);
     const triangleCount = positions?.length / 9;
@@ -36,7 +34,7 @@ export function buildTriangleProxy(snapshot, options = {}) {
     const diagonal = Math.hypot(...dimensions);
     const surfaceBias = Math.max(1e-6, Math.min(0.01, diagonal * 2e-5));
     const bvh = buildStaticTriangleBVH(positions, surfaceBias, surfaceCache?.hierarchy);
-    const { order, validCount, edges, normals, areas, triangleBounds, bounds: worldBounds,
+    const { order, validCount, edges, normals, bounds: worldBounds,
         occluded, surfaceDistance, firstHitDistance, triangleDistance, packNodes } = bvh;
     if (surfaceCache) {
         if (bvh.restored) ++surfaceCache.bvhHits;
@@ -45,6 +43,83 @@ export function buildTriangleProxy(snapshot, options = {}) {
             surfaceCache.hierarchy = { order: order.slice(0, validCount), ...packNodes() };
         }
     }
+
+    function surfaceHitAt(triangle, direction, distance) {
+        const address = triangle * 3;
+        const normal = [normals[address], normals[address + 1], normals[address + 2]];
+        const front = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2] < 0;
+        if (!front && !twoSided?.[triangle]) return { distance, normal, albedo: null, triangle };
+        if (!front) for (let axis = 0; axis < 3; ++axis) normal[axis] = -normal[axis];
+        return { distance, normal, albedo: albedos.subarray(address, address + 3), triangle };
+    }
+
+    function replaySurfaceHit(origin, direction, triangle) {
+        const distance = triangleDistance(origin, direction, triangle);
+        return Number.isFinite(distance) && distance > 0.5 * surfaceBias ? surfaceHitAt(triangle, direction, distance) : null;
+    }
+
+    /** A back face can block the ray even when the material does not reflect from that side. */
+    function firstSurfaceHit(origin, direction, limit = Infinity) {
+        const hit = { triangle: -1 };
+        const distance = firstHitDistance(origin, direction, limit, hit);
+        return hit.triangle < 0 ? null : surfaceHitAt(hit.triangle, direction, distance);
+    }
+
+    function packReceiverOccluders() {
+        // Keep the main-thread copy bounded. Large scenes still have the depth atlas.
+        if (validCount > 16_384) return undefined;
+        const { bounds, links } = packNodes();
+        const triangles = new Float32Array(validCount * 9);
+        for (let i = 0; i < validCount; ++i) {
+            const triangle = order[i];
+            triangles.set(positions.subarray(triangle * 9, triangle * 9 + 3), i * 9);
+            triangles.set(edges.subarray(triangle * 6, triangle * 6 + 6), i * 9 + 3);
+        }
+        return { bounds, links, triangles, surfaceBias };
+    }
+
+    const directionalEnd = [0, 0, 0];
+    const rayLength = Math.hypot(
+        worldBounds[3] - worldBounds[0],
+        worldBounds[4] - worldBounds[1],
+        worldBounds[5] - worldBounds[2],
+    ) + 2 * surfaceBias;
+
+    const shared = {
+        lightDomain,
+        surfaceCache,
+        triangleCount: validCount,
+        surfaceBias,
+        occluded,
+        firstHitDistance,
+        firstSurfaceHit,
+        replaySurfaceHit,
+        packReceiverOccluders,
+        // Unit direction from a surface sample toward a distant light. A
+        // segment longer than the mesh diagonal reaches past every blocker.
+        occludedDirection: (point, direction) => {
+            for (let axis = 0; axis < 3; ++axis) directionalEnd[axis] = point[axis] + direction[axis] * rayLength;
+            return occluded(point, directionalEnd);
+        },
+        surfaceDistance,
+        nearSurface: (point, clearance) => surfaceDistance(point, clearance) < clearance,
+    };
+    return { shared, bvh, diagonal };
+}
+
+/** The visibility-only Worker never samples reflective patches. */
+export function buildOcclusionProxy(snapshot, options = {}) {
+    return prepareTriangles(snapshot, options).shared;
+}
+
+/** Occlusion uses the full mesh. A separate bounded quadrature approximates
+ * Lambertian surface exchange so triangle count does not square the solve. */
+export function buildTriangleProxy(snapshot, options = {}) {
+    const { shared, bvh, diagonal } = prepareTriangles(snapshot, options);
+    if (options.occlusionOnly) return shared;
+    const { positions, albedos, twoSided } = snapshot;
+    const { lightDomain, surfaceBias } = shared;
+    const { order, validCount, edges, normals, areas, triangleBounds } = bvh;
 
     // Favor the part of a large scene that can influence the trained volume.
     // The reciprocal importance in each patch's area retains the area measure.
@@ -116,71 +191,9 @@ export function buildTriangleProxy(snapshot, options = {}) {
         return patches;
     }
 
-    function surfaceHitAt(triangle, direction, distance) {
-        const address = triangle * 3;
-        const normal = [normals[address], normals[address + 1], normals[address + 2]];
-        const front = normal[0] * direction[0] + normal[1] * direction[1] + normal[2] * direction[2] < 0;
-        if (!front && !twoSided?.[triangle]) return { distance, normal, albedo: null, triangle };
-        if (!front) for (let axis = 0; axis < 3; ++axis) normal[axis] = -normal[axis];
-        return { distance, normal, albedo: albedos.subarray(address, address + 3), triangle };
-    }
-
-    function replaySurfaceHit(origin, direction, triangle) {
-        const distance = triangleDistance(origin, direction, triangle);
-        return Number.isFinite(distance) && distance > 0.5 * surfaceBias ? surfaceHitAt(triangle, direction, distance) : null;
-    }
-
-    /** A back face can block the ray even when the material does not reflect from that side. */
-    function firstSurfaceHit(origin, direction, limit = Infinity) {
-        const hit = { triangle: -1 };
-        const distance = firstHitDistance(origin, direction, limit, hit);
-        return hit.triangle < 0 ? null : surfaceHitAt(hit.triangle, direction, distance);
-    }
-
-    function packReceiverOccluders() {
-        // Keep the main-thread copy bounded. Large scenes still have the depth atlas.
-        if (validCount > 16_384) return undefined;
-        const { bounds, links } = packNodes();
-        const triangles = new Float32Array(validCount * 9);
-        for (let i = 0; i < validCount; ++i) {
-            const triangle = order[i];
-            triangles.set(positions.subarray(triangle * 9, triangle * 9 + 3), i * 9);
-            triangles.set(edges.subarray(triangle * 6, triangle * 6 + 6), i * 9 + 3);
-        }
-        return { bounds, links, triangles, surfaceBias };
-    }
-
-    const directionalEnd = [0, 0, 0];
-    const rayLength = Math.hypot(
-        worldBounds[3] - worldBounds[0],
-        worldBounds[4] - worldBounds[1],
-        worldBounds[5] - worldBounds[2],
-    ) + 2 * surfaceBias;
-
     // Keep broad-light/default placement behavior. Only a spotlight solve
     // uses denser surface quadrature so a small cone has more support.
     let spotlightProxy;
-    const shared = {
-        lightDomain,
-        surfaceCache,
-        triangleCount: validCount,
-        surfaceBias,
-        occluded,
-        firstHitDistance,
-        firstSurfaceHit,
-        replaySurfaceHit,
-        packReceiverOccluders,
-        // Unit direction from a surface sample toward a distant light. A
-        // segment longer than the mesh diagonal reaches past every blocker.
-        occludedDirection: (point, direction) => {
-            for (let axis = 0; axis < 3; ++axis) directionalEnd[axis] = point[axis] + direction[axis] * rayLength;
-            return occluded(point, directionalEnd);
-        },
-        surfaceDistance,
-        nearSurface: (point, clearance) => surfaceDistance(point, clearance) < clearance,
-    };
-    if (options.occlusionOnly) return shared;
-
     // The pair stratum represents twice the physical area in oriented samples.
     const weights = [0, 0];
     for (let i = 0; i < validCount; ++i) {

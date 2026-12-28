@@ -59,6 +59,7 @@
   "include": [
       "exports/**/*.ts",
       "cocos/gi/light-probe/receivers/probe-receivers-empty.ts",
+      "cocos/gi/light-probe/solvers/inference-only.ts",
       "cocos/render-scene/scene/runtime-probe-receiver-empty.ts",
       "editor/exports/**/*.ts",
       "typedoc-index.ts",

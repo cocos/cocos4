@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED, ENABLE_PROBE_TRAINER } from 'internal:constants';
+import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED, ENABLE_PROBE_TRAINER, PROBE_INFERENCE_ONLY } from 'internal:constants';
 import type { ProbeSolver } from '../runtime/probe-solver';
 import type { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
@@ -204,7 +204,7 @@ function destroyModels (models: Map<ProbeLightKind, ActiveModel> | undefined): v
 }
 
 function destroyField (field: ActiveField | null): void {
-    if (field) destroyLocalReceivers(field);
+    if (!PROBE_INFERENCE_ONLY && field) destroyLocalReceivers(field);
     field?.geometryGuide?.destroy();
     destroyModels(field?.models);
 }
@@ -393,7 +393,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         return item.inference ??= scenePreview ? createCPUProbeInference(item.model) : createProbeInference(item.model);
     }
 
-    async function evaluateGroup (
+    function evaluateGroup (
         field: ActiveField,
         kind: ProbeLightKind,
         item: ActiveModel,
@@ -402,13 +402,25 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         report: (firstBounce: boolean) => void,
     ): Promise<Float32Array[]> {
         const guide = field.geometryGuide;
-        if (!guide) {
+        if (PROBE_INFERENCE_ONLY || !guide) {
             const localTransport = item.model.format === localTransportFormat;
             const ranges = localTransport ? group.map(({ range }) => range) : undefined;
             const apertures = localTransport && kind === 'spot' ? group.map(({ aperture }) => aperture) : undefined;
             return inferenceFor(item).run(group.map(({ input }) => input), undefined, ranges, apertures);
         }
 
+        return evaluateGuide(guide, field, kind, item, group, fieldCurrent, report);
+    }
+
+    async function evaluateGuide (
+        guide: ProbeGeometryGuideClient,
+        field: ActiveField,
+        kind: ProbeLightKind,
+        item: ActiveModel,
+        group: ProbeEvaluation[],
+        fieldCurrent: () => boolean,
+        report: (firstBounce: boolean) => void,
+    ): Promise<Float32Array[]> {
         const pending = item.pending;
         const current = (): boolean => item.pending === pending && fieldCurrent();
         const poses = group.map(({ input, range, aperture }) => ({ input, kind, range, aperture }));
@@ -605,6 +617,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     function updatePointShadow (field: ActiveField, lights: ProbeLight[]): void {
+        if (PROBE_INFERENCE_ONLY) return;
         const { data, pointShadow } = field;
         if (!data || !pointShadow) return;
         const light = volume.geometryPointShadows
@@ -620,6 +633,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     function updateLocalReceivers (field: ActiveField): void {
+        if (PROBE_INFERENCE_ONLY) return;
         if (!field.localReceivers && !field.planarReceivers && !field.coarsePlanarReceivers) return;
         field.planarReceivers?.setPlanarQuality(volume.surfaceLightingQuality);
         // Local paths model static geometry. Use the combined field while movable bounce is enabled.
@@ -651,7 +665,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const savedKeys = ENABLE_PROBE_TRAINER && automatic ? readTrainingSourceKeys(asset.json) : null;
             return trainer && savedKeys
                 ? checkForRetraining(trainer, asset, placement, kinds, savedKeys, current)
-                : readAsset(asset, placement, kinds, current, true);
+                : readAsset(asset, placement, kinds, current, !scenePreview && PREVIEW && !JSB ? verifyPreviewAsset : null);
         }
         if (scenePreview) return Promise.resolve(null);
         if (JSB) throw new Error('Native neural probes require a model trained in Creator.');
@@ -687,7 +701,30 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 return training.loadTrainedModels(placement, kinds, recipes, false, current, captured);
             }
         }
-        return readAsset(asset, placement, kinds, current, false);
+        return readAsset(asset, placement, kinds, current, null);
+    }
+
+    async function verifyPreviewAsset (
+        asset: NonNullable<NeuralProbeVolume['modelAsset']>,
+        models: Map<ProbeLightKind, ProbeModel>,
+        current: () => boolean,
+    ): Promise<boolean> {
+        try {
+            change({ phase: 'asset-check' });
+            const freshness = await volume.checkTrainingSources(models);
+            if (!current() || volume.modelAsset !== asset) return false;
+            if (freshness === 'stale') {
+                discardAsset(staleModelNotice);
+                return false;
+            }
+            if (freshness === 'unverified') {
+                change({ modelNotice: 'This model has no training fingerprint. Retrain and save to enable freshness checks.' });
+            }
+        } catch (error) {
+            if (!current() || volume.modelAsset !== asset) return false;
+            change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
+        }
+        return true;
     }
 
     async function readAsset (
@@ -695,7 +732,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         placement: ProbePlacement,
         kinds: ProbeLightKind[],
         current: () => boolean,
-        verifyInPreview: boolean,
+        verifyAsset: typeof verifyPreviewAsset | null,
     ): Promise<LoadedProbeModels | null> {
         let models: Map<ProbeLightKind, ProbeModel>;
         try {
@@ -708,23 +745,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             }
             throw error;
         }
-        if (!scenePreview && PREVIEW && !JSB && verifyInPreview) {
-            try {
-                change({ phase: 'asset-check' });
-                const freshness = await volume.checkTrainingSources(models);
-                if (!current() || volume.modelAsset !== asset) return null;
-                if (freshness === 'stale') {
-                    discardAsset(staleModelNotice);
-                    return null;
-                }
-                if (freshness === 'unverified') {
-                    change({ modelNotice: 'This model has no training fingerprint. Retrain and save to enable freshness checks.' });
-                }
-            } catch (error) {
-                if (!current() || volume.modelAsset !== asset) return null;
-                change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
-            }
-        }
+        if (verifyAsset && !await verifyAsset(asset, models, current)) return null;
         const missingLightKinds = kinds.filter((kind) => !models.has(kind));
         const ordered = kinds.filter((kind) => models.has(kind)).map((kind) => models.get(kind)!);
         change({ missingLightKinds });
@@ -919,6 +940,56 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         return true;
     }
 
+    // Resolve build switches outside async state machines so unused solver and preview code can be removed.
+    const prepareGuide = PROBE_INFERENCE_ONLY ? null : prepareGeometryGuide;
+    const savePreview = PREVIEW ? saveInPreview : null;
+
+    function installReceivers (next: ActiveField, preparedGuide: Awaited<ReturnType<typeof prepareGeometryGuide>>): void {
+        if (PROBE_INFERENCE_ONLY || !next.data) return;
+        if (next.geometryGuide && preparedGuide.visibility) {
+            next.data.setRuntimeMovableVisibility(preparedGuide.visibility);
+        }
+        if (next.geometryGuide && preparedGuide.receiverSnapshot) {
+            const { receiverSnapshot, status } = preparedGuide;
+            const cached = status?.status === 'ready' && !!status.surfaceCache;
+            const reportReceiver = (key: typeof receiverKinds[number][0]) => (count: number, milliseconds: number): void => {
+                if (disposed || active !== next) return;
+                change({ [key]: key === 'localReceivers' ? { boxes: count, milliseconds } : { surfaces: count, milliseconds } });
+                onScenePreviewUpdated?.();
+            };
+            for (const [key, planar, bind] of receiverKinds) {
+                const solver = createLocalReceiverSolver(receiverSnapshot, planar, cached, next.positions.length, reportReceiver(key));
+                next[key] = solver;
+                next.data[bind](solver);
+            }
+            next.pointShadow = createPointShadowSolver(async () => {
+                const root = volume.sourceRoot ?? volume.node.scene;
+                const { snapshot } = await capturePointShadowScene(root, receiverSnapshot.lightDomain, () => disposed || active !== next);
+                return snapshot;
+            }, (pose, milliseconds) => {
+                if (disposed || active !== next) return;
+                if (!next.pointShadow?.available && next.data) next.data.runtimePointShadow = null;
+                change({ pointShadow: pose ? { position: pose.position, milliseconds } : undefined });
+                onScenePreviewUpdated?.();
+            }, volume.workerScriptPath);
+        }
+    }
+
+    async function saveInPreview (ordered: readonly ProbeModel[], current: () => boolean): Promise<void> {
+        const sceneUuid = volume.node.scene?.uuid;
+        if (!sceneUuid || !current()) return;
+        try {
+            const target = { sceneUuid, nodeUuid: volume.node.uuid, componentUuid: volume.uuid };
+            const reference = await saveProbeModelsInCreator(target, ordered, current);
+            if (current()) {
+                if (reference) change({ editorAsset: reference, modelNotice: undefined });
+                else change({ editorSaveError: 'Creator could not save the model. The trained model is active only in preview.' });
+            }
+        } catch (error) {
+            if (current()) change({ editorSaveError: String(error) });
+        }
+    }
+
     async function activate (
         loaded: LoadedProbeModels,
         current: () => boolean,
@@ -941,7 +1012,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     throw new Error('Neural probe models must share the same probe positions.');
                 }
                 const item: ActiveModel = { model: artifact, failed: false };
-                if (!volume.geometryGuidedIndirect) inferenceFor(item);
+                if (PROBE_INFERENCE_ONLY || !volume.geometryGuidedIndirect) inferenceFor(item);
                 models.set(artifact.lightKind ?? 'omni', item);
             }
             if (!scenePreview && volume.verifyInference) {
@@ -970,9 +1041,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 if (!values) throw new Error('Neural probe inference parity check has no samples.');
                 change({ verification: { values, maxError } });
             }
-            requestedGuide = volume.geometryGuidedIndirect;
-            if (requestedGuide) {
-                preparedGuide = await prepareGeometryGuide(positions, current);
+            requestedGuide = !!prepareGuide && volume.geometryGuidedIndirect;
+            if (requestedGuide && prepareGuide) {
+                preparedGuide = await prepareGuide(positions, current);
                 if (!current()) return;
             }
             const next: ActiveField = {
@@ -1029,33 +1100,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 change({ dynamicIndirect: undefined });
                 publishField(next);
             }
-            if (next.geometryGuide && preparedGuide.visibility) {
-                next.data.setRuntimeMovableVisibility(preparedGuide.visibility);
-            }
-            if (next.geometryGuide && preparedGuide.receiverSnapshot) {
-                const { receiverSnapshot, status } = preparedGuide;
-                const cached = status?.status === 'ready' && !!status.surfaceCache;
-                const reportReceiver = (key: typeof receiverKinds[number][0]) => (count: number, milliseconds: number): void => {
-                    if (disposed || active !== next) return;
-                    change({ [key]: key === 'localReceivers' ? { boxes: count, milliseconds } : { surfaces: count, milliseconds } });
-                    onScenePreviewUpdated?.();
-                };
-                for (const [key, planar, bind] of receiverKinds) {
-                    const solver = createLocalReceiverSolver(receiverSnapshot, planar, cached, positions.length, reportReceiver(key));
-                    next[key] = solver;
-                    next.data[bind](solver);
-                }
-                next.pointShadow = createPointShadowSolver(async () => {
-                    const root = volume.sourceRoot ?? volume.node.scene;
-                    const { snapshot } = await capturePointShadowScene(root, receiverSnapshot.lightDomain, () => disposed || active !== next);
-                    return snapshot;
-                }, (pose, milliseconds) => {
-                    if (disposed || active !== next) return;
-                    if (!next.pointShadow?.available && next.data) next.data.runtimePointShadow = null;
-                    change({ pointShadow: pose ? { position: pose.position, milliseconds } : undefined });
-                    onScenePreviewUpdated?.();
-                }, volume.workerScriptPath);
-            }
+            installReceivers(next, preparedGuide);
             destroyField(active);
             active = next;
             // Asset selection may change while the initial inference is pending.
@@ -1079,20 +1124,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 activationMs: performance.now() - activationStarted,
                 totalMs: performance.now() - started,
             });
-            if (!confirmEditorInput && PREVIEW && source !== 'asset') {
-                const sceneUuid = volume.node.scene?.uuid;
-                if (!sceneUuid || !current()) return;
-                try {
-                    const target = { sceneUuid, nodeUuid: volume.node.uuid, componentUuid: volume.uuid };
-                    const reference = await saveProbeModelsInCreator(target, ordered, current);
-                    if (current()) {
-                        if (reference) change({ editorAsset: reference, modelNotice: undefined });
-                        else change({ editorSaveError: 'Creator could not save the model. The trained model is active only in preview.' });
-                    }
-                } catch (error) {
-                    if (current()) change({ editorSaveError: String(error) });
-                }
-            }
+            if (!confirmEditorInput && savePreview && source !== 'asset') await savePreview(ordered, current);
         } finally {
             initializing = false;
             if (!installed) {
@@ -1291,7 +1323,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         refineLightPath: ENABLE_PROBE_TRAINER ? refineLightPath : (): Promise<boolean> => Promise.resolve(false),
         refreshEditorTraining: ENABLE_PROBE_TRAINER && scenePreview ? refreshEditorTraining : (): Promise<void> => Promise.resolve(),
         cancelEditorTraining,
-        refreshSurfaceCache,
+        refreshSurfaceCache: PROBE_INFERENCE_ONLY ? (): Promise<boolean> => Promise.resolve(false) : refreshSurfaceCache,
         update (): void {
             if (disposed) return;
             const lights = sources();
@@ -1299,7 +1331,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             if (!preparing && lights.some((light) => !requestedKinds.has(lightKind(light)) && !active?.models.has(lightKind(light)))) {
                 start().catch(warn);
             } else if (active && !preparing && state.phase === 'ready' && state.models && state.modelSource
-                && requestedGuide !== volume.geometryGuidedIndirect) {
+                && !PROBE_INFERENCE_ONLY && requestedGuide !== volume.geometryGuidedIndirect) {
                 switchGuide(state.models, state.modelSource).catch(warn);
             }
         },

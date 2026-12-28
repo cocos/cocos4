@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { JSB } from 'internal:constants';
+import { HAS_WEBGPU_PROBE_INFERENCE, JSB } from 'internal:constants';
 import { warn } from '../../../core';
 import { deviceManager } from '../../../gfx/device-manager';
 import { API } from '../../../gfx/base/define';
@@ -120,7 +120,7 @@ async function withGPUErrorScopes<T> (gpu: GPUDevice, operation: () => T | Promi
 
 export function createProbeInference (model: ProbeModel): ProbeInference {
     // The WebGPU kernel implements only the original dense tanh network.
-    if (JSB || model.format === localTransportFormat) return createCPUProbeInference(model);
+    if (JSB || !HAS_WEBGPU_PROBE_INFERENCE || model.format === localTransportFormat) return createCPUProbeInference(model);
     const gfx = deviceManager.gfxDevice;
     if (gfx.gfxAPI === API.WEBGL || gfx.gfxAPI === API.WEBGL2) return createCPUProbeInference(model);
     if (gfx.gfxAPI !== API.WEBGPU) throw new Error('Neural light probe inference requires Cocos WebGPU or WebGL.');

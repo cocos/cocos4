@@ -298,15 +298,29 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
     assert.equal(features[training].default, false);
     assert.deepEqual(features[training].dependencies, ['neural-probes']);
     assert.deepEqual(query.getUnitsOfFeatures([training]), ['light-probe', 'neural-probes']);
+    const inferenceOnly = 'neural-probe-inference-only';
+    assert.equal(features[inferenceOnly].default, false);
+    assert.deepEqual(features[inferenceOnly].dependencies, ['neural-probes']);
+    assert.deepEqual(query.getUnitsOfFeatures([inferenceOnly]), ['light-probe', 'neural-probes']);
+    assert.deepEqual(query.getUnitsOfFeatures(['neural-probes', inferenceOnly]), ['light-probe', 'neural-probes']);
     const both = ['light-probe', ...solvers];
     assert.deepEqual(query.getUnitsOfFeatures(both), both);
     const receivers = ['render-scene/scene/runtime-probe-receiver', 'gi/light-probe/receivers/probe-receivers'];
     for (const platform of ['HTML5', 'ANDROID', 'WECHAT', 'OPEN_HARMONY']) {
-        function enabled(mode, selected) {
+        function enabled(mode, selected, webgpu = false) {
             const flags = query.getOverriddenConstantsOfFeatures(selected);
+            if (webgpu) flags.WEBGPU = true;
             const buildTimeConstants = query.constantManager.genBuildTimeConstants({ mode, platform, flags });
+            const context = [platform, mode, ...selected, webgpu && 'WEBGPU'].filter(Boolean).join(' ');
             assert.equal(buildTimeConstants.ENABLE_PROBE_TRAINER, mode !== 'BUILD' || selected.includes(training));
+            assert.equal(buildTimeConstants.PROBE_INFERENCE_ONLY, mode === 'BUILD' && selected.includes(inferenceOnly)
+                && !selected.includes('geometry-probes') && !selected.includes(training), context);
+            assert.equal(buildTimeConstants.HAS_WEBGPU_PROBE_INFERENCE,
+                mode !== 'BUILD' || selected.includes('gfx-webgpu') || webgpu, context);
             const overrides = query.evaluateModuleOverrides({ mode, platform, buildTimeConstants });
+            // The OpenHarmony preserveType build still needs the original class and interface declarations.
+            const solverOverrides = Object.values(overrides).filter(file => path.basename(file) === 'inference-only.ts');
+            assert.equal(solverOverrides.length, buildTimeConstants.PROBE_INFERENCE_ONLY && platform !== 'OPEN_HARMONY' ? 4 : 0, context);
             for (const receiver of receivers) {
                 const file = path.resolve(__dirname, '../../cocos', receiver + '.ts').replace(/\\/g, '/');
                 const stub = Object.entries(overrides).find(([name]) => name.replace(/\\/g, '/') === file);
@@ -324,10 +338,23 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
         assert.equal(enabled('BUILD', both), true);
         assert.equal(enabled('BUILD', [training]), true);
         assert.equal(enabled('BUILD', [...both, training]), true);
+        assert.equal(enabled('BUILD', [inferenceOnly]), true);
+        assert.equal(enabled('BUILD', ['neural-probes', inferenceOnly]), true);
+        for (const full of ['geometry-probes', training]) {
+            assert.equal(enabled('BUILD', [inferenceOnly, full]), true);
+            assert.equal(enabled('BUILD', [full, inferenceOnly]), true);
+        }
+        assert.equal(enabled('BUILD', [...both, inferenceOnly, training]), true);
+        assert.equal(enabled('BUILD', [inferenceOnly, 'gfx-webgpu']), true);
+        assert.equal(enabled('BUILD', [inferenceOnly], true), true);
+        assert.equal(enabled('EDITOR', [inferenceOnly]), true);
+        assert.equal(enabled('PREVIEW', [inferenceOnly]), true);
         assert.equal(enabled('EDITOR', ['light-probe']), true);
         assert.equal(enabled('PREVIEW', ['light-probe']), true);
     }
     assert.doesNotMatch(query.constantManager.genCCEnv(), /\b(?:USE_RUNTIME_PROBES|ENABLE_PROBE_TRAINER)\b/);
+    assert.doesNotMatch(query.constantManager.genCCEnv(),
+        /\b(?:HAS_GEOMETRY_PROBES|STRIP_PROBE_SOLVER|PROBE_INFERENCE_ONLY|HAS_WEBGPU_PROBE_INFERENCE)\b/);
 });
 
 test('Creator skips model preflight in baked-only builds', async (t) => {
@@ -352,6 +379,11 @@ test('Creator skips model preflight in baked-only builds', async (t) => {
     requests.length = 0;
     await onBeforeBuild({ includeModules: ['3d', 'neural-probe-training'] });
     assert.deepEqual(requests, [['engine', 'query-info'], ['asset-db', 'query-assets']]);
+    for (const selected of [['neural-probe-inference-only'], ['neural-probes', 'neural-probe-inference-only']]) {
+        requests.length = 0;
+        await onBeforeBuild({ includeModules: ['3d', ...selected] });
+        assert.deepEqual(requests, [['engine', 'query-info'], ['asset-db', 'query-assets']]);
+    }
 });
 
 test('build preflight checks saved model references and distinguishes authoritative fingerprints', async (t) => {

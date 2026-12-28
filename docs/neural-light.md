@@ -50,10 +50,17 @@
 | 仅使用烘焙探针 `LightProbeGroup` | `light-probe` |
 | `GeometryProbeVolume` 或 `prepareGeometryPointShadowField` | `geometry-probes` |
 | `NeuralProbeVolume` 或 `NeuralPlanarMirror` | `neural-probes` |
+| 已绑定模型，只需推理、模型遮挡及缓存读取 | 在 `neural-probes` 基础上加选「神经探针精简构建」`neural-probe-inference-only` |
 | 需要在发布包中训练、重训或补样 | 在 `neural-probes` 基础上加选 `neural-probe-training` |
 | 在同一项目中切换两个组件 | 同时选中 `geometry-probes` 和 `neural-probes` |
 
 编辑器和预览仍支持训练。发布包按模块列表裁剪，绑定模型或切换组件上的自动训练选项不会更改模块列表。只启用推理时，引擎直接读取绑定资产，不读写训练样本缓存，仍支持模型遮挡和表面缓存。旧项目若依赖首次启动自动训练，请在发布前加选训练模块。
+
+单选 `neural-probes` 会保留旧场景的几何引导和运行时表面缓存烘焙。确认所有体积都绑定了模型，且无需 `geometryGuidedIndirect`、几何点光阴影或运行时 `bakeSurfaceCache()` 时，才加选精简构建。精简版仍可在灯移动时更新 SH，也能按静态几何筛选可见探针。旧场景若仍请求几何引导，精简版会提示并使用绑定模型，运行时烘焙表面缓存会返回失败。需要表面缓存时请先在编辑器内烘焙并保存。
+
+同时选中 `geometry-probes` 或 `neural-probe-training` 会自动保留完整求解器。模型 JSON 属于项目资源，需随场景发布，计算引擎包体时应单独统计。
+
+OpenHarmony 的保留类型构建仍需原始类和接口声明，不使用 JS 版的求解器模块替换。直接使用 ccbuild 的 `preserveType` 接口时，请把 `query.getOverriddenConstantsOfFeatures(features)` 的结果合并到 `flags`。
 
 验证裁剪时请检查正式构建产物。`ccbuild` 的全功能构建会选中所有模块，包含运行时训练。微信小游戏的独立 Worker 文件还需单独计入交付体积。
 
@@ -69,7 +76,7 @@ node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>"
 node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>" --check
 ```
 
-脚本会从小游戏构建产物 `cocos-js/cc.js` 开始检查引擎分块，按实际训练能力选择 Worker。找不到本地引擎或检测到引擎插件时默认保留训练版。自定义目录结构可用 `--runtime-only` 指定精简版，或用 `--with-training` 指定完整版本。重新裁剪后请重新生成 Worker，并使用相同参数执行 `--check`。
+脚本会从小游戏构建产物 `cocos-js/cc.js` 开始检查引擎分块，自动选择遮挡、几何求解或带训练能力的 Worker。找不到本地引擎或检测到引擎插件时默认保留训练版。自定义目录结构可用 `--occlusion-only` 指定遮挡版，`--runtime-only` 指定包含几何求解的运行时版，或用 `--with-training` 指定训练版。重新裁剪后请重新生成 Worker，并使用相同参数执行 `--check`。
 
 ## 自定义材质
 

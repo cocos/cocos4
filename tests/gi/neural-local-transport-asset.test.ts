@@ -146,7 +146,12 @@ test('both loaders reject shared transport cycles, missing sources, mismatched s
     }
 });
 
-test.each([false, true])('source crosses the domain continuously and reacts once per range change (guided=%s)', async (guided) => {
+test.each([
+    { guided: false, compact: false },
+    { guided: true, compact: false },
+    { guided: false, compact: true },
+    { guided: true, compact: true },
+])('source crosses the domain continuously and reacts once per range change (guided=$guided, compact=$compact)', async ({ guided, compact }) => {
     const scene = new Scene('Volume');
     const emitter = new Node('Lamp');
     const field = new Node('Probes');
@@ -197,6 +202,9 @@ test.each([false, true])('source crosses the domain continuously and reacts once
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
     } as unknown as LightProbesData);
     const recipes = jest.spyOn(volume, 'getTrainingRecipes');
+    const flags = jest.requireMock('internal:constants');
+    const previous = flags.PROBE_INFERENCE_ONLY;
+    flags.PROBE_INFERENCE_ONLY = compact;
     const controller = createNeuralProbeController(volume);
     const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
     try {
@@ -211,13 +219,20 @@ test.each([false, true])('source crosses the domain continuously and reacts once
         expect(controller.state.model).toBe(loaded);
         expect(controller.state.trainingRuns).toBe(0);
         expect(recipes).not.toHaveBeenCalled();
-        if (guided) expect(controller.state.geometryGuidance?.status).toBe('ready');
+        if (compact) {
+            expect(volume.useGeometryGuide).toBe(false);
+            expect(volume.geometryGuidedIndirect).toBe(guided);
+            expect(controller.state.geometryGuidance).toBeUndefined();
+            expect(await controller.refreshSurfaceCache()).toBe(false);
+            await expect(volume.bakeSurfaceCache()).rejects.toThrow(/inference-only/);
+            if (guided) expect(worker.openProbeWorker).not.toHaveBeenCalled();
+        } else if (guided) expect(controller.state.geometryGuidance?.status).toBe('ready');
         expect(controller.state.verification?.maxError).toBe(0);
         expect(values[0]).toBeGreaterThan(0);
         emitter.setPosition(0, 5.01, 0);
         controller.update();
         // The current frame can draw the CPU result or start the guided Worker without waiting for a microtask.
-        if (guided) expect(ProbeGeometryGuideClient.prototype.evaluate).toHaveBeenCalledTimes(2);
+        if (guided && !compact) expect(ProbeGeometryGuideClient.prototype.evaluate).toHaveBeenCalledTimes(2);
         else expect(values).toHaveLength(2);
         await flush();
         expect(values[1] / values[0]).toBeGreaterThan(0.95);
@@ -231,6 +246,7 @@ test.each([false, true])('source crosses the domain continuously and reacts once
         expect(values.length).toBe(3);
     } finally {
         controller.dispose();
+        flags.PROBE_INFERENCE_ONLY = previous;
         jest.restoreAllMocks();
     }
 });

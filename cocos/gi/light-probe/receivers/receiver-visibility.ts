@@ -2,7 +2,7 @@ import type { Vec3 } from '../../../core';
 import type { BufferAsset } from '../../../asset/assets/buffer-asset';
 import { USE_NEURAL_RECEIVER_BUDGET } from './settings';
 import { createExactProbeVisibility } from '../../visibility/exact-probe-visibility';
-import type { ProbeGeometryGuideClient, ProbeReceiverVisibilityInitialization } from '../solvers/geometry-guide-client';
+import type { ProbeOcclusionClient, ProbeReceiverVisibilityInitialization } from '../solvers/geometry-guide-client';
 import { createProbeDepthVisibility } from '../../visibility/probe-visibility';
 import type { RuntimeProbeVisibility } from '../../visibility/probe-visibility';
 import { prepareReceiverVisibilityCache } from '../../cache/receiver/receiver-visibility-cache';
@@ -14,7 +14,7 @@ import { prepareReceiverVisibilityCache } from '../../cache/receiver/receiver-vi
 export async function prepareReceiverVisibility (
     positions: readonly Readonly<Vec3>[],
     geometry: ProbeReceiverVisibilityInitialization,
-    client: Pick<ProbeGeometryGuideClient, 'decodeReceiverVisibilityCache'>,
+    client: Pick<ProbeOcclusionClient, 'decodeReceiverVisibilityCache'>,
     asset: BufferAsset | null,
     current: () => boolean,
 ): Promise<RuntimeProbeVisibility | null> {

@@ -22,7 +22,10 @@
         "gfx-webgpu": {
             "modules": [
                 "gfx-webgpu"
-            ]
+            ],
+            "overrideConstants": {
+                "HAS_WEBGPU_PROBE_INFERENCE": true
+            }
         },
         "3d": {
             "modules": ["3d"],
@@ -190,7 +193,8 @@
             "modules": ["light-probe", "geometry-probes"],
             "dependentModules": ["light-probe"],
             "overrideConstants": {
-                "USE_RUNTIME_PROBES": true
+                "USE_RUNTIME_PROBES": true,
+                "HAS_GEOMETRY_PROBES": true
             }
         },
         "neural-probes": {
@@ -198,6 +202,14 @@
             "dependentModules": ["light-probe"],
             "overrideConstants": {
                 "USE_RUNTIME_PROBES": true
+            }
+        },
+        "neural-probe-inference-only": {
+            "modules": ["light-probe", "neural-probes"],
+            "dependentModules": ["neural-probes"],
+            "overrideConstants": {
+                "USE_RUNTIME_PROBES": true,
+                "STRIP_PROBE_SOLVER": true
             }
         },
         "neural-probe-training": {
@@ -506,6 +518,16 @@
             "isVirtualModule": false,
             "overrides": {
                 "cocos/physics/physx/physx.asmjs.ts": "cocos/physics/physx/physx.null.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.PROBE_INFERENCE_ONLY && !context.buildTimeConstants.OPEN_HARMONY",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/gi/light-probe/solvers/geometry-guide-client.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
+                "cocos/gi/light-probe/receivers/local-receivers.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
+                "cocos/gi/light-probe/runtime/probe-bounce-stage.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
+                "cocos/gi/light-probe/runtime/point-shadow.ts": "cocos/gi/light-probe/solvers/inference-only.ts"
             }
         },
         {
@@ -915,6 +937,30 @@
             "comment": "Include the neural probe trainer in the editor, previews and builds that opt into runtime training.",
             "type": "boolean",
             "value": "!$BUILD",
+            "internal": true
+        },
+        "HAS_WEBGPU_PROBE_INFERENCE": {
+            "comment": "Include the neural probe compute kernel when a WebGPU backend is available.",
+            "type": "boolean",
+            "value": "!$BUILD || $WEBGPU",
+            "internal": true
+        },
+        "HAS_GEOMETRY_PROBES": {
+            "comment": "The geometry probe component requires the full geometry solver.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
+        "STRIP_PROBE_SOLVER": {
+            "comment": "Opt in to a model-only build with receiver occlusion.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
+        "PROBE_INFERENCE_ONLY": {
+            "comment": "Only strip the legacy geometry solver when no selected feature needs it.",
+            "type": "boolean",
+            "value": "$BUILD && $STRIP_PROBE_SOLVER && !$HAS_GEOMETRY_PROBES && !$ENABLE_PROBE_TRAINER",
             "internal": true
         },
         "USE_RUNTIME_PROBES": {

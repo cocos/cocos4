@@ -5,11 +5,10 @@ import type { ProbeGeometryPose } from '../solvers/geometry-guide-client';
 import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cache/surface/types';
 import type { RuntimeProbeWeights } from '../../visibility/probe-visibility';
 import type { ProbePoint } from '../runtime/types';
+import { accumulateProbeLighting, NeuralProbeSurfaceQuality, planarQualitySettings } from './receiver-lighting';
 
-export { nominalProbeSpacing } from '../../visibility/probe-visibility';
+export { accumulateProbeLighting, getProbePlanarRayCount, NeuralProbeSurfaceQuality, nominalProbeSpacing } from './receiver-lighting';
 
-const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4,
-    Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];
 const faceCount = 6;
 const receiverBudget = 20;
 const planarPointCount = planarGridSize ** 2;
@@ -20,28 +19,6 @@ const lightsPerBatch = 4;
 const minimumIntervalMs = 100;
 const transitionMs = 220;
 const repaintIntervalMs = 1000 / 30;
-
-export enum NeuralProbeSurfaceQuality {
-    Low,
-    Balanced,
-    High,
-}
-
-const planarQualitySettings = [
-    { receiverBudget: 12, floorBudget: 4, raysPerSite: 32 },
-    { receiverBudget: 30, floorBudget: 12, raysPerSite: 64 },
-    { receiverBudget: 48, floorBudget: 16, raysPerSite: 96 },
-] as const;
-
-export function getProbePlanarRayCount (quality: NeuralProbeSurfaceQuality): ProbePlanarRayCount {
-    return (planarQualitySettings[quality] ?? planarQualitySettings[NeuralProbeSurfaceQuality.Balanced]).raysPerSite;
-}
-
-export function accumulateProbeLighting (target: Float32Array, radiance: Float32Array, tint: readonly number[]): void {
-    for (let i = 0; i < target.length; ++i) {
-        target[i] += radiance[i] * bandGains[Math.floor(i / 3) % 9] * tint[i % 3];
-    }
-}
 
 export interface LocalReceiverLight extends ProbeGeometryPose {
     readonly id: string;

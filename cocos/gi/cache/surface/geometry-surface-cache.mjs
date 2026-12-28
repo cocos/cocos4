@@ -177,7 +177,7 @@ class RuntimePaths {
     }
 }
 
-class GeometrySurfaceCache {
+class GeometryHierarchy {
     constructor(snapshot, workerOwned = false) {
         const { positions, albedos, twoSided, lightDomain: { min, max } } = snapshot;
         // A runtime Worker already owns an immutable snapshot for its proxy.
@@ -208,6 +208,24 @@ class GeometrySurfaceCache {
         return sceneArrays(snapshot).every((array, index) => equalBytes(array, arrays[index]));
     }
 
+    discardPaths() {
+        this.runtimePaths = null;
+        this.entries.clear();
+        this.pathBytes = 0;
+    }
+
+    get statistics() {
+        return {
+            bvhHits: this.bvhHits,
+            probeHits: this.probeHits,
+            planarHits: this.planarHits,
+            entryCount: this.entries.size + (this.runtimePaths?.size ?? 0),
+            pathBytes: this.pathBytes,
+        };
+    }
+}
+
+class GeometrySurfaceCache extends GeometryHierarchy {
     trace(proxy, packed) {
         return new SurfaceRayTrace(proxy, this.triangleBytes, packed);
     }
@@ -243,12 +261,6 @@ class GeometrySurfaceCache {
         this.pathBytes += paths.byteLength;
     }
 
-    discardPaths() {
-        this.runtimePaths = null;
-        this.entries.clear();
-        this.pathBytes = 0;
-    }
-
     retainLayout(positions, sites, fineRayCount, maximumBounces = defaultProbeBounceCount) {
         const keys = new Set();
         const collect = (points, kind, rays, bounces) => {
@@ -263,16 +275,6 @@ class GeometrySurfaceCache {
             this.pathBytes -= paths.byteLength;
             this.entries.delete(key);
         }
-    }
-
-    get statistics() {
-        return {
-            bvhHits: this.bvhHits,
-            probeHits: this.probeHits,
-            planarHits: this.planarHits,
-            entryCount: this.entries.size + (this.runtimePaths?.size ?? 0),
-            pathBytes: this.pathBytes,
-        };
     }
 }
 
@@ -364,7 +366,7 @@ export function encodeGeometrySurfaceCache(cache, maximumBytes = defaultFileByte
         split ? fixedBytes : 0, split ? checksum(bytes.subarray(0, fixedBytes)) : 0);
 }
 
-export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = false, runtimePaths } = {}) {
+function readHierarchy(payload, snapshot, occlusionOnly) {
     if (!littleEndian || !(payload instanceof ArrayBuffer) || !validScene(snapshot)
         || payload.byteLength < 8 || payload.byteLength > maximumFileBytes) return null;
     const wrapper = new DataView(payload);
@@ -408,14 +410,32 @@ export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = 
         return array;
     }
 
-    const cache = new GeometrySurfaceCache(snapshot, !!runtimePaths);
-    cache.hierarchy = { order: readArray(Uint32Array, validCount), bounds: readArray(Float32Array, nodeCount * 6),
+    const hierarchy = { order: readArray(Uint32Array, validCount), bounds: readArray(Float32Array, nodeCount * 6),
         links: readArray(Int32Array, nodeCount * 4) };
+    return { hierarchy, view, bytes, offset, limit, entries, decompressed: payload !== wrapper.buffer };
+}
+
+/** One-shot Worker visibility requests can borrow the captured snapshot and skip all path machinery. */
+export function decodeOcclusionSurfaceCache(payload, snapshot) {
+    const header = readHierarchy(payload, snapshot, true);
+    if (!header) return null;
+    const cache = new GeometryHierarchy(snapshot, true);
+    cache.hierarchy = header.hierarchy;
+    return cache;
+}
+
+export function decodeGeometrySurfaceCache(payload, snapshot, { occlusionOnly = false, runtimePaths } = {}) {
+    const header = readHierarchy(payload, snapshot, occlusionOnly);
+    if (!header) return null;
+    const { hierarchy, view, bytes, limit, entries, decompressed } = header;
+    let { offset } = header;
+    const cache = new GeometrySurfaceCache(snapshot, !!runtimePaths);
+    cache.hierarchy = hierarchy;
     // Occlusion uses only the hierarchy. Do not retain reflection paths across a material change.
     if (occlusionOnly) return cache;
     // Decompression returns a private buffer. Legacy uncompressed files
     // may still belong to the caller, so they cannot be borrowed.
-    const packed = runtimePaths && payload !== wrapper.buffer ? bytes.subarray(offset, limit) : bytes.slice(offset, limit);
+    const packed = runtimePaths && decompressed ? bytes.subarray(offset, limit) : bytes.slice(offset, limit);
     const packedOffset = offset;
     const triangleCount = snapshot.positions.length / 9;
     const index = runtimePaths && new RuntimePaths(packed, entries, cache.recordBytes);

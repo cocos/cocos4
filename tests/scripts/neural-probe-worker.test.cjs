@@ -588,6 +588,53 @@ test('runtime-only Worker excludes training and preserves probe placement, shado
     assert.deepEqual(solve(runtime), solve(full));
 });
 
+test('occlusion-only Worker preserves mini-game sessions, cached blockers and probe visibility without a solver', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const runtime = JSON.parse(bytes.match(/export const neuralProbeRuntimeWorkerSource = (.+);/)[1]);
+    const occlusion = JSON.parse(bytes.match(/export const neuralProbeOcclusionWorkerSource = (.+);/)[1]);
+    assert.doesNotMatch(occlusion, /train-volume|heldoutTargets|geometry-guide-(?:evaluate|init|bake-surface-cache)|spotlightProxy|rememberPath/);
+    assert.ok(occlusion.length < runtime.length);
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
+    const { createGeometrySurfaceCache, encodeGeometrySurfaceCache } = await import(source + '../../cache/surface/geometry-surface-cache.mjs');
+    const snapshot = roomWithDoor();
+    const cache = createGeometrySurfaceCache(snapshot);
+    const expected = buildTriangleProxy(snapshot, { surfaceCache: cache }).packReceiverOccluders();
+    const surfaceCache = encodeGeometrySurfaceCache(cache);
+    assert.ok(surfaceCache);
+    const packed = { positions: snapshot.positions.buffer, albedos: snapshot.albedos.buffer,
+        twoSided: snapshot.twoSided.buffer, lightDomain: snapshot.lightDomain };
+    const positions = [[0, 0.4, -1], [1, 0.7, 1]];
+    const request = { id: 1, type: 'geometry-guide-prepare-occlusion', snapshot: packed, positions,
+        receiverDistance: 6, packaged: true, surfaceCache };
+    function run(code) {
+        let receive;
+        const replies = [];
+        vm.runInNewContext(code, {
+            ArrayBuffer, Float32Array, Uint8Array, Int32Array, Uint16Array,
+            worker: {
+                onMessage(listener) { receive = listener; },
+                postMessage(reply) { replies.push(structuredClone(reply)); },
+            },
+        });
+        receive({ probeSession: 5, payload: request });
+        receive({ probeSession: 5, release: true });
+        receive({ probeSession: 6, payload: { ...request, surfaceCache: undefined } });
+        receive({ type: 'bake-probe-visibility', snapshot, positions, maxDistance: 6 });
+        assert.equal(replies.length, 3);
+        assert.equal(replies[0].probeSession, 5);
+        assert.equal(replies[1].probeSession, 6);
+        const { payload } = replies[0];
+        assert.equal(payload.type, 'geometry-guide-occlusion-ready', payload.message);
+        assert.equal(payload.surfaceCache.bvhHits, 1);
+        assert.deepEqual(payload.occluders, replies[1].payload.occluders);
+        assert.deepEqual(new Float32Array(payload.occluders.triangles), expected.triangles);
+        assert.equal(replies[2].type, 'visibility');
+        assert.ok(replies[2].visibility.depths.some(d => d < 65535));
+        return replies;
+    }
+    assert.deepEqual(run(occlusion), run(runtime));
+});
+
 test('browser geometry Worker reuses the scene for a light range change', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
     const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
@@ -801,92 +848,95 @@ test('browser geometry Worker prioritizes first bounces and interrupts deferred 
     assert.equal(responseType(7), 'geometry-guide-cancelled');
 });
 
-test('browser Worker decodes optional compressed receiver visibility without initializing a geometry field', async () => {
-    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
-    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
-    class WorkerGlobalScope {}
-    const self = new WorkerGlobalScope();
-    let receive;
-    let reply;
-    self.addEventListener = (_, listener) => { receive = listener; };
-    self.postMessage = (message, transfer) => { reply = structuredClone(message, { transfer: Array.from(transfer) }); };
-    vm.runInNewContext(bundled, { self, WorkerGlobalScope, ArrayBuffer });
+for (const name of ['neuralProbeWorkerSource', 'neuralProbeRuntimeWorkerSource', 'neuralProbeOcclusionWorkerSource']) {
+    test(`${name} decodes compressed visibility without initializing a geometry field`, async () => {
+        const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+        const bundled = JSON.parse(bytes.match(new RegExp(`export const ${name} = (.+);`))[1]);
+        class WorkerGlobalScope {}
+        const self = new WorkerGlobalScope();
+        let receive;
+        let reply;
+        self.addEventListener = (_, listener) => { receive = listener; };
+        self.postMessage = (message, transfer) => { reply = structuredClone(message, { transfer: Array.from(transfer) }); };
+        vm.runInNewContext(bundled, { self, WorkerGlobalScope, ArrayBuffer });
 
-    const { compressGeometrySurfaceCachePayload } = await import(source + '../../cache/codec/cache-blocks.mjs');
-    const raw = new ArrayBuffer(8_192);
-    new Uint8Array(raw).fill(11, 40);
-    const header = new DataView(raw);
-    header.setUint32(0, 0x5253504e, true);
-    header.setUint32(4, 1, true);
-    const compressed = compressGeometrySurfaceCachePayload(raw);
-    assert.ok(compressed.byteLength < raw.byteLength);
-    const request = { id: 1, type: 'geometry-guide-decode-receiver-cache' };
-    receive({ data: { ...request, source: compressed } });
-    assert.equal(reply.type, 'geometry-guide-receiver-cache-decoded');
-    assert.deepEqual(new Uint8Array(reply.payload), new Uint8Array(raw));
+        const { compressGeometrySurfaceCachePayload } = await import(source + '../../cache/codec/cache-blocks.mjs');
+        const raw = new ArrayBuffer(8_192);
+        new Uint8Array(raw).fill(11, 40);
+        const header = new DataView(raw);
+        header.setUint32(0, 0x5253504e, true);
+        header.setUint32(4, 1, true);
+        const compressed = compressGeometrySurfaceCachePayload(raw);
+        assert.ok(compressed.byteLength < raw.byteLength);
+        const request = { id: 1, type: 'geometry-guide-decode-receiver-cache' };
+        receive({ data: { ...request, source: compressed } });
+        assert.equal(reply.type, 'geometry-guide-receiver-cache-decoded');
+        assert.deepEqual(new Uint8Array(reply.payload), new Uint8Array(raw));
 
-    const corrupt = compressed.slice(0, -1);
-    receive({ data: { ...request, id: 2, source: corrupt } });
-    assert.equal(reply.type, 'geometry-guide-receiver-cache-decoded');
-    assert.equal(reply.id, 2);
-    assert.equal(reply.payload, undefined);
-});
+        const corrupt = compressed.slice(0, -1);
+        receive({ data: { ...request, id: 2, source: corrupt } });
+        assert.equal(reply.type, 'geometry-guide-receiver-cache-decoded');
+        assert.equal(reply.id, 2);
+        assert.equal(reply.payload, undefined);
+    });
 
-test('one-shot browser probe occlusion transfers exact blockers or a depth atlas without preparing light transport', async () => {
-    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
-    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
-    class WorkerGlobalScope {}
-    const self = new WorkerGlobalScope();
-    let receive;
-    let reply;
-    let transfers;
-    self.addEventListener = (_, listener) => { receive = listener; };
-    self.postMessage = (message, transfer) => { reply = message; transfers = Array.from(transfer); };
-    vm.runInNewContext(bundled, { self, WorkerGlobalScope, Float32Array, Int32Array, Uint8Array, Uint16Array });
-    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
-    const snapshot = roomWithDoor();
-    const positions = [[0, 0.4, -1], [1, 0.7, 1]];
-    const prepare = { id: 1, type: 'geometry-guide-prepare-occlusion', snapshot, positions, receiverDistance: 6 };
-    receive({ data: prepare });
-    assert.equal(reply.type, 'geometry-guide-occlusion-ready');
-    assert.equal(reply.id, 1);
-    const proxy = buildTriangleProxy(snapshot, { occlusionOnly: true });
-    assert.equal('patches' in proxy, false);
-    assert.equal('statistics' in reply, false);
-    const expected = buildTriangleProxy(snapshot).packReceiverOccluders();
-    const { bounds, links, triangles, surfaceBias } = reply.occluders;
-    assert.deepEqual(bounds, expected.bounds);
-    assert.deepEqual(links, expected.links);
-    assert.deepEqual(triangles, expected.triangles);
-    assert.equal(surfaceBias, expected.surfaceBias);
-    assert.deepEqual(transfers, [bounds.buffer, links.buffer, triangles.buffer]);
-    receive({ data: { id: 2, type: 'geometry-guide-evaluate', poses: [{ input: [0, 1, -1], kind: 'omni', range: 6 }] } });
-    assert.equal(reply.type, 'geometry-guide-error');
-    assert.match(reply.message, /requires an initialized field/);
+    test(`${name} transfers exact blockers or a depth atlas without preparing light transport`, async () => {
+        const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+        const bundled = JSON.parse(bytes.match(new RegExp(`export const ${name} = (.+);`))[1]);
+        class WorkerGlobalScope {}
+        const self = new WorkerGlobalScope();
+        let receive;
+        let reply;
+        let transfers;
+        self.addEventListener = (_, listener) => { receive = listener; };
+        self.postMessage = (message, transfer) => { reply = message; transfers = Array.from(transfer); };
+        vm.runInNewContext(bundled, { self, WorkerGlobalScope, Float32Array, Int32Array, Uint8Array, Uint16Array });
+        const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
+        const snapshot = roomWithDoor();
+        const positions = [[0, 0.4, -1], [1, 0.7, 1]];
+        const prepare = { id: 1, type: 'geometry-guide-prepare-occlusion', snapshot, positions, receiverDistance: 6 };
+        receive({ data: prepare });
+        assert.equal(reply.type, 'geometry-guide-occlusion-ready');
+        assert.equal(reply.id, 1);
+        const proxy = buildTriangleProxy(snapshot, { occlusionOnly: true });
+        assert.equal('patches' in proxy, false);
+        assert.equal('statistics' in reply, false);
+        const expected = buildTriangleProxy(snapshot).packReceiverOccluders();
+        const { bounds, links, triangles, surfaceBias } = reply.occluders;
+        assert.deepEqual(bounds, expected.bounds);
+        assert.deepEqual(links, expected.links);
+        assert.deepEqual(triangles, expected.triangles);
+        assert.equal(surfaceBias, expected.surfaceBias);
+        assert.deepEqual(transfers, [bounds.buffer, links.buffer, triangles.buffer]);
+        receive({ data: { id: 2, type: 'geometry-guide-evaluate', poses: [{ input: [0, 1, -1], kind: 'omni', range: 6 }] } });
+        assert.equal(reply.type, 'geometry-guide-error');
+        assert.match(reply.message, name === 'neuralProbeOcclusionWorkerSource'
+            ? /Unsupported probe request in the occlusion Worker/ : /requires an initialized field/);
 
-    // Exceed the exact-BVH copy bound using distant triangles outside the requested atlas range.
-    const originalCount = snapshot.positions.length / 9;
-    const triangleCount = 16_385;
-    const expanded = { ...snapshot, positions: new Float32Array(triangleCount * 9),
-        albedos: new Float32Array(triangleCount * 3), twoSided: new Uint8Array(triangleCount) };
-    expanded.positions.set(snapshot.positions);
-    expanded.albedos.set(snapshot.albedos);
-    expanded.twoSided.set(snapshot.twoSided);
-    for (let triangle = originalCount; triangle < triangleCount; ++triangle) {
-        const x = triangle + 20;
-        expanded.positions.set([x, 0, 20, x + 1, 0, 20, x, 1, 20], triangle * 9);
-    }
-    receive({ data: { ...prepare, id: 3, snapshot: expanded } });
-    assert.equal(reply.type, 'geometry-guide-occlusion-ready');
-    assert.equal(reply.occluders, undefined);
-    const { resolution, maxDistance, depths } = reply.visibility;
-    assert.equal(maxDistance, 6);
-    assert.equal(depths.length, positions.length * resolution * resolution);
-    assert.ok(depths.some(depth => depth < 65535));
-    assert.deepEqual(transfers, [depths.buffer]);
-    receive({ data: { ...prepare, id: 4, positions: [[0, NaN, 0]] } });
-    assert.equal(reply.type, 'geometry-guide-error');
-});
+        // Exceed the exact-BVH copy bound using distant triangles outside the requested atlas range.
+        const originalCount = snapshot.positions.length / 9;
+        const triangleCount = 16_385;
+        const expanded = { ...snapshot, positions: new Float32Array(triangleCount * 9),
+            albedos: new Float32Array(triangleCount * 3), twoSided: new Uint8Array(triangleCount) };
+        expanded.positions.set(snapshot.positions);
+        expanded.albedos.set(snapshot.albedos);
+        expanded.twoSided.set(snapshot.twoSided);
+        for (let triangle = originalCount; triangle < triangleCount; ++triangle) {
+            const x = triangle + 20;
+            expanded.positions.set([x, 0, 20, x + 1, 0, 20, x, 1, 20], triangle * 9);
+        }
+        receive({ data: { ...prepare, id: 3, snapshot: expanded } });
+        assert.equal(reply.type, 'geometry-guide-occlusion-ready');
+        assert.equal(reply.occluders, undefined);
+        const { resolution, maxDistance, depths } = reply.visibility;
+        assert.equal(maxDistance, 6);
+        assert.equal(depths.length, positions.length * resolution * resolution);
+        assert.ok(depths.some(depth => depth < 65535));
+        assert.deepEqual(transfers, [depths.buffer]);
+        receive({ data: { ...prepare, id: 4, positions: [[0, NaN, 0]] } });
+        assert.equal(reply.type, 'geometry-guide-error');
+    });
+}
 
 test('browser Worker evaluates ordered physical receiver sites independently of model probes', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
@@ -1181,9 +1231,17 @@ test('mini-game Worker follows the active engine chunk and supports explicit bui
     const read = () => fs.readFile(path.join(build, 'workers/neural-probe.js'), 'utf8');
     await fs.writeFile(entry, 'System.register(["./_virtual_cc-new.js"], function() {});');
     run();
+    const occlusion = await read();
+    assert.doesNotMatch(occlusion, /train-volume|geometry-guide-evaluate/);
+    assert.match(occlusion, /geometry-guide-prepare-occlusion/);
+    run('--occlusion-only', '--check');
+    await fs.writeFile(path.join(directory, 'geometry.js'), "send('geometry-guide-evaluate')");
+    await fs.appendFile(path.join(directory, '_virtual_cc-new.js'), ";require('./geometry.js')");
+    run();
     const runtime = await read();
     assert.doesNotMatch(runtime, /train-volume/);
     assert.match(runtime, /geometry-guide-prepare-occlusion/);
+    assert.match(runtime, /geometry-guide-evaluate/);
     run('--runtime-only', '--check');
     await fs.writeFile(entry, 'System.register(["./_virtual_cc-old.js"], function() {});');
     assert.throws(() => run('--check'), /stale neural probe Worker/);
@@ -1194,6 +1252,9 @@ test('mini-game Worker follows the active engine chunk and supports explicit bui
     await fs.writeFile(entry, 'System.register(["./_virtual_cc-new.js"], function() {});');
     run('--with-training');
     assert.match(await read(), /train-volume/);
+    run('--occlusion-only');
+    assert.equal(await read(), occlusion);
+    assert.throws(() => run('--runtime-only', '--occlusion-only'), /Usage:/);
     assert.throws(() => run('--runtime-only', '--with-training'), /Usage:/);
 });
 

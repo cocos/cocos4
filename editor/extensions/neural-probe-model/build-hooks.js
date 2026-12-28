@@ -8,7 +8,8 @@ exports.throwError = false;
 exports.onBeforeBuild = async function onBeforeBuild(options) {
     try {
         const modules = options?.includeModules;
-        if (Array.isArray(modules) && modules.length && !modules.includes('neural-probes') && !modules.includes('neural-probe-training')) { return; }
+        if (Array.isArray(modules) && modules.length
+            && !['neural-probes', 'neural-probe-inference-only', 'neural-probe-training'].some(id => modules.includes(id))) { return; }
         const { runNeuralProbeBuildPreflight } = require('./build-preflight');
         const request = (...args) => Editor.Message.request(...args);
         const getAsset = (identity) => request('asset-db', 'query-asset-info', identity);

@@ -20,6 +20,8 @@ function tryDefineGlobal (name: string, value: boolean): boolean {
 export const BUILD = tryDefineGlobal('CC_BUILD', false);
 export const USE_RUNTIME_PROBES = !BUILD;
 export const ENABLE_PROBE_TRAINER = !BUILD;
+export const HAS_WEBGPU_PROBE_INFERENCE = true;
+export const PROBE_INFERENCE_ONLY = false;
 export const TEST = tryDefineGlobal('CC_TEST', true);
 export const EDITOR = tryDefineGlobal('CC_EDITOR', false);
 export const PREVIEW = tryDefineGlobal('CC_PREVIEW', !EDITOR);

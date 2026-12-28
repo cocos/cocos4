@@ -1,5 +1,4 @@
 import { equalBytes } from '../../cache/codec/bytes.mjs';
-import { decodeReceiverCache } from '../../cache/receiver/decode.mjs';
 import { buildTriangleProxy } from '../../geometry/triangle-proxy.mjs';
 import {
     createProbeGeometryGuideFromProxy, createProbeGeometryGuideSteps,
@@ -10,10 +9,12 @@ import {
 } from '../../transport/settings.mjs';
 import { createGeometrySurfaceCache, decodeGeometrySurfaceCache, encodeGeometrySurfaceCache } from '../../cache/surface/geometry-surface-cache.mjs';
 import { learnProbePlacement } from '../placement/adaptive.mjs';
-import { bakeProbeDepthVisibility, bakeProbeDepthVisibilityFromProxy } from '../../visibility/probe-visibility-bake.mjs';
+import { attachReceiverVisibility, decodeSnapshot, handleOcclusionRequest, installProbeTransport } from './worker-occlusion.mjs';
 // Geometry volumes still need the same deterministic pilot samples for
 // adaptive probe placement. Rollup can drop all model fitting paths.
 import { samplePilotField } from './train.mjs';
+
+export { decodeSnapshot };
 
 const emptyReceiverStatistics = { probeCount: 0, raysPerProbe: 0, maximumBounces: 0, pathVertices: 0 };
 const geometrySessions = new Map();
@@ -88,15 +89,6 @@ function isLocalGeometryRequest(type) {
         || type === 'geometry-guide-prepare-receivers' || type === 'geometry-guide-evaluate-receivers';
 }
 
-export function decodeSnapshot(snapshot, packaged) {
-    return packaged ? {
-        positions: new Float32Array(snapshot.positions),
-        albedos: new Float32Array(snapshot.albedos),
-        twoSided: new Uint8Array(snapshot.twoSided),
-        lightDomain: snapshot.lightDomain,
-    } : snapshot;
-}
-
 function prepareSceneProxy(data, session) {
     const snapshot = decodeSnapshot(data.snapshot, data.packaged);
     const providedCache = data.surfaceCache instanceof ArrayBuffer;
@@ -156,43 +148,6 @@ function bakeSurfaceCache(data, postMessage) {
         }
         const cache = encodeGeometrySurfaceCache(surfaceCache);
         postMessage({ type: 'geometry-guide-surface-cache-ready', id: data.id, cache, statistics: surfaceCache.statistics }, cache ? [cache] : []);
-    } catch (error) {
-        postMessage({ type: 'geometry-guide-error', id: data.id, message: error instanceof Error ? error.message : String(error) });
-    }
-}
-
-function attachReceiverVisibility(reply, occluders, visibility, packaged) {
-    if (occluders) {
-        const { bounds, links, triangles, surfaceBias } = occluders;
-        reply.occluders = packaged
-            ? { bounds: bounds.buffer, links: links.buffer, triangles: triangles.buffer, surfaceBias } : occluders;
-        return [bounds.buffer, links.buffer, triangles.buffer];
-    }
-    if (visibility) {
-        reply.visibility = packaged ? { ...visibility, depths: visibility.depths.buffer } : visibility;
-        return [visibility.depths.buffer];
-    }
-    return [];
-}
-
-function prepareProbeOcclusion(data, postMessage) {
-    try {
-        const { positions, receiverDistance, packaged } = data;
-        if (!Array.isArray(positions) || !positions.length || positions.length > 128
-            || !positions.every(point => Array.isArray(point) && point.length === 3 && point.every(Number.isFinite))) {
-            throw new RangeError('Probe occlusion requires 1–128 finite world positions.');
-        }
-        if (!Number.isFinite(receiverDistance) || receiverDistance <= 0) throw new RangeError('Invalid probe occlusion distance.');
-        const snapshot = decodeSnapshot(data.snapshot, packaged);
-        const surfaceCache = data.surfaceCache instanceof ArrayBuffer
-            ? decodeGeometrySurfaceCache(data.surfaceCache, snapshot, { occlusionOnly: true }) : null;
-        const proxy = buildTriangleProxy(snapshot, { occlusionOnly: true, surfaceCache });
-        const occluders = proxy.packReceiverOccluders();
-        const visibility = occluders ? undefined : bakeProbeDepthVisibilityFromProxy(proxy, positions, receiverDistance);
-        const reply = { type: 'geometry-guide-occlusion-ready', id: data.id };
-        if (surfaceCache) reply.surfaceCache = surfaceCache.statistics;
-        const transfer = attachReceiverVisibility(reply, occluders, visibility, packaged);
-        postMessage(reply, transfer);
     } catch (error) {
         postMessage({ type: 'geometry-guide-error', id: data.id, message: error instanceof Error ? error.message : String(error) });
     }
@@ -300,11 +255,7 @@ function createGeometrySession(session) {
 }
 
 function receive(data, postMessage, session, extension) {
-    if (data?.type === 'geometry-guide-decode-receiver-cache') {
-        const payload = decodeReceiverCache(data.source);
-        postMessage({ type: 'geometry-guide-receiver-cache-decoded', id: data.id, payload }, payload ? [payload] : []);
-        return;
-    }
+    if (handleOcclusionRequest(data, postMessage)) return;
     if (data?.type === 'geometry-guide-continue-bounces') {
         if (data.resume === false && data.interrupt === true) {
             // A Worker message can interrupt a deferred job between any two slices.
@@ -331,10 +282,6 @@ function receive(data, postMessage, session, extension) {
         bakeSurfaceCache(data, postMessage);
         return;
     }
-    if (data?.type === 'geometry-guide-prepare-occlusion') {
-        prepareProbeOcclusion(data, postMessage);
-        return;
-    }
     if (typeof data?.type === 'string' && data.type.startsWith('geometry-guide-')) {
         let guide = geometrySessions.get(session);
         if (!guide) {
@@ -355,15 +302,6 @@ function receive(data, postMessage, session, extension) {
                 reportProgress: () => postMessage({ type: 'geometry-guide-progress', id: data.id }),
             });
         } else finishGeometryWork(steps);
-        return;
-    }
-    if (data?.type === 'bake-probe-visibility') {
-        try {
-            const visibility = bakeProbeDepthVisibility(data.snapshot, data.positions, data.maxDistance);
-            postMessage({ type: 'visibility', visibility }, [visibility.depths.buffer]);
-        } catch (error) {
-            postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) });
-        }
         return;
     }
     if (extension) extension(data, postMessage);
@@ -402,12 +340,5 @@ function receiveMessage(data, postMessage, useWorkerTimer, extension) {
 // Only the training entry registers a model fitting handler. This keeps both
 // platform transports and the shared geometry scheduler identical in each build.
 export function installProbeWorker(extension) {
-    if (typeof worker !== 'undefined' && worker && typeof worker.onMessage === 'function') {
-        // Legacy mini-game Workers use probeGeometrySlice when timers are unavailable.
-        const post = (message) => worker.postMessage(message);
-        worker.onMessage((data) => receiveMessage(data, post, typeof setTimeout === 'function', extension));
-    } else if (typeof WorkerGlobalScope !== 'undefined' && typeof self !== 'undefined' && self instanceof WorkerGlobalScope) {
-        const post = (message, transfer) => self.postMessage(message, transfer ?? []);
-        self.addEventListener('message', ({ data }) => receiveMessage(data, post, true, extension));
-    }
+    installProbeTransport(receiveMessage, extension);
 }
