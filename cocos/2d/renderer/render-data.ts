@@ -406,12 +406,16 @@ export class RenderData extends BaseRenderData {
     /** @mangle */
     protected syncRender2dBuffer (): void {
         if (JSB && this.multiOwner === false) {
-            if (!this._renderDrawInfo) {
+            const drawInfo = this._renderDrawInfo;
+            if (!drawInfo) {
                 return;
             }
-            this.renderDrawInfo.setStride(this.floatStride);
-            this.renderDrawInfo.setVBCount(this.dataLength);
-            this.renderDrawInfo.initRender2dBuffer();
+            drawInfo.setStride(this.floatStride);
+            // 拖尾直接填充世界坐标，实际顶点数由 resize 同步。
+            if (drawInfo.isVertexPositionInWorld) return;
+            drawInfo.setVBCount(this.dataLength);
+            drawInfo.setUseRGBA8(this._useRGBA8);
+            drawInfo.initRender2dBuffer();
         }
     }
 
@@ -466,13 +470,7 @@ export class RenderData extends BaseRenderData {
 
     public updateRenderData (comp: UIRenderer, frame: SpriteFrame | TextureBase): void {
         if (this.passDirty) {
-            this.material = comp.getRenderMaterial(0)!;
-            this.passDirty = false;
-            this.hashDirty = true;
-
-            if (JSB && this._renderDrawInfo) {
-                this._renderDrawInfo.setMaterial(this.material);
-            }
+            this.updatePass(comp);
         }
         if (this.nodeDirty) {
             const renderScene = comp.node.scene ? comp._getRenderScene() : null;
@@ -484,33 +482,19 @@ export class RenderData extends BaseRenderData {
             this.hashDirty = true;
         }
         if (this.textureDirty) {
-            this.frame = frame;
-            this.textureHash = frame.getHash();
-            this.textureDirty = false;
-            this.hashDirty = true;
-
-            if (JSB && this._renderDrawInfo) {
-                this._renderDrawInfo.setTexture(this.frame ? this.frame.getGFXTexture() : null);
-                this._renderDrawInfo.setSampler(this.frame ? this.frame.getGFXSampler() : null);
-            }
+            this.updateTexture(frame);
         }
         if (this.hashDirty) {
             this.updateHash();
-
-            if (JSB && this._renderDrawInfo) {
-                this._renderDrawInfo.setDataHash(this.dataHash);
-            }
         }
 
-        // Hack Do not update pre frame
-        if (JSB && this.multiOwner === false) {
+        if (JSB && !this.multiOwner && this._renderDrawInfo?.localPositionDirty) {
             if (DEBUG) {
-                if (this._renderDrawInfo && this._renderDrawInfo.render2dBuffer) {
-                    assert(this._renderDrawInfo.render2dBuffer.length === this._floatStride * this._data.length, 'Vertex count doesn\'t match.');
-                }
+                assert(this._renderDrawInfo.render2dBuffer!.length >= this._floatStride * this._data.length, '顶点缓冲区容量不足。');
             }
-            // sync shared buffer to native
             this._renderDrawInfo.fillRender2dBuffer(this._data);
+            // 原生合批器独立消费共享标记，JSB 不会执行 Web 的 fillBuffers。
+            this._vertDirty = false;
         }
     }
 

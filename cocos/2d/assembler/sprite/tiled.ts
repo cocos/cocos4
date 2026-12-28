@@ -74,6 +74,7 @@ class Tiled implements IAssembler {
         dynamicAtlasManager.packToDynamicAtlas(sprite, frame);
 
         if (!renderData.vertDirty) {
+            if (JSB) renderData.updateRenderData(sprite, frame);
             return;
         }
 

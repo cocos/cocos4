@@ -658,7 +658,12 @@ export class UIRenderer extends Renderer {
 
     protected _onMaterialModified (idx: number, material: Material | null): void {
         if (this._renderData) {
-            this._markForUpdateRenderData();
+            if (JSB && this._renderData.renderDrawInfo?.render2dBuffer) {
+                // 已有本地坐标的组件只需提交新材质，保留同帧已有的几何更新请求。
+                uiRendererManager.markDirtyRenderer(this);
+            } else {
+                this._markForUpdateRenderData();
+            }
             this._renderData.passDirty = true;
         }
         super._onMaterialModified(idx, material);

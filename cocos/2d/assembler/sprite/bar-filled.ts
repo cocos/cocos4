@@ -22,7 +22,8 @@
  THE SOFTWARE.
 */
 
-import {  Mat4, errorID } from '../../../core';
+import { JSB } from 'internal:constants';
+import { Mat4, errorID } from '../../../core';
 import type { IRenderData, RenderData } from '../../renderer/render-data';
 import type { IBatcher } from '../../renderer/i-batcher';
 import { Sprite } from '../../components';
@@ -49,6 +50,7 @@ class BarFilled implements IAssembler {
             const vertDirty = renderData.vertDirty;
 
             if (!vertDirty) {
+                if (JSB) renderData.updateRenderData(sprite, frame);
                 return;
             }
 

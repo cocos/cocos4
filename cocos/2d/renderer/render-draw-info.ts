@@ -81,7 +81,8 @@ export class RenderDrawInfo {
     protected _ib: Uint16Array | null = null;
     protected _vData: Float32Array | null = null;
     protected _iData: Uint16Array | null = null;
-    protected _vertDirty = false;
+    // 组装器和原生合批器会分别清除各自的顶点标记，本地坐标写入后再清除此标记。
+    private _localPositionDirty = false;
     protected _vbCount = 0;
     protected _ibCount = 0;
     protected _dataHash = 0;
@@ -125,6 +126,14 @@ export class RenderDrawInfo {
         return this._render2dBuffer;
     }
 
+    get localPositionDirty (): boolean {
+        return this._localPositionDirty && this._render2dBuffer !== null && !this.isVertexPositionInWorld;
+    }
+
+    get isVertexPositionInWorld (): boolean {
+        return JSB && (this._uint8SharedBuffer[AttrUInt8ArrayView.BooleanValues] & (1 << bitIndexForIsVertexPositionInWorld)) !== 0;
+    }
+
     private init (nativeDrawInfo?: NativeRenderDrawInfo): void {
         if (JSB) {
             if (nativeDrawInfo) {
@@ -141,7 +150,7 @@ export class RenderDrawInfo {
         this._bufferId = 0;
         this._vertexOffset = 0;
         this._indexOffset = 0;
-        this._vertDirty = false;
+        this._localPositionDirty = false;
     }
 
     public setAccId (accId: number): void {
@@ -191,7 +200,10 @@ export class RenderDrawInfo {
 
     public setVB (vbBuffer: Float32Array): void {
         if (JSB) {
-            this._nativeObj.vbBuffer = vbBuffer;
+            this._nativeObj.vbBuffer = vbBuffer as unknown as ArrayBufferLike;
+            if (this._render2dBuffer && !this._localPositionDirty) {
+                this.setVertDirty(true);
+            }
         }
     }
 
@@ -216,6 +228,10 @@ export class RenderDrawInfo {
     public setVBCount (vbCount: number): void {
         if (JSB) {
             this._uint32SharedBuffer[AttrUInt32ArrayView.VBCount] = vbCount;
+            // 缩短后在原容量内恢复的顶点可能已换成新的坐标。
+            if (vbCount > this._vbCount && this._render2dBuffer && !this._localPositionDirty) {
+                this.setVertDirty(true);
+            }
         }
         this._vbCount = vbCount;
     }
@@ -230,7 +246,9 @@ export class RenderDrawInfo {
         if (JSB) {
             this._uint8SharedBuffer[AttrUInt8ArrayView.VertDirty] = val ? 1 : 0;
         }
-        this._vertDirty = val;
+        if (val) {
+            this._localPositionDirty = true;
+        }
     }
 
     public setDataHash (dataHash: number): void {
@@ -316,6 +334,14 @@ export class RenderDrawInfo {
 
     public setStride (stride: number): void {
         if (JSB) {
+            // 原生 resetDrawInfo 会同时清空步长和缓冲区指针。
+            const previous = this._uint8SharedBuffer[AttrUInt8ArrayView.Stride];
+            if (previous === stride && this._stride === stride) return;
+            if (previous === 0) {
+                this._render2dBuffer = null;
+            } else if (this._render2dBuffer) {
+                this.setVertDirty(true);
+            }
             this._uint8SharedBuffer[AttrUInt8ArrayView.Stride] = stride;
         }
         this._stride = stride;
@@ -325,6 +351,7 @@ export class RenderDrawInfo {
         if (JSB) {
             this._render2dBuffer = new Float32Array(this._vbCount * this._stride);
             this._nativeObj.setRender2dBufferToNative(this._render2dBuffer);
+            this.setVertDirty(true);
         }
     }
 
@@ -342,6 +369,7 @@ export class RenderDrawInfo {
                 this._render2dBuffer[bufferOffset + 2] = temp.z;
                 bufferOffset += this._stride;
             }
+            this._localPositionDirty = false;
         }
     }
 }

@@ -249,11 +249,12 @@ class RadialFilled implements IAssembler {
         const frame = sprite.spriteFrame;
         dynamicAtlasManager.packToDynamicAtlas(sprite, frame);
         // TODO update material and uv
-        this.updateUVs(sprite);
+        if (!JSB) this.updateUVs(sprite);
 
         const renderData = sprite.renderData;
         if (renderData && frame) {
             if (!renderData.vertDirty) {
+                if (JSB) renderData.updateRenderData(sprite, frame);
                 return;
             }
             const dataList = renderData.data;

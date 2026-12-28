@@ -31,6 +31,7 @@ import { builtinResMgr } from '../../asset/asset-manager/builtin-res-mgr';
 import { Vec2, cclegacy, ccenum, clamp, warnID } from '../../core';
 import { IBatcher } from '../renderer/i-batcher';
 import { UIRenderer, InstanceMaterialType } from '../framework/ui-renderer';
+import { uiRendererManager } from '../framework/ui-renderer-manager';
 import { PixelFormat } from '../../asset/assets/asset-enum';
 import { TextureBase } from '../../asset/assets/texture-base';
 import { Material, RenderTexture } from '../../asset/assets';
@@ -211,7 +212,13 @@ export class Sprite extends UIRenderer {
 
         const lastSprite = this._spriteFrame;
         this._spriteFrame = value;
-        this._markForUpdateRenderData();
+        if (JSB && lastSprite && value && this._type === SpriteType.SIMPLE && this._isTrimmedMode
+            && this._renderData?.renderDrawInfo?.render2dBuffer) {
+            // 裁剪模式下普通精灵的坐标只依赖节点尺寸和锚点。换帧引起的尺寸变化会单独标记顶点。
+            uiRendererManager.markDirtyRenderer(this);
+        } else {
+            this._markForUpdateRenderData();
+        }
         this._applySpriteFrame(lastSprite);
         if (EDITOR) {
             this.node.emit(SpriteEventType.SPRITE_FRAME_CHANGED, this);
