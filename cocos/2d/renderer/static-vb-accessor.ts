@@ -275,17 +275,16 @@ export class StaticVBAccessor extends BufferAccessor {
             }
             recycled = true;
         }
-        if (recycled) {
-            // If the last chunk is recycled, ensure correct mesh buffer byte offset
-            if (offset + bytes === buf.byteOffset) {
-                buf.byteOffset = offset;
-            }
-        } else {
+        if (!recycled) {
             // Haven't found any entry or any entry after the buffer chunk
             const newEntry = _entryPool.alloc();
             newEntry.offset = offset;
             newEntry.length = bytes;
             freeList.push(newEntry);
+        }
+        // 缓冲区刚好填满时没有尾部空闲块，新增空闲块后也要收缩上传范围。
+        if (offset + bytes === buf.byteOffset) {
+            buf.byteOffset = offset;
         }
     }
 
