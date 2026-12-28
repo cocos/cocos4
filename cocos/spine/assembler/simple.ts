@@ -32,7 +32,7 @@ import { legacyCC } from '../../core/global-exports';
 import { RenderData } from '../../2d/renderer/render-data';
 import { director } from '../../game';
 import spine from '../lib/spine-core';
-import { Color, EPSILON, Vec3 } from '../../core';
+import { Color, EPSILON, errorID, Vec3 } from '../../core';
 import type { MaterialInstance } from '../../render-scene';
 import type { IBatcher } from '../../2d/renderer/i-batcher';
 
@@ -278,27 +278,44 @@ function realTimeTraverse (comp: Skeleton): void {
 }
 
 function cacheTraverse (comp: Skeleton): void {
+    const rd = comp.renderData;
+    if (!rd) return;
     const model = comp.updateRenderData();
-    if (!model) return;
+    if (!model || model.vCount < 1 || model.iCount < 1) {
+        rd.updateSize(0, 0);
+        return;
+    }
 
     const vc = model.vCount as number;
     const ic = model.iCount as number;
-    const rd = comp.renderData;
-    if (!rd || vc < 1 || ic < 1) return;
     if (rd.vertexCount !== vc || rd.indexCount !== ic) {
-        if (!rd.chunk || rd.chunk.vb.byteLength < vc * Float32Array.BYTES_PER_ELEMENT * _byteStrideTwoColor || rd.chunk.indexCount < ic) {
-            rd.resize(Math.ceil(vc * ADJUST_SIZE_RATE), Math.ceil(ic * ADJUST_SIZE_RATE));
-        } else if (rd.chunk) {
-            rd.updateSize(vc, ic);
+        const chunk = rd.chunk;
+        const vertexCapacity = chunk ? chunk.vb.byteLength / _byteStrideTwoColor : 0;
+        const indexCapacity = chunk ? chunk.indexCount : 0;
+        if (vc > vertexCapacity || ic > indexCapacity) {
+            const { maxVertexCount, maxIndexCount } = rd.accessor;
+            if (vc > maxVertexCount || ic > maxIndexCount) {
+                rd.updateSize(0, 0);
+                errorID(9004, vc * _byteStrideTwoColor);
+                return;
+            }
+            // 顶点和索引可能在不同帧达到峰值，扩容时保留另一项已有的容量。
+            rd.resize(
+                vc > vertexCapacity ? Math.min(Math.ceil(vc * ADJUST_SIZE_RATE), maxVertexCount) : vertexCapacity,
+                ic > indexCapacity ? Math.min(Math.ceil(ic * ADJUST_SIZE_RATE), maxIndexCount) : indexCapacity,
+            );
         }
+        rd.updateSize(vc, ic);
     }
     if (!rd.indices || rd.indices.length < ic) {
-        //rd.indexCount maybe equal to ic, but rd.indices.length may be less than ic, so we need to reallocate indices
-        rd.indices = new Uint16Array(ic);
+        rd.indices = new Uint16Array(rd.chunk.indexCount);
     }
 
     const vbuf = rd.chunk.vb;
-    const vUint8Buf = new Uint8Array(vbuf.buffer, vbuf.byteOffset, Float32Array.BYTES_PER_ELEMENT * vbuf.length);
+    let vUint8Buf = comp._vBuffer;
+    if (!vUint8Buf || vUint8Buf.buffer !== vbuf.buffer || vUint8Buf.byteOffset !== vbuf.byteOffset || vUint8Buf.byteLength !== vbuf.byteLength) {
+        vUint8Buf = comp._vBuffer = new Uint8Array(vbuf.buffer, vbuf.byteOffset, vbuf.byteLength);
+    }
     vUint8Buf.set(model.vData as TypedArray);
 
     const nodeColor = comp.color;
