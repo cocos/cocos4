@@ -28,6 +28,7 @@
 #include "platform/interfaces/modules/ISystemWindow.h"
 
 #import <UIKit/UIKit.h>
+#include <dispatch/dispatch.h>
 #include "base/memory/Memory.h"
 #include "modules/Accelerometer.h"
 #include "modules/Battery.h"
@@ -111,13 +112,22 @@ int32_t IOSPlatform::init() {
 }
 
 void IOSPlatform::exit() {
-    if(_requestExit) {
-        // Manual quit requires a call to onDestroy.
+    _quitLoop = true;
+    if (_exitState != ExitState::MANUAL_CLOSE) {
+        return;
+    }
+
+    _exitState = ExitState::EXIT_SCHEDULED;
+    [_timer pause];
+    // Let close() return and release its temporary application reference so
+    // onDestroy() can join the render thread before exit() runs static destructors.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (_exitState != ExitState::EXIT_SCHEDULED) {
+            return; // applicationWillTerminate already handled teardown.
+        }
         onDestroy();
         ::exit(0);
-    } else {
-        _quitLoop = true;
-    }
+    });
 }
 
 int32_t IOSPlatform::loop() {
@@ -147,6 +157,9 @@ void IOSPlatform::onPause() {
 }
 
 void IOSPlatform::onResume() {
+    if (_exitState == ExitState::EXIT_SCHEDULED || _exitState == ExitState::DESTROYING) {
+        return;
+    }
     [_timer resume];
 
     cc::WindowEvent ev;
@@ -155,23 +168,33 @@ void IOSPlatform::onResume() {
 }
 
 void IOSPlatform::onClose() {
+    beginClose(ExitState::SYSTEM_CLOSE);
+}
+
+void IOSPlatform::requestExit() {
+    beginClose(ExitState::MANUAL_CLOSE);
+}
+
+void IOSPlatform::beginClose(ExitState state) {
+    if (_exitState != ExitState::RUNNING) {
+        return;
+    }
+    // A close listener may call game.end() again during the broadcast.
+    _exitState = state;
     cc::WindowEvent ev;
     ev.type = cc::WindowEvent::Type::CLOSE;
     cc::events::WindowEvent::broadcast(ev);
 }
 
-void IOSPlatform::requestExit() {
-    _requestExit = true;
-    onClose();
-}
-
 void IOSPlatform::onDestroy() {
-    if(!_requestExit) {
-        // ios exit process is special because it needs to wait for ts layer to destroy resources.
-        // The timer cannot be used here.
-        while (!_quitLoop) {
-            runTask();
-        }
+    if (_exitState == ExitState::DESTROYING) {
+        return;
+    }
+    _exitState = ExitState::DESTROYING;
+    // System termination may need to drive JS until it calls exit().
+    // A scheduled manual exit has already received that signal.
+    while (!_quitLoop) {
+        runTask();
     }
     UniversalPlatform::onDestroy();
 }

@@ -54,11 +54,12 @@ cc::IOSPlatform *_platform = nullptr;
 }
 
 - (void)applicationWillTerminate:(UIApplication *)application {
-    _platform->onClose();
-    _platform->onDestroy();
-    _platform = nullptr;
+    if (auto *platform = _platform) {
+        platform->onClose();
+        platform->onDestroy();
+        _platform = nullptr;
+    }
 }
-
 
 - (void)applicationDidReceiveMemoryWarning:(UIApplication *)application {
     cc::events::LowMemory::broadcast();

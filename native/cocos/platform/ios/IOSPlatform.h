@@ -63,7 +63,17 @@ public:
     ISystemWindow *createNativeWindow(uint32_t windowId, void *externalHandle) override;
 
 private:
-    bool _requestExit{false};
+    enum class ExitState {
+        RUNNING,
+        SYSTEM_CLOSE,
+        MANUAL_CLOSE,
+        EXIT_SCHEDULED,
+        DESTROYING,
+    };
+
+    void beginClose(ExitState state);
+
+    ExitState _exitState{ExitState::RUNNING};
     bool _quitLoop{false};
     ThreadCallback _cb;
 };
