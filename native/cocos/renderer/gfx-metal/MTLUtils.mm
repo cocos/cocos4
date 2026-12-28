@@ -298,11 +298,10 @@ gfx::Shader *createShader(CCMTLDevice *device, CCMTLRenderPass *renderPass) {
 }
 
 CCMTLGPUPipelineState *getClearRenderPassPipelineState(CCMTLDevice *device, RenderPass *curPass) {
-    ccstd::hash_t rpHash = curPass->getHash();
+    const auto rpHash = curPass->getHash();
     const auto iter = pipelineMap.find(rpHash);
     if (iter != pipelineMap.end()) {
-        auto *ccMtlPiplineState = static_cast<CCMTLPipelineState *>(iter->second);
-        return ccMtlPiplineState->getGPUPipelineState();
+        return static_cast<CCMTLPipelineState *>(iter->second)->getGPUPipelineState();
     }
 
     gfx::Attribute position = {"a_position", gfx::Format::RG32F, false, 0, false};
@@ -318,11 +317,22 @@ CCMTLGPUPipelineState *getClearRenderPassPipelineState(CCMTLDevice *device, Rend
     dsState.depthFunc = ComparisonFunc::ALWAYS;
     pipelineInfo.depthStencilState = dsState;
 
-    PipelineState *pipelineState = device->createPipelineState(std::move(pipelineInfo));
-    pipelineMap.emplace(curPass->getHash(), pipelineState);
-    ((CCMTLPipelineState *)pipelineState)->check();
+    auto *pipelineState = static_cast<CCMTLPipelineState *>(device->createPipelineState(pipelineInfo));
+    CCMTLGPUPipelineState *gpuPSO = nullptr;
+    if (pipelineState) {
+        pipelineState->check();
+        gpuPSO = pipelineState->getGPUPipelineState();
+    }
     delete pipelineInfo.shader;
-    return static_cast<CCMTLPipelineState *>(pipelineState)->getGPUPipelineState();
+
+    if (!gpuPSO || !gpuPSO->mtlRenderPipelineState) {
+        // Leave the cache empty so the next partial clear can retry.
+        delete pipelineState;
+        return nullptr;
+    }
+
+    pipelineMap.emplace(rpHash, pipelineState);
+    return gpuPSO;
 }
 } // namespace
 
@@ -412,6 +422,7 @@ MTLVertexFormat mu::toMTLVertexFormat(Format format, bool isNormalized) {
         case Format::RGB32I: return MTLVertexFormatInt3;
         case Format::RGB32UI: return MTLVertexFormatUInt3;
         case Format::RGB32F: return MTLVertexFormatFloat3;
+        case Format::RGBA8UI:
         case Format::RGBA8: return isNormalized ? MTLVertexFormatUChar4Normalized : MTLVertexFormatUChar4;
         case Format::RGBA8I: return isNormalized ? MTLVertexFormatChar4Normalized : MTLVertexFormatChar4;
         case Format::RGBA16I: return isNormalized ? MTLVertexFormatShort4Normalized : MTLVertexFormatShort4;
@@ -1633,6 +1644,9 @@ bool mu::isSamplerDescriptorCompareFunctionSupported(uint32_t family) {
 
 void mu::clearRenderArea(CCMTLDevice *device, id<MTLRenderCommandEncoder> renderEncoder, RenderPass *renderPass, const Rect &renderArea, const Color *colors, float /*depth*/, uint32_t /*stencil*/) {
     const auto gpuPSO = getClearRenderPassPipelineState(device, renderPass);
+    if (!gpuPSO || !gpuPSO->mtlRenderPipelineState) {
+        return;
+    }
     const auto mtlRenderPass = static_cast<CCMTLRenderPass *>(renderPass);
     uint32_t slot = 0u;
 
