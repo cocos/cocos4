@@ -792,9 +792,6 @@ export class ParticleSystem2D extends UIRenderer {
             this.autoRemoveOnFinish = false;    // already removed
         }
 
-        // reset uv data so next time simulator will refill buffer uv info when exit edit mode from prefab.
-        this._simulator.uvFilled = 0;
-
         this.destroyRenderData();
     }
 
@@ -867,7 +864,7 @@ export class ParticleSystem2D extends UIRenderer {
             if (assembler && assembler.removeData) {
                 assembler.removeData(this._simulator.renderData);
             }
-            this._simulator.renderData = null;
+            this._simulator.clearRenderData();
         }
         super.destroyRenderData();
     }

@@ -110,6 +110,8 @@ export class Simulator {
     public uvFilled = 0;
     public finished = false;
     public renderData: MeshRenderData | null = null;
+    private _indexBuffer: Uint16Array | null = null;
+    private _filledQuads = 0;
     private readyToPlay = true;
     private elapsed = 0;
     private emitCounter = 0;
@@ -499,12 +501,17 @@ export class Simulator {
     }
 
     requestData (vertexCount: number, indexCount: number): void {
-        if (!this.renderData) return;
-        let offset = this.renderData.indexCount;
-        this.renderData.request(vertexCount, indexCount);
-        const count = this.renderData.indexCount / 6;
-        const buffer = this.renderData.iData;
-        for (let i = offset; i < count; i++) {
+        const renderData = this.renderData;
+        if (!renderData) return;
+        // 扩容会复制旧索引，因此要在申请前判断缓冲区是否已被替换。
+        const start = this._indexBuffer === renderData.iData ? this._filledQuads : 0;
+        if (!renderData.request(vertexCount, indexCount)) return;
+        const count = renderData.indexCount / 6;
+        if (count <= start) return;
+
+        const buffer = renderData.iData;
+        let offset = start * 6;
+        for (let i = start; i < count; i++) {
             const vId = i * 4;
             buffer[offset++] = vId;
             buffer[offset++] = vId + 1;
@@ -513,6 +520,15 @@ export class Simulator {
             buffer[offset++] = vId + 3;
             buffer[offset++] = vId + 2;
         }
+        this._indexBuffer = buffer;
+        this._filledQuads = count;
+    }
+
+    public clearRenderData (): void {
+        this.renderData = null;
+        this._indexBuffer = null;
+        this._filledQuads = 0;
+        this.uvFilled = 0;
     }
 
     public initDrawInfo (): void {
