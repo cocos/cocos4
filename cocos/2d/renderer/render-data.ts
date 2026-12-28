@@ -330,7 +330,10 @@ export class RenderData extends BaseRenderData {
     }
 
     public resize (vertexCount: number, indexCount: number): void {
-        if (vertexCount === this._vc && indexCount === this._ic && this.chunk) return;
+        if (vertexCount === this._vc && indexCount === this._ic && this.chunk) {
+            // updateSize(0, 0) 只清空有效数量，销毁时仍需回收预留的顶点空间。
+            if (vertexCount !== 0 || indexCount !== 0 || this.chunk.vb.byteLength === 0) return;
+        }
         this._vc = vertexCount;
         this._ic = indexCount;
         if (this.chunk) {
