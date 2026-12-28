@@ -298,11 +298,10 @@ gfx::Shader *createShader(CCMTLDevice *device, CCMTLRenderPass *renderPass) {
 }
 
 CCMTLGPUPipelineState *getClearRenderPassPipelineState(CCMTLDevice *device, RenderPass *curPass) {
-    ccstd::hash_t rpHash = curPass->getHash();
+    const auto rpHash = curPass->getHash();
     const auto iter = pipelineMap.find(rpHash);
     if (iter != pipelineMap.end()) {
-        auto *ccMtlPiplineState = static_cast<CCMTLPipelineState *>(iter->second);
-        return ccMtlPiplineState->getGPUPipelineState();
+        return static_cast<CCMTLPipelineState *>(iter->second)->getGPUPipelineState();
     }
 
     gfx::Attribute position = {"a_position", gfx::Format::RG32F, false, 0, false};
@@ -318,11 +317,22 @@ CCMTLGPUPipelineState *getClearRenderPassPipelineState(CCMTLDevice *device, Rend
     dsState.depthFunc = ComparisonFunc::ALWAYS;
     pipelineInfo.depthStencilState = dsState;
 
-    PipelineState *pipelineState = device->createPipelineState(std::move(pipelineInfo));
-    pipelineMap.emplace(curPass->getHash(), pipelineState);
-    ((CCMTLPipelineState *)pipelineState)->check();
+    auto *pipelineState = static_cast<CCMTLPipelineState *>(device->createPipelineState(pipelineInfo));
+    CCMTLGPUPipelineState *gpuPSO = nullptr;
+    if (pipelineState) {
+        pipelineState->check();
+        gpuPSO = pipelineState->getGPUPipelineState();
+    }
     delete pipelineInfo.shader;
-    return static_cast<CCMTLPipelineState *>(pipelineState)->getGPUPipelineState();
+
+    if (!gpuPSO || !gpuPSO->mtlRenderPipelineState) {
+        // Leave the cache empty so the next partial clear can retry.
+        delete pipelineState;
+        return nullptr;
+    }
+
+    pipelineMap.emplace(rpHash, pipelineState);
+    return gpuPSO;
 }
 } // namespace
 
