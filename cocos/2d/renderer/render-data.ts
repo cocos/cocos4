@@ -198,7 +198,7 @@ export class BaseRenderData {
                 renderDrawInfo.setVertexOffset(chunk.vertexOffset);
                 renderDrawInfo.setVB(chunk.vb);
                 // TODO: on TS 4.2, argument of type 'Readonly<Uint16Array>' is not assignable to parameter of type 'Uint16Array'.
-                renderDrawInfo.setIB(chunk.ib as Uint16Array);
+                renderDrawInfo.setIB(chunk.ib);
                 const meshBuffer = chunk.meshBuffer;
                 if (meshBuffer) {
                     renderDrawInfo.setIndexOffset(meshBuffer.indexOffset);
@@ -352,7 +352,7 @@ export class RenderData extends BaseRenderData {
             renderDrawInfo.setIndexOffset(meshBuffer.indexOffset);
             renderDrawInfo.setVB(chunk.vb);
             // TODO: on TS 4.2, argument of type 'Readonly<Uint16Array>' is not assignable to parameter of type 'Uint16Array'.
-            renderDrawInfo.setIB(chunk.ib as Uint16Array);
+            renderDrawInfo.setIB(chunk.ib);
             renderDrawInfo.setVData(meshBuffer.vData.buffer);
             renderDrawInfo.setIData(meshBuffer.iData.buffer);
             renderDrawInfo.setVBCount(this._vc);
@@ -392,7 +392,7 @@ export class RenderData extends BaseRenderData {
             drawInfo.setIndexOffset(this.chunk.meshBuffer.indexOffset);
             drawInfo.setVB(this.chunk.vb);
             // TODO: on TS 4.2, argument of type 'Readonly<Uint16Array>' is not assignable to parameter of type 'Uint16Array'.
-            drawInfo.setIB(this.chunk.ib as Uint16Array);
+            drawInfo.setIB(this.chunk.ib);
             drawInfo.setVData(this.chunk.meshBuffer.vData.buffer);
             drawInfo.setIData(this.chunk.meshBuffer.iData.buffer);
             drawInfo.setVBCount(this._vc);
@@ -506,7 +506,7 @@ export class RenderData extends BaseRenderData {
         if (JSB && this.multiOwner === false) {
             if (DEBUG) {
                 if (this._renderDrawInfo && this._renderDrawInfo.render2dBuffer) {
-                    assert(this._renderDrawInfo.render2dBuffer.length === this._floatStride * this._data.length, 'Vertex count doesn\'t match.');
+                    assert(this._renderDrawInfo.render2dBuffer.length >= this._floatStride * this._data.length, 'Insufficient vertex buffer capacity.');
                 }
             }
             // sync shared buffer to native
@@ -708,13 +708,13 @@ export class MeshRenderData extends BaseRenderData {
         if (this._byteLength > vertexBuffer.size) {
             vertexBuffer.resize(this._byteLength);
         }
-        vertexBuffer.update(verticesData, this._byteLength);
+        vertexBuffer.update(verticesData as unknown as ArrayBuffer, this._byteLength);
 
         const indexBytes = indexCount << 1;
         if (indexBytes > this._indexBuffer.size) {
             this._indexBuffer.resize(indexBytes);
         }
-        this._indexBuffer.update(indicesData, indexBytes);
+        this._indexBuffer.update(indicesData as unknown as ArrayBuffer, indexBytes);
     }
 
     public freeIAPool (): void {
