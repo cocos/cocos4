@@ -31,7 +31,7 @@
 
 已有绑定模型时，可开启「场景视图自动重训」。编辑停稳后，预览使用内存中的新模型，保存场景时才会更新绑定。「网页预览时自动重训」则在本机 Creator 网页预览启动或重载时检查模型是否过期。
 
-发布包优先加载[模型资产](../cocos/gi/light-probe/neural/model-asset.ts)，跳过训练。未绑定模型时，可在支持的平台开启「无模型时自动训练」。独立 Web 项目可在模型就绪后调用 `volume.exportModelAsset()`，将返回的数据保存为 JSON 后导入并绑定。
+发布包优先加载[模型资产](../cocos/gi/light-probe/neural/model-asset.ts)。已有模型时保留默认的推理配置即可。未绑定模型且需要在设备上训练时，请在构建方案中勾选「神经探针运行时训练」，并在组件开启「无模型时自动训练」。独立 Web 项目可在模型就绪后调用 `volume.exportModelAsset()`，将返回的数据保存为 JSON 后导入并绑定。
 
 | 数据 | 用途 | 使用方式 |
 | --- | --- | --- |
@@ -43,16 +43,19 @@
 
 ## 平台与构建
 
-两个运行时模块默认关闭，均依赖原有的「光照探针」。从之前的开发版升级时，请为用到这些组件的每个构建方案重新选择模块并重建引擎。用 CLI 指定模块列表时，在 `includeModules` 中添加对应的模块名。
+几何探针、神经探针和运行时训练默认关闭。前两项依赖原有的「光照探针」，训练依赖神经探针。从之前的开发版升级时，请为用到这些组件的每个构建方案重新选择模块并重建引擎。用 CLI 指定模块列表时，在 `includeModules` 中添加对应的模块名。
 
 | 使用的功能 | 需要的模块 |
 | --- | --- |
 | 仅使用烘焙探针 `LightProbeGroup` | `light-probe` |
 | `GeometryProbeVolume` 或 `prepareGeometryPointShadowField` | `geometry-probes` |
 | `NeuralProbeVolume` 或 `NeuralPlanarMirror` | `neural-probes` |
+| 需要在发布包中训练、重训或补样 | 在 `neural-probes` 基础上加选 `neural-probe-training` |
 | 在同一项目中切换两个组件 | 同时选中 `geometry-probes` 和 `neural-probes` |
 
-编辑器可加载完整引擎。验证裁剪时要检查目标平台的正式构建产物。`ccbuild` 的全功能构建会包含运行时探针。微信小游戏的独立 Worker 文件还需单独计入交付体积。
+编辑器和预览仍支持训练。发布包按模块列表裁剪，绑定模型或切换组件上的自动训练选项不会更改模块列表。只启用推理时，引擎直接读取绑定资产，不读写训练样本缓存，仍支持模型遮挡和表面缓存。旧项目若依赖首次启动自动训练，请在发布前加选训练模块。
+
+验证裁剪时请检查正式构建产物。`ccbuild` 的全功能构建会选中所有模块，包含运行时训练。微信小游戏的独立 Worker 文件还需单独计入交付体积。
 
 - **Web** 的几何求解和训练需要 Worker，内容安全策略应允许 Blob Worker。WebGL 1 和 WebGL 2 使用 CPU 推理。WebGPU 下，局部传输模型仍用 CPU，全连接模型可使用计算着色器，失败时回退到 CPU。
 - **微信小游戏** 的几何求解、模型遮挡和运行时训练需要打包对应版本的 Worker。组件的 `workerScriptPath` 默认是 `workers/neural-probe.js`。若工程已有 Worker 目录，按 `game.json` 的实际配置修改路径。使用 Worker 分包时先加载分包。
@@ -65,6 +68,8 @@
 node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>"
 node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>" --check
 ```
+
+脚本会从小游戏构建产物 `cocos-js/cc.js` 开始检查引擎分块，按实际训练能力选择 Worker。找不到本地引擎或检测到引擎插件时默认保留训练版。自定义目录结构可用 `--runtime-only` 指定精简版，或用 `--with-training` 指定完整版本。重新裁剪后请重新生成 Worker，并使用相同参数执行 `--check`。
 
 ## 自定义材质
 

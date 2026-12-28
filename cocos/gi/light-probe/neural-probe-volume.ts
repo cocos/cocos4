@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { BUILD, EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, NODEJS, PREVIEW, RUNTIME_BASED } from 'internal:constants';
+import { BUILD, EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, NODEJS, PREVIEW, RUNTIME_BASED, ENABLE_PROBE_TRAINER } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
 import { copySurfaceCacheBytes } from '../cache/surface/asset';
 import { Light } from '../../3d/lights/light-component';
@@ -647,7 +647,7 @@ export class NeuralProbeVolume extends Component {
 
     protected start (): void {
         this._started = true;
-        this.scheduleTraining();
+        this.scheduleModelLoad();
     }
 
     protected onLoad (): void {
@@ -667,7 +667,7 @@ export class NeuralProbeVolume extends Component {
             this.registerSurfaceCacheSave();
             if (this.editorPreview) this.startEditorPreview();
         }
-        if (this._started) this.scheduleTraining();
+        if (this._started) this.scheduleModelLoad();
     }
 
     protected onDisable (): void {
@@ -676,7 +676,7 @@ export class NeuralProbeVolume extends Component {
         if (EDITOR_NOT_IN_PREVIEW) {
             this.stopEditorPreview();
         } else this.disposeController();
-        director.off(Director.EVENT_AFTER_DRAW, this.startTraining, this);
+        director.off(Director.EVENT_AFTER_DRAW, this.startModelLoad, this);
         if (PREVIEW && !JSB) {
             removeProbeDiagnostics(this._diagnosticsEntry);
             this._diagnosticsEntry = null;
@@ -688,7 +688,7 @@ export class NeuralProbeVolume extends Component {
             const field = this._runtimeProbeField;
             if (field && field.scene !== this.node.scene) {
                 this.disposeController();
-                if (this._started && this.node.scene) this.scheduleTraining();
+                if (this._started && this.node.scene) this.scheduleModelLoad();
             } else {
                 field?.syncPriority();
                 this._controller?.update();
@@ -708,19 +708,25 @@ export class NeuralProbeVolume extends Component {
         }
     }
 
-    public async retrain (): Promise<void> {
-        if (isEditorSceneView()) return;
-        director.off(Director.EVENT_AFTER_DRAW, this.startTraining, this);
-        if (this.trainingLightPath.some((node) => !!node)) await this.refineTrainingAlongLightPath();
-        else await this.getController().start(true);
+    public retrain (): Promise<void> {
+        if (isEditorSceneView()) return Promise.resolve();
+        if (!ENABLE_PROBE_TRAINER) {
+            warn('[NeuralProbe] Enable neural-probe-training to retrain at runtime.');
+            return Promise.resolve();
+        }
+        director.off(Director.EVENT_AFTER_DRAW, this.startModelLoad, this);
+        if (this.trainingLightPath.some((node) => !!node)) return this.refineTrainingAlongLightPath().then(() => undefined);
+        return this.getController().start(true);
     }
 
     /** Train a model explicitly in Creator Scene View. A regular scene save persists the accepted result. */
-    public async trainModelInEditor (): Promise<boolean> {
-        if (!EDITOR_NOT_IN_PREVIEW || !isEditorSceneView() || !supportsGeometryProbeWorker() || !this.enabledInHierarchy) return false;
+    public trainModelInEditor (): Promise<boolean> {
+        if (!EDITOR_NOT_IN_PREVIEW || !isEditorSceneView() || !supportsGeometryProbeWorker() || !this.enabledInHierarchy) {
+            return Promise.resolve(false);
+        }
         const scene = this.node.scene;
         const root = this.sourceRoot ?? scene;
-        if (!scene || !root || root.scene !== scene) return false;
+        if (!scene || !root || root.scene !== scene) return Promise.resolve(false);
         const controller = this.getController();
         const settings = this.getEditorPlacementRevision();
         const revision = this.getEditorInputRevision(root, settings);
@@ -739,8 +745,8 @@ export class NeuralProbeVolume extends Component {
         const current = (): boolean => this._controller === controller && this.editorPreview === 1
             && this.enabledInHierarchy && this.node.scene === scene && (this.sourceRoot ?? scene) === root && this.modelAsset === asset;
         const confirm = (): boolean => current() && this.getEditorInputRevision(root) === revision;
-        await controller.refreshEditorTraining(current, confirm, true);
-        return this.stageEditorModelSave(controller, previousModels, asset, confirm);
+        return controller.refreshEditorTraining(current, confirm, true)
+            .then(() => this.stageEditorModelSave(controller, previousModels, asset, confirm));
     }
 
     /** @engineInternal Read-only status used by the built-in Creator Inspector. */
@@ -754,11 +760,11 @@ export class NeuralProbeVolume extends Component {
      * nodes in order. Their world rotation controls the emitter direction.
      * Returns whether a candidate was activated.
      */
-    public async refineTrainingAlongLightPath (waypoints: readonly (Node | null)[] = this.trainingLightPath): Promise<boolean> {
+    public refineTrainingAlongLightPath (waypoints: readonly (Node | null)[] = this.trainingLightPath): Promise<boolean> {
         const scene = this.node.scene;
-        if (!scene || !this.enabledInHierarchy || JSB || isEditorSceneView()) return false;
+        if (!ENABLE_PROBE_TRAINER || !scene || !this.enabledInHierarchy || JSB || isEditorSceneView()) return Promise.resolve(false);
         const nodes = waypoints.filter((node): node is Node => !!node?.isValid && node.scene === scene);
-        if (!nodes.length) return false;
+        if (!nodes.length) return Promise.resolve(false);
         const configured = this.lights.length ? this.lights : this.light ? [this.light] : scene.getComponentsInChildren(Light);
         const lights = configured.filter(isProbeLight).filter((source) => source.isValid && source.node.scene === scene);
         return this.getController().refineLightPath(sampleTrainingLightPath(lights, nodes, this.getLightDomain()));
@@ -1003,9 +1009,9 @@ export class NeuralProbeVolume extends Component {
         this._probeVisibilitySourceKeys = [];
     }
 
-    private scheduleTraining (): void {
+    private scheduleModelLoad (): void {
         if ((!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && (this.modelAsset || (!JSB && this.autoTrain))) {
-            director.once(Director.EVENT_AFTER_DRAW, this.startTraining, this);
+            director.once(Director.EVENT_AFTER_DRAW, this.startModelLoad, this);
         }
     }
 
@@ -1250,7 +1256,7 @@ export class NeuralProbeVolume extends Component {
             this._editorPreviewAsset = asset;
             this._editorPreviewModel = model;
             this._editorPreviewSettings = settings;
-            if (model) this.startTraining();
+            if (model) this.startModelLoad();
             this.scheduleEditorTrainingCheck(0);
             this.watchEditorPreviewLights();
             return;
@@ -1350,8 +1356,12 @@ export class NeuralProbeVolume extends Component {
         }
     }
 
-    private startTraining (): void {
+    private startModelLoad (): void {
         try {
+            if (!ENABLE_PROBE_TRAINER && !this.modelAsset) {
+                warn('[NeuralProbe] Bind a trained model asset or enable neural-probe-training.');
+                return;
+            }
             this.getController().start().catch(warn);
         } catch (error) {
             warn(error);

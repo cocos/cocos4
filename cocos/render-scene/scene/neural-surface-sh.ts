@@ -6,7 +6,7 @@ import type { LocalReceiverLighting } from '../../gi/light-probe/receivers/local
 import { finishProbeVisibilityWork, limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../gi/visibility/probe-visibility';
 import type { RuntimeProbeWeights } from '../../gi/visibility/probe-visibility';
 import type { BakedReceiverVisibility } from '../../gi/cache/receiver/receiver-visibility-cache';
-import { USE_PREVIEW_NEURAL_RECEIVER_BUDGET } from '../../gi/light-probe/receivers/settings';
+import { PROBE_SURFACE_GRID_SIZE, USE_PREVIEW_NEURAL_RECEIVER_BUDGET } from '../../gi/light-probe/receivers/settings';
 import { LARGE_RECEIVER_EXTENT } from '../../gi/light-probe/receivers/shape';
 import type { NeuralBoxSamples, NeuralSurfaceSamples } from '../../gi/light-probe/receivers/shape';
 import { SH } from '../../gi/light-probe/sh';
@@ -16,7 +16,7 @@ export { USE_NEURAL_RECEIVER_BUDGET, USE_PREVIEW_NEURAL_RECEIVER_BUDGET } from '
 export { getNeuralSurfacePlane, isLargeNeuralPlane, makeNeuralSurfaceSamples } from '../../gi/light-probe/receivers/shape';
 export type { NeuralSurfacePlane, NeuralSurfaceSamples } from '../../gi/light-probe/receivers/shape';
 
-const gridSize = UBONeuralSurfaceSH.GRID_SIZE;
+const gridSize = PROBE_SURFACE_GRID_SIZE;
 // Shared planes reuse the per-receiver coefficient array for static data.
 // One vec4 of corner weights per donor, then packed donor IDs, then one count per cell.
 const gridCellWidth = gridSize - 1;

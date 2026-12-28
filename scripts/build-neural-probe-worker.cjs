@@ -88,12 +88,62 @@ async function emitModelSchema(root, ts, formats, check) {
     await emit(path.join(editor, 'model-layout.js'), js, check);
 }
 
+async function needsTraining(buildDir, flags) {
+    if (flags.includes('--runtime-only')) return false;
+    if (flags.includes('--with-training')) return true;
+    // A SystemJS cc.js can just re-export _virtual_cc-<hash>.js. Follow
+    // local chunk references instead of scanning stale files from older builds.
+    const directory = path.join(buildDir, 'cocos-js');
+    const chunks = new Set(['cc.js']);
+    for (const name of chunks) {
+        let source;
+        try {
+            source = await fs.readFile(path.join(directory, name), 'utf8');
+        } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+            // Custom layouts and engine plugins may omit the engine locally.
+            return true;
+        }
+        if (source.includes('train-volume') || /\brequirePlugin\s*\(/.test(source)) return true;
+        for (const [, chunk] of source.matchAll(/['"]\.\/([\w.-]+\.js)['"]/g)) chunks.add(chunk);
+    }
+    return false;
+}
+
+async function bundleWorker(root, training) {
+    const entry = '\0neural-probe-worker';
+    const module = JSON.stringify(path.join(root, training ? 'worker.mjs' : 'worker-runtime.mjs'));
+    const bootstrap = training ? `import ${module};` : `import { installProbeWorker } from ${module}; installProbeWorker();`;
+    const bundle = await rollup({
+        input: entry,
+        plugins: [{
+            name: 'neural-probe-worker-entry',
+            resolveId: id => id === entry ? id : null,
+            load: id => id === entry ? bootstrap : null,
+        }],
+    });
+    try {
+        const { output } = await bundle.generate({ format: 'iife', name: 'NeuralProbeWorker', exports: 'none' });
+        // Use the same implementation for Web and mini games. Rename local bindings only.
+        // Leave expressions and protocol property names intact for numerical parity.
+        const result = await minify(output[0].code, {
+            ecma: 2020, compress: false, mangle: true, format: { comments: false },
+        });
+        if (!result.code) throw new Error('Empty neural probe Worker bundle.');
+        return result.code;
+    } finally {
+        await bundle.close();
+    }
+}
+
 async function main() {
     const args = process.argv.slice(2);
     const minigame = args[0] === '--minigame';
-    if ((minigame && (!args[1] || args.length > 3 || (args.length === 3 && args[2] !== '--check')))
-        || (!minigame && args.length && args.join(' ') !== '--check')) {
-        throw new Error('Usage: node scripts/build-neural-probe-worker.cjs [--check | --minigame <build-dir> [--check]]');
+    const flags = minigame ? args.slice(2) : args;
+    const valid = minigame ? ['--check', '--runtime-only', '--with-training'] : ['--check'];
+    if ((minigame && (!args[1] || args[1].startsWith('--'))) || flags.some(flag => !valid.includes(flag))
+        || new Set(flags).size !== flags.length || (flags.includes('--runtime-only') && flags.includes('--with-training'))) {
+        throw new Error('Usage: node scripts/build-neural-probe-worker.cjs [--check | --minigame <build-dir> [--runtime-only | --with-training] [--check]]');
     }
     const root = path.resolve(__dirname, '../cocos/gi/light-probe/neural');
     // Keep self-contained arithmetic identical in the engine, Worker and Node tools.
@@ -108,42 +158,24 @@ async function main() {
     }
     const formats = await import(pathToFileURL(path.join(root, 'model-format.mjs')).href);
     await emitModelSchema(root, ts, formats, check);
-    const entry = '\0neural-probe-worker';
-    const bundle = await rollup({
-        input: entry,
-        plugins: [{
-            name: 'neural-probe-worker-entry',
-            resolveId: id => id === entry ? id : null,
-            load: id => id === entry ? `import ${JSON.stringify(path.join(root, 'worker.mjs'))};` : null,
-        }],
-    });
-    let worker;
-    try {
-        const { output } = await bundle.generate({ format: 'iife', name: 'NeuralProbeWorker', exports: 'none' });
-        // Ship one identical program to Web and mini games. Rename local bindings only.
-        // Leave expressions and protocol property names intact for numerical parity.
-        const result = await minify(output[0].code, {
-            ecma: 2020, compress: false, mangle: true, format: { comments: false },
-        });
-        if (!result.code) throw new Error('Empty neural probe Worker bundle.');
-        worker = result.code;
-    } finally {
-        await bundle.close();
-    }
-
     if (minigame) {
-        await installMiniGameWorker(args[1], worker, args[2] === '--check');
+        const training = await needsTraining(args[1], flags);
+        const worker = await bundleWorker(root, training);
+        await installMiniGameWorker(args[1], worker, flags.includes('--check'));
+        console.log(`Probe Worker: ${training ? 'with training' : 'runtime only'} (${Buffer.byteLength(worker)} bytes before header)`);
         return;
     }
 
-    // One static string keeps the worker independent of the engine runtime and
-    // of the game's module format or public path.
+    // Export independent literals so builds retain only the selected entry.
+    const worker = await bundleWorker(root, true);
+    const runtime = await bundleWorker(root, false);
     const { modelFormat, spotModelFormat, directionalModelFormat } = formats;
     const revision = createHash('sha256').update(worker).digest('hex');
     const expected = '// Generated by scripts/build-neural-probe-worker.cjs. Edit the neural worker modules instead.\n'
         + `export const neuralProbeWorkerRevision = '${revision}';\nexport const neuralProbeModelFormat = '${modelFormat}';\n`
         + `export const neuralProbeSpotModelFormat = '${spotModelFormat}';\nexport const neuralProbeDirectionalModelFormat = '${directionalModelFormat}';\n`
-        + `export const neuralProbeWorkerSource = ${JSON.stringify(worker)};\n`;
+        + `export const neuralProbeWorkerSource = ${JSON.stringify(worker)};\n`
+        + `export const neuralProbeRuntimeWorkerSource = ${JSON.stringify(runtime)};\n`;
     const destination = path.join(root, 'worker-source.ts');
     if (args[0] === '--check') {
         const actual = await fs.readFile(destination, 'utf8');

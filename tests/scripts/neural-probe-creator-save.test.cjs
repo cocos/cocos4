@@ -294,19 +294,27 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
         assert.ok(features[solver].dependencies.includes('light-probe'));
         assert.deepEqual(query.getUnitsOfFeatures([solver]), ['light-probe', solver]);
     }
+    const training = 'neural-probe-training';
+    assert.equal(features[training].default, false);
+    assert.deepEqual(features[training].dependencies, ['neural-probes']);
+    assert.deepEqual(query.getUnitsOfFeatures([training]), ['light-probe', 'neural-probes']);
     const both = ['light-probe', ...solvers];
     assert.deepEqual(query.getUnitsOfFeatures(both), both);
-    const receiver = path.resolve(__dirname, '../../cocos/render-scene/scene/runtime-probe-receiver.ts').replace(/\\/g, '/');
+    const receivers = ['render-scene/scene/runtime-probe-receiver', 'gi/light-probe/receivers/probe-receivers'];
     for (const platform of ['HTML5', 'ANDROID', 'WECHAT', 'OPEN_HARMONY']) {
         function enabled(mode, selected) {
             const flags = query.getOverriddenConstantsOfFeatures(selected);
             const buildTimeConstants = query.constantManager.genBuildTimeConstants({ mode, platform, flags });
+            assert.equal(buildTimeConstants.ENABLE_PROBE_TRAINER, mode !== 'BUILD' || selected.includes(training));
             const overrides = query.evaluateModuleOverrides({ mode, platform, buildTimeConstants });
-            const stub = Object.entries(overrides).find(([name]) => name.replace(/\\/g, '/') === receiver);
-            if (mode === 'BUILD' && !buildTimeConstants.NATIVE && !buildTimeConstants.USE_RUNTIME_PROBES) {
-                assert.equal(path.basename(stub[1]), 'runtime-probe-receiver-empty.ts');
-            } else {
-                assert.equal(stub, undefined);
+            for (const receiver of receivers) {
+                const file = path.resolve(__dirname, '../../cocos', receiver + '.ts').replace(/\\/g, '/');
+                const stub = Object.entries(overrides).find(([name]) => name.replace(/\\/g, '/') === file);
+                if (mode === 'BUILD' && !buildTimeConstants.NATIVE && !buildTimeConstants.USE_RUNTIME_PROBES) {
+                    assert.equal(path.basename(stub[1]), path.basename(receiver) + '-empty.ts');
+                } else {
+                    assert.equal(stub, undefined);
+                }
             }
             return buildTimeConstants.USE_RUNTIME_PROBES;
         }
@@ -314,10 +322,12 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
         assert.equal(enabled('BUILD', ['light-probe']), false);
         for (const solver of solvers) assert.equal(enabled('BUILD', [solver]), true);
         assert.equal(enabled('BUILD', both), true);
+        assert.equal(enabled('BUILD', [training]), true);
+        assert.equal(enabled('BUILD', [...both, training]), true);
         assert.equal(enabled('EDITOR', ['light-probe']), true);
         assert.equal(enabled('PREVIEW', ['light-probe']), true);
     }
-    assert.doesNotMatch(query.constantManager.genCCEnv(), /\bUSE_RUNTIME_PROBES\b/);
+    assert.doesNotMatch(query.constantManager.genCCEnv(), /\b(?:USE_RUNTIME_PROBES|ENABLE_PROBE_TRAINER)\b/);
 });
 
 test('Creator skips model preflight in baked-only builds', async (t) => {
@@ -338,6 +348,9 @@ test('Creator skips model preflight in baked-only builds', async (t) => {
     await onBeforeBuild({ includeModules: ['3d', 'geometry-probes'] });
     assert.deepEqual(requests, []);
     await onBeforeBuild({ includeModules: ['3d', 'neural-probes'] });
+    assert.deepEqual(requests, [['engine', 'query-info'], ['asset-db', 'query-assets']]);
+    requests.length = 0;
+    await onBeforeBuild({ includeModules: ['3d', 'neural-probe-training'] });
     assert.deepEqual(requests, [['engine', 'query-info'], ['asset-db', 'query-assets']]);
 });
 

@@ -1070,6 +1070,10 @@ module.exports = link(mixin({
             label: "几何光照探针",
             description: "根据场景几何求解间接光，支持几何点光源阴影。",
         },
+        neuralProbeTraining: {
+            label: "神经探针运行时训练",
+            description: "在 Web 或支持的小游戏中训练或重训模型。已绑定预训练模型的项目无需勾选。",
+        },
         neuralProbes: {
             label: "神经光照探针",
             description: "运行神经探针模型，支持平面镜。",

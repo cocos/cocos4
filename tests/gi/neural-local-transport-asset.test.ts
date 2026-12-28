@@ -1,3 +1,4 @@
+import { ENABLE_PROBE_TRAINER } from 'internal:constants';
 import { SphereLight } from '../../cocos/3d/lights/sphere-light-component';
 import JsonAsset from '../../cocos/asset/assets/json-asset';
 import type { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
@@ -195,11 +196,21 @@ test.each([false, true])('source crosses the domain continuously and reacts once
         setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
     } as unknown as LightProbesData);
+    const recipes = jest.spyOn(volume, 'getTrainingRecipes');
     const controller = createNeuralProbeController(volume);
     const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
     try {
         await controller.start();
+        expect(ENABLE_PROBE_TRAINER).toBe(false);
         expect(controller.state.phase).toBe('ready');
+        expect(controller.state.modelSource).toBe('asset');
+        // Explicit requests must not discard a loaded asset or trigger an unsupported Worker.
+        const loaded = controller.state.model;
+        await controller.start(true);
+        expect(await controller.refineLightPath(new Map([['omni', [[0, 0, 0]]]]))).toBe(false);
+        expect(controller.state.model).toBe(loaded);
+        expect(controller.state.trainingRuns).toBe(0);
+        expect(recipes).not.toHaveBeenCalled();
         if (guided) expect(controller.state.geometryGuidance?.status).toBe('ready');
         expect(controller.state.verification?.maxError).toBe(0);
         expect(values[0]).toBeGreaterThan(0);

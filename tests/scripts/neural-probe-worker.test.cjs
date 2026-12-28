@@ -546,6 +546,48 @@ test('embedded browser Worker matches its source', () => {
     execFileSync(process.execPath, ['scripts/build-neural-probe-worker.cjs', '--check'], { cwd });
 });
 
+test('runtime-only Worker excludes training and preserves probe placement, shadowing and light transport', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const full = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    const runtime = JSON.parse(bytes.match(/export const neuralProbeRuntimeWorkerSource = (.+);/)[1]);
+    assert.match(full, /train-volume/);
+    assert.doesNotMatch(runtime, /train-volume|heldoutTargets|adaptiveSampling|sampleCache|epochs/);
+    assert.ok(runtime.length < full.length);
+    function solve(code) {
+        let receive;
+        let result;
+        vm.runInNewContext(code, {
+            Float32Array, Uint8Array,
+            worker: {
+                onMessage(listener) { receive = listener; },
+                postMessage(reply) { result = structuredClone(reply); },
+            },
+        });
+        const snapshot = roomWithDoor();
+        const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
+        receive({ id: 1, type: 'geometry-guide-init', snapshot, options: { placement } });
+        assert.equal(result.type, 'geometry-guide-ready', result.message);
+        const { positions } = result;
+        assert.equal(positions.length, placement.count);
+        receive({ id: 2, type: 'geometry-guide-prepare-occlusion', snapshot, positions, receiverDistance: 6 });
+        assert.equal(result.type, 'geometry-guide-occlusion-ready');
+        const { occluders } = result;
+        assert.ok(occluders.triangles.length);
+        const poses = [{ input: [0, 1, -1], kind: 'omni', range: 6 },
+            { input: [0, 1, -1, 0, -1, 0, 0.9, 0.3], kind: 'spot', range: 6 }];
+        receive({ id: 3, type: 'geometry-guide-evaluate', poses });
+        assert.equal(result.type, 'geometry-guide-result');
+        const { values } = result;
+        assert.ok(values.every(sh => sh.some(v => v > 0)));
+        if (code === runtime) {
+            receive({ type: 'train-volume' });
+            assert.equal(result.type, 'error');
+        }
+        return { positions, occluders, values };
+    }
+    assert.deepEqual(solve(runtime), solve(full));
+});
+
 test('browser geometry Worker reuses the scene for a light range change', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
     const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
@@ -1124,6 +1166,37 @@ test('browser Worker recomputes point depth from the light pose and blocks one-s
     assert.equal(result.type, 'geometry-guide-error');
 });
 
+test('mini-game Worker follows the active engine chunk and supports explicit build variants', async (t) => {
+    const cwd = path.resolve(__dirname, '../..');
+    const build = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-probe-variants-'));
+    t.after(() => fs.rm(build, { recursive: true, force: true }));
+    const directory = path.join(build, 'cocos-js');
+    await fs.mkdir(directory);
+    await fs.writeFile(path.join(build, 'game.json'), '{}');
+    await fs.writeFile(path.join(directory, '_virtual_cc-old.js'), "send('train-volume')");
+    await fs.writeFile(path.join(directory, '_virtual_cc-new.js'), "send('geometry-guide-prepare-occlusion')");
+    const entry = path.join(directory, 'cc.js');
+    const run = (...args) => execFileSync(process.execPath, ['scripts/build-neural-probe-worker.cjs', '--minigame', build, ...args],
+        { cwd, encoding: 'utf8', stdio: 'pipe' });
+    const read = () => fs.readFile(path.join(build, 'workers/neural-probe.js'), 'utf8');
+    await fs.writeFile(entry, 'System.register(["./_virtual_cc-new.js"], function() {});');
+    run();
+    const runtime = await read();
+    assert.doesNotMatch(runtime, /train-volume/);
+    assert.match(runtime, /geometry-guide-prepare-occlusion/);
+    run('--runtime-only', '--check');
+    await fs.writeFile(entry, 'System.register(["./_virtual_cc-old.js"], function() {});');
+    assert.throws(() => run('--check'), /stale neural probe Worker/);
+    run();
+    assert.match(await read(), /train-volume/);
+    run('--runtime-only');
+    assert.equal(await read(), runtime);
+    await fs.writeFile(entry, 'System.register(["./_virtual_cc-new.js"], function() {});');
+    run('--with-training');
+    assert.match(await read(), /train-volume/);
+    assert.throws(() => run('--runtime-only', '--with-training'), /Usage:/);
+});
+
 test('finished WeChat and Douyin builds can load a standalone neural probe Worker', async (t) => {
     const cwd = path.resolve(__dirname, '../..');
     const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'cocos-neural-worker-'));
@@ -1256,7 +1329,7 @@ test('packaged Worker with native timers resumes cooperative slices without host
 
 test('packaged WeChat Worker solves probes and local receivers in isolated sessions on one host', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
-    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeRuntimeWorkerSource = (.+);/)[1]);
     const { createProbeGeometryGuide, createReceiverGeometryScene } = await import(source + '../../transport/geometry-guide.mjs');
     const snapshot = roomWithDoor();
     const { positions, albedos, twoSided, lightDomain } = snapshot;

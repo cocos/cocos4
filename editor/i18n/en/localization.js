@@ -1092,6 +1092,10 @@ module.exports = link(mixin({
             label: "Geometry Light Probes",
             description: "Compute indirect lighting from scene geometry and optionally add point light shadows.",
         },
+        neuralProbeTraining: {
+            label: "Neural Probe Runtime Training",
+            description: "Train or refine models on Web or supported mini games. Leave off when using pre-trained assets.",
+        },
         neuralProbes: {
             label: "Neural Light Probes",
             description: "Run trained probe models and enable planar mirrors.",

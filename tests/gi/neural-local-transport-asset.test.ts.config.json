@@ -1,0 +1,8 @@
+{
+  "constantOverrides": {
+    "ENABLE_PROBE_TRAINER": false,
+    "USE_RUNTIME_PROBES": true,
+    "PREVIEW": false,
+    "CULL_MESHOPT": true
+  }
+}

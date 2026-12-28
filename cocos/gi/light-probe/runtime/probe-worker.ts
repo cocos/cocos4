@@ -1,7 +1,7 @@
-import { JSB, MINIGAME, RUNTIME_BASED, WECHAT } from 'internal:constants';
+import { JSB, MINIGAME, RUNTIME_BASED, ENABLE_PROBE_TRAINER, WECHAT } from 'internal:constants';
 import { createWebWorkerFromSource, createWorker, getWorkerCapabilities } from '../../../misc/worker';
 import type { IWorker } from '../../../misc/worker';
-import { neuralProbeWorkerSource } from '../neural/worker-source';
+import { neuralProbeRuntimeWorkerSource, neuralProbeWorkerSource } from '../neural/worker-source';
 
 export const usesPackagedGeometryWorker = WECHAT && MINIGAME;
 
@@ -101,5 +101,6 @@ export function openProbeWorker (path = 'workers/neural-probe.js'): IWorker {
         return worker.connect();
     }
     if (MINIGAME || RUNTIME_BASED) return createWorker(path);
-    return createWebWorkerFromSource(neuralProbeWorkerSource);
+    if (JSB) throw new Error('Probe Workers are not supported on native platforms.');
+    return createWebWorkerFromSource(ENABLE_PROBE_TRAINER ? neuralProbeWorkerSource : neuralProbeRuntimeWorkerSource);
 }

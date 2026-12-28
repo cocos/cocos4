@@ -1266,7 +1266,7 @@ export class LightProbeInfo {
     private _neuralProbeFields = USE_RUNTIME_PROBES || JSB ? new Map<object, NeuralProbeField>() : null;
 
     /** @engineInternal Independent of SH readiness, receiver bounds and indirect gain. */
-    public get hasRuntimeProbeVolumes (): boolean { return !!this._neuralProbeFields?.size; }
+    public get hasRuntimeProbeVolumes (): boolean { return (USE_RUNTIME_PROBES || JSB) && !!this._neuralProbeFields?.size; }
 
     /** @engineInternal Query once per submitted light, independent of receiver count or indirect gain. */
     public usesRuntimeProbeLight (light: object): boolean {
@@ -1299,12 +1299,12 @@ export class LightProbeInfo {
 
     /** @engineInternal */
     public setNeuralProbeField (field: NeuralProbeField): void {
-        this._neuralProbeFields?.set(field.owner, field);
+        if (USE_RUNTIME_PROBES || JSB) this._neuralProbeFields?.set(field.owner, field);
     }
 
     /** @engineInternal */
     public clearNeuralProbeField (owner: object): void {
-        this._neuralProbeFields?.delete(owner);
+        if (USE_RUNTIME_PROBES || JSB) this._neuralProbeFields?.delete(owner);
     }
     /**
      * @en GI multiplier

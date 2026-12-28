@@ -2,7 +2,7 @@ import { EffectAsset } from '../../../cocos/asset/assets/effect-asset';
 import { API, Device, ShaderInfo, ShaderStageFlagBit, deviceManager } from '../../../cocos/gfx';
 import { ProgramLib } from '../../../cocos/render-scene/core/program-lib';
 import {
-    SetIndex, UBOSH, UBONeuralSurfaceSH, UBONeuralPointShadow, UBONeuralVolumeSH, bindingMappingInfo, localDescriptorSetLayout,
+    ModelLocalBindings, SetIndex, UBOSH, UBONeuralSurfaceSH, UBONeuralPointShadow, UBONeuralVolumeSH, bindingMappingInfo, localDescriptorSetLayout,
 } from '../../../cocos/rendering/define';
 import {
     LayoutGraphData, LayoutGraphDataValue, PipelineLayoutData, RenderPhaseData, RenderStageData,
@@ -13,16 +13,21 @@ import {
 } from '../../../cocos/rendering/custom/web-program-library';
 import { captureWarnIDs } from '../../utils/log-capture';
 
-const runtimeBlocks = [UBONeuralSurfaceSH, UBONeuralPointShadow, UBONeuralVolumeSH];
+const runtimeBlocks = [
+    { NAME: 'CCNeuralSurfaceSH', BINDING: ModelLocalBindings.UBO_NEURAL_SURFACE_SH },
+    { NAME: 'CCNeuralPointShadow', BINDING: ModelLocalBindings.UBO_NEURAL_POINT_SHADOW },
+    { NAME: 'CCNeuralVolumeSH', BINDING: ModelLocalBindings.UBO_NEURAL_VOLUME_SH },
+];
 
 test('disabling runtime probes preserves the baked SH layout even on WeChat', () => {
     expect(bindingMappingInfo.maxBlockCounts[SetIndex.LOCAL]).toBe(7);
     expect(bindingMappingInfo.maxSamplerTextureCounts[SetIndex.LOCAL]).toBe(9);
     expect(localDescriptorSetLayout.layouts.CCSH).toBe(UBOSH.LAYOUT);
     expect(localDescriptorSetLayout.bindings[6]).toBe(UBOSH.DESCRIPTOR);
+    expect(UBONeuralSurfaceSH).toBeNull();
+    expect(UBONeuralPointShadow).toBeNull();
+    expect(UBONeuralVolumeSH).toBeNull();
     for (const block of runtimeBlocks) {
-        expect(block.LAYOUT).toBeNull();
-        expect(block.DESCRIPTOR).toBeNull();
         expect(localDescriptorSetLayout.layouts[block.NAME]).toBeUndefined();
         expect(localDescriptorSetLayout.bindings[block.BINDING]).toBeUndefined();
     }

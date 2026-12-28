@@ -200,6 +200,14 @@
                 "USE_RUNTIME_PROBES": true
             }
         },
+        "neural-probe-training": {
+            "modules": ["light-probe", "neural-probes"],
+            "dependentModules": ["neural-probes"],
+            "overrideConstants": {
+                "USE_RUNTIME_PROBES": true,
+                "ENABLE_PROBE_TRAINER": true
+            }
+        },
         "terrain": {
             "modules": ["terrain"],
             "dependentAssets": ["1d08ef62-a503-4ce2-8b9a-46c90873f7d3"]
@@ -504,6 +512,7 @@
             "test": "context.buildTimeConstants.BUILD && !context.buildTimeConstants.NATIVE && !context.buildTimeConstants.USE_RUNTIME_PROBES",
             "isVirtualModule": false,
             "overrides": {
+                "cocos/gi/light-probe/receivers/probe-receivers.ts": "cocos/gi/light-probe/receivers/probe-receivers-empty.ts",
                 "cocos/render-scene/scene/runtime-probe-receiver.ts": "cocos/render-scene/scene/runtime-probe-receiver-empty.ts"
             }
         },
@@ -900,6 +909,12 @@
             "comment": "An internal constant to indicate whether we're using xr module.",
             "type": "boolean",
             "value": false,
+            "internal": true
+        },
+        "ENABLE_PROBE_TRAINER": {
+            "comment": "Include the neural probe trainer in the editor, previews and builds that opt into runtime training.",
+            "type": "boolean",
+            "value": "!$BUILD",
             "internal": true
         },
         "USE_RUNTIME_PROBES": {

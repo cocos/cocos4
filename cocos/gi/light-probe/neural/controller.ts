@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED } from 'internal:constants';
+import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED, ENABLE_PROBE_TRAINER } from 'internal:constants';
 import type { ProbeSolver } from '../runtime/probe-solver';
 import type { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
@@ -31,8 +31,6 @@ import type { NeuralProbeVolume } from '../neural-probe-volume';
 import { capturePointShadowScene } from '../neural-scene';
 import type { NeuralSceneCapture } from '../neural-scene';
 import type { LightProbesData } from '../light-probe';
-import { isProbeModel, readModel, readTrainingSamples, sceneModelKeys, trainingCacheKey, writeModel, writeTrainingSamples } from './cache';
-import type { ProbeTrainingOptions, ProbeTrainingRecipes } from './cache';
 import { isLocalCreatorPreview, saveProbeModelsInCreator } from './creator-preview';
 import type { ProbeModelEditorReference } from './creator-preview';
 import { createCPUProbeInference } from './cpu-inference';
@@ -54,9 +52,9 @@ import type { NeuralPointShadow } from '../runtime/point-shadow';
 import { ProbeBounceBlend, ProbeBounceStage } from '../runtime/probe-bounce-stage';
 import type { RuntimeProbeVisibility } from '../../visibility/probe-visibility';
 import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from '../runtime/probe-worker';
-import { getSceneViewSubtleCrypto } from './scene-view-model-asset';
+import { createProbeTrainer } from './trainer';
 import type {
-    ProbeLightKind, ProbeLightTrainingPath, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeTrainingSampleCache,
+    ProbeLightKind, ProbeLightTrainingPath, ProbeModel, ProbePlacement, ProbePoint, ProbeSceneSnapshot,
 } from './types';
 
 type ProbeModelSource = 'asset' | 'cache' | 'trained';
@@ -144,9 +142,9 @@ interface ActiveModel {
     failed: boolean;
 }
 
-interface LoadedProbeModels {
+export interface LoadedProbeModels {
     ordered: readonly ProbeModel[];
-    cacheWrites: Map<ProbeModel, string>;
+    cacheWrites?: Map<ProbeModel, string>;
     source: ProbeModelSource;
 }
 
@@ -175,28 +173,9 @@ interface ActiveField {
     dirty: boolean;
 }
 
-type WorkerProbeModel = Omit<ProbeModel, 'weights' | 'validation'> & {
-    weights: Float32Array | ArrayBuffer;
-    validation: { position: number[]; expected: Float32Array | ArrayBuffer }[];
-};
-
-type TrainingMessage =
-    | { type: 'progress'; phase: string; progress: number }
-    | { type: 'result'; artifact: WorkerProbeModel; sampleCache?: ProbeTrainingSampleCache }
-    | { type: 'error'; message: string };
-
-const packagedTrainingWorker = MINIGAME || RUNTIME_BASED;
 const autoRetrainDelayMs = 750;
 const dynamicUpdateIntervalMs = 1000 / 30;
 const staleModelNotice = 'The scene or materials used for training have changed. Retrain and save the model.';
-let trainingTail = Promise.resolve();
-
-function queueTraining (run: () => Promise<LoadedProbeModels | null>): Promise<LoadedProbeModels | null> {
-    const training = trainingTail.then(run);
-    trainingTail = training.then(() => undefined, () => undefined);
-    return training;
-}
-
 function calculateCoefficients (field: ActiveField): Float32Array | null {
     const { coefficients } = field;
     coefficients.fill(0);
@@ -273,7 +252,6 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     // Track the requested mode separately. A failed geometry Worker must not restart every frame.
     let requestedGuide = false;
     let editorTraining = false;
-    let cancelTraining: (() => void) | null = null;
     let cancelDebounce: (() => void) | null = null;
     let generation = 0;
     let disposed = false;
@@ -282,6 +260,11 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     let pendingSurfaceCacheGuide: ProbeGeometryGuideClient | undefined;
 
     const change = (patch: Partial<NeuralProbeRuntimeState>): void => { state = { ...state, ...patch }; };
+
+    // Select the trainer outside async state machines. A guard inside a transpiled
+    // async function can leave unreachable Worker messages and sample caches bundled.
+    const trainer = ENABLE_PROBE_TRAINER && !JSB
+        ? createProbeTrainer(volume, scenePreview, change, () => state, () => active?.models) : null;
 
     function publishField (field: ActiveField): void {
         if (!field.data || !field.dirty) return;
@@ -655,124 +638,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         for (const [key] of receiverKinds) field[key]?.setLights(poses);
     }
 
-    function train (
-        snapshot: ProbeSceneSnapshot,
-        placement: ProbePlacement,
-        kind: ProbeLightKind,
-        recipe: ProbeTrainingOptions,
-        options: {
-            localTransport: boolean;
-            sampleCache?: ProbeTrainingSampleCache;
-            focusPoses?: readonly number[][];
-            previous?: ProbeModel;
-            fixedPlacement?: ProbeModel['placement'];
-        },
-    ): Promise<{ model: ProbeModel; sampleCache?: ProbeTrainingSampleCache }> {
-        change({ phase: 'worker', progress: 0, trainingRuns: state.trainingRuns + 1 });
-        const worker = openProbeWorker(volume.workerScriptPath);
-        return new Promise((resolve, reject) => {
-            let closed = false;
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            const close = (): void => {
-                closed = true;
-                if (timer !== undefined) clearTimeout(timer);
-                cancelTraining = null;
-                try { worker.terminate(); } catch (error) { warn(error); }
-            };
-            const fail = (error: unknown): void => {
-                if (closed) return;
-                close();
-                reject(error);
-            };
-            const trackProgress = (): void => {
-                if (!packagedTrainingWorker && !scenePreview) return;
-                if (timer !== undefined) clearTimeout(timer);
-                timer = setTimeout(() => fail(new Error('Neural probe training Worker stopped responding.')), 120_000);
-            };
-            cancelTraining = (): void => fail(new Error('Neural probe training cancelled.'));
-            try {
-                worker.onMessage((data: TrainingMessage): void => {
-                    if (closed) return;
-                    if (data?.type === 'progress') {
-                        trackProgress();
-                        change({ phase: data.phase, progress: data.progress });
-                        return;
-                    }
-                    if (data?.type !== 'result') {
-                        fail(new Error(data?.type === 'error' ? data.message : 'Invalid neural probe Worker reply.'));
-                        return;
-                    }
-                    try {
-                        const { artifact } = data;
-                        const weights = artifact.weights instanceof Float32Array ? artifact.weights : new Float32Array(artifact.weights);
-                        const validation = artifact.validation.map(({ position, expected }) => ({
-                            position, expected: expected instanceof Float32Array ? expected : new Float32Array(expected),
-                        }));
-                        close();
-                        resolve({ model: { ...artifact, weights, validation }, sampleCache: data.sampleCache });
-                    } catch (error) {
-                        fail(error);
-                    }
-                });
-                worker.onError((error: unknown): void => {
-                    const message = typeof error === 'object' && error && 'message' in error && (error as { message: unknown }).message;
-                    fail(new Error(typeof message === 'string' ? message : 'Neural probe Worker failed.'));
-                });
-                trackProgress();
-                const { sampleCache, focusPoses, previous, fixedPlacement, localTransport } = options;
-                const base = { ...recipe, lightKind: kind, localTransport };
-                const trainingOptions = packagedTrainingWorker ? base : {
-                    ...base,
-                    captureSamples: true,
-                    sampleCache,
-                    focusPoses,
-                    previousWeights: previous?.weights,
-                    previousSpotQuadrature: previous?.training.spotQuadrature ?? 0,
-                    previousPlaneVisibility: previous?.training.planeVisibility ?? 0,
-                    probePositions: fixedPlacement?.positions,
-                    probePlacementStats: fixedPlacement?.stats,
-                };
-                const { positions, albedos, twoSided, lightDomain } = snapshot;
-                const buffers = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };
-                const request = {
-                    type: 'train-volume',
-                    snapshot: packagedTrainingWorker ? buffers : snapshot,
-                    placement,
-                    options: trainingOptions,
-                    packaged: packagedTrainingWorker,
-                };
-                worker.postMessage(request, [buffers.positions, buffers.albedos, buffers.twoSided]);
-            } catch (error) {
-                fail(error);
-            }
-        });
-    }
-
-    async function measureCapture (current: () => boolean): Promise<NeuralSceneCapture> {
-        change({ phase: 'capture' });
-        const started = performance.now();
-        const scene = await volume.captureScene(() => !current());
-        if (current()) change({ captureMs: performance.now() - started, captureDiagnostics: scene.diagnostics });
-        return scene;
-    }
-
-    async function measureSourceKeys (
-        snapshot: ProbeSceneSnapshot,
+    function loadModels (
         placement: ProbePlacement,
         kinds: ProbeLightKind[],
-        recipes: ProbeTrainingRecipes,
-        current: () => boolean,
-    ): Promise<Map<ProbeLightKind, string>> {
-        const started = performance.now();
-        const keys = await sceneModelKeys(snapshot, placement, kinds, scenePreview ? getSceneViewSubtleCrypto() : undefined, recipes);
-        if (current()) change({ keyMs: performance.now() - started });
-        return keys;
-    }
-
-    async function loadModels (
-        placement: ProbePlacement,
-        kinds: ProbeLightKind[],
-        recipes: ProbeTrainingRecipes,
         force: boolean,
         automatic: boolean,
         current: () => boolean,
@@ -780,204 +648,96 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         if (!force && volume.modelAsset) {
             change({ phase: 'asset' });
             const asset = volume.modelAsset;
-            const savedKeys = automatic ? readTrainingSourceKeys(asset.json) : null;
-            if (savedKeys) {
-                let captured: { scene: NeuralSceneCapture; keys: Map<ProbeLightKind, string> } | undefined;
-                try {
-                    const capturedScene = await measureCapture(current);
-                    if (!current() || volume.modelAsset !== asset) return null;
-                    const allKinds = Array.from(new Set([...kinds, ...Array.from(savedKeys.keys())]));
-                    const keys = await measureSourceKeys(capturedScene.snapshot, placement, allKinds, recipes, current);
-                    if (!current() || volume.modelAsset !== asset) return null;
-                    captured = { scene: capturedScene, keys };
-                } catch (error) {
-                    if (!current() || volume.modelAsset !== asset) return null;
-                    change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
-                }
-                if (captured) {
-                    const { keys } = captured;
-                    if (Array.from(savedKeys).some(([kind, key]) => keys.get(kind) !== key)) {
-                        discardAsset(staleModelNotice);
-                        return loadTrainedModels(placement, kinds, recipes, false, current, captured);
-                    }
-                }
-            }
-
-            let models: Map<ProbeLightKind, ProbeModel>;
-            try {
-                models = deserializeProbeModels(asset.json, placement, volume.getLightDomain(), volume.maximumBounces);
-            } catch (error) {
-                if (PREVIEW && !JSB) {
-                    discardAsset('The saved model does not match this probe volume. Retrain and save the model.');
-                    change({ error: String(error) });
-                    return null;
-                }
-                throw error;
-            }
-            if (!scenePreview && PREVIEW && !JSB && !savedKeys) {
-                try {
-                    change({ phase: 'asset-check' });
-                    const freshness = await volume.checkTrainingSources(models);
-                    if (!current() || volume.modelAsset !== asset) return null;
-                    if (freshness === 'stale') {
-                        discardAsset(staleModelNotice);
-                        return null;
-                    }
-                    if (freshness === 'unverified') {
-                        change({ modelNotice: 'This model has no training fingerprint. Retrain and save to enable freshness checks.' });
-                    }
-                } catch (error) {
-                    if (!current() || volume.modelAsset !== asset) return null;
-                    change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
-                }
-            }
-            const missingLightKinds = kinds.filter((kind) => !models.has(kind));
-            const ordered = kinds.filter((kind) => models.has(kind)).map((kind) => models.get(kind)!);
-            change({ missingLightKinds });
-            const missingNotice = 'The saved asset lacks a model for a configured light type. Retrain and save the model.';
-            if (!ordered.length) {
-                if (PREVIEW && !JSB) {
-                    discardAsset(missingNotice);
-                    return null;
-                }
-                throw new Error(`The probe model asset has no model for the configured light kinds: ${missingLightKinds.join(', ')}.`);
-            }
-            if (PREVIEW && !JSB && missingLightKinds.length) change({ modelNotice: missingNotice });
-            return { ordered, cacheWrites: new Map(), source: 'asset' };
+            const savedKeys = ENABLE_PROBE_TRAINER && automatic ? readTrainingSourceKeys(asset.json) : null;
+            return trainer && savedKeys
+                ? checkForRetraining(trainer, asset, placement, kinds, savedKeys, current)
+                : readAsset(asset, placement, kinds, current, true);
         }
-        if (scenePreview) return null;
+        if (scenePreview) return Promise.resolve(null);
         if (JSB) throw new Error('Native neural probes require a model trained in Creator.');
-        return loadTrainedModels(placement, kinds, recipes, force, current);
+        if (!trainer) throw new Error('Bind a trained model asset or enable neural-probe-training.');
+        return trainer.loadTrainedModels(placement, kinds, volume.getTrainingRecipes(), force, current);
     }
 
-    async function loadTrainedModels (
+    async function checkForRetraining (
+        training: ReturnType<typeof createProbeTrainer>,
+        asset: NonNullable<NeuralProbeVolume['modelAsset']>,
         placement: ProbePlacement,
         kinds: ProbeLightKind[],
-        recipes: ProbeTrainingRecipes,
-        force: boolean,
+        savedKeys: Map<ProbeLightKind, string>,
         current: () => boolean,
-        captured?: { scene: NeuralSceneCapture; keys: Map<ProbeLightKind, string> },
-        focus?: ProbeLightTrainingPath,
     ): Promise<LoadedProbeModels | null> {
-        const { snapshot, diagnostics } = captured?.scene ?? await measureCapture(current);
-        if (!current()) return null;
-        change({ phase: 'cache' });
-        if (!diagnostics.sourceTriangles) {
-            throw new Error('NeuralProbeVolume found no readable static triangles with supported opaque standard materials.');
-        }
-        let keys = captured?.keys ?? new Map<ProbeLightKind, string>();
-        const artifacts = new Map<ProbeLightKind, ProbeModel>();
+        const recipes = volume.getTrainingRecipes();
+        let captured: { scene: NeuralSceneCapture; keys: Map<ProbeLightKind, string> } | undefined;
         try {
-            if (!captured) keys = await measureSourceKeys(snapshot, placement, kinds, recipes, current);
-            if (!current()) return null;
-            if (!force && !scenePreview) {
-                const readStarted = performance.now();
-                const cached = await Promise.all(kinds.map((kind) => readModel(keys.get(kind)!, placement, kind)));
-                if (!current()) return null;
-                for (const [i, artifact] of cached.entries()) {
-                    if (artifact && (artifact.training.bounces ?? 3) === (recipes[kinds[i]].maximumBounces ?? 3)) {
-                        artifacts.set(kinds[i], artifact);
-                    }
-                }
-                change({ cacheHit: artifacts.size === kinds.length, cacheReadMs: performance.now() - readStarted });
-            }
+            const capturedScene = await training.measureCapture(current);
+            if (!current() || volume.modelAsset !== asset) return null;
+            const allKinds = Array.from(new Set([...kinds, ...Array.from(savedKeys.keys())]));
+            const keys = await training.measureSourceKeys(capturedScene.snapshot, placement, allKinds, recipes, current);
+            if (!current() || volume.modelAsset !== asset) return null;
+            captured = { scene: capturedScene, keys };
         } catch (error) {
-            if (current()) change({ cacheNotice: String(error) });
+            if (!current() || volume.modelAsset !== asset) return null;
+            change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
         }
-        if (!current()) return null;
+        if (captured) {
+            const { keys } = captured;
+            if (Array.from(savedKeys).some(([kind, key]) => keys.get(kind) !== key)) {
+                discardAsset(staleModelNotice);
+                return training.loadTrainedModels(placement, kinds, recipes, false, current, captured);
+            }
+        }
+        return readAsset(asset, placement, kinds, current, false);
+    }
 
-        const previous = focus && active?.models;
-        const currentModels = previous && kinds.every((kind) => keys.has(kind) && previous.get(kind)?.model.sourceKey === keys.get(kind))
-            ? previous : undefined;
-        if (focus && currentModels) {
-            for (const kind of kinds) if (!focus.has(kind)) artifacts.set(kind, currentModels.get(kind)!.model);
+    async function readAsset (
+        asset: NonNullable<NeuralProbeVolume['modelAsset']>,
+        placement: ProbePlacement,
+        kinds: ProbeLightKind[],
+        current: () => boolean,
+        verifyInPreview: boolean,
+    ): Promise<LoadedProbeModels | null> {
+        let models: Map<ProbeLightKind, ProbeModel>;
+        try {
+            models = deserializeProbeModels(asset.json, placement, volume.getLightDomain(), volume.maximumBounces);
+        } catch (error) {
+            if (PREVIEW && !JSB) {
+                discardAsset('The saved model does not match this probe volume. Retrain and save the model.');
+                change({ error: String(error) });
+                return null;
+            }
+            throw error;
         }
-        let fixedPlacement = currentModels?.get(kinds[0])?.model.placement ?? artifacts.values().next().value?.placement;
-        const refinement: NonNullable<NeuralProbeRuntimeState['refinement']> = [];
-        const missing = kinds.filter((kind) => !artifacts.has(kind));
-        const cacheWrites = new Map<ProbeModel, string>();
-        let installedRefinement = false;
-        for (const [index, kind] of missing.entries()) {
-            // Transfer the original scene buffers to the last worker that needs them.
-            const input = index === missing.length - 1 ? snapshot : {
-                ...snapshot, positions: snapshot.positions.slice(), albedos: snapshot.albedos.slice(), twoSided: snapshot.twoSided.slice(),
-            };
-            const recipe = recipes[kind];
-            const key = keys.get(kind);
-            // Refinement reuses the active model's topology and teacher. A
-            // full retrain is the explicit migration path for dense assets.
-            const previousModel = currentModels?.get(kind)?.model;
-            const localTransport = kind !== 'directional' && (!previousModel || previousModel.format === localTransportFormat);
-            const sampleKey = key && trainingCacheKey(key, localTransport);
-            let sampleCache: ProbeTrainingSampleCache | undefined;
-            if (sampleKey && !packagedTrainingWorker) {
-                const readStarted = performance.now();
-                try {
-                    // eslint-disable-next-line no-await-in-loop -- Keep at most one corpus in main-thread memory.
-                    sampleCache = await readTrainingSamples(sampleKey);
-                } catch (error) {
-                    if (current()) change({ cacheNotice: String(error) });
+        if (!scenePreview && PREVIEW && !JSB && verifyInPreview) {
+            try {
+                change({ phase: 'asset-check' });
+                const freshness = await volume.checkTrainingSources(models);
+                if (!current() || volume.modelAsset !== asset) return null;
+                if (freshness === 'stale') {
+                    discardAsset(staleModelNotice);
+                    return null;
                 }
-                if (!current()) return null;
-                change({ cacheReadMs: state.cacheReadMs + performance.now() - readStarted });
-            }
-            const workerStarted = performance.now();
-            // eslint-disable-next-line no-await-in-loop -- Fit one model at a time to bound worker memory.
-            const result = await train(input, placement, kind, recipe, {
-                localTransport,
-                sampleCache,
-                focusPoses: focus?.get(kind),
-                previous: previousModel,
-                fixedPlacement,
-            });
-            if (!current()) return null;
-            change({ workerMs: state.workerMs + performance.now() - workerStarted });
-            const trained = result.model;
-            const model = { ...trained, training: { ...trained.training, sampleBudget: recipe.trainingCount } };
-            if ((model.training.bounces ?? 3) !== (recipe.maximumBounces ?? 3)) throw new Error('Training Worker returned a different bounce count.');
-            if (!isProbeModel(model, placement, kind)) throw new Error('Neural probe model has invalid dimensions or data.');
-            fixedPlacement ??= model.placement;
-            let accepted = true;
-            if (focus?.has(kind)) {
-                const {
-                    newSamples = 0, reusedSamples = 0,
-                    previousHeldoutDiffuseRelativeL2: previousError = null,
-                    previousHeldoutDiffuseRmse: previousRmse = null,
-                } = model.training;
-                const candidateError = model.metrics.heldoutDiffuseRelativeL2;
-                const candidateRmse = model.metrics.heldoutDiffuseRmse;
-                // Compare both models on the same reference labels. Even an all-dark
-                // held-out set can detect a regression through its absolute RMSE.
-                if (previousModel) {
-                    accepted = newSamples > 0 && previousRmse !== null
-                        && candidateRmse !== undefined && candidateRmse <= previousRmse * 1.01 + 1e-8;
+                if (freshness === 'unverified') {
+                    change({ modelNotice: 'This model has no training fingerprint. Retrain and save to enable freshness checks.' });
                 }
-                refinement.push({ kind, accepted, reusedSamples, newSamples, previousError, candidateError });
-                installedRefinement ||= accepted;
-            }
-            artifacts.set(kind, accepted ? model : previousModel!);
-            if (key && accepted && !scenePreview) cacheWrites.set(model, key);
-            if (sampleKey && result.sampleCache) {
-                try {
-                    // Keep the new true labels even when the candidate model regresses.
-                    // eslint-disable-next-line no-await-in-loop -- Persist before starting the next model.
-                    await writeTrainingSamples(sampleKey, result.sampleCache);
-                } catch (error) {
-                    if (current()) change({ cacheNotice: String(error) });
-                }
-                if (!current()) return null;
+            } catch (error) {
+                if (!current() || volume.modelAsset !== asset) return null;
+                change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
             }
         }
-        if (focus) {
-            change({ refinement });
-            if (currentModels && !installedRefinement) return null;
+        const missingLightKinds = kinds.filter((kind) => !models.has(kind));
+        const ordered = kinds.filter((kind) => models.has(kind)).map((kind) => models.get(kind)!);
+        change({ missingLightKinds });
+        const missingNotice = 'The saved asset lacks a model for a configured light type. Retrain and save the model.';
+        if (!ordered.length) {
+            if (PREVIEW && !JSB) {
+                discardAsset(missingNotice);
+                return null;
+            }
+            throw new Error(`The probe model asset has no model for the configured light kinds: ${missingLightKinds.join(', ')}.`);
         }
-        const ordered = kinds.map((kind): ProbeModel => {
-            const artifact = artifacts.get(kind)!;
-            const geometry = { ...artifact.geometry, diffuseReflectance: snapshot.diffuseReflectance };
-            return { ...artifact, geometry, sourceKey: keys.get(kind) };
-        });
-        return { ordered, cacheWrites, source: missing.length ? 'trained' : 'cache' };
+        if (PREVIEW && !JSB && missingLightKinds.length) change({ modelNotice: missingNotice });
+        return { ordered, source: 'asset' };
     }
 
     function discardAsset (notice: string): void {
@@ -993,7 +753,6 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const current = (): boolean => !disposed && generation === id
             && (!automatic || (volume.autoRetrainOnEdit && volume.modelAsset === asset));
         const placement = volume.getProbePlacement();
-        const recipes = volume.getTrainingRecipes();
         change({
             progress: 0,
             cacheHit: false,
@@ -1012,13 +771,13 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             refinement: undefined,
             modelNotice: force ? state.modelNotice : undefined,
         });
-        const needsWorkerSlot = automatic || (!JSB && !scenePreview && (force || !volume.modelAsset));
+        const needsWorkerSlot = trainer && (automatic || (!scenePreview && (force || !volume.modelAsset)));
         if (needsWorkerSlot) change({ phase: 'worker-queue' });
         // Hold one slot across capture and training, so queued volumes retain no scene buffers.
         const load = (): Promise<LoadedProbeModels | null> => (current()
-            ? loadModels(placement, kinds, recipes, force, automatic, current)
+            ? loadModels(placement, kinds, force, automatic, current)
             : Promise.resolve(null));
-        const loaded = await (needsWorkerSlot ? queueTraining(load) : load());
+        const loaded = await (needsWorkerSlot ? trainer.queueTraining(load) : load());
         if (!loaded || !current()) return;
         await activate(loaded, current, started);
     }
@@ -1305,13 +1064,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             change({ localReceivers: undefined, planarReceivers: undefined, coarsePlanarReceivers: undefined, pointShadow: undefined });
             updateLocalReceivers(next);
             updatePointShadow(next, lights);
-            for (const [artifact, key] of cacheWrites) {
-                try {
-                    // eslint-disable-next-line no-await-in-loop -- Persist one trained model at a time.
-                    await writeModel(key, artifact);
-                } catch (error) {
-                    if (current()) change({ cacheNotice: String(error) });
-                }
+            if (trainer && cacheWrites) {
+                await trainer.persist(cacheWrites, current);
                 if (!current()) return;
             }
             change({
@@ -1352,7 +1106,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         if (!editorTraining) return;
         ++generation;
         preparing = editorTraining = false;
-        cancelTraining?.();
+        trainer?.cancel();
         change({ phase: active ? 'ready' : 'idle', progress: active ? 1 : 0 });
     }
 
@@ -1363,7 +1117,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const current = (): boolean => !disposed && generation === id && volume.geometryGuidedIndirect === mode;
         preparing = true;
         try {
-            await activate({ ordered, source, cacheWrites: new Map() }, current, performance.now(), current);
+            await activate({ ordered, source }, current, performance.now(), current);
         } catch (error) {
             if (current()) change({ error: String(error) });
         } finally {
@@ -1375,7 +1129,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     async function refreshEditorTraining (isCurrent: () => boolean, confirmCurrent = isCurrent, force = false): Promise<void> {
-        if (!scenePreview || JSB || disposed || (!active && !force) || (preparing && !editorTraining) || !isCurrent()) return;
+        if (!trainer || !scenePreview || disposed || (!active && !force) || (preparing && !editorTraining) || !isCurrent()) return;
         cancelEditorTraining();
         const id = ++generation;
         const started = performance.now();
@@ -1407,20 +1161,20 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const placement = volume.getProbePlacement();
             const recipes = volume.getTrainingRecipes();
             const previousModels = active?.models;
-            const loaded = await queueTraining(async () => {
+            const loaded = await trainer.queueTraining(async () => {
                 if (!current()) return null;
-                const scene = await measureCapture(current);
+                const scene = await trainer.measureCapture(current);
                 if (!current()) return null;
                 let keys = new Map<ProbeLightKind, string>();
                 try {
-                    keys = await measureSourceKeys(scene.snapshot, placement, kinds, recipes, current);
+                    keys = await trainer.measureSourceKeys(scene.snapshot, placement, kinds, recipes, current);
                 } catch (error) {
                     if (current()) change({ cacheNotice: String(error) });
                 }
                 if (!current()) return null;
                 // A gesture can return the geometry to its original state before the capture starts.
                 if (!force && kinds.every((kind) => keys.has(kind) && previousModels?.get(kind)?.model.sourceKey === keys.get(kind))) return null;
-                return loadTrainedModels(placement, kinds, recipes, false, current, { scene, keys });
+                return trainer.loadTrainedModels(placement, kinds, recipes, false, current, { scene, keys });
             });
             if (loaded && current()) await activate(loaded, current, started, confirmCurrent);
         } catch (error) {
@@ -1437,11 +1191,11 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     async function start (force = false): Promise<void> {
-        if (disposed || (scenePreview && (force || !volume.modelAsset))) return;
+        if (disposed || (!ENABLE_PROBE_TRAINER && force) || (scenePreview && (force || !volume.modelAsset))) return;
         cancelEditorTraining();
         const id = ++generation;
         cancelDebounce?.();
-        cancelTraining?.();
+        trainer?.cancel();
         lightSources.reset();
         requestedKinds = new Set(sources().map(lightKind));
         if (!requestedKinds.size) {
@@ -1453,7 +1207,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         // Stable ordering keeps the primary model and panel diagnostics consistent.
         const kinds = (['omni', 'spot', 'directional'] as const).filter((kind) => requestedKinds.has(kind));
         try {
-            const automatic = !scenePreview && !force && PREVIEW && !JSB
+            const automatic = ENABLE_PROBE_TRAINER && !scenePreview && !force && PREVIEW && !JSB
                 && !!volume.modelAsset && volume.autoRetrainOnEdit && isLocalCreatorPreview();
             if (automatic) {
                 // Superseded edits settle their waiters without starting a capture or Worker.
@@ -1483,7 +1237,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     async function refineLightPath (poses: ProbeLightTrainingPath): Promise<boolean> {
-        if (disposed || JSB || packagedTrainingWorker || scenePreview || preparing || !poses.size) return false;
+        if (!trainer || disposed || MINIGAME || RUNTIME_BASED || scenePreview || preparing || !poses.size) return false;
         lightSources.reset();
         requestedKinds = new Set(sources().map(lightKind));
         if (!Array.from(poses.keys()).some((kind) => requestedKinds.has(kind))) return false;
@@ -1509,8 +1263,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         try {
             const placement = volume.getProbePlacement();
             const recipes = volume.getTrainingRecipes();
-            const loaded = await queueTraining(() => (current()
-                ? loadTrainedModels(placement, kinds, recipes, true, current, undefined, poses) : Promise.resolve(null)));
+            const loaded = await trainer.queueTraining(() => (current()
+                ? trainer.loadTrainedModels(placement, kinds, recipes, true, current, undefined, poses) : Promise.resolve(null)));
             if (!loaded || !current()) return false;
             await activate(loaded, current, started);
             return generation === id && !disposed && state.phase === 'ready';
@@ -1534,8 +1288,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             return Array.from(active.samples).filter(([, sample]) => sample.current && sample.predicted).map(([light]) => light);
         },
         start,
-        refineLightPath,
-        refreshEditorTraining,
+        refineLightPath: ENABLE_PROBE_TRAINER ? refineLightPath : (): Promise<boolean> => Promise.resolve(false),
+        refreshEditorTraining: ENABLE_PROBE_TRAINER && scenePreview ? refreshEditorTraining : (): Promise<void> => Promise.resolve(),
         cancelEditorTraining,
         refreshSurfaceCache,
         update (): void {
@@ -1553,7 +1307,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             disposed = true;
             ++generation;
             cancelDebounce?.();
-            cancelTraining?.();
+            trainer?.cancel();
             for (const guide of pendingGuides) guide.destroy();
             pendingGuides.clear();
             destroyField(active);
