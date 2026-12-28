@@ -103,7 +103,7 @@ bool CCMTLPipelineState::initRenderPipeline() {
 void CCMTLPipelineState::check(CCMTLRenderPass *renderPass) {
     if (renderPass)
         _renderPass = renderPass;
-    if (!_renderPipelineReady) {
+    if (_GPUPipelineState && !_renderPipelineReady) {
         initRenderPipeline();
     }
 }
@@ -216,7 +216,7 @@ bool CCMTLPipelineState::createMTLRenderPipelineState() {
     [descriptor release];
 
     if(!ret) {
-        CC_LOG_ERROR("Failed to create pipeline state, please check if shader/pileinelayout match with each other!");
+        CC_LOG_ERROR("Failed to create Metal render pipeline for shader '%s' in subpass %u.", _shader->getName().c_str(), _subpass);
     }
 
     return ret;
