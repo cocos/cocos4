@@ -1,5 +1,6 @@
 import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/receivers/receiver-visibility';
 import { BufferAsset } from '../../cocos/asset/assets/buffer-asset';
+import JsonAsset from '../../cocos/asset/assets/json-asset';
 import { Vec3 } from '../../cocos/core';
 import { PointLight } from '../../cocos/3d/lights/point-light-component';
 import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-volume';
@@ -7,8 +8,29 @@ import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volum
 import { ProbeLightSources } from '../../cocos/gi/light-probe/runtime/light-sources';
 import { Node } from '../../cocos/scene-graph/node';
 import { Scene } from '../../cocos/scene-graph/scene';
-import { deserialize } from '../../cocos/serialization/deserialize';
+import { deserialize, Details } from '../../cocos/serialization/deserialize';
 import { instantiate } from '../../cocos/serialization/instantiate';
+
+test('legacy and new scene references resolve to the real model file and survive instantiation', () => {
+    for (const asset of [new JsonAsset(), new BufferAsset()]) {
+        const ref = { __uuid__: 'fixture-model', __expectedType__: asset instanceof BufferAsset ? 'cc.BufferAsset' : 'cc.JsonAsset' };
+        const details = new Details();
+        const node = deserialize([
+            { __type__: 'cc.Node', _components: [{ __id__: 1 }] },
+            {
+                __type__: 'cc.NeuralProbeVolume', node: { __id__: 0 }, modelAsset: ref,
+                // Creator serializes both keys while formerlySerializedAs is present.
+                ...(asset instanceof BufferAsset ? { modelFile: ref } : {}),
+            },
+        ], details) as Node;
+        expect(details.uuidPropList).toEqual(['modelFile']);
+        details.assignAssetsBy(() => asset);
+        const copy = instantiate(node);
+        for (const target of [node, copy]) expect(target.getComponent(NeuralProbeVolume)!.modelFile).toBe(asset);
+        copy.destroy();
+        node.destroy();
+    }
+});
 
 test('new probes match HDR exposure while old scene and prefab data preserve their authored light units', () => {
     for (const setting of [undefined, false, true]) {

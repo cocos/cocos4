@@ -3,6 +3,7 @@ import { TextEncoder } from 'node:util';
 import { director, Director } from '../../cocos/game/director';
 import { SphereLight } from '../../cocos/3d/lights/sphere-light-component';
 import { SpotLight } from '../../cocos/3d/lights/spot-light-component';
+import assetManager from '../../cocos/asset/asset-manager/asset-manager';
 import JsonAsset from '../../cocos/asset/assets/json-asset';
 import { BufferAsset } from '../../cocos/asset/assets/buffer-asset';
 import { Node } from '../../cocos/scene-graph/node';
@@ -19,7 +20,9 @@ import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/c
 import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/receivers/receiver-visibility';
 import type { NeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { saveProbeModelsInCreator } from '../../cocos/gi/light-probe/neural/creator-preview';
-import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from '../../cocos/gi/light-probe/neural/model-asset';
+import * as modelAssets from '../../cocos/gi/light-probe/neural/model-asset';
+import * as binaryCodec from '../../cocos/gi/light-probe/neural/model-binary';
+import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels, serializeProbeModelsBinary } from '../../cocos/gi/light-probe/neural/model-asset';
 import type { ProbeModel, ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 import { neuralProbeModelFormat, neuralProbeSpotModelFormat } from '../../cocos/gi/light-probe/neural/worker-source';
 
@@ -205,6 +208,111 @@ async function fixture () {
     controller = state;
     return { volume, state, snapshot, sourceKeyFor, makeModel, capture, clear, apply, read, light, lightNode, cameraNode };
 }
+
+test('binary startup never requests a JSON view and old scripts can restore the exact binding', async () => {
+    const { volume, sourceKeyFor, snapshot, makeModel, apply } = await fixture();
+    const legacy = volume.modelAsset!;
+    const model = makeModel(await sourceKeyFor(snapshot));
+    const file = new BufferAsset('test-model');
+    file._uuid = 'fixture-bin';
+    file._nativeAsset = serializeProbeModelsBinary([model]);
+    volume.modelFile = file;
+    const convert = jest.spyOn(modelAssets, 'binaryProbeJSON');
+    const scenePreview = createNeuralProbeController(volume, jest.fn());
+    controller = scenePreview;
+    await scenePreview.start();
+    expect(scenePreview.state.phase).toBe('ready');
+    expect(scenePreview.state.modelSource).toBe('asset');
+    expect(scenePreview.state.trainingRuns).toBe(0);
+    expect(apply).toHaveBeenCalledTimes(1);
+
+    const view = volume.modelAsset!;
+    expect(view).toBeInstanceOf(JsonAsset);
+    expect(view.uuid).toBe(file.uuid);
+    expect(view.name).toBe(file.name);
+    expect(convert).not.toHaveBeenCalled();
+    const unpack = jest.spyOn(binaryCodec, 'decodeProbeBinary');
+    expect(view.json.models[0].placement.positions).toEqual(model.placement.positions);
+    expect(unpack).not.toHaveBeenCalled();
+    expect(view.json).toEqual(legacy.json);
+    expect(JSON.stringify(view.json)).toEqual(JSON.stringify(legacy.json));
+    expect(unpack).toHaveBeenCalledTimes(1);
+    expect(volume.modelAsset!.json).toBe(view.json);
+    expect(convert).toHaveBeenCalledTimes(1);
+
+    volume.modelAsset = null;
+    expect(volume.modelFile).toBeNull();
+    volume.modelAsset = legacy;
+    expect(volume.modelFile).toBe(legacy);
+    volume.modelAsset = view;
+    expect(volume.modelFile).toBe(file);
+    expect(volume.modelAsset).toBe(view);
+    model.weights[0] = 4;
+    file._nativeAsset = serializeProbeModelsBinary([model]);
+    expect(view.json).toEqual(serializeProbeModels([model]));
+    expect(convert).toHaveBeenCalledTimes(2);
+});
+
+test('Scene View binds the imported binary only during Save and rolls back a rejected save', async () => {
+    const { volume } = await fixture();
+    const previous = volume.modelFile;
+    const scenePreview = createNeuralProbeController(volume, jest.fn());
+    controller = scenePreview;
+    await scenePreview.start();
+    const flags = jest.requireMock('internal:constants');
+    const oldFlag = flags.EDITOR_NOT_IN_PREVIEW;
+    const scene = volume.node.scene!;
+    const facade = { modeName: 'general' };
+    const saved: NeuralProbeVolume['modelFile'][] = [];
+    let accepted = false;
+    const manager = {
+        getCurrentFacade: () => facade,
+        async saveScene () { saved.push(volume.modelFile); return accepted; },
+    };
+    const file = new BufferAsset();
+    file._uuid = 'saved-model';
+    let imported = false;
+    const request = async (_pkg: string, operation: string, url: string, content: Uint8Array) => {
+        if (url === scene.uuid) return { url: 'db://assets/test.scene' };
+        if (url === 'db://assets/NeuralProbeModels') return {};
+        if (operation === 'query-asset-info') return imported ? file : null;
+        expect(url).toMatch(/scene-view-.*\.bin$/);
+        expect(Buffer.isBuffer(content)).toBe(true);
+        file._nativeAsset = Uint8Array.from(content).buffer;
+        imported = true;
+        return file;
+    };
+    const restore = [
+        { host: globalThis, key: 'Editor', value: { Message: { request } } },
+        { host: globalThis, key: 'cce', value: { SceneFacadeManager: manager } },
+        { host: assetManager, key: 'loadAny', value: (_uuid: string, done: (err: null, asset: BufferAsset) => void) => done(null, file) },
+    ].map(({ host, key, value }) => {
+        const descriptor = Object.getOwnPropertyDescriptor(host, key);
+        Object.defineProperty(host, key, { value, configurable: true });
+        return () => descriptor ? Object.defineProperty(host, key, descriptor) : Reflect.deleteProperty(host, key);
+    });
+    try {
+        flags.EDITOR_NOT_IN_PREVIEW = true;
+        jest.spyOn(director, 'getScene').mockReturnValue(scene);
+        const preview = volume as unknown as {
+            stageEditorModelSave(controller: NeuralProbeController, models: undefined, asset: typeof previous, current: () => boolean): boolean;
+        };
+        expect(preview.stageEditorModelSave(scenePreview, undefined, previous, () => true)).toBe(true);
+        expect(imported).toBe(false);
+        expect(await manager.saveScene()).toBe(false);
+        expect(saved[0]).toBe(file);
+        expect(volume.modelFile).toBe(previous);
+        expect(volume.getModelPreviewStatus().pendingSave).toBe(true);
+        accepted = true;
+        expect(await manager.saveScene()).toBe(true);
+        expect(volume.modelFile).toBe(file);
+        expect(volume.getModelPreviewStatus().pendingSave).toBe(false);
+        expect(volume.modelAsset!.json).toMatchObject({ owner: { sceneUuid: scene.uuid, componentUuid: volume.uuid } });
+    } finally {
+        flags.EDITOR_NOT_IN_PREVIEW = oldFlag;
+        restore.forEach((f) => f());
+    }
+});
 
 test('scene save bakes the bound model positions before a different requested probe count is trained', async () => {
     const { volume } = await fixture();

@@ -25,11 +25,14 @@
 import {
     BUILD, EDITOR_NOT_IN_PREVIEW, ENABLE_PROBE_TRAINER, JSB, MINIGAME, NODEJS, PREVIEW, PROBE_INFERENCE_ONLY, RUNTIME_BASED,
 } from 'internal:constants';
-import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
+import {
+    ccclass, disallowMultiple, displayName, editable, executeInEditMode, formerlySerializedAs, menu,
+    range, serializable, tooltip, type, visible,
+} from 'cc.decorator';
 import { copySurfaceCacheBytes } from '../cache/surface/asset';
 import { Light } from '../../3d/lights/light-component';
 import { SphereLight } from '../../3d/lights/sphere-light-component';
-import assetManager from '../../asset/asset-manager/asset-manager';
+import { Asset } from '../../asset/assets/asset';
 import { BufferAsset } from '../../asset/assets/buffer-asset';
 import JsonAsset from '../../asset/assets/json-asset';
 import { CCFloat, CCInteger, Color, Enum, Vec3, cclegacy, deserializeTag, geometry, warn } from '../../core';
@@ -55,6 +58,7 @@ import type { ProbeSurfaceCacheStatistics } from './solvers/geometry-guide-clien
 import { captureProbeCalibration, getProbeLightTint, isEmittingProbeLight, isProbeLight, sampleTrainingLightPath } from './runtime/light-sources';
 import { getProbePlanarRayCount, NeuralProbeSurfaceQuality } from './receivers/local-receivers';
 import { deserializeProbeModels, readSavedProbeLayout, serializeProbeModels } from './neural/model-asset';
+import { legacyModelView, probeModelContents, restoreModelFile } from './neural/model-file';
 import { drawProbeDiagnostics, removeProbeDiagnostics } from './neural/preview-diagnostics';
 import { openProbeWorker, supportsGeometryProbeWorker } from './runtime/probe-worker';
 import type { RuntimeProbeVisibility } from '../visibility/probe-visibility';
@@ -396,7 +400,7 @@ export class NeuralProbeVolume extends Component {
 
     @serializable
     @editable
-    @visible(function showAutoTrain (this: NeuralProbeVolume) { return !this.modelAsset; })
+    @visible(function showAutoTrain (this: NeuralProbeVolume) { return !this.modelFile; })
     @displayName('i18n:ENGINE.components.probeVolume.autoTrain')
     @tooltip('i18n:ENGINE.components.probeVolume.autoTrainTip')
     public autoTrain = true;
@@ -404,7 +408,7 @@ export class NeuralProbeVolume extends Component {
     /** Automatically replace outdated saved models in a local Creator browser preview. */
     @serializable
     @editable
-    @visible(function showAutoRetrainOnEdit (this: NeuralProbeVolume) { return !!this.modelAsset; })
+    @visible(function showAutoRetrainOnEdit (this: NeuralProbeVolume) { return !!this.modelFile; })
     @displayName('i18n:ENGINE.components.probeVolume.autoRetrainOnEdit')
     @tooltip('i18n:ENGINE.components.probeVolume.autoRetrainOnEditTip')
     public autoRetrainOnEdit = false;
@@ -449,7 +453,7 @@ export class NeuralProbeVolume extends Component {
     private _editorAutoRetrain = false;
 
     @editable
-    @visible(function showEditorAutoRetrain (this: NeuralProbeVolume) { return !!this.modelAsset; })
+    @visible(function showEditorAutoRetrain (this: NeuralProbeVolume) { return !!this.modelFile; })
     @displayName('i18n:ENGINE.components.probeVolume.editorAutoRetrain')
     @tooltip('i18n:ENGINE.components.probeVolume.editorAutoRetrainTip')
     public set editorAutoRetrain (value: boolean) {
@@ -491,10 +495,18 @@ export class NeuralProbeVolume extends Component {
     /** A pre-trained model resource saved for this scene. Takes precedence over runtime training. */
     @serializable
     @editable
-    @type(JsonAsset)
+    @formerlySerializedAs('modelAsset')
+    @type(Asset)
     @displayName('i18n:ENGINE.components.probeVolume.model')
     @tooltip('i18n:ENGINE.components.probeVolume.modelTip')
-    public modelAsset: JsonAsset | null = null;
+    public modelFile: JsonAsset | BufferAsset | null = null;
+
+    /**
+     * Compatibility for scripts that read or temporarily replace a JsonAsset.
+     * For binary files, .json is a lazy snapshot. Bind a new JsonAsset to replace the model.
+     */
+    public get modelAsset (): JsonAsset | null { return legacyModelView(this.modelFile); }
+    public set modelAsset (value: JsonAsset | null) { this.modelFile = restoreModelFile(value); }
 
     @serializable
     private _probeVisibilityAsset: JsonAsset | null = null;
@@ -525,7 +537,7 @@ export class NeuralProbeVolume extends Component {
     private _runtimeProbeField: RuntimeProbeFieldBinding | null = null;
     private _diagnosticsEntry: HTMLElement | null = null;
     private _nextDiagnosticsUpdate = 0;
-    private _editorPreviewAsset: JsonAsset | null = null;
+    private _editorPreviewAsset: NeuralProbeVolume['modelFile'] = null;
     private _editorPreviewModel: unknown = null;
     private _editorPreviewSettings = '';
     private _nextEditorPreviewUpdate = 0;
@@ -735,10 +747,10 @@ export class NeuralProbeVolume extends Component {
         const controller = this.getController();
         const settings = this.getEditorPlacementRevision();
         const revision = this.getEditorInputRevision(root, settings);
-        const asset = this.modelAsset;
+        const asset = this.modelFile;
         const previousModels = controller.state.models;
         this._editorPreviewAsset = asset;
-        this._editorPreviewModel = asset?.json ?? null;
+        this._editorPreviewModel = probeModelContents(asset);
         this._editorPreviewSettings = settings;
         this._editorTrainingRoot = root;
         this._editorTrainingRevision = revision;
@@ -748,7 +760,7 @@ export class NeuralProbeVolume extends Component {
         this.editorPreview = 1;
 
         const current = (): boolean => this._controller === controller && this.editorPreview === 1
-            && this.enabledInHierarchy && this.node.scene === scene && (this.sourceRoot ?? scene) === root && this.modelAsset === asset;
+            && this.enabledInHierarchy && this.node.scene === scene && (this.sourceRoot ?? scene) === root && this.modelFile === asset;
         const confirm = (): boolean => current() && this.getEditorInputRevision(root) === revision;
         return controller.refreshEditorTraining(current, confirm, true)
             .then(() => this.stageEditorModelSave(controller, previousModels, asset, confirm));
@@ -820,18 +832,18 @@ export class NeuralProbeVolume extends Component {
             const layout = collectProbeSurfaceCacheSites(scene, min, max);
             const layoutRevision = JSON.stringify(layout);
             const materialRevision = this.getEditorInputRevision(root);
-            const modelAsset = this.modelAsset;
-            const modelContents = modelAsset?.json;
+            const modelFile = this.modelFile;
+            const modelContents = probeModelContents(modelFile);
             const fineRayCount = getProbePlanarRayCount(this.surfaceLightingQuality);
             const active = (): boolean => this.isValid && this.enabledInHierarchy && this.node.scene === scene
-                && (this.sourceRoot ?? scene) === root && this.modelAsset === modelAsset && this.modelAsset?.json === modelContents;
+                && (this.sourceRoot ?? scene) === root && this.modelFile === modelFile && probeModelContents(modelFile) === modelContents;
             const current = (): boolean => active() && this.getEditorInputRevision(root) === materialRevision
                 && getProbePlanarRayCount(this.surfaceLightingQuality) === fineRayCount
                 && JSON.stringify(collectProbeSurfaceCacheSites(scene, min, max)) === layoutRevision;
             const { snapshot, diagnostics } = await this.captureScene(() => !active());
             if (!active() || !diagnostics.sourceTriangles) throw new Error('Surface Cache requires captured static geometry.');
             let points: readonly ProbePoint[] = [];
-            if (modelAsset) {
+            if (modelFile) {
                 try {
                     points = readSavedProbeLayout(modelContents, this.getProbePlacement(), this.getLightDomain());
                 } catch {
@@ -944,11 +956,12 @@ export class NeuralProbeVolume extends Component {
     public checkModelAssetInEditor (subtle?: SubtleCrypto): Promise<'none' | 'current' | 'stale' | 'unverified' | 'unavailable'> {
         if (!EDITOR_NOT_IN_PREVIEW) return Promise.resolve('none');
         return (async () => {
-            if (!this.modelAsset) return 'none';
+            if (!this.modelFile) return 'none';
             if (this.editorPreview) return 'unavailable';
             let models: Map<ProbeLightKind, ProbeModel>;
             try {
-                models = deserializeProbeModels(this.modelAsset.json, this.getProbePlacement(), this.getLightDomain(), this.maximumBounces);
+                const contents = probeModelContents(this.modelFile);
+                models = deserializeProbeModels(contents, this.getProbePlacement(), this.getLightDomain(), this.maximumBounces);
             } catch {
                 return 'stale';
             }
@@ -1026,7 +1039,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private scheduleModelLoad (): void {
-        if ((!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && (this.modelAsset || (!JSB && this.autoTrain))) {
+        if ((!EDITOR_NOT_IN_PREVIEW || cclegacy.GAME_VIEW) && (this.modelFile || (!JSB && this.autoTrain))) {
             director.once(Director.EVENT_AFTER_DRAW, this.startModelLoad, this);
         }
     }
@@ -1040,7 +1053,7 @@ export class NeuralProbeVolume extends Component {
 
     private getEditorTrainingRoot (): Node | null {
         if (!EDITOR_NOT_IN_PREVIEW || !this.editorAutoRetrain || !this.editorPreview || !this.enabledInHierarchy
-            || !this.modelAsset || !isEditorSceneView()) return null;
+            || !this.modelFile || !isEditorSceneView()) return null;
         const scene = this.node.scene;
         const root = this.sourceRoot ?? scene;
         return root && root.scene === scene ? root : null;
@@ -1121,7 +1134,7 @@ export class NeuralProbeVolume extends Component {
                     && this.getEditorTrainingRoot() === root && this._editorTrainingRevision === revision;
                 const confirm = (): boolean => current() && this.getEditorInputRevision(root) === revision;
                 const previousModels = controller.state.models;
-                const previousAsset = this.modelAsset;
+                const previousAsset = this.modelFile;
                 controller.refreshEditorTraining(current, confirm).then(() => {
                     this.stageEditorModelSave(controller, previousModels, previousAsset, confirm);
                 }).catch(warn);
@@ -1134,7 +1147,7 @@ export class NeuralProbeVolume extends Component {
     private stageEditorModelSave (
         controller: NeuralProbeController,
         previous: readonly ProbeModel[] | undefined,
-        asset: JsonAsset | null,
+        asset: NeuralProbeVolume['modelFile'],
         current: () => boolean,
     ): boolean {
         if (!EDITOR_NOT_IN_PREVIEW) return false;
@@ -1146,7 +1159,7 @@ export class NeuralProbeVolume extends Component {
             scene,
             prepare: async (): Promise<SceneViewProbeBinding | null> => {
                 const binding = await this.prepareEditorModelBinding(models, () => controller.state.models === models
-                    && this.modelAsset === asset && current());
+                    && this.modelFile === asset && current());
                 if (!binding) return null;
                 return {
                     current: binding.current,
@@ -1186,30 +1199,23 @@ export class NeuralProbeVolume extends Component {
             if (!sceneUuid || !current()) return null;
             const sceneAsset = await Editor.Message.request('asset-db', 'query-asset-info', sceneUuid);
             if (typeof sceneAsset?.url !== 'string' || !sceneAsset.url.endsWith('.scene') || !current()) return null;
-            const imported = await importSceneViewProbeAsset({ sceneUuid, componentUuid: this.uuid }, models, current);
-            if (!imported || !current()) return null;
-            const asset = await new Promise<JsonAsset>((resolve, reject) => {
-                assetManager.loadAny<JsonAsset>(imported.uuid, (error, value) => {
-                    if (error || !(value instanceof JsonAsset)) reject(error ?? new Error('Creator did not import a probe JsonAsset.'));
-                    else resolve(value);
-                });
-            });
-            if (!current()) return null;
+            const asset = await importSceneViewProbeAsset({ sceneUuid, componentUuid: this.uuid }, models, current);
+            if (!asset || !current()) return null;
 
-            const apply = (value: JsonAsset | null): void => {
-                this.modelAsset = value;
+            const apply = (value: NeuralProbeVolume['modelFile']): void => {
+                this.modelFile = value;
                 // Binding or rolling back the asset must not rebuild the viewport's active field.
                 this._editorPreviewAsset = value;
-                this._editorPreviewModel = value?.json ?? null;
+                this._editorPreviewModel = probeModelContents(value);
                 this.repaintSceneView();
             };
             return {
                 current,
                 bind: (): (() => void) => {
-                    const previous = this.modelAsset;
+                    const previous = this.modelFile;
                     apply(asset);
                     return (): void => {
-                        if (this.modelAsset === asset) apply(previous);
+                        if (this.modelFile === asset) apply(previous);
                     };
                 },
             };
@@ -1263,8 +1269,8 @@ export class NeuralProbeVolume extends Component {
             return;
         }
         this._nextEditorPreviewUpdate = now + editorPreviewIntervalMs;
-        const asset = this.modelAsset;
-        const model = asset?.json ?? null;
+        const asset = this.modelFile;
+        const model = probeModelContents(asset);
         if (!model && !this._editorPreviewModel && !this._controller) return;
         const settings = this.getEditorPlacementRevision();
         const field = this._runtimeProbeField;
@@ -1327,7 +1333,7 @@ export class NeuralProbeVolume extends Component {
         if (!EDITOR_NOT_IN_PREVIEW) return [];
         const installed = this.runtimeProbeData;
         if (installed) return installed.probes.map(({ position }) => position);
-        const model = this.modelAsset?.json;
+        const model = probeModelContents(this.modelFile);
         const settings = this.getEditorPlacementRevision();
         if (model === this._probeGizmoModel && settings === this._probeGizmoSettings) return this._probeGizmoPositions;
         this._probeGizmoModel = model;
@@ -1378,11 +1384,11 @@ export class NeuralProbeVolume extends Component {
 
     private startModelLoad (): void {
         try {
-            if (!ENABLE_PROBE_TRAINER && !this.modelAsset) {
+            if (!ENABLE_PROBE_TRAINER && !this.modelFile) {
                 warn('[NeuralProbe] Bind a trained model asset or enable neural-probe-training.');
                 return;
             }
-            if (PROBE_INFERENCE_ONLY && this.modelAsset && this.geometryGuidedIndirect) {
+            if (PROBE_INFERENCE_ONLY && this.modelFile && this.geometryGuidedIndirect) {
                 warn('[NeuralProbe] This inference-only build cannot use geometry guidance. '
                     + `Using the bound model with probe occlusion ${this.modelProbeOcclusion ? 'enabled' : 'disabled'}.`);
             }

@@ -217,7 +217,7 @@ exports.update = function(dump) {
     this.editorAutoRetrain = autoRetrain?.values ? autoRetrain.values.some(Boolean) : autoRetrain?.value === true;
     const uuid = dump?.value?.uuid;
     const selected = uuid?.values ? (uuid.values.length === 1 ? uuid.values[0] : null) : uuid?.value;
-    const assetValue = dump?.value?.modelAsset?.value;
+    const assetValue = dump?.value?.modelFile?.value ?? dump?.value?.modelAsset?.value;
     const assetUuid = typeof assetValue === 'string' ? assetValue : assetValue?.uuid;
     if (this.modelComponentUuid !== selected || this.modelAssetUuid !== assetUuid) {
         this.actionStatus = null;

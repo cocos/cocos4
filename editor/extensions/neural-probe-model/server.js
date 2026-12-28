@@ -3,6 +3,7 @@
 const { createHash, randomBytes, timingSafeEqual } = require('crypto');
 const { promises: fs } = require('fs');
 const { isAbsolute, relative, resolve, sep } = require('path');
+const { encodeProbeBinary } = require('./model-binary');
 const { matchesVolume, validateModel } = require('./validation');
 
 const extensionName = 'neural-probe-model';
@@ -133,17 +134,18 @@ function fingerprint(content) {
     return createHash('sha256').update(content).digest('hex');
 }
 
-async function storeModel(receiver, model) {
+async function storeModel(receiver, model, binary) {
     const folderPath = await resolveFolder();
     const owner = { sceneUuid: receiver.sceneUuid, componentUuid: receiver.componentUuid };
-    const content = JSON.stringify({ format: model.format, models: model.models, owner });
+    const data = { format: model.format, models: model.models, owner };
+    const content = binary ? Buffer.from(encodeProbeBinary(data)) : JSON.stringify(data);
     const name = fingerprint(JSON.stringify(owner)).slice(0, 32);
     const suffix = fingerprint(content).slice(0, 24);
 
-    const newUrl = `${folder}/${name}-${suffix}.json`;
+    const newUrl = `${folder}/${name}-${suffix}.${binary ? 'bin' : 'json'}`;
 
     // Keep an identical legacy asset when present. New content never overwrites a bound model.
-    for (const url of [`${folder}/${name}.json`, newUrl]) {
+    for (const url of binary ? [newUrl] : [`${folder}/${name}.json`, newUrl]) {
         const info = await Editor.Message.request('asset-db', 'query-asset-info', url);
         if (!info) {
             if (url === newUrl) {
@@ -156,7 +158,7 @@ async function storeModel(receiver, model) {
 
         const path = await Editor.Message.request('asset-db', 'query-path', url);
         const physicalPath = path && await fs.realpath(path);
-        if (physicalPath && isChild(physicalPath, folderPath) && await fs.readFile(physicalPath, 'utf8') === content) {
+        if (physicalPath && isChild(physicalPath, folderPath) && (await fs.readFile(physicalPath)).equals(Buffer.from(content))) {
             return { uuid: info.uuid, url };
         }
     }
@@ -177,7 +179,7 @@ async function saveModel(receiver, model) {
 
     await requireCleanScene();
     await verifySourceKeys(receiver, model);
-    const asset = await storeModel(receiver, model);
+    const asset = await storeModel(receiver, model, initial.supportsBinary);
     const target = await inspectVolume(receiver);
     if (target.boundUuid !== initial.boundUuid || !matchesVolume(model, target)) {
         throw new RequestError(409, 'The volume was edited while the preview was saving.');
@@ -189,13 +191,13 @@ async function saveModel(receiver, model) {
     const undoId = await Editor.Message.request('scene', 'begin-recording', receiver.nodeUuid);
     try {
         const current = await inspectVolume(receiver);
-        if (current.boundUuid !== initial.boundUuid || !matchesVolume(model, current)) {
+        if (current.supportsBinary !== initial.supportsBinary || current.boundUuid !== initial.boundUuid || !matchesVolume(model, current)) {
             throw new RequestError(409, 'The volume was edited while the preview was saving.');
         }
         const updated = await Editor.Message.request('scene', 'set-property', {
             uuid: receiver.nodeUuid,
-            path: `__comps__.${current.index}.modelAsset`,
-            dump: { type: 'cc.JsonAsset', value: { uuid: asset.uuid } },
+            path: `__comps__.${current.index}.${current.supportsBinary ? 'modelFile' : 'modelAsset'}`,
+            dump: { type: current.supportsBinary ? 'cc.BufferAsset' : 'cc.JsonAsset', value: { uuid: asset.uuid } },
             record: false,
         });
         if (updated === false || (await inspectVolume(receiver)).boundUuid !== asset.uuid) {

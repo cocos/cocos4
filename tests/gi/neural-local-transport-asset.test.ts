@@ -9,7 +9,10 @@ import { createCPUProbeInference } from '../../cocos/gi/light-probe/neural/cpu-i
 import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
 import { createProbeInference } from '../../cocos/gi/light-probe/neural/inference';
 import { localStride, localTransportFormat, predictLocalTransport } from '../../cocos/gi/light-probe/neural/local-transport';
-import { deserializeProbeModels, serializeProbeModels } from '../../cocos/gi/light-probe/neural/model-asset';
+import { decodeProbeBinary, encodeProbeBinary } from '../../cocos/gi/light-probe/neural/model-binary';
+import {
+    binaryProbeJSON, deserializeProbeModels, readSavedProbeLayout, readTrainingSourceKeys, serializeProbeModels, serializeProbeModelsBinary,
+} from '../../cocos/gi/light-probe/neural/model-asset';
 import { encodeProbeFloats } from '../../cocos/gi/light-probe/neural/model-float-storage';
 import * as worker from '../../cocos/gi/light-probe/runtime/probe-worker';
 import type { ProbeBounds, ProbeModel, ProbePoint } from '../../cocos/gi/light-probe/runtime/types';
@@ -260,4 +263,68 @@ test('saved transport requires matching bounce order and treats legacy models as
     const updated = serializeProbeModels([model]);
     expect(deserializeProbeModels(updated, placement, domain, 4).get('omni')!.training.bounces).toBe(4);
     expect(() => deserializeProbeModels(updated, placement, domain, 3)).toThrow(/bounce count/);
+});
+
+test('binary weights round-trip shared transport, distinct gains, signed zeros and the uncompressed fallback', () => {
+    const models = [localModel(), localModel('spot')];
+    for (const model of models) {
+        const original = model.weights;
+        const rows = 129;
+        model.weights = new Float32Array(rows * localStride);
+        model.layers[1] = rows;
+        model.sourceKey = '1c'.repeat(32);
+        for (let i = 0; i < rows; ++i) {
+            const start = i * localStride;
+            model.weights.set(original.subarray(0, localStride), start);
+            model.weights[start + 1] = i / 1024;
+            model.weights[start + 2] = i === 3 ? -0 : 0;
+            model.weights[start + 3] = i === 55 ? 1e-40 : 0;
+            if (model.lightKind === 'spot') model.weights[start + 15] = i % 3;
+        }
+        model.validation[0].expected = predictLocalTransport(model, model.validation[0].position);
+    }
+    const asset = serializeProbeModels(models);
+    const owner = { sceneUuid: '走廊', componentUuid: 'volume' };
+    const packed = serializeProbeModelsBinary(models, owner);
+    const plain = encodeProbeBinary(asset, false);
+    expect(packed.byteLength).toBeLessThan(plain.byteLength);
+    expect(binaryProbeJSON(packed)).toEqual({ ...asset, owner });
+    expect(readTrainingSourceKeys(packed)).toEqual(readTrainingSourceKeys(asset));
+    expect(readSavedProbeLayout(packed, domain, domain)).toEqual(models[0].placement.positions);
+    for (const binary of [packed, plain]) {
+        const snapshot = binary.slice(0);
+        const decoded = deserializeProbeModels(binary, placement, domain, 3);
+        for (const model of models) {
+            const restored = decoded.get(model.lightKind!)!;
+            expect(new Uint32Array(restored.weights.buffer)).toEqual(new Uint32Array(model.weights.buffer));
+            const fixture = restored.validation[0];
+            expect(predictLocalTransport(restored, fixture.position)).toEqual(fixture.expected);
+            restored.weights.fill(0);
+        }
+        expect(new Uint8Array(binary)).toEqual(new Uint8Array(snapshot));
+        expect(() => deserializeProbeModels(binary, placement, domain, 1)).toThrow(/bounce/);
+        expect(() => deserializeProbeModels(decodeProbeBinary(binary), placement, domain)).toThrow();
+    }
+});
+
+test('rejects broken binary files, layout mismatches and invalid shared gains before activation', () => {
+    const models = [localModel(), localModel('spot')];
+    const binary = serializeProbeModelsBinary(models);
+    const read = (file: ArrayBuffer) => deserializeProbeModels(file, placement, domain);
+    for (const offset of [0, 4, 8, 24, binary.byteLength - 1]) {
+        const copy = binary.slice(0);
+        new Uint8Array(copy)[offset] ^= 1;
+        expect(() => read(copy)).toThrow();
+        expect(readTrainingSourceKeys(copy)).toBeNull();
+    }
+    for (const length of [0, 12, binary.byteLength - 4, binary.byteLength - 1]) {
+        expect(() => read(binary.slice(0, length))).toThrow();
+    }
+    const invalid = localModel();
+    invalid.weights[16] = 0x1000000;
+    expect(() => read(serializeProbeModelsBinary([invalid]))).toThrow();
+    models[1].weights[15] = 5;
+    expect(() => read(serializeProbeModelsBinary(models))).toThrow();
+    models[1].weights[15] = NaN;
+    expect(() => serializeProbeModelsBinary(models)).toThrow();
 });

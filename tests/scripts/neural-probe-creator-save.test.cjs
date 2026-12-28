@@ -136,6 +136,15 @@ test('Scene View preview button edits the numeric property while the model check
             ['change-dump', prop.path, 1], ['confirm-dump', prop.path, 1],
             ['change-dump', prop.path, 0], ['confirm-dump', prop.path, 0],
         ]);
+        dump.value.modelAsset = { value: 'legacy-json' };
+        neuralProbeVolumeFooter.update.call(panel, dump);
+        assert.equal(panel.modelAssetUuid, 'legacy-json');
+        dump.value.modelFile = { value: { uuid: 'binary-model' } };
+        neuralProbeVolumeFooter.update.call(panel, dump);
+        assert.equal(panel.modelAssetUuid, 'binary-model');
+        dump.value.modelFile.value = 'new-json';
+        neuralProbeVolumeFooter.update.call(panel, dump);
+        assert.equal(panel.modelAssetUuid, 'new-json');
     } finally {
         completeCheck('current');
         neuralProbeVolumeFooter.close.call(panel);
@@ -169,6 +178,7 @@ test('concurrent Creator saves persist and bind each trained volume independentl
         componentUuid: `fixture-volume-${index}`,
         index,
         boundUuid: null,
+        supportsBinary: index === 0,
         bounds: lightDomain,
         lightDomain,
         probeCount: positions.length,
@@ -222,8 +232,9 @@ test('concurrent Creator saves persist and bind each trained volume independentl
                 case 'set-property': {
                     const [property] = args;
                     assert.equal(property.uuid, nodeUuid);
-                    assert.equal(property.dump.type, 'cc.JsonAsset');
-                    const volume = volumes.find(({ index }) => property.path === `__comps__.${index}.modelAsset`);
+                    const volume = volumes.find(({ index, supportsBinary }) => property.path ===
+                        `__comps__.${index}.${supportsBinary ? 'modelFile' : 'modelAsset'}`);
+                    assert.equal(property.dump.type, volume?.supportsBinary ? 'cc.BufferAsset' : 'cc.JsonAsset');
                     assert.ok(volume, 'the save must bind a specific component on the shared node');
                     volume.boundUuid = property.dump.value.uuid;
                     dirty = true;
@@ -262,11 +273,22 @@ test('concurrent Creator saves persist and bind each trained volume independentl
     assert.notEqual(responses[0].url, responses[1].url);
     assert.deepEqual(snapshots, [[responses[0].uuid, null], responses.map(({ uuid }) => uuid)]);
     for (const [index, response] of responses.entries()) {
-        const saved = JSON.parse(await fs.readFile(assetPath(response.url), 'utf8'));
-        assert.deepEqual(saved, { ...requests[index].model, owner: { sceneUuid, componentUuid: volumes[index].componentUuid } });
+        const owner = { sceneUuid, componentUuid: volumes[index].componentUuid };
+        const file = await fs.readFile(assetPath(response.url));
+        if (volumes[index].supportsBinary) {
+            assert.match(response.url, /\.bin$/);
+            const { decodeProbeBinary } = require(path.join(extension, 'model-binary'));
+            const saved = decodeProbeBinary(file.buffer.slice(file.byteOffset, file.byteOffset + file.byteLength));
+            assert.equal(validateModelStructure(saved, { binary: true }), true);
+            assert.deepEqual(saved.owner, owner);
+            assert.deepEqual([...saved.models[0].weights], requests[index].model.models[0].weights);
+        } else {
+            assert.match(response.url, /\.json$/);
+            assert.deepEqual(JSON.parse(file), { ...requests[index].model, owner });
+        }
     }
 
-    const before = await fs.readFile(assetPath(responses[0].url), 'utf8');
+    const before = await fs.readFile(assetPath(responses[0].url));
     const update = modelAsset(3);
     update.models[0].sourceKey = sourceKey;
     remainingMatchingKeyChecks = 0;
@@ -279,7 +301,7 @@ test('concurrent Creator saves persist and bind each trained volume independentl
     assert.equal(beforeBind.statusCode, 409);
     assert.equal(assets.size, 4, 'the staged result may remain available without changing the existing binding');
     assert.equal(volumes[0].boundUuid, responses[0].uuid);
-    assert.equal(await fs.readFile(assetPath(responses[0].url), 'utf8'), before);
+    assert.deepEqual(await fs.readFile(assetPath(responses[0].url)), before);
 });
 
 test('runtime probes are opt-in for builds and include the baked probe feature unit', async () => {
@@ -384,6 +406,85 @@ test('Creator skips model preflight in baked-only builds', async (t) => {
         await onBeforeBuild({ includeModules: ['3d', ...selected] });
         assert.deepEqual(requests, [['engine', 'query-info'], ['asset-db', 'query-assets']]);
     }
+});
+
+function preflightBinaryFixture() {
+    const asset = modelAsset(1);
+    asset.format = 'cocos-neural-probe-models-v2';
+    const model = asset.models[0];
+    model.sourceKey = sourceKey;
+    model.weights = Float32Array.from(model.weights);
+    model.validation[0].expected = Float32Array.from(model.validation[0].expected);
+    return asset;
+}
+
+test('build validation only accepts decoded Float32 arrays for binary v2 assets', () => {
+    const asset = preflightBinaryFixture();
+    const model = asset.models[0];
+    const check = () => validateModelStructure(asset, { binary: true });
+    assert.ok(check());
+    assert.equal(validateModelStructure(asset), false);
+    assert.equal(validateModelStructure(modelAsset(1), { binary: true }), false);
+    model.weights[0] = Infinity;
+    assert.equal(check(), false);
+    model.weights[0] = 1;
+    const sample = model.validation[0];
+    sample.expected[0] = NaN;
+    assert.equal(check(), false);
+    sample.expected[0] = 0;
+    sample.expected = new Uint32Array(sample.expected.buffer);
+    assert.equal(check(), false);
+    sample.expected = new Float32Array(sample.expected.buffer);
+    model.weights = model.weights.subarray(1);
+    assert.equal(check(), false);
+});
+
+test('build preflight checks binary and JSON modelFile bindings and continues after a damaged binary', async (t) => {
+    const { encodeProbeBinary } = require('../../editor/extensions/neural-probe-model/model-binary');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-binary-'));
+    t.after(() => fs.rm(root, { force: true, recursive: true }));
+    const scene = { file: path.join(root, 'test.scene') };
+    const volume = (id, file) => ({
+        __type__: 'cc.NeuralProbeVolume', _id: id, probeCount: positions.length,
+        modelFile: file ? { __uuid__: file } : null,
+        modelAsset: { __uuid__: 'legacy.json' },
+    });
+    const bytes = Buffer.from(encodeProbeBinary(preflightBinaryFixture()));
+    const invalid = preflightBinaryFixture();
+    invalid.models[0].weights = invalid.models[0].weights.subarray(1);
+    await Promise.all([
+        fs.writeFile(scene.file, JSON.stringify([
+            volume('broken', 'damaged.bin'),
+            volume('wrong-layout', 'invalid.bin'),
+            volume('both', 'model.bin'),
+            { ...volume('mismatch', 'model.bin'), maximumBounces: 1 },
+            volume('rebound', 'rebound.json'),
+            volume('legacy', null),
+        ])),
+        fs.writeFile(path.join(root, 'damaged.bin'), bytes.subarray(0, 4)),
+        fs.writeFile(path.join(root, 'invalid.bin'), Buffer.from(encodeProbeBinary(invalid))),
+        fs.writeFile(path.join(root, 'model.bin'), bytes),
+        fs.writeFile(path.join(root, 'rebound.json'), JSON.stringify(modelAsset(1))),
+        fs.writeFile(path.join(root, 'legacy.json'), JSON.stringify(modelAsset(1))),
+    ]);
+    const resolved = [];
+    const report = await runNeuralProbeBuildPreflight({
+        enginePath: path.resolve(__dirname, '../..'),
+        getScenes: async () => [scene],
+        resolveModelAsset: async (id) => {
+            resolved.push(id);
+            return { file: path.join(root, id) };
+        },
+        getAuthoritativeSourceKeys: () => [['omni', changedSourceKey]],
+    });
+    assert.deepEqual(resolved, ['damaged.bin', 'invalid.bin', 'model.bin', 'model.bin', 'rebound.json', 'legacy.json']);
+    assert.equal(report.status, 'partial');
+    assert.equal(report.checkedVolumes, 6);
+    assert.equal(report.unverifiedFingerprints, 2);
+    assert.deepEqual(report.warnings.map(({ componentUuid, code }) => [componentUuid, code]), [
+        ['broken', 'model-unavailable'], ['wrong-layout', 'invalid-model'],
+        ['both', 'stale-model'], ['mismatch', 'bounce-count-mismatch'],
+    ]);
 });
 
 test('build preflight checks saved model references and distinguishes authoritative fingerprints', async (t) => {
@@ -605,9 +706,12 @@ test('probe inspector keeps only bounds and intensity on the first screen and hi
             assert.deepEqual($.sources.keys, ['lights']);
             assert.deepEqual($.advanced.keys, ['priority', 'editorPreview', 'surfaceCacheAsset', 'futureOption']);
             if (!geometry) {
+                value.modelFile = { visible: true };
                 value.modelProbeOcclusion.visible = false;
                 value.surfaceLightingQuality = value.geometryPointShadows = { visible: true };
                 panel.update.call({ $ }, { type, value });
+                assert.deepEqual($.training.keys, ['modelFile']);
+                assert.deepEqual($.advanced.keys, ['priority', 'editorPreview', 'surfaceCacheAsset', 'futureOption']);
                 assert.deepEqual($.probes.keys, ['showProbePositions', 'probeCount', 'surfaceLightingQuality', 'geometryPointShadows']);
             }
             value.boundsCenter.visible = false;
@@ -630,4 +734,26 @@ test('probe inspector group names, property labels and hints have both Chinese a
     for (const [label, group, key] of keys) {
         for (const copy of translations) assert.ok(copy[group]?.[key], label);
     }
+});
+
+test('the offline packer accepts legacy JSON and never overwrites existing assets', async (t) => {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'probe-packing-'));
+    t.after(() => fs.rm(directory, { recursive: true, force: true }));
+    const script = path.resolve(__dirname, '../../scripts/pack-neural-probe-model.cjs');
+    const source = path.join(directory, 'trained.json');
+    const target = path.join(directory, 'trained.bin');
+    const json = JSON.stringify(modelAsset(2));
+    await fs.writeFile(source, json);
+    const pack = () => execFileSync(process.execPath, [script, source], { stdio: 'pipe' });
+    pack();
+    const bytes = await fs.readFile(target);
+    const { decodeProbeBinary } = require('../../editor/extensions/neural-probe-model/model-binary');
+    const decoded = decodeProbeBinary(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    assert.equal(validateModelStructure(decoded, { binary: true }), true);
+    assert.deepEqual([...decoded.models[0].weights], modelAsset(2).models[0].weights);
+    assert.equal(await fs.readFile(source, 'utf8'), json);
+    assert.throws(pack, /EEXIST/);
+    await fs.writeFile(source, '{}');
+    assert.throws(pack, /Invalid neural probe/);
+    assert.deepEqual(await fs.readFile(target), bytes);
 });

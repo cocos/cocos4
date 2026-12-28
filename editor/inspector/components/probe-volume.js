@@ -5,7 +5,7 @@ const rangeFields = ['boundsCenter', 'boundsSize'];
 const rangeLimits = ['minPosition', 'maxPosition'];
 const lightingFields = ['indirectIntensity'];
 const sections = {
-    training: ['modelAsset', 'trainingQuality', 'maxTrainingPoses', 'editorAutoRetrain', 'autoRetrainOnEdit', 'autoTrain'],
+    training: ['modelFile', 'modelAsset', 'trainingQuality', 'maxTrainingPoses', 'editorAutoRetrain', 'autoRetrainOnEdit', 'autoTrain'],
     probes: ['showProbePositions', 'probeCount', 'layoutPositions', 'geometryQuality', 'dynamicIndirectLighting',
              'modelProbeOcclusion', 'surfaceLightingQuality', 'geometryPointShadows'],
     sources: ['sourceRoot', 'lights', 'light', 'lightIndirectScales',
@@ -55,7 +55,7 @@ exports.$ = {
 
 function renderFields(container, values, names) {
     // Use Creator's original property dumps so mode-dependent visibility, undo and multi-edit keep working.
-    const visible = names.filter((name) => values[name]?.visible);
+    const visible = names.filter((name) => values[name]?.visible && (name !== 'modelAsset' || !values.modelFile?.visible));
     const value = Object.fromEntries(visible.map((name) => [name, values[name]]));
     updateCustomPropElements(container, [], { value }, (element, prop) => element.render(prop.dump));
     return visible.length;

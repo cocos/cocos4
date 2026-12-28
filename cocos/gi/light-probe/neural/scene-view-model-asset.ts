@@ -29,7 +29,7 @@ import { warn } from '../../../core';
 import { director } from '../../../game/director';
 import type { Scene } from '../../../scene-graph/scene';
 import type { ProbeModelEditorReference } from './creator-preview';
-import { serializeProbeModels } from './model-asset';
+import { serializeProbeModelsBinary } from './model-asset';
 import type { ProbeModel } from './types';
 
 const folder = 'db://assets/NeuralProbeModels';
@@ -147,13 +147,7 @@ export function deferSceneViewProbeSurfaceCacheSave (options: SceneViewProbeSurf
             const imported = await importSceneViewProbeSurfaceCache({ sceneUuid, componentUuid }, prepared.cache, current);
             if (!imported || !current()) return null;
 
-            const asset = await new Promise<BufferAsset>((resolve, reject) => {
-                assetManager.loadAny<BufferAsset>(imported.uuid, (error, value) => {
-                    if (error || !(value instanceof BufferAsset) || !value.validate() || !sameBytes(value.buffer(), prepared.cache)) {
-                        reject(error ?? new Error('Creator did not import the expected Surface Cache bytes.'));
-                    } else resolve(value);
-                });
-            });
+            const asset = await loadProbeBuffer(imported.uuid, prepared.cache);
             if (!current()) return null;
             return {
                 current,
@@ -163,6 +157,16 @@ export function deferSceneViewProbeSurfaceCacheSave (options: SceneViewProbeSurf
                 },
             };
         },
+    });
+}
+
+function loadProbeBuffer (uuid: string, expected: ArrayBuffer): Promise<BufferAsset> {
+    return new Promise<BufferAsset>((resolve, reject) => {
+        assetManager.loadAny<BufferAsset>(uuid, (error, value) => {
+            if (error || !(value instanceof BufferAsset) || !value.validate() || !sameBytes(value.buffer(), expected)) {
+                reject(error ?? new Error('Creator did not import the expected probe asset bytes.'));
+            } else resolve(value);
+        });
     });
 }
 
@@ -192,9 +196,13 @@ export async function importSceneViewProbeAsset (
     owner: SceneViewProbeAssetOwner,
     models: readonly ProbeModel[],
     current: () => boolean,
-): Promise<ProbeModelEditorReference | null> {
+): Promise<BufferAsset | null> {
     if (!EDITOR_NOT_IN_PREVIEW || !current()) return null;
-    return importNeuralAsset('scene-view', JSON.stringify({ ...serializeProbeModels(models), owner }), current);
+    const bytes = serializeProbeModelsBinary(models, owner);
+    const imported = await importNeuralAsset('scene-view', bytes, current);
+    if (!imported || !current()) return null;
+    const asset = await loadProbeBuffer(imported.uuid, bytes);
+    return current() ? asset : null;
 }
 
 export async function importSceneViewProbeSurfaceCache (
@@ -207,14 +215,14 @@ export async function importSceneViewProbeSurfaceCache (
     return importNeuralAsset(name, cache, current);
 }
 
-async function importNeuralAsset (name: string, content: string | ArrayBuffer, current: () => boolean): Promise<ProbeModelEditorReference | null> {
+async function importNeuralAsset (name: string, content: ArrayBuffer, current: () => boolean): Promise<ProbeModelEditorReference | null> {
     if (!EDITOR_NOT_IN_PREVIEW || !current()) return null;
-    const binary = typeof content !== 'string';
     const subtle = getSceneViewSubtleCrypto();
-    const bytes = subtle ? new Uint8Array(await subtle.digest('SHA-256', binary ? content : new TextEncoder().encode(content))) : null;
+    // Node's Web Crypto accepts views from the scene's JS realm even when it rejects its ArrayBuffer.
+    const bytes = subtle ? new Uint8Array(await subtle.digest('SHA-256', new Uint8Array(content))) : null;
     const key = bytes ? Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
-    const url = `${folder}/${name}-${key}.${binary ? 'bin' : 'json'}`;
+    const url = `${folder}/${name}-${key}.bin`;
     const existing = await Editor.Message.request('asset-db', 'query-asset-info', url);
     if (!current()) return null;
     if (bytes && typeof existing?.uuid === 'string') return { uuid: existing.uuid, url };
@@ -228,17 +236,14 @@ async function importNeuralAsset (name: string, content: string | ArrayBuffer, c
         }
     }
     if (!current()) return null;
-    let data: string | Uint8Array;
-    if (binary) {
-        // Creator's public AssetDB API takes a Node Buffer for binary asset contents.
-        const host = globalThis as typeof globalThis & {
-            Buffer?: CreatorBufferFactory;
-            require?: (module: string) => { Buffer?: CreatorBufferFactory };
-        };
-        const ctor = host.Buffer ?? host.require?.('node:buffer')?.Buffer;
-        if (!ctor) throw new Error('Creator Scene View cannot write a binary Surface Cache asset.');
-        data = ctor.from(content);
-    } else data = content;
+    // Creator's public AssetDB API takes a Node Buffer for binary asset contents.
+    const host = globalThis as typeof globalThis & {
+        Buffer?: CreatorBufferFactory;
+        require?: (module: string) => { Buffer?: CreatorBufferFactory };
+    };
+    const ctor = host.Buffer ?? host.require?.('node:buffer')?.Buffer;
+    if (!ctor) throw new Error('Creator Scene View cannot write a binary probe asset.');
+    const data = ctor.from(content);
     const asset = await Editor.Message.request('asset-db', 'create-asset', url, data, { overwrite: false, rename: false });
     if (typeof asset?.uuid !== 'string') throw new Error('Creator could not import the probe asset.');
     return { uuid: asset.uuid, url };

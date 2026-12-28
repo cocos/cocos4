@@ -1,7 +1,7 @@
 'use strict';
 
 const { promises: fs } = require('fs');
-const { isAbsolute, join } = require('path');
+const { extname, isAbsolute, join } = require('path');
 const { validateModelStructure } = require('./validation');
 
 const fileLimit = 16 * 1024 * 1024;
@@ -10,7 +10,7 @@ const volumeLimit = 64;
 const defaultTimeout = 1000;
 const digestPattern = /^[a-f0-9]{64}$/;
 
-async function readJson(file, signal) {
+async function readAsset(file, signal, binary = false) {
     if (typeof file !== 'string' || !isAbsolute(file)) {
         throw new Error('No absolute source file was supplied.');
     }
@@ -18,11 +18,15 @@ async function readJson(file, signal) {
     if (!info.isFile() || info.size > fileLimit) {
         throw new Error('The saved asset exceeds the preflight file limit or is not a file.');
     }
-    return JSON.parse(await fs.readFile(file, { encoding: 'utf8', signal }));
+    if (!binary) return JSON.parse(await fs.readFile(file, { encoding: 'utf8', signal }));
+    const bytes = await fs.readFile(file, { signal });
+    const data = bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    return require('./model-binary').decodeProbeBinary(data);
 }
 
 async function supportsNeuralProbes(enginePath, signal) {
-    const manifest = await readJson(join(enginePath, 'package.json'), signal);
+    const manifest = await readAsset(join(enginePath, 'package.json'), signal);
     if (!/^4\.\d+\.\d+(?:[-+]|$)/.test(manifest?.version)) { return false; }
     try {
         const info = await fs.stat(join(enginePath, 'cocos', 'gi', 'light-probe', 'neural-probe-volume.ts'));
@@ -91,7 +95,7 @@ async function runNeuralProbeBuildPreflight(context = {}) {
             const label = scene?.url ?? scene?.uuid ?? 'Unknown scene';
             let records;
             try {
-                records = await readJson(scene?.file, signal);
+                records = await readAsset(scene?.file, signal);
                 if (!Array.isArray(records)) { throw new Error('Unsupported saved scene format.'); }
             } catch (error) {
                 report.status = 'partial';
@@ -108,7 +112,7 @@ async function runNeuralProbeBuildPreflight(context = {}) {
                 }
                 ++report.checkedVolumes;
                 const node = records[volume.node?.__id__ ?? volume._node?.__id__];
-                const modelUuid = volume.modelAsset?.__uuid__;
+                const modelUuid = (volume.modelFile ?? volume.modelAsset)?.__uuid__;
                 const details = { scene: label, node: node?._name, componentUuid: volume._id, modelUuid };
                 if (typeof modelUuid !== 'string' || !modelUuid) {
                     warn('missing-model', 'No Probe Model Asset is bound.', details);
@@ -120,8 +124,9 @@ async function runNeuralProbeBuildPreflight(context = {}) {
                         warn('missing-model', 'The bound Probe Model Asset could not be resolved.', details);
                         continue;
                     }
-                    const model = await readJson(asset.file, signal);
-                    if (!validateModelStructure(model)) {
+                    const binary = extname(asset.file).toLowerCase() === '.bin';
+                    const model = await readAsset(asset.file, signal, binary);
+                    if (!validateModelStructure(model, { binary })) {
                         warn('invalid-model', 'The saved Probe Model Asset has an unsupported or invalid format.', details);
                     } else if (Number.isSafeInteger(volume.probeCount) && model.models[0].probeCount !== volume.probeCount) {
                         warn('probe-count-mismatch', 'The saved model and volume have different probe counts.', details);

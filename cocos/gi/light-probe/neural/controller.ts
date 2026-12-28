@@ -47,6 +47,7 @@ import { accumulateProbeLighting, NeuralProbeSurfaceQuality, nominalProbeSpacing
 import type { LocalReceiverLight } from '../receivers/local-receivers';
 import { localTransportFormat } from './local-transport';
 import { deserializeProbeModels, readTrainingSourceKeys } from './model-asset';
+import { probeModelContents } from './model-file';
 import { createPointShadowSolver } from '../runtime/point-shadow';
 import type { NeuralPointShadow } from '../runtime/point-shadow';
 import { ProbeBounceBlend, ProbeBounceStage } from '../runtime/probe-bounce-stage';
@@ -659,10 +660,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         automatic: boolean,
         current: () => boolean,
     ): Promise<LoadedProbeModels | null> {
-        if (!force && volume.modelAsset) {
+        if (!force && volume.modelFile) {
             change({ phase: 'asset' });
-            const asset = volume.modelAsset;
-            const savedKeys = ENABLE_PROBE_TRAINER && automatic ? readTrainingSourceKeys(asset.json) : null;
+            const asset = volume.modelFile;
+            const savedKeys = ENABLE_PROBE_TRAINER && automatic ? readTrainingSourceKeys(probeModelContents(asset)) : null;
             return trainer && savedKeys
                 ? checkForRetraining(trainer, asset, placement, kinds, savedKeys, current)
                 : readAsset(asset, placement, kinds, current, !scenePreview && PREVIEW && !JSB ? verifyPreviewAsset : null);
@@ -675,7 +676,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
 
     async function checkForRetraining (
         training: ReturnType<typeof createProbeTrainer>,
-        asset: NonNullable<NeuralProbeVolume['modelAsset']>,
+        asset: NonNullable<NeuralProbeVolume['modelFile']>,
         placement: ProbePlacement,
         kinds: ProbeLightKind[],
         savedKeys: Map<ProbeLightKind, string>,
@@ -685,13 +686,13 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         let captured: { scene: NeuralSceneCapture; keys: Map<ProbeLightKind, string> } | undefined;
         try {
             const capturedScene = await training.measureCapture(current);
-            if (!current() || volume.modelAsset !== asset) return null;
+            if (!current() || volume.modelFile !== asset) return null;
             const allKinds = Array.from(new Set([...kinds, ...Array.from(savedKeys.keys())]));
             const keys = await training.measureSourceKeys(capturedScene.snapshot, placement, allKinds, recipes, current);
-            if (!current() || volume.modelAsset !== asset) return null;
+            if (!current() || volume.modelFile !== asset) return null;
             captured = { scene: capturedScene, keys };
         } catch (error) {
-            if (!current() || volume.modelAsset !== asset) return null;
+            if (!current() || volume.modelFile !== asset) return null;
             change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
         }
         if (captured) {
@@ -705,14 +706,14 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     async function verifyPreviewAsset (
-        asset: NonNullable<NeuralProbeVolume['modelAsset']>,
+        asset: NonNullable<NeuralProbeVolume['modelFile']>,
         models: Map<ProbeLightKind, ProbeModel>,
         current: () => boolean,
     ): Promise<boolean> {
         try {
             change({ phase: 'asset-check' });
             const freshness = await volume.checkTrainingSources(models);
-            if (!current() || volume.modelAsset !== asset) return false;
+            if (!current() || volume.modelFile !== asset) return false;
             if (freshness === 'stale') {
                 discardAsset(staleModelNotice);
                 return false;
@@ -721,14 +722,14 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 change({ modelNotice: 'This model has no training fingerprint. Retrain and save to enable freshness checks.' });
             }
         } catch (error) {
-            if (!current() || volume.modelAsset !== asset) return false;
+            if (!current() || volume.modelFile !== asset) return false;
             change({ modelNotice: `Creator could not verify the saved model against the scene. ${String(error)}` });
         }
         return true;
     }
 
     async function readAsset (
-        asset: NonNullable<NeuralProbeVolume['modelAsset']>,
+        asset: NonNullable<NeuralProbeVolume['modelFile']>,
         placement: ProbePlacement,
         kinds: ProbeLightKind[],
         current: () => boolean,
@@ -736,7 +737,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     ): Promise<LoadedProbeModels | null> {
         let models: Map<ProbeLightKind, ProbeModel>;
         try {
-            models = deserializeProbeModels(asset.json, placement, volume.getLightDomain(), volume.maximumBounces);
+            models = deserializeProbeModels(probeModelContents(asset), placement, volume.getLightDomain(), volume.maximumBounces);
         } catch (error) {
             if (PREVIEW && !JSB) {
                 discardAsset('The saved model does not match this probe volume. Retrain and save the model.');
@@ -770,9 +771,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
 
     async function prepare (id: number, kinds: ProbeLightKind[], force: boolean, automatic: boolean): Promise<void> {
         const started = performance.now();
-        const asset = volume.modelAsset;
+        const asset = volume.modelFile;
         const current = (): boolean => !disposed && generation === id
-            && (!automatic || (volume.autoRetrainOnEdit && volume.modelAsset === asset));
+            && (!automatic || (volume.autoRetrainOnEdit && volume.modelFile === asset));
         const placement = volume.getProbePlacement();
         change({
             progress: 0,
@@ -792,7 +793,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             refinement: undefined,
             modelNotice: force ? state.modelNotice : undefined,
         });
-        const needsWorkerSlot = trainer && (automatic || (!scenePreview && (force || !volume.modelAsset)));
+        const needsWorkerSlot = trainer && (automatic || (!scenePreview && (force || !volume.modelFile)));
         if (needsWorkerSlot) change({ phase: 'worker-queue' });
         // Hold one slot across capture and training, so queued volumes retain no scene buffers.
         const load = (): Promise<LoadedProbeModels | null> => (current()
@@ -906,7 +907,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const field = active;
         if (!field?.geometryGuide) {
             // Restart the bound-model initialization if its first capture was still running.
-            if (!field && preparing && !editorTraining && volume.modelAsset) await start();
+            if (!field && preparing && !editorTraining && volume.modelFile) await start();
             return revision === surfaceCacheRevision && state.geometryGuidance?.status === 'ready';
         }
         const current = (): boolean => !disposed && active === field && revision === surfaceCacheRevision;
@@ -1165,10 +1166,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         cancelEditorTraining();
         const id = ++generation;
         const started = performance.now();
-        const asset = volume.modelAsset;
-        const assetJSON = asset?.json;
+        const asset = volume.modelFile;
+        const assetContents = probeModelContents(asset);
         const current = (): boolean => !disposed && generation === id
-            && volume.modelAsset === asset && asset?.json === assetJSON && isCurrent();
+            && volume.modelFile === asset && probeModelContents(asset) === assetContents && isCurrent();
         lightSources.reset();
         requestedKinds = new Set(sources().map(lightKind));
         const kinds = (['omni', 'spot', 'directional'] as const).filter((kind) => requestedKinds.has(kind));
@@ -1223,7 +1224,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     async function start (force = false): Promise<void> {
-        if (disposed || (!ENABLE_PROBE_TRAINER && force) || (scenePreview && (force || !volume.modelAsset))) return;
+        if (disposed || (!ENABLE_PROBE_TRAINER && force) || (scenePreview && (force || !volume.modelFile))) return;
         cancelEditorTraining();
         const id = ++generation;
         cancelDebounce?.();
@@ -1240,7 +1241,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const kinds = (['omni', 'spot', 'directional'] as const).filter((kind) => requestedKinds.has(kind));
         try {
             const automatic = ENABLE_PROBE_TRAINER && !scenePreview && !force && PREVIEW && !JSB
-                && !!volume.modelAsset && volume.autoRetrainOnEdit && isLocalCreatorPreview();
+                && !!volume.modelFile && volume.autoRetrainOnEdit && isLocalCreatorPreview();
             if (automatic) {
                 // Superseded edits settle their waiters without starting a capture or Worker.
                 await new Promise<void>((resolve) => {
@@ -1253,7 +1254,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     cancelDebounce = settle;
                 });
                 if (disposed || generation !== id) return;
-                if (!volume.modelAsset && !volume.autoTrain) {
+                if (!volume.modelFile && !volume.autoTrain) {
                     change({ phase: 'idle' });
                     return;
                 }
@@ -1276,8 +1277,8 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const kinds = (['omni', 'spot', 'directional'] as const).filter((kind) => requestedKinds.has(kind));
         const id = ++generation;
         const started = performance.now();
-        const asset = volume.modelAsset;
-        const current = (): boolean => !disposed && generation === id && volume.modelAsset === asset;
+        const asset = volume.modelFile;
+        const current = (): boolean => !disposed && generation === id && volume.modelFile === asset;
         preparing = true;
         change({
             phase: 'worker-queue',

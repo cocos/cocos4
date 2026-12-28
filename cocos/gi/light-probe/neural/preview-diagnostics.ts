@@ -62,10 +62,10 @@ export function drawProbeDiagnostics (volume: NeuralProbeVolume, entry: HTMLElem
     }
 
     const state = volume.runtimeState;
-    const asset = state?.modelSource === 'asset' ? (volume.modelAsset?.name || volume.modelAsset?.uuid) : state?.editorAsset?.url;
+    const asset = state?.modelSource === 'asset' ? (volume.modelFile?.name || volume.modelFile?.uuid) : state?.editorAsset?.url;
     const source = state?.modelSource === 'cache' ? 'cached training'
         : state?.modelSource === 'trained' ? 'current training' : state?.modelSource === 'asset' ? 'saved model' : '';
-    const status = state?.phase ?? (!volume.modelAsset && !volume.autoTrain ? 'inactive · no model, Auto Train off' : 'waiting');
+    const status = state?.phase ?? (!volume.modelFile && !volume.autoTrain ? 'inactive · no model, Auto Train off' : 'waiting');
     const lights = volume.getContributingLights().map((light) => {
         const { node, color: { r, g, b } } = light;
         const { x, y, z } = node.worldPosition;

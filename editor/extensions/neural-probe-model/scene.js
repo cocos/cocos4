@@ -27,7 +27,8 @@ exports.methods = {
         const { min, max } = volume.getWorldBounds();
         return {
             index: volume.node.components.indexOf(volume),
-            boundUuid: volume.modelAsset?.uuid || null,
+            supportsBinary: 'modelFile' in volume,
+            boundUuid: ('modelFile' in volume ? volume.modelFile : volume.modelAsset)?.uuid || null,
             bounds: { min: point(min), max: point(max) },
             lightDomain: volume.getLightDomain(),
             probeCount: volume.probeCount,

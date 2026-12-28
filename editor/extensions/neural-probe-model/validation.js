@@ -2,6 +2,7 @@
 
 const { layouts, localTransportFormat, probeStride } = require('./model-schema');
 const { probeModelWeightCount } = require('./model-layout');
+const { decodeProbeFloats } = require('./model-float-storage');
 
 function record(value) {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -16,22 +17,17 @@ function validGain(value) {
     return value >= 0 && value <= 4;
 }
 
-function storedFloats(value, count, compact, gainStride = 0) {
-    if (!compact) {
-        if (!numbers(value, count)) return false;
-        if (gainStride) {
-            for (let i = 15; i < count; i += gainStride) if (!validGain(value[i])) return false;
-        }
-        return true;
-    }
-    const byteLength = 4 * count;
-    if (typeof value !== 'string' || value.length !== Math.ceil(byteLength / 3) * 4) return false;
-    const bytes = Buffer.from(value, 'base64');
-    if (bytes.length !== byteLength || bytes.toString('base64') !== value) return false;
-    for (let offset = 0; offset < byteLength; offset += 4) {
-        const number = bytes.readFloatLE(offset);
-        if (!Number.isFinite(number)) return false;
-        if ((gainStride === 1 || (gainStride && (offset / 4) % gainStride === 15)) && !validGain(number)) return false;
+function storedFloats(value, count, storage, gainStride = 0) {
+    let values = value;
+    if (storage === 'binary') {
+        if (!(value instanceof Float32Array) || value.length !== count || !value.every(Number.isFinite)) return false;
+    } else if (storage === 'base64') {
+        if (typeof value !== 'string') return false;
+        values = decodeProbeFloats(value, count);
+        if (!values) return false;
+    } else if (!numbers(value, count)) return false;
+    if (gainStride) {
+        for (let i = gainStride === 1 ? 0 : 15; i < count; i += gainStride) if (!validGain(values[i])) return false;
     }
     return true;
 }
@@ -58,11 +54,12 @@ function matchesVolume(value, target) {
         && samePoint(model.lightDomain.max, target.lightDomain.max));
 }
 
-function validateModelStructure(value) {
+function validateModelStructure(value, { binary = false } = {}) {
     if (!record(value)) return false;
     const compact = value.format === 'cocos-neural-probe-models-v2';
-    if ((!compact && value.format !== 'cocos-neural-probe-models-v1') || !Array.isArray(value.models)
+    if ((!compact && (binary || value.format !== 'cocos-neural-probe-models-v1')) || !Array.isArray(value.models)
         || value.models.length < 1 || value.models.length > 3) { return false; }
+    const storage = binary ? 'binary' : compact ? 'base64' : 'numbers';
     const probeCount = value.models[0]?.probeCount;
     if (!Number.isSafeInteger(probeCount) || probeCount <= 0) { return false; }
 
@@ -95,10 +92,10 @@ function validateModelStructure(value) {
                 || !samePoint(model.lightDomain.max, localBase.lightDomain.max)) return false;
         } else if (local) localBase = model;
         const weightCount = shared ? layers[1] : fullCount;
-        if (!storedFloats(model.weights, weightCount, compact, local ? (shared ? 1 : layers[2]) : 0)
+        if (!storedFloats(model.weights, weightCount, storage, local ? (shared ? 1 : layers[2]) : 0)
             || !Array.isArray(validation) || validation.length < 1 || validation.length > 3
             || !validation.every((sample) => record(sample) && numbers(sample.position, layers[0])
-                && storedFloats(sample.expected, layers[3], compact))
+                && storedFloats(sample.expected, layers[3], storage))
             || !Number.isFinite(placement.placementMs)
             || !fields(placement.stats, ['candidates', 'pilotCount', 'validation', 'learnedError', 'baselineError'])
             || !fields(model.training, ['samples', 'heldout', 'epochs', 'patchCount'])
