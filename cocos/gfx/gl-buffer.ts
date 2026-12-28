@@ -26,6 +26,15 @@ import { WebGLConstants } from './gl-constants';
 import type { IWebGLGPUBuffer } from './webgl/webgl-gpu-objects';
 import type { IWebGL2GPUBuffer } from './webgl2/webgl2-gpu-objects';
 
+// 部分上传按字节计数，保留源视图的起点，避免复制或读到相邻数据。
+export function getGLBufferUploadView (source: ArrayBuffer | ArrayBufferView, size: number): Uint8Array {
+    let byteLength = source.byteLength;
+    byteLength = byteLength < size ? byteLength : size;
+    return ArrayBuffer.isView(source)
+        ? new Uint8Array(source.buffer, source.byteOffset, byteLength)
+        : new Uint8Array(source, 0, byteLength);
+}
+
 // Read back while still bound. A lost context can return null instead of a byte count.
 export function updateGLBufferSize (gl: WebGLRenderingContext, buffer: IWebGLGPUBuffer | IWebGL2GPUBuffer): void {
     buffer.size = (gl.getBufferParameter(buffer.glTarget, WebGLConstants.BUFFER_SIZE) as number | null) ?? 0;

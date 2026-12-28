@@ -45,7 +45,7 @@ import {
     IWebGL2GPURenderPass,
 } from './webgl2-gpu-objects';
 import { errorID, assertID, warnID } from '../../core/platform/debug';
-import { updateGLBufferSize } from '../gl-buffer';
+import { getGLBufferUploadView, updateGLBufferSize } from '../gl-buffer';
 import { WebGLConstants } from '../gl-constants';
 import { bindGLSamplers, createGLProgram } from '../gl-shader';
 import { cclegacy } from '../../core/global-exports';
@@ -681,7 +681,7 @@ export function WebGL2CmdFuncUpdateBuffer (
             } else if (size === buff.byteLength) {
                 gl.bufferSubData(gpuBuffer.glTarget, offset, buff);
             } else {
-                gl.bufferSubData(gpuBuffer.glTarget, offset, buff.slice(0, size));
+                gl.bufferSubData(gpuBuffer.glTarget, offset, getGLBufferUploadView(buff, size));
             }
             break;
         }
@@ -708,7 +708,7 @@ export function WebGL2CmdFuncUpdateBuffer (
             } else if (size === buff.byteLength) {
                 gl.bufferSubData(gpuBuffer.glTarget, offset, buff);
             } else {
-                gl.bufferSubData(gpuBuffer.glTarget, offset, buff.slice(0, size));
+                gl.bufferSubData(gpuBuffer.glTarget, offset, getGLBufferUploadView(buff, size));
             }
             break;
         }

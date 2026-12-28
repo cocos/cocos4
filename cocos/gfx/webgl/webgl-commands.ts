@@ -38,7 +38,7 @@ import {
     TextureBlit, Filter,
 } from '../base/define';
 
-import { updateGLBufferSize } from '../gl-buffer';
+import { getGLBufferUploadView, updateGLBufferSize } from '../gl-buffer';
 import { WebGLConstants } from '../gl-constants';
 import { bindGLSamplers, createGLProgram, releaseShaderStages } from '../gl-shader';
 import { assertID, errorID } from '../../core/platform/debug';
@@ -588,7 +588,7 @@ export function WebGLCmdFuncUpdateBuffer (
         } else if (size === buff.byteLength) {
             gl.bufferSubData(gpuBuffer.glTarget, offset, buff);
         } else {
-            gl.bufferSubData(gpuBuffer.glTarget, offset, buff.slice(0, size));
+            gl.bufferSubData(gpuBuffer.glTarget, offset, getGLBufferUploadView(buff, size));
         }
     }
 }
