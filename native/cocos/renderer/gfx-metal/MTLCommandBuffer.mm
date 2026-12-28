@@ -447,6 +447,11 @@ void CCMTLCommandBuffer::bindPipelineState(PipelineState *pso) {
     if (bindPoint == PipelineBindPoint::GRAPHICS) {
         ccPipeline->check(_gpuCommandBufferObj->renderPass);
         pplState = ccPipeline->getGPUPipelineState();
+        if (!pplState || !pplState->mtlRenderPipelineState) {
+            // Skip subsequent draws instead of reusing the previous pipeline.
+            _gpuCommandBufferObj->pipelineState = nullptr;
+            return;
+        }
         _mtlPrimitiveType = pplState->primitiveType;
 
         _renderEncoder.setCullMode(pplState->cullMode);

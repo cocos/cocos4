@@ -412,6 +412,7 @@ MTLVertexFormat mu::toMTLVertexFormat(Format format, bool isNormalized) {
         case Format::RGB32I: return MTLVertexFormatInt3;
         case Format::RGB32UI: return MTLVertexFormatUInt3;
         case Format::RGB32F: return MTLVertexFormatFloat3;
+        case Format::RGBA8UI:
         case Format::RGBA8: return isNormalized ? MTLVertexFormatUChar4Normalized : MTLVertexFormatUChar4;
         case Format::RGBA8I: return isNormalized ? MTLVertexFormatChar4Normalized : MTLVertexFormatChar4;
         case Format::RGBA16I: return isNormalized ? MTLVertexFormatShort4Normalized : MTLVertexFormatShort4;
@@ -1633,6 +1634,9 @@ bool mu::isSamplerDescriptorCompareFunctionSupported(uint32_t family) {
 
 void mu::clearRenderArea(CCMTLDevice *device, id<MTLRenderCommandEncoder> renderEncoder, RenderPass *renderPass, const Rect &renderArea, const Color *colors, float /*depth*/, uint32_t /*stencil*/) {
     const auto gpuPSO = getClearRenderPassPipelineState(device, renderPass);
+    if (!gpuPSO || !gpuPSO->mtlRenderPipelineState) {
+        return;
+    }
     const auto mtlRenderPass = static_cast<CCMTLRenderPass *>(renderPass);
     uint32_t slot = 0u;
 
