@@ -1,6 +1,6 @@
 # 实时间接光探针
 
-在 Creator 中启用 `light-probe` 和目标渲染后端。两个组件都把间接光写成球谐系数（SH），供场景网格插值取光。灯光移动、转向或调色时，组件更新运行时光照，保留场景原有的烘焙探针数据。
+在 Creator 的「项目设置 → 功能裁剪 → 3D」中按需勾选「几何光照探针」或「神经光照探针」，并启用目标渲染后端。两个组件都把间接光写成球谐系数（SH），供场景网格插值取光。灯光移动、转向或调色时，组件更新运行时光照，保留场景原有的烘焙探针数据。
 
 ## 选择组件
 
@@ -42,6 +42,17 @@
 「模型遮挡」用静态几何过滤接收物可见的探针，减少隔墙串光。它可以独立切换，无需重训。使用预训练模型时，启用此项仍可能触发几何采集和 Worker。
 
 ## 平台与构建
+
+两个运行时模块默认关闭，均依赖原有的「光照探针」。从之前的开发版升级时，请为用到这些组件的每个构建方案重新选择模块并重建引擎。用 CLI 指定模块列表时，在 `includeModules` 中添加对应的模块名。
+
+| 使用的功能 | 需要的模块 |
+| --- | --- |
+| 仅使用烘焙探针 `LightProbeGroup` | `light-probe` |
+| `GeometryProbeVolume` 或 `prepareGeometryPointShadowField` | `geometry-probes` |
+| `NeuralProbeVolume` 或 `NeuralPlanarMirror` | `neural-probes` |
+| 在同一项目中切换两个组件 | 同时选中 `geometry-probes` 和 `neural-probes` |
+
+编辑器可加载完整引擎。验证裁剪时要检查目标平台的正式构建产物。`ccbuild` 的全功能构建会包含运行时探针。微信小游戏的独立 Worker 文件还需单独计入交付体积。
 
 - **Web** 的几何求解和训练需要 Worker，内容安全策略应允许 Blob Worker。WebGL 1 和 WebGL 2 使用 CPU 推理。WebGPU 下，局部传输模型仍用 CPU，全连接模型可使用计算着色器，失败时回退到 CPU。
 - **微信小游戏** 的几何求解、模型遮挡和运行时训练需要打包对应版本的 Worker。组件的 `workerScriptPath` 默认是 `workers/neural-probe.js`。若工程已有 Worker 目录，按 `game.json` 的实际配置修改路径。使用 Worker 分包时先加载分包。

@@ -1066,6 +1066,14 @@ module.exports = link(mixin({
             label: "光照探针",
             description: "光照探针功能支持。",
         },
+        geometryProbes: {
+            label: "几何光照探针",
+            description: "根据场景几何求解间接光，支持几何点光源阴影。",
+        },
+        neuralProbes: {
+            label: "神经光照探针",
+            description: "运行神经探针模型，支持平面镜。",
+        },
         audio: {
             label: "音频",
             description: "音频播放支持。",

@@ -282,6 +282,65 @@ test('concurrent Creator saves persist and bind each trained volume independentl
     assert.equal(await fs.readFile(assetPath(responses[0].url), 'utf8'), before);
 });
 
+test('runtime probes are opt-in for builds and include the baked probe feature unit', async () => {
+    const { StatsQuery } = require('@cocos/ccbuild');
+    const query = await StatsQuery.create(path.resolve(__dirname, '../..'));
+    const { features } = require('../../editor/engine-features/render-config.json');
+    assert.equal(features['light-probe'].default, true);
+    const solvers = ['geometry-probes', 'neural-probes'];
+    assert.deepEqual(query.getUnitsOfFeatures(['light-probe']), ['light-probe']);
+    for (const solver of solvers) {
+        assert.equal(features[solver].default, false);
+        assert.ok(features[solver].dependencies.includes('light-probe'));
+        assert.deepEqual(query.getUnitsOfFeatures([solver]), ['light-probe', solver]);
+    }
+    const both = ['light-probe', ...solvers];
+    assert.deepEqual(query.getUnitsOfFeatures(both), both);
+    const receiver = path.resolve(__dirname, '../../cocos/render-scene/scene/runtime-probe-receiver.ts').replace(/\\/g, '/');
+    for (const platform of ['HTML5', 'ANDROID', 'WECHAT', 'OPEN_HARMONY']) {
+        function enabled(mode, selected) {
+            const flags = query.getOverriddenConstantsOfFeatures(selected);
+            const buildTimeConstants = query.constantManager.genBuildTimeConstants({ mode, platform, flags });
+            const overrides = query.evaluateModuleOverrides({ mode, platform, buildTimeConstants });
+            const stub = Object.entries(overrides).find(([name]) => name.replace(/\\/g, '/') === receiver);
+            if (mode === 'BUILD' && !buildTimeConstants.NATIVE && !buildTimeConstants.USE_RUNTIME_PROBES) {
+                assert.equal(path.basename(stub[1]), 'runtime-probe-receiver-empty.ts');
+            } else {
+                assert.equal(stub, undefined);
+            }
+            return buildTimeConstants.USE_RUNTIME_PROBES;
+        }
+        assert.equal(enabled('BUILD', ['base']), false);
+        assert.equal(enabled('BUILD', ['light-probe']), false);
+        for (const solver of solvers) assert.equal(enabled('BUILD', [solver]), true);
+        assert.equal(enabled('BUILD', both), true);
+        assert.equal(enabled('EDITOR', ['light-probe']), true);
+        assert.equal(enabled('PREVIEW', ['light-probe']), true);
+    }
+    assert.doesNotMatch(query.constantManager.genCCEnv(), /\bUSE_RUNTIME_PROBES\b/);
+});
+
+test('Creator skips model preflight in baked-only builds', async (t) => {
+    const { onBeforeBuild } = require('../../editor/extensions/neural-probe-model/build-hooks');
+    const previousEditor = global.Editor;
+    t.after(() => {
+        if (previousEditor) global.Editor = previousEditor;
+        else delete global.Editor;
+    });
+    const requests = [];
+    global.Editor = { Message: {
+        async request(module, method) {
+            requests.push([module, method]);
+            return module === 'engine' ? { path: path.resolve(__dirname, '../..') } : [];
+        },
+    } };
+    await onBeforeBuild({ includeModules: ['3d', 'light-probe'] });
+    await onBeforeBuild({ includeModules: ['3d', 'geometry-probes'] });
+    assert.deepEqual(requests, []);
+    await onBeforeBuild({ includeModules: ['3d', 'neural-probes'] });
+    assert.deepEqual(requests, [['engine', 'query-info'], ['asset-db', 'query-assets']]);
+});
+
 test('build preflight checks saved model references and distinguishes authoritative fingerprints', async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-preflight-'));
     t.after(() => fs.rm(root, { force: true, recursive: true }));

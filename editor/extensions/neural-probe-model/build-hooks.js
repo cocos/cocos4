@@ -7,9 +7,9 @@ exports.throwError = false;
 
 exports.onBeforeBuild = async function onBeforeBuild(options) {
     try {
-        const { runNeuralProbeBuildPreflight } = require('./build-preflight');
         const modules = options?.includeModules;
-        if (Array.isArray(modules) && modules.length && !modules.includes('light-probe')) { return; }
+        if (Array.isArray(modules) && modules.length && !modules.includes('neural-probes')) { return; }
+        const { runNeuralProbeBuildPreflight } = require('./build-preflight');
         const request = (...args) => Editor.Message.request(...args);
         const getAsset = (identity) => request('asset-db', 'query-asset-info', identity);
         const report = await runNeuralProbeBuildPreflight({

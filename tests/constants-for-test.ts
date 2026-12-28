@@ -18,6 +18,7 @@ function tryDefineGlobal (name: string, value: boolean): boolean {
 
 // No export to global required since we have already done here.
 export const BUILD = tryDefineGlobal('CC_BUILD', false);
+export const USE_RUNTIME_PROBES = !BUILD;
 export const TEST = tryDefineGlobal('CC_TEST', true);
 export const EDITOR = tryDefineGlobal('CC_EDITOR', false);
 export const PREVIEW = tryDefineGlobal('CC_PREVIEW', !EDITOR);

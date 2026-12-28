@@ -1088,6 +1088,14 @@ module.exports = link(mixin({
             label: "Light Probe",
             description: "Light Probe support.",
         },
+        geometryProbes: {
+            label: "Geometry Light Probes",
+            description: "Compute indirect lighting from scene geometry and optionally add point light shadows.",
+        },
+        neuralProbes: {
+            label: "Neural Light Probes",
+            description: "Run trained probe models and enable planar mirrors.",
+        },
         audio: {
             label: "Audio",
             description: "Audio playing support.",

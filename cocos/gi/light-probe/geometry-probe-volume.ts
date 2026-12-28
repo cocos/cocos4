@@ -407,6 +407,7 @@ export class GeometryProbeVolume extends Component {
     }
 
     private startEditorPreview (): void {
+        if (!EDITOR_NOT_IN_PREVIEW) return;
         director.on(Director.EVENT_BEFORE_DRAW, this.updateLighting, this);
         this._editorRevision = this.getEditorRevision();
         this.scheduleEditorPoll();
@@ -415,11 +416,13 @@ export class GeometryProbeVolume extends Component {
     }
 
     private stopEditorPreview (): void {
-        director.off(Director.EVENT_BEFORE_DRAW, this.updateLighting, this);
-        if (this._editorTimer !== null) clearTimeout(this._editorTimer);
-        this._editorTimer = null;
-        this._editorRevision = null;
-        this._editorRefreshAt = null;
+        if (EDITOR_NOT_IN_PREVIEW) {
+            director.off(Director.EVENT_BEFORE_DRAW, this.updateLighting, this);
+            if (this._editorTimer !== null) clearTimeout(this._editorTimer);
+            this._editorTimer = null;
+            this._editorRevision = null;
+            this._editorRefreshAt = null;
+        }
         this._controller?.dispose();
         this._controller = null;
         this.setGeometryField(null);
@@ -433,6 +436,7 @@ export class GeometryProbeVolume extends Component {
     }
 
     private getEditorRevision (): string {
+        if (!EDITOR_NOT_IN_PREVIEW) return '';
         const scene = this.node.scene;
         const root = this.sourceRoot ?? scene;
         const { origin, scale } = this.getWorldVolume();
@@ -442,7 +446,7 @@ export class GeometryProbeVolume extends Component {
     }
 
     private scheduleEditorPoll (): void {
-        if (this._editorTimer !== null || !this.editorPreview || !this.enabledInHierarchy) return;
+        if (!EDITOR_NOT_IN_PREVIEW || this._editorTimer !== null || !this.editorPreview || !this.enabledInHierarchy) return;
         this._editorTimer = setTimeout(() => {
             this._editorTimer = null;
             try {
@@ -467,7 +471,7 @@ export class GeometryProbeVolume extends Component {
     }
 
     private repaintSceneView (): void {
-        if (this._editorRepaintQueued) return;
+        if (!EDITOR_NOT_IN_PREVIEW || this._editorRepaintQueued) return;
         this._editorRepaintQueued = true;
         queueMicrotask(() => {
             this._editorRepaintQueued = false;
@@ -476,6 +480,7 @@ export class GeometryProbeVolume extends Component {
     }
 
     private getEditorProbePositions (): Vec3[] {
+        if (!EDITOR_NOT_IN_PREVIEW) return [];
         const installed = this.runtimeProbeData;
         if (installed) return installed.probes.map(({ position }) => position);
         if (!this.layoutPositions.length) return [];

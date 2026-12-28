@@ -26,6 +26,7 @@ import {
     editable, serializable, rangeMin, tooltip, formerlySerializedAs, displayName,
 } from 'cc.decorator';
 
+import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
 import { TextureCube } from '../asset/assets/texture-cube';
 import { CCFloat, CCInteger } from '../core/data/utils/attribute';
 import { Color, Quat, Vec3, Vec2, Vec4, v3 } from '../core/math';
@@ -1262,13 +1263,14 @@ export interface NeuralProbeField {
  */
 @ccclass('cc.LightProbeInfo')
 export class LightProbeInfo {
-    private _neuralProbeFields = new Map<object, NeuralProbeField>();
+    private _neuralProbeFields = USE_RUNTIME_PROBES || JSB ? new Map<object, NeuralProbeField>() : null;
 
     /** @engineInternal Independent of SH readiness, receiver bounds and indirect gain. */
-    public get hasRuntimeProbeVolumes (): boolean { return this._neuralProbeFields.size !== 0; }
+    public get hasRuntimeProbeVolumes (): boolean { return !!this._neuralProbeFields?.size; }
 
     /** @engineInternal Query once per submitted light, independent of receiver count or indirect gain. */
     public usesRuntimeProbeLight (light: object): boolean {
+        if ((!USE_RUNTIME_PROBES && !JSB) || !this._neuralProbeFields) return false;
         for (const field of this._neuralProbeFields.values()) {
             if (field.usesLight?.(light)) return true;
         }
@@ -1277,6 +1279,7 @@ export class LightProbeInfo {
 
     /** @engineInternal */
     public findNeuralProbeField (center: Readonly<Vec3>, source: 'indirect' | 'point-shadow' = 'indirect'): NeuralProbeField | null {
+        if ((!USE_RUNTIME_PROBES && !JSB) || !this._neuralProbeFields) return null;
         let best: NeuralProbeField | null = null;
         let bestSize = Infinity;
         const { x, y, z } = center;
@@ -1296,12 +1299,12 @@ export class LightProbeInfo {
 
     /** @engineInternal */
     public setNeuralProbeField (field: NeuralProbeField): void {
-        this._neuralProbeFields.set(field.owner, field);
+        this._neuralProbeFields?.set(field.owner, field);
     }
 
     /** @engineInternal */
     public clearNeuralProbeField (owner: object): void {
-        this._neuralProbeFields.delete(owner);
+        this._neuralProbeFields?.delete(owner);
     }
     /**
      * @en GI multiplier

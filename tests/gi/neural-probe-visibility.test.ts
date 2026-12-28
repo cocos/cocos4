@@ -1,6 +1,6 @@
 import { Vec3, Vec4 } from '../../cocos/core';
 import { Director, director } from '../../cocos/game/director';
-import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
+import { LightProbes, LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import { createExactProbeVisibility } from '../../cocos/gi/visibility/exact-probe-visibility';
 import { NeuralPointShadow } from '../../cocos/gi/light-probe/runtime/point-shadow';
 import { createProbeDepthVisibility } from '../../cocos/gi/visibility/probe-visibility';
@@ -11,6 +11,7 @@ import { SpotLight } from '../../cocos/render-scene/scene/spot-light';
 import type { SubModel } from '../../cocos/render-scene/scene/submodel';
 import { SetLightUBO } from '../../cocos/rendering/custom/define';
 import { UBOForwardLightEnum, UBOSHEnum } from '../../cocos/rendering/define';
+import { getPipelineSceneData } from '../../cocos/rendering/pipeline-scene-data-utils';
 import { Node } from '../../cocos/scene-graph/node';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
 import { Scene } from '../../cocos/scene-graph/scene';
@@ -122,24 +123,24 @@ test('decodes octahedral blocker distance on both hemispheres and rejects malfor
     expect(() => createProbeDepthVisibility(positions, { resolution: 3, maxDistance: 20, depths })).toThrow(RangeError);
 });
 
-test('model sampling reacts to mobility changes at an unchanged receiver center', () => {
-    class ReceiverModel extends Model {
-        public readonly coefficients = new Float32Array(UBOSHEnum.COUNT);
+class StationaryReceiver extends Model {
+    public readonly coefficients = new Float32Array(UBOSHEnum.COUNT);
 
-        constructor (node: Node) {
-            super();
-            this.node = node;
-            this.allowNeuralProbe = true;
-            this._localSHData = this.coefficients;
-            this.createBoundingShape(new Vec3(0.9, 0.9, 0.9), new Vec3(1.1, 1.1, 1.1));
-        }
+    constructor (node: Node) {
+        super();
+        this.node = node;
+        this.allowNeuralProbe = true;
+        this._localSHData = this.coefficients;
+        this.createBoundingShape(new Vec3(0.9, 0.9, 0.9), new Vec3(1.1, 1.1, 1.1));
     }
+}
 
+test('model sampling reacts to mobility changes at an unchanged receiver center', () => {
     const scene = new Scene('visibility-test');
     const node = new Node('receiver');
     scene.addChild(node);
     director.runSceneImmediate(scene);
-    const model = new ReceiverModel(node);
+    const model = new StationaryReceiver(node);
     const data = createField();
     scene.globals.lightProbeInfo.setNeuralProbeField({
         data, owner: model, id: 'test', priority: 0, min: new Vec3(), max: new Vec3(4, 4, 4),
@@ -151,6 +152,13 @@ test('model sampling reacts to mobility changes at an unchanged receiver center'
     const constantRed = UBOSHEnum.SH_LINEAR_CONST_R_OFFSET + 3;
     expect(model.coefficients[constantRed]).toBeGreaterThan(0);
     expect(query).not.toHaveBeenCalled();
+
+    // Clearing all SH buffers must also invalidate the stationary receiver's last sample.
+    model.clearSHUBOs();
+    expect(model.coefficients[constantRed]).toBe(0);
+    model.updateSHUBOs();
+    expect(model.coefficients[constantRed]).toBeGreaterThan(0);
+    expect(model.getActiveNeuralProbeOwner()).toBe('test');
 
     node.mobility = MobilityMode.Movable;
     model.updateSHUBOs();
@@ -314,4 +322,70 @@ test('receiver visibility blocks across a wall and preserves a grazing floor ray
     expect(visible(1, new Vec3(-4, 0.035, 0))).toBe(true);
     expect(visible(0, new Vec3(-1, 0.035, 3))).toBe(true);
     expect(visible(0, new Vec3(2, -1, 0))).toBe(false);
+});
+
+describe('stationary receivers using baked probes', () => {
+    const red = UBOSHEnum.SH_LINEAR_CONST_R_OFFSET + 3;
+    let previous: LightProbes;
+    let probes: LightProbes;
+    let model: StationaryReceiver;
+    let info: LightProbeInfo;
+
+    beforeEach(() => {
+        const scene = new Scene('baked-probes');
+        const node = new Node('receiver');
+        scene.addChild(node);
+        director.runSceneImmediate(scene);
+        info = scene.globals.lightProbeInfo;
+        model = new StationaryReceiver(node);
+        model.useLightProbe = true;
+        previous = getPipelineSceneData().lightProbes;
+        probes = new LightProbes();
+        getPipelineSceneData().lightProbes = probes;
+    });
+
+    afterEach(() => {
+        getPipelineSceneData().lightProbes = previous;
+    });
+
+    function bakedField (value: number): LightProbesData {
+        const data = createField();
+        data.setRuntimeCoefficients(null);
+        for (const probe of data.probes) probe.coefficients[0] = new Vec3(value, 0, 0);
+        return data;
+    }
+
+    test.each([true, false])('leaving a volume restores the correct SH with baked data = %s', (hasBaked) => {
+        probes.data = hasBaked ? bakedField(2) : null;
+        info.setNeuralProbeField({
+            data: createField(), owner: model, id: 'volume', priority: 0, min: new Vec3(), max: new Vec3(4, 4, 4),
+        });
+        model.updateSHUBOs();
+        const initial = model.coefficients[red];
+        expect(initial).toBeGreaterThan(0);
+        expect(model.getActiveNeuralProbeOwner()).toBe('volume');
+        info.clearNeuralProbeField(model);
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeCloseTo(hasBaked ? 2 * initial : 0);
+        expect(model.coefficients[UBOSHEnum.COUNT - 1]).toBe(0);
+        expect(model.getActiveNeuralProbeOwner()).toBe('');
+    });
+
+    test('replacing baked data or updating coefficients refreshes SH without movement', () => {
+        probes.data = bakedField(1);
+        model.updateSHUBOs();
+        const initial = model.coefficients[red];
+        expect(initial).toBeGreaterThan(0);
+        const replacement = bakedField(3);
+        expect(replacement.revision).toBe(probes.data.revision);
+        probes.data = replacement;
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeCloseTo(3 * initial);
+        replacement.setRuntimeCoefficients(new Float32Array(4 * 27));
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBe(0);
+        replacement.setRuntimeCoefficients(null);
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeCloseTo(3 * initial);
+    });
 });

@@ -3,7 +3,8 @@ import { Director, director } from '../../cocos/game/director';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import { limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../cocos/gi/visibility/probe-visibility';
 import { collectProbeSurfaceCacheSites } from '../../cocos/gi/cache/surface/surface-cache-receivers';
-import { API } from '../../cocos/gfx';
+import { API, Device } from '../../cocos/gfx';
+import { RuntimeProbeReceiver } from '../../cocos/render-scene/scene/runtime-probe-receiver';
 import { Model } from '../../cocos/render-scene/scene/model';
 import { makeNeuralBoxSamples } from '../../cocos/render-scene/scene/neural-box-sh';
 import { getNeuralSurfacePlane, makeNeuralSurfaceSamples, NeuralSurfaceProbeSamples } from '../../cocos/render-scene/scene/neural-surface-sh';
@@ -178,23 +179,25 @@ test.each([API.WEBGPU, API.WEBGL2])('unoccluded runtime SH samples only large pl
     const readAttribute = jest.fn(() => up);
     const node = { mobility: MobilityMode.Static, worldScale: new Vec3(3, 1, 1), worldMatrix: new Mat4() };
     const bounds = new geometry.AABB(1, 0, 1, 1, 0, 1);
+    const device = { gfxAPI } as Device;
     const model = Object.assign(new Model(), {
-        node, _device: { gfxAPI }, _modelBounds: bounds,
+        node, _device: device, _modelBounds: bounds,
         _subModels: [{ subMesh: { mesh: { readAttribute }, subMeshIdx: 0 } }],
-    }) as unknown as { getNeuralSurfaceSamples(data: LightProbesData): NeuralSurfaceProbeSamples | null };
+    });
+    const receiver = new RuntimeProbeReceiver(model, device, true, () => null, jest.fn());
     function samplePlane (): NeuralSurfaceProbeSamples {
-        const ready = model.getNeuralSurfaceSamples(data);
+        const ready = receiver['getNeuralSurfaceSamples'](data);
         if (ready) return ready;
         for (let frame = 0; frame < 100 && data.receiverCacheStats.pending; ++frame) director.emit(Director.EVENT_AFTER_DRAW);
-        return model.getNeuralSurfaceSamples(data)!;
+        return receiver['getNeuralSurfaceSamples'](data)!;
     }
-    expect(model.getNeuralSurfaceSamples(data)).toBeNull();
+    expect(receiver['getNeuralSurfaceSamples'](data)).toBeNull();
     data.setRuntimeCoefficients(coefficients);
     bounds.halfExtents.y = 1;
-    expect(model.getNeuralSurfaceSamples(data)).toBeNull();
+    expect(receiver['getNeuralSurfaceSamples'](data)).toBeNull();
     bounds.halfExtents.y = 0;
     node.worldScale.x = 1;
-    expect(model.getNeuralSurfaceSamples(data)).toBeNull();
+    expect(receiver['getNeuralSurfaceSamples'](data)).toBeNull();
     expect(readAttribute).not.toHaveBeenCalled();
 
     node.worldScale.x = 3;

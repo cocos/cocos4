@@ -58,6 +58,7 @@
   },
   "include": [
       "exports/**/*.ts",
+      "cocos/render-scene/scene/runtime-probe-receiver-empty.ts",
       "editor/exports/**/*.ts",
       "typedoc-index.ts",
       "pal/**/*.ts",

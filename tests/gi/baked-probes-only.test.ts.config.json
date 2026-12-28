@@ -1,0 +1,6 @@
+{
+  "constantOverrides": {
+    "USE_RUNTIME_PROBES": false,
+    "CULL_MESHOPT": true
+  }
+}

@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
 import { Mat4, Quat, Vec3, geometry, cclegacy } from '../../core';
 import type { Frustum } from '../../core/geometry';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
@@ -47,6 +48,7 @@ export class SpotLight extends Light {
 
     /** @engineInternal Whether this spot light drives an active runtime probe volume. */
     public get usesProbeLighting (): boolean {
+        if (!USE_RUNTIME_PROBES && !JSB) return false;
         return this.node?.scene?.globals.lightProbeInfo.usesRuntimeProbeLight(this) ?? false;
     }
 

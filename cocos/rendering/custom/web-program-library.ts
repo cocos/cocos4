@@ -30,7 +30,8 @@ import { Attribute, DESCRIPTOR_BUFFER_TYPE, DESCRIPTOR_SAMPLER_TYPE, DescriptorS
 import { getDeviceShaderVersion, MacroRecord } from '../../render-scene';
 import { IProgramInfo } from '../../render-scene/core/program-lib';
 import { genHandles, getActiveAttributes, getCombinationDefines, getShaderInstanceName, getSize, getVariantKey, populateMacros, prepareDefines } from '../../render-scene/core/program-utils';
-import { bindingMappingInfo, HAS_NEURAL_VOLUME_SH_LAYOUT, IDescriptorSetLayoutInfo, localDescriptorSetLayout, SetIndex, UBONeuralVolumeSH, UBOSkinning } from '../define';
+import { bindingMappingInfo, IDescriptorSetLayoutInfo, localDescriptorSetLayout, SetIndex, UBOSkinning } from '../define';
+import { isInactiveProbeBlock } from '../../gi/light-probe/receivers/settings';
 import {
     DescriptorBlockData, DescriptorData, DescriptorSetData, DescriptorSetLayoutData,
     DescriptorTypeOrder,
@@ -111,7 +112,7 @@ function overwriteShaderSourceBinding (shaderInfo: ShaderInfo, source: string): 
     let blockIter = blockExp.exec(code);
     while (blockIter) {
         const name = blockIter[5];
-        if (!HAS_NEURAL_VOLUME_SH_LAYOUT && name === UBONeuralVolumeSH.NAME) {
+        if (isInactiveProbeBlock(name)) {
             // The declaration is guarded by a macro that stays disabled on this build target.
             blockIter = blockExp.exec(code);
             continue;
@@ -884,11 +885,11 @@ export function getEffectShader (
         if (shaderInfo.name === programName) {
             srcShaderInfo = shaderInfo;
             const instance = shaderInfo.descriptors?.[UpdateFrequency.PER_INSTANCE];
-            if (!HAS_NEURAL_VOLUME_SH_LAYOUT && instance?.blocks.some((block) => block.name === UBONeuralVolumeSH.NAME)) {
+            if (instance?.blocks.some((block) => isInactiveProbeBlock(block.name))) {
                 const descriptors = shaderInfo.descriptors.slice();
                 descriptors[UpdateFrequency.PER_INSTANCE] = {
                     ...instance,
-                    blocks: instance.blocks.filter((block) => block.name !== UBONeuralVolumeSH.NAME),
+                    blocks: instance.blocks.filter((block) => !isInactiveProbeBlock(block.name)),
                 };
                 srcShaderInfo = { ...shaderInfo, descriptors };
             }

@@ -8,6 +8,7 @@ import { API } from '../../cocos/gfx';
 import type { Buffer, Device } from '../../cocos/gfx';
 import { UBONeuralSurfaceSH, UBONeuralVolumeSH, UBOSHEnum } from '../../cocos/rendering/define';
 import { Model } from '../../cocos/render-scene/scene/model';
+import { RuntimeProbeReceiver } from '../../cocos/render-scene/scene/runtime-probe-receiver';
 import { NeuralSurfacePreparation, NeuralSurfaceProbeSamples, NeuralSurfaceRefresh, SharedNeuralVolumeSH } from '../../cocos/render-scene/scene/neural-surface-sh';
 
 test('runtime probe sampling stays on the hull across coefficient updates', () => {
@@ -194,32 +195,27 @@ test('receiver SH tables upload once per volume revision and release with their 
 });
 
 test('receiver SH sharing checks the resolved passes and their local binding', () => {
-    const model = new Model() as unknown as {
-        _subModels: {
-            descriptorSet: { layout: { bindings: { binding: number }[] } };
-            passes: { shaderInfo: { builtins: { locals: { blocks: { name: string }[] } } } }[];
-        }[];
-        hasSharedSurfaceShader(requiresLocalBlend?: boolean): boolean;
-    };
+    const model = new Model();
+    const receiver = new RuntimeProbeReceiver(model, {} as Device, true, () => null, jest.fn());
     const pass = (names: string[]) => ({ shaderInfo: { builtins: { locals: { blocks: names.map((name) => ({ name })) } } } });
     const surface = UBONeuralSurfaceSH.NAME;
     const shared = UBONeuralVolumeSH.NAME;
     const bindings = [{ binding: UBONeuralSurfaceSH.BINDING }, { binding: UBONeuralVolumeSH.BINDING }];
     const subModel = { descriptorSet: { layout: { bindings } }, passes: [pass([surface, shared]), pass([])] };
-    model._subModels.push(subModel);
-    expect(model.hasSharedSurfaceShader()).toBe(true);
-    expect(model.hasSharedSurfaceShader(true)).toBe(false);
+    model.subModels.push(subModel as unknown as Model['subModels'][number]);
+    expect(receiver['hasSharedSurfaceShader']()).toBe(true);
+    expect(receiver['hasSharedSurfaceShader'](true)).toBe(false);
     const info = subModel.passes[0].shaderInfo;
     Object.assign(info, { defines: [{ name: 'CC_USE_SHARED_NEURAL_LOCAL_BLEND' }] });
-    expect(model.hasSharedSurfaceShader(true)).toBe(true);
+    expect(receiver['hasSharedSurfaceShader'](true)).toBe(true);
     Object.assign(info, { defines: [] });
-    expect(model.hasSharedSurfaceShader(true)).toBe(false);
+    expect(receiver['hasSharedSurfaceShader'](true)).toBe(false);
 
     subModel.passes.push(pass([surface]));
-    expect(model.hasSharedSurfaceShader()).toBe(false);
+    expect(receiver['hasSharedSurfaceShader']()).toBe(false);
     subModel.passes.pop();
     bindings.pop();
-    expect(model.hasSharedSurfaceShader()).toBe(false);
+    expect(receiver['hasSharedSurfaceShader']()).toBe(false);
 });
 
 test('shared receiver cells merge repeated donors and keep mask slots independent of probe indices', () => {
@@ -590,7 +586,7 @@ test('shared blocker lists preserve order at boundaries, empty cells and maximum
     const ids = 186 * 4;
     function pack (segments: number[][]): Float32Array {
         surface.values[UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET] = segments.length;
-        surface.values.set(segments.flat(), UBONeuralSurfaceSH.BLOCKERS_OFFSET);
+        surface.values.set(([] as number[]).concat(...segments), UBONeuralSurfaceSH.BLOCKERS_OFFSET);
         surface.uploadSharedLayout({ gfxAPI: API.WEBGL2 } as Device, { update } as unknown as Buffer);
         return new Float32Array(update.mock.calls[update.mock.calls.length - 1][0]).subarray(PROBE_SH_OFFSET);
     }

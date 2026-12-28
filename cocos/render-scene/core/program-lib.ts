@@ -24,8 +24,9 @@
 
 import * as env from 'internal:constants';
 import { EffectAsset } from '../../asset/assets/effect-asset';
-import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, HAS_NEURAL_VOLUME_SH_LAYOUT, localDescriptorSetLayout,
+import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, localDescriptorSetLayout,
     UBONeuralSurfaceSH, UBONeuralPointShadow, UBONeuralVolumeSH } from '../../rendering/define';
+import { HAS_RUNTIME_PROBE_LAYOUT, isInactiveProbeBlock } from '../../gi/light-probe/receivers/settings';
 import { PipelineRuntime } from '../../rendering/custom/pipeline';
 import { MacroRecord } from './pass-utils';
 import {
@@ -79,7 +80,7 @@ function insertBuiltinBindings (
     const tempBlocks: UniformBlock[] = [];
     for (let i = 0; i < target.blocks.length; i++) {
         const b = target.blocks[i];
-        if (!HAS_NEURAL_VOLUME_SH_LAYOUT && b.name === UBONeuralVolumeSH.NAME) continue;
+        if (isInactiveProbeBlock(b.name)) continue;
         const info = source.layouts[b.name] as UniformBlock | undefined;
         const binding = info && source.bindings.find((bd): boolean => bd.binding === info.binding);
         if (!info || !binding || !(binding.descriptorType & DESCRIPTOR_BUFFER_TYPE)) {
@@ -584,7 +585,7 @@ export class ProgramLib {
         tmplInfo.shaderInfo.name = getShaderInstanceName(name, macroArray);
 
         let shaderInfo = tmplInfo.shaderInfo;
-        const filterProbeBlocks = device.gfxAPI === API.WEBGL && shaderInfo.blocks.some(isAdvancedNeuralProbeBlock);
+        const filterProbeBlocks = HAS_RUNTIME_PROBE_LAYOUT && device.gfxAPI === API.WEBGL && shaderInfo.blocks.some(isAdvancedNeuralProbeBlock);
         if (env.WEBGPU || filterProbeBlocks) {
             // Keep the shared template metadata for the backends that use these blocks.
             shaderInfo = new ShaderInfo().copy(shaderInfo);

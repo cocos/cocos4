@@ -22,7 +22,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
-import { JSB } from 'internal:constants';
+import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
 import { displayOrder, group, range } from 'cc.decorator';
 import { Texture2D, TextureCube } from '../../asset/assets';
 import { Material } from '../../asset/assets/material';
@@ -1012,7 +1012,7 @@ export class MeshRenderer extends ModelRenderer {
 
     protected _updateModelParams (): void {
         if (!this._mesh || !this._model) { return; }
-        this._updateNeuralProbeReceiver();
+        if (USE_RUNTIME_PROBES || JSB) this._updateNeuralProbeReceiver();
         this.node.hasChangedFlags |= TransformBit.POSITION;
         this._model.transform.hasChangedFlags |= TransformBit.POSITION;
         this._model.isDynamicBatching = this._isBatchingEnabled();
@@ -1094,7 +1094,7 @@ export class MeshRenderer extends ModelRenderer {
      */
     public override _onRebuildPSO (idx: number, material: Material): void {
         if (!this._model || !this._model.inited) { return; }
-        this._updateNeuralProbeReceiver();
+        if (USE_RUNTIME_PROBES || JSB) this._updateNeuralProbeReceiver();
         this._model.isDynamicBatching = this._isBatchingEnabled();
         this._model.setSubModelMaterial(idx, material);
         this._onUpdateLightingmap();
@@ -1206,7 +1206,7 @@ export class MeshRenderer extends ModelRenderer {
     }
 
     private _updateNeuralProbeReceiver (): void {
-        if (!this._model || !cclegacy.internal.LightProbesData) return;
+        if ((!USE_RUNTIME_PROBES && !JSB) || !this._model || !cclegacy.internal.LightProbesData) return;
         const primitives = this._mesh?.struct.primitives;
         // All sub-models share one SH block. Preserve existing behavior for mixed material families.
         this._model.allowNeuralProbe = !!primitives?.length && primitives.every(

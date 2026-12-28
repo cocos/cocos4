@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { USE_RUNTIME_PROBES } from 'internal:constants';
 import { ccclass, serializable, type } from 'cc.decorator';
 import { Vertex, Tetrahedron, Delaunay } from './delaunay';
 import { PolynomialSolver } from './polynomial-solver';
@@ -50,27 +51,120 @@ const _v = new Vec3(0.0, 0.0, 0.0);
 const _vp0 = new Vec3(0.0, 0.0, 0.0);
 const _vp1 = new Vec3(0.0, 0.0, 0.0);
 const _vp2 = new Vec3(0.0, 0.0, 0.0);
-const _hullWeights = new Vec3();
-const _hullPoint = new Vec3();
-const _edge = new Vec3();
-const _edgeToPoint = new Vec3();
-const _pointOnEdge = new Vec3();
+const _hullWeights = /* @__PURE__ */ new Vec3();
+const _hullPoint = /* @__PURE__ */ new Vec3();
+const _edge = /* @__PURE__ */ new Vec3();
+const _edgeToPoint = /* @__PURE__ */ new Vec3();
+const _pointOnEdge = /* @__PURE__ */ new Vec3();
+
+function runtimeProbesDisabled (): never {
+    throw new Error('Enable geometry-probes or neural-probes to use runtime probe data.');
+}
 
 @ccclass('cc.LightProbesData')
 export class LightProbesData {
     /** @engineInternal Opts static receivers into shared, shader-side SH interpolation. */
     public useSharedReceiverSH = false;
 
-    private _runtimeCoefficients: Vec3[][] | null = null;
-    private _runtimeVisibility: RuntimeProbeVisibility | null = null;
-    private _runtimeMovableVisibility: RuntimeProbeVisibility | null = null;
-    private _runtimeLocalReceivers: ProbeLocalReceivers | null = null;
-    private _runtimePlanarReceivers: ProbeLocalReceivers | null = null;
-    private _runtimeCoarsePlanarReceivers: ProbeLocalReceivers | null = null;
+    private declare _runtimeCoefficients: Vec3[][] | null;
+    private declare _runtimeVisibility: RuntimeProbeVisibility | null;
+    private declare _runtimeMovableVisibility: RuntimeProbeVisibility | null;
+    private declare _runtimeLocalReceivers: ProbeLocalReceivers | null;
+    private declare _runtimePlanarReceivers: ProbeLocalReceivers | null;
+    private declare _runtimeCoarsePlanarReceivers: ProbeLocalReceivers | null;
     /** @engineInternal Shared static geometry shadow for the active point light. */
     public runtimePointShadow: NeuralPointShadow | null = null;
     private _runtimeVisibilityRevision = 0;
     private _revision = 0;
+
+    constructor () {
+        // Baked-only projects never allocate per-field visibility or receiver state.
+        if (USE_RUNTIME_PROBES) {
+            this._runtimeCoefficients = null;
+            this._runtimeVisibility = null;
+            this._runtimeMovableVisibility = null;
+            this._runtimeLocalReceivers = null;
+            this._runtimePlanarReceivers = null;
+            this._runtimeCoarsePlanarReceivers = null;
+            this.receiverCacheStats = { hits: 0, misses: 0, pending: 0 };
+        }
+    }
+
+    // A guard inside a generator survives transpilation as one state of a switch.
+    // Guard the generators themselves so a baked-only build drops the state machines.
+    private static readonly _visibilitySteps = USE_RUNTIME_PROBES ? {
+        * blockers (
+            field: LightProbesData,
+            origin: Readonly<Vec3>,
+            edgeU: Readonly<Vec3>,
+            edgeV: Readonly<Vec3>,
+            maxSegments: number,
+        ): Generator<void, readonly number[], undefined> {
+            const work = field._runtimeMovableVisibility?.getSurfaceBlockerSteps?.(origin, edgeU, edgeV, maxSegments);
+            return work ? (yield* work) ?? [] : field.getRuntimeSurfaceBlockers(origin, edgeU, edgeV, maxSegments);
+        },
+
+        * mask (
+            field: LightProbesData,
+            origin: Readonly<Vec3>,
+            edgeU: Readonly<Vec3>,
+            edgeV: Readonly<Vec3>,
+            probeIndex: number,
+            resolution: 32 | 64,
+        ): Generator<void, Uint32Array | null, undefined> {
+            const work = field._runtimeMovableVisibility?.getSurfaceProbeMaskSteps?.(origin, edgeU, edgeV, probeIndex, resolution);
+            return work ? yield* work : field.getRuntimeSurfaceProbeMask(origin, edgeU, edgeV, probeIndex, resolution);
+        },
+
+        * weights (
+            field: LightProbesData,
+            position: Readonly<Vec3>,
+            tetIndex: number,
+            weights: Readonly<Vec4>,
+            movable: boolean,
+            cooperative: boolean,
+        ): Generator<void, RuntimeProbeWeights | null, undefined> {
+            const query = field._runtimeVisibility ?? (movable ? field._runtimeMovableVisibility : null);
+            // Positions and visibility remain valid even while the runtime SH field is empty.
+            if (!query) return null;
+
+            const tetrahedron = field._tetrahedrons[tetIndex];
+            const indices: number[] = [];
+            const visibleWeights: number[] = [];
+            let weightSum = 0;
+            if (tetrahedron) {
+                const candidates = [tetrahedron.vertex0, tetrahedron.vertex1, tetrahedron.vertex2, tetrahedron.vertex3];
+                const interpolationWeights = [weights.x, weights.y, weights.z, weights.w];
+                for (const [i, weight] of interpolationWeights.entries()) {
+                    const index = candidates[i];
+                    if (index < 0 || !(weight > 0)) continue;
+                    if (cooperative) yield;
+                    if (query(index, position)) {
+                        indices.push(index);
+                        visibleWeights.push(weight);
+                        weightSum += weight;
+                    }
+                }
+            }
+
+            if (weightSum > EPSILON) {
+                return { indices, weights: visibleWeights.map((weight) => weight / weightSum) };
+            }
+
+            let nearest = -1;
+            let distance = Infinity;
+            for (const [index, probe] of field._probes.entries()) {
+                const candidateDistance = Vec3.squaredDistance(probe.position, position);
+                if (!(candidateDistance < distance)) continue;
+                if (cooperative) yield;
+                if (query(index, position)) {
+                    nearest = index;
+                    distance = candidateDistance;
+                }
+            }
+            return nearest >= 0 ? { indices: [nearest], weights: [1] } : null;
+        },
+    } : null;
 
     public get probes (): Vertex[] {
         return this._probes;
@@ -87,33 +181,34 @@ export class LightProbesData {
 
     /** @engineInternal Whether a runtime coefficient set is ready to sample. */
     public get hasRuntimeCoefficients (): boolean {
-        return this._runtimeCoefficients !== null;
+        return USE_RUNTIME_PROBES && this._runtimeCoefficients !== null;
     }
 
     /** @engineInternal Whether the runtime probe field supplies receiver visibility. */
     public get hasRuntimeVisibility (): boolean {
-        return this._runtimeVisibility !== null;
+        return USE_RUNTIME_PROBES && this._runtimeVisibility !== null;
     }
 
     /** @engineInternal Whether the field supplies automatic visibility for movable receivers. */
     public get hasRuntimeMovableVisibility (): boolean {
-        return this._runtimeMovableVisibility !== null;
+        return USE_RUNTIME_PROBES && this._runtimeMovableVisibility !== null;
     }
 
     /** @engineInternal Geometry-guided fields already reconstruct the incoming light on sparse planes. */
     public get hasRuntimePlanarReceivers (): boolean {
-        return !!(this._runtimePlanarReceivers || this._runtimeCoarsePlanarReceivers);
+        return USE_RUNTIME_PROBES && !!(this._runtimePlanarReceivers || this._runtimeCoarsePlanarReceivers);
     }
 
     /** @engineInternal Precompiled receivers use the exact automatic query without a separate depth override. */
     public get hasBakedReceiverVisibility (): boolean {
-        return !this._runtimeVisibility && !!this._runtimeMovableVisibility?.readBakedReceiver;
+        return USE_RUNTIME_PROBES && !this._runtimeVisibility && !!this._runtimeMovableVisibility?.readBakedReceiver;
     }
 
     /** @engineInternal Lookup counts for this visibility revision, independent of the Worker path cache. */
-    public readonly receiverCacheStats = { hits: 0, misses: 0, pending: 0 };
+    public declare readonly receiverCacheStats: { hits: number; misses: number; pending: number };
 
     public getBakedReceiverVisibility (shape: ReceiverVisibilityShape): BakedReceiverVisibility | undefined {
+        if (!USE_RUNTIME_PROBES) return undefined;
         const record = this.hasBakedReceiverVisibility ? this._runtimeMovableVisibility?.readBakedReceiver?.(shape, this._tetrahedrons) : undefined;
         if (record) ++this.receiverCacheStats.hits;
         else ++this.receiverCacheStats.misses;
@@ -127,39 +222,43 @@ export class LightProbesData {
 
     /** @engineInternal Whether a neighbouring probe can support the same visible region. */
     public isRuntimeProbeConnected (index: number, neighbor: number): boolean {
+        if (!USE_RUNTIME_PROBES) return true;
         const query = this._runtimeVisibility ?? this._runtimeMovableVisibility;
         return !query || query(index, this._probes[neighbor].position);
     }
 
     /** @engineInternal Used only while caching receiver support for a new static layout. */
     public getRuntimeProbeEnclosure (index: number, radius: number): number {
+        if (!USE_RUNTIME_PROBES) return 0;
         const query = this._runtimeVisibility ?? this._runtimeMovableVisibility;
         return query?.enclosedFraction?.(index, radius) ?? 0;
     }
 
     /** @engineInternal Optional local surface solve for static box receivers. */
     public setRuntimeLocalReceivers (receivers: ProbeLocalReceivers | null): void {
-        this._runtimeLocalReceivers = receivers;
+        if (USE_RUNTIME_PROBES) this._runtimeLocalReceivers = receivers;
     }
 
     /** @engineInternal Enlists six outward face samples without changing the model's trained probe layout. */
     public registerLocalBoxReceiver (points: readonly Readonly<Vec3>[]): LocalReceiverLighting | null {
+        if (!USE_RUNTIME_PROBES) return null;
         return this._runtimeLocalReceivers?.register(points) ?? null;
     }
 
     /** @engineInternal Optional geometry transport on static planes. */
     public setRuntimePlanarReceivers (receivers: ProbeLocalReceivers | null): void {
-        this._runtimePlanarReceivers = receivers;
+        if (USE_RUNTIME_PROBES) this._runtimePlanarReceivers = receivers;
     }
 
     /** @engineInternal Enlists the samples of a receiving plane in the local diffuse solve. */
     public registerLocalPlaneReceiver (points: readonly Readonly<Vec3>[], normal: Readonly<Vec3>): LocalReceiverLighting | null {
+        if (!USE_RUNTIME_PROBES) return null;
         return this._runtimePlanarReceivers?.register(points, normal) ?? null;
     }
 
     /** @engineInternal Geometry transport for static surfaces outside the detailed solve budget. */
     public setRuntimeCoarsePlaneReceivers (receivers: ProbeLocalReceivers | null): void {
-        this._runtimeCoarsePlanarReceivers = receivers;
+        if (USE_RUNTIME_PROBES) this._runtimeCoarsePlanarReceivers = receivers;
     }
 
     /** @engineInternal Enlists the corners and center of a static plane for its coarse diffuse result. */
@@ -168,12 +267,13 @@ export class LightProbesData {
         normal: Readonly<Vec3>,
         weights?: readonly (RuntimeProbeWeights | null)[],
     ): LocalReceiverLighting | null {
+        if (!USE_RUNTIME_PROBES) return null;
         return this._runtimeCoarsePlanarReceivers?.register(points, normal, weights) ?? null;
     }
 
     /** @engineInternal Installs a query for the current probe positions. */
     public setRuntimeVisibility (query: RuntimeProbeVisibility | null): void {
-        if (query === this._runtimeVisibility) return;
+        if (!USE_RUNTIME_PROBES || query === this._runtimeVisibility) return;
         this._runtimeVisibility = query;
         this.receiverCacheStats.hits = this.receiverCacheStats.misses = 0;
         ++this._runtimeVisibilityRevision;
@@ -182,7 +282,7 @@ export class LightProbesData {
 
     /** @engineInternal Installs automatic visibility for movable receivers at this probe layout. */
     public setRuntimeMovableVisibility (query: RuntimeProbeVisibility | null): void {
-        if (query === this._runtimeMovableVisibility) return;
+        if (!USE_RUNTIME_PROBES || query === this._runtimeMovableVisibility) return;
         this._runtimeMovableVisibility = query;
         this.receiverCacheStats.hits = this.receiverCacheStats.misses = 0;
         ++this._runtimeVisibilityRevision;
@@ -191,18 +291,19 @@ export class LightProbesData {
 
     /** @engineInternal Geometry cuts between SH samples on a static plane. */
     public getRuntimeSurfaceBlockers (origin: Readonly<Vec3>, edgeU: Readonly<Vec3>, edgeV: Readonly<Vec3>, maxSegments: number): readonly number[] {
+        if (!USE_RUNTIME_PROBES) return [];
         return this._runtimeMovableVisibility?.getSurfaceBlockers?.(origin, edgeU, edgeV, maxSegments) ?? [];
     }
 
     /** @engineInternal Same signed geometry, cooperatively prepared for a game frame budget. */
-    public* getRuntimeSurfaceBlockerSteps (
+    public getRuntimeSurfaceBlockerSteps (
         origin: Readonly<Vec3>,
         edgeU: Readonly<Vec3>,
         edgeV: Readonly<Vec3>,
         maxSegments: number,
     ): Generator<void, readonly number[], undefined> {
-        const work = this._runtimeMovableVisibility?.getSurfaceBlockerSteps?.(origin, edgeU, edgeV, maxSegments);
-        return work ? (yield* work) ?? [] : this.getRuntimeSurfaceBlockers(origin, edgeU, edgeV, maxSegments);
+        if (!USE_RUNTIME_PROBES) runtimeProbesDisabled();
+        return LightProbesData._visibilitySteps!.blockers(this, origin, edgeU, edgeV, maxSegments);
     }
 
     /** @engineInternal Visibility of one probe at the receiver's fragment locations. */
@@ -213,19 +314,20 @@ export class LightProbesData {
         probeIndex: number,
         resolution: 32 | 64 = 32,
     ): Uint32Array | null {
+        if (!USE_RUNTIME_PROBES) return null;
         return this._runtimeMovableVisibility?.getSurfaceProbeMask?.(origin, edgeU, edgeV, probeIndex, resolution) ?? null;
     }
 
     /** @engineInternal Same exact mask produced in bounded geometry batches. */
-    public* getRuntimeSurfaceProbeMaskSteps (
+    public getRuntimeSurfaceProbeMaskSteps (
         origin: Readonly<Vec3>,
         edgeU: Readonly<Vec3>,
         edgeV: Readonly<Vec3>,
         probeIndex: number,
         resolution: 32 | 64,
     ): Generator<void, Uint32Array | null, undefined> {
-        const work = this._runtimeMovableVisibility?.getSurfaceProbeMaskSteps?.(origin, edgeU, edgeV, probeIndex, resolution);
-        return work ? yield* work : this.getRuntimeSurfaceProbeMask(origin, edgeU, edgeV, probeIndex, resolution);
+        if (!USE_RUNTIME_PROBES) runtimeProbesDisabled();
+        return LightProbesData._visibilitySteps!.mask(this, origin, edgeU, edgeV, probeIndex, resolution);
     }
 
     /**
@@ -237,6 +339,7 @@ export class LightProbesData {
      * 传入 null 可恢复序列化系数。函数返回前会复制输入数据。
      */
     public setRuntimeCoefficients (data: Float32Array | null): void {
+        if (!USE_RUNTIME_PROBES) runtimeProbesDisabled();
         if (data === null) {
             if (this._runtimeCoefficients !== null) {
                 this._runtimeCoefficients = null;
@@ -264,6 +367,7 @@ export class LightProbesData {
 
     /** @engineInternal Replaces the indexed probe blocks of an installed runtime field. */
     public updateRuntimeCoefficients (data: Float32Array, indices: readonly number[]): void {
+        if (!USE_RUNTIME_PROBES) return;
         if (!indices.length) return;
         const runtime = this._runtimeCoefficients;
         const stride = SH.getBasisCount() * 3;
@@ -297,16 +401,20 @@ export class LightProbesData {
     public reset (): void {
         this._probes.length = 0;
         this._tetrahedrons.length = 0;
-        this._runtimeCoefficients = null;
-        this.setRuntimeVisibility(null);
-        this.setRuntimeMovableVisibility(null);
+        if (USE_RUNTIME_PROBES) {
+            this._runtimeCoefficients = null;
+            this.setRuntimeVisibility(null);
+            this.setRuntimeMovableVisibility(null);
+        }
         ++this._revision;
     }
 
     public updateProbes (points: Vec3[]): void {
-        this._runtimeCoefficients = null;
-        this.setRuntimeVisibility(null);
-        this.setRuntimeMovableVisibility(null);
+        if (USE_RUNTIME_PROBES) {
+            this._runtimeCoefficients = null;
+            this.setRuntimeVisibility(null);
+            this.setRuntimeMovableVisibility(null);
+        }
         ++this._revision;
         this._probes.length = points.length;
 
@@ -332,7 +440,7 @@ export class LightProbesData {
     }
 
     public getInterpolationSHCoefficients (tetIndex: number, weights: Vec4, coefficients: Vec3[]): boolean {
-        const runtime = this._runtimeCoefficients;
+        const runtime = USE_RUNTIME_PROBES ? this._runtimeCoefficients : null;
         const tetrahedron = this._tetrahedrons[tetIndex];
         if (!tetrahedron || (!runtime && !this.hasCoefficients())) {
             return false;
@@ -376,60 +484,25 @@ export class LightProbesData {
         weights: Readonly<Vec4>,
         movable = false,
     ): RuntimeProbeWeights | null {
+        if (!USE_RUNTIME_PROBES) return null;
         return finishProbeVisibilityWork(this.getVisibleRuntimeProbeWeightSteps(position, tetIndex, weights, movable, false));
     }
 
     /** @engineInternal Yield between exact visibility rays, including the nearest-donor search. */
-    public* getVisibleRuntimeProbeWeightSteps (
+    public getVisibleRuntimeProbeWeightSteps (
         position: Readonly<Vec3>,
         tetIndex: number,
         weights: Readonly<Vec4>,
         movable: boolean,
         cooperative = true,
     ): Generator<void, RuntimeProbeWeights | null, undefined> {
-        const query = this._runtimeVisibility ?? (movable ? this._runtimeMovableVisibility : null);
-        // Positions and visibility remain valid even while the runtime SH field is empty.
-        if (!query) return null;
-
-        const tetrahedron = this._tetrahedrons[tetIndex];
-        const indices: number[] = [];
-        const visibleWeights: number[] = [];
-        let weightSum = 0;
-        if (tetrahedron) {
-            const candidates = [tetrahedron.vertex0, tetrahedron.vertex1, tetrahedron.vertex2, tetrahedron.vertex3];
-            const interpolationWeights = [weights.x, weights.y, weights.z, weights.w];
-            for (const [i, weight] of interpolationWeights.entries()) {
-                const index = candidates[i];
-                if (index < 0 || !(weight > 0)) continue;
-                if (cooperative) yield;
-                if (query(index, position)) {
-                    indices.push(index);
-                    visibleWeights.push(weight);
-                    weightSum += weight;
-                }
-            }
-        }
-
-        if (weightSum > EPSILON) {
-            return { indices, weights: visibleWeights.map((weight) => weight / weightSum) };
-        }
-
-        let nearest = -1;
-        let distance = Infinity;
-        for (const [index, probe] of this._probes.entries()) {
-            const candidateDistance = Vec3.squaredDistance(probe.position, position);
-            if (!(candidateDistance < distance)) continue;
-            if (cooperative) yield;
-            if (query(index, position)) {
-                nearest = index;
-                distance = candidateDistance;
-            }
-        }
-        return nearest >= 0 ? { indices: [nearest], weights: [1] } : null;
+        if (!USE_RUNTIME_PROBES) runtimeProbesDisabled();
+        return LightProbesData._visibilitySteps!.weights(this, position, tetIndex, weights, movable, cooperative);
     }
 
     /** @engineInternal Evaluates previously selected receiver weights against current runtime SH. */
     public getVisibleRuntimeSHCoefficients (sample: RuntimeProbeWeights | null, coefficients: Vec3[]): boolean {
+        if (!USE_RUNTIME_PROBES) return false;
         const runtime = this._runtimeCoefficients;
         if (!runtime || !sample || !sample.indices.length) return false;
 
@@ -453,6 +526,7 @@ export class LightProbesData {
 
     /** @engineInternal Reusable tetrahedron weights for unfiltered surface samples. */
     public getRuntimeInterpolationSample (tetIndex: number, weights: Readonly<Vec4>): RuntimeProbeWeights | null {
+        if (!USE_RUNTIME_PROBES) return null;
         const tetrahedron = this._tetrahedrons[tetIndex];
         if (!tetrahedron) return null;
         const indices = [tetrahedron.vertex0, tetrahedron.vertex1, tetrahedron.vertex2];
@@ -466,7 +540,7 @@ export class LightProbesData {
 
     public getInterpolationWeights (position: Vec3, tetIndex: number, weights: Vec4): number {
         const tetrahedronCount = this._tetrahedrons.length;
-        const runtime = this.hasRuntimeCoefficients;
+        const runtime = USE_RUNTIME_PROBES && this.hasRuntimeCoefficients;
         if (tetIndex < 0 || tetIndex >= tetrahedronCount) {
             tetIndex = 0;
         }
@@ -519,6 +593,7 @@ export class LightProbesData {
     }
 
     private static normalizeInteriorWeights (weights: Vec4): boolean {
+        if (!USE_RUNTIME_PROBES) return false;
         const { x, y, z, w } = weights;
         if (!(Math.min(x, y, z, w) >= -EPSILON && Math.max(x, y, z, w) <= 1 + EPSILON)) return false;
         weights.set(clamp01(x), clamp01(y), clamp01(z), clamp01(w));
@@ -527,6 +602,7 @@ export class LightProbesData {
     }
 
     private getClosestHullWeights (position: Vec3, weights: Vec4): number {
+        if (!USE_RUNTIME_PROBES) return -1;
         let closest = -1;
         let distance = Infinity;
         for (const [index, cell] of this._tetrahedrons.entries()) {
@@ -546,6 +622,7 @@ export class LightProbesData {
     }
 
     private static projectToHullTriangle (p0: Vec3, p1: Vec3, p2: Vec3, position: Vec3): void {
+        if (!USE_RUNTIME_PROBES) return;
         const planar = this.getTriangleBarycentricCoord(p0, p1, p2, position);
         if (Math.min(planar.x, planar.y, planar.z) >= 0 && planar.lengthSqr() > 0) {
             _hullWeights.set(planar);

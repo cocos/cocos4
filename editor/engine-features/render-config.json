@@ -381,6 +381,22 @@
                 "3d"
             ]
         },
+        "geometry-probes": {
+            "default": false,
+            "label": "i18n:ENGINE.features.geometryProbes.label",
+            "description": "i18n:ENGINE.features.geometryProbes.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["light-probe"]
+        },
+        "neural-probes": {
+            "default": false,
+            "label": "i18n:ENGINE.features.neuralProbes.label",
+            "description": "i18n:ENGINE.features.neuralProbes.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["light-probe"]
+        },
         "tiled-map": {
             "default": true,
             "label": "i18n:ENGINE.features.tiled_map.label",

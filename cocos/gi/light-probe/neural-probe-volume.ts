@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, NODEJS, PREVIEW, RUNTIME_BASED } from 'internal:constants';
+import { BUILD, EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, NODEJS, PREVIEW, RUNTIME_BASED } from 'internal:constants';
 import { ccclass, disallowMultiple, displayName, editable, executeInEditMode, menu, range, serializable, tooltip, type, visible } from 'cc.decorator';
 import { copySurfaceCacheBytes } from '../cache/surface/asset';
 import { Light } from '../../3d/lights/light-component';
@@ -526,7 +526,7 @@ export class NeuralProbeVolume extends Component {
     private _nextEditorPreviewUpdate = 0;
     private _editorPreviewTimer: ReturnType<typeof setTimeout> | null = null;
     private _editorPreviewRepaintQueued = false;
-    private readonly _editorPreviewLightNodes = new Set<Node>();
+    private _editorPreviewLightNodes?: Set<Node>;
     private _editorTrainingTimer: ReturnType<typeof setTimeout> | null = null;
     private _editorTrainingRoot: Node | null = null;
     private _editorTrainingRevision: string | null = null;
@@ -717,7 +717,7 @@ export class NeuralProbeVolume extends Component {
 
     /** Train a model explicitly in Creator Scene View. A regular scene save persists the accepted result. */
     public async trainModelInEditor (): Promise<boolean> {
-        if (!isEditorSceneView() || !supportsGeometryProbeWorker() || !this.enabledInHierarchy) return false;
+        if (!EDITOR_NOT_IN_PREVIEW || !isEditorSceneView() || !supportsGeometryProbeWorker() || !this.enabledInHierarchy) return false;
         const scene = this.node.scene;
         const root = this.sourceRoot ?? scene;
         if (!scene || !root || root.scene !== scene) return false;
@@ -771,6 +771,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private registerSurfaceCacheSave (): void {
+        if (!EDITOR_NOT_IN_PREVIEW) return;
         this._cancelSurfaceCacheSave?.();
         this._cancelSurfaceCacheSave = null;
         const scene = this.node.scene;
@@ -1009,13 +1010,14 @@ export class NeuralProbeVolume extends Component {
     }
 
     private startEditorPreview (): void {
+        if (!EDITOR_NOT_IN_PREVIEW) return;
         director.on(Director.EVENT_BEFORE_DRAW, this.updateEditorPreview, this);
         this.scheduleEditorTrainingCheck(0);
         this.repaintSceneView();
     }
 
     private getEditorTrainingRoot (): Node | null {
-        if (!this.editorAutoRetrain || !this.editorPreview || !this.enabledInHierarchy
+        if (!EDITOR_NOT_IN_PREVIEW || !this.editorAutoRetrain || !this.editorPreview || !this.enabledInHierarchy
             || !this.modelAsset || !isEditorSceneView()) return null;
         const scene = this.node.scene;
         const root = this.sourceRoot ?? scene;
@@ -1023,7 +1025,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private scheduleEditorTrainingCheck (delay = editorTrainingPollMs): void {
-        if (this._editorTrainingTimer !== null || !this.getEditorTrainingRoot()) return;
+        if (!EDITOR_NOT_IN_PREVIEW || this._editorTrainingTimer !== null || !this.getEditorTrainingRoot()) return;
         // Scene View sleeps between redraws. Poll edit metadata without requesting new frames.
         this._editorTrainingTimer = setTimeout(() => {
             this._editorTrainingTimer = null;
@@ -1043,6 +1045,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private checkEditorTrainingModel (models: readonly ProbeModel[] | undefined, boundAsset: boolean, now: number): void {
+        if (BUILD) return;
         if (!models || models === this._editorRecipeCheckedModels) return;
         this._editorRecipeCheckedModels = models;
         // The scene may have changed before automatic retraining was enabled. A bound model's
@@ -1066,6 +1069,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private checkEditorTrainingInputs (): void {
+        if (BUILD) return;
         const root = this.getEditorTrainingRoot();
         if (!root) {
             this.stopEditorTrainingChecks();
@@ -1109,6 +1113,7 @@ export class NeuralProbeVolume extends Component {
         asset: JsonAsset | null,
         current: () => boolean,
     ): boolean {
+        if (!EDITOR_NOT_IN_PREVIEW) return false;
         const models = controller.state.models;
         const scene = this.node.scene;
         if (!scene || !models?.length || models === previous || !current()) return false;
@@ -1138,6 +1143,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private stopEditorTrainingChecks (): void {
+        if (BUILD) return;
         if (this._editorTrainingTimer !== null) clearTimeout(this._editorTrainingTimer);
         this._editorTrainingTimer = null;
         this._editorTrainingRoot = null;
@@ -1150,6 +1156,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private async prepareEditorModelBinding (models: readonly ProbeModel[], current: () => boolean): Promise<SceneViewProbeBinding | null> {
+        if (!EDITOR_NOT_IN_PREVIEW) return null;
         const sceneUuid = this.node.scene?.uuid;
         if (!sceneUuid || !current()) return null;
         const sceneAsset = await Editor.Message.request('asset-db', 'query-asset-info', sceneUuid);
@@ -1184,7 +1191,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private repaintSceneView (): void {
-        if (this._editorPreviewRepaintQueued) return;
+        if (!EDITOR_NOT_IN_PREVIEW || this._editorPreviewRepaintQueued) return;
         this._editorPreviewRepaintQueued = true;
         queueMicrotask(() => {
             this._editorPreviewRepaintQueued = false;
@@ -1193,24 +1200,27 @@ export class NeuralProbeVolume extends Component {
     }
 
     private watchEditorPreviewLights (): void {
+        if (BUILD) return;
+        const watched = this._editorPreviewLightNodes ??= new Set<Node>();
         const nodes = new Set<Node>();
         for (const light of this._controller?.getSourceLights() ?? []) {
             for (let node: Node | null = light.node; node; node = node.parent) nodes.add(node);
         }
-        for (const node of this._editorPreviewLightNodes) {
+        for (const node of watched) {
             if (nodes.has(node)) continue;
             node.off(NodeEventType.TRANSFORM_CHANGED, this.repaintSceneView, this);
-            this._editorPreviewLightNodes.delete(node);
+            watched.delete(node);
         }
         for (const node of nodes) {
-            if (this._editorPreviewLightNodes.has(node)) continue;
+            if (watched.has(node)) continue;
             // Scene View can be idle when an Inspector edit or a parent transform moves a light.
             node.on(NodeEventType.TRANSFORM_CHANGED, this.repaintSceneView, this);
-            this._editorPreviewLightNodes.add(node);
+            watched.add(node);
         }
     }
 
     private updateEditorPreview (): void {
+        if (!EDITOR_NOT_IN_PREVIEW) return;
         if (!this.editorPreview || !this.enabledInHierarchy || !isEditorSceneView()) {
             this.stopEditorPreview();
             return;
@@ -1257,6 +1267,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private stopEditorPreview (): void {
+        if (!EDITOR_NOT_IN_PREVIEW) return;
         director.off(Director.EVENT_BEFORE_DRAW, this.updateEditorPreview, this);
         if (this._editorPreviewTimer !== null) clearTimeout(this._editorPreviewTimer);
         this._editorPreviewTimer = null;
@@ -1287,6 +1298,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private getEditorProbePositions (): readonly Vec3[] {
+        if (!EDITOR_NOT_IN_PREVIEW) return [];
         const installed = this.runtimeProbeData;
         if (installed) return installed.probes.map(({ position }) => position);
         const model = this.modelAsset?.json;
@@ -1308,7 +1320,7 @@ export class NeuralProbeVolume extends Component {
     }
 
     private drawEditorBounds (): void {
-        if (!isEditorSceneView() || !editorBounds || !probeBoundsColor || !lightBoundsColor || !probePositionsColor
+        if (!EDITOR_NOT_IN_PREVIEW || !isEditorSceneView() || !editorBounds || !probeBoundsColor || !lightBoundsColor || !probePositionsColor
             || !this.node.activeInHierarchy || (!this.enabledInHierarchy && !this.showProbePositions)
             || Editor.Selection.getLastSelected('node') !== this.node.uuid) return;
         const scene = this.node.scene?.renderScene;

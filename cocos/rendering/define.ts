@@ -22,8 +22,10 @@
  THE SOFTWARE.
 */
 
-import { JSB } from 'internal:constants';
-import { HAS_NEURAL_VOLUME_SH_LAYOUT, PROBE_SURFACE_GRID_SIZE } from '../gi/light-probe/receivers/settings';
+import {
+    HAS_NEURAL_VOLUME_SH_LAYOUT, HAS_RUNTIME_PROBE_LAYOUT, NEURAL_POINT_SHADOW_NAME, NEURAL_SURFACE_SH_NAME, NEURAL_VOLUME_SH_NAME,
+    PROBE_SURFACE_GRID_SIZE,
+} from '../gi/light-probe/receivers/settings';
 import { Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { SubModel } from '../render-scene/scene/submodel';
@@ -164,7 +166,7 @@ export enum ModelLocalBindings {
     COUNT,
 }
 export { HAS_NEURAL_VOLUME_SH_LAYOUT };
-const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + (JSB ? 0 : 2) + Number(HAS_NEURAL_VOLUME_SH_LAYOUT);
+const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + (HAS_RUNTIME_PROBE_LAYOUT ? 2 : 0) + Number(HAS_NEURAL_VOLUME_SH_LAYOUT);
 const LOCAL_SAMPLER_COUNT = ModelLocalBindings.UBO_NEURAL_SURFACE_SH - ModelLocalBindings.SAMPLER_JOINTS;
 const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - ModelLocalBindings.UBO_NEURAL_VOLUME_SH - 1;
 
@@ -809,6 +811,8 @@ export class UBOSH {
 localDescriptorSetLayout.layouts[UBOSH.NAME] = UBOSH.LAYOUT;
 localDescriptorSetLayout.bindings[UBOSHEnum.BINDING] = UBOSH.DESCRIPTOR;
 
+// These classes are exported through the pipeline namespace. Keep their numeric metadata
+// available, but construct the GPU layouts only when the Web receiver feature is present.
 /** Optional diffuse and specular SH samples on a static plane or box. */
 export class UBONeuralSurfaceSH {
     public static readonly GRID_SIZE = PROBE_SURFACE_GRID_SIZE;
@@ -834,17 +838,17 @@ export class UBONeuralSurfaceSH {
         + UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.MASK_ROWS;
     public static readonly COUNT = UBONeuralSurfaceSH.BOX_PROJECTION_OFFSET + 4;
     public static readonly SIZE = UBONeuralSurfaceSH.COUNT * 4;
-    public static readonly NAME = 'CCNeuralSurfaceSH';
+    public static readonly NAME = NEURAL_SURFACE_SH_NAME;
     public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_SURFACE_SH;
-    public static readonly DESCRIPTOR = new DescriptorSetLayoutBinding(
+    public static readonly DESCRIPTOR = HAS_RUNTIME_PROBE_LAYOUT ? new DescriptorSetLayoutBinding(
         UBONeuralSurfaceSH.BINDING,
         DescriptorType.UNIFORM_BUFFER,
         1,
         ShaderStageFlagBit.FRAGMENT,
         MemoryAccessBit.READ_ONLY,
         ViewDimension.BUFFER,
-    );
-    public static readonly LAYOUT = new UniformBlock(SetIndex.LOCAL, UBONeuralSurfaceSH.BINDING, UBONeuralSurfaceSH.NAME, [
+    ) : null!;
+    public static readonly LAYOUT = HAS_RUNTIME_PROBE_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralSurfaceSH.BINDING, UBONeuralSurfaceSH.NAME, [
         new Uniform('cc_neural_surface_u', Type.FLOAT4, 1),
         new Uniform('cc_neural_surface_v', Type.FLOAT4, 1),
         new Uniform('cc_neural_surface_sh', Type.FLOAT4, UBONeuralSurfaceSH.GRID_VECTORS),
@@ -856,9 +860,9 @@ export class UBONeuralSurfaceSH {
         new Uniform('cc_neural_surface_probe_sh', Type.FLOAT4, UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.COEFFICIENT_VECTORS),
         new Uniform('cc_neural_surface_probe_masks', Type.UINT4, UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.MASK_ROWS / 4),
         new Uniform('cc_neural_surface_box_w', Type.FLOAT4, 1),
-    ], 1);
+    ], 1) : null!;
 }
-if (!JSB) {
+if (HAS_RUNTIME_PROBE_LAYOUT) {
     localDescriptorSetLayout.layouts[UBONeuralSurfaceSH.NAME] = UBONeuralSurfaceSH.LAYOUT;
     localDescriptorSetLayout.bindings[UBONeuralSurfaceSH.BINDING] = UBONeuralSurfaceSH.DESCRIPTOR;
 }
@@ -870,22 +874,22 @@ export class UBONeuralPointShadow {
     public static readonly DEPTH_OFFSET = 4;
     public static readonly COUNT = UBONeuralPointShadow.DEPTH_OFFSET + UBONeuralPointShadow.DEPTH_VECTORS * 4;
     public static readonly SIZE = UBONeuralPointShadow.COUNT * 4;
-    public static readonly NAME = 'CCNeuralPointShadow';
+    public static readonly NAME = NEURAL_POINT_SHADOW_NAME;
     public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_POINT_SHADOW;
-    public static readonly DESCRIPTOR = new DescriptorSetLayoutBinding(
+    public static readonly DESCRIPTOR = HAS_RUNTIME_PROBE_LAYOUT ? new DescriptorSetLayoutBinding(
         UBONeuralPointShadow.BINDING,
         DescriptorType.UNIFORM_BUFFER,
         1,
         ShaderStageFlagBit.FRAGMENT,
         MemoryAccessBit.READ_ONLY,
         ViewDimension.BUFFER,
-    );
-    public static readonly LAYOUT = new UniformBlock(SetIndex.LOCAL, UBONeuralPointShadow.BINDING, UBONeuralPointShadow.NAME, [
+    ) : null!;
+    public static readonly LAYOUT = HAS_RUNTIME_PROBE_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralPointShadow.BINDING, UBONeuralPointShadow.NAME, [
         new Uniform('cc_neural_point_shadow_position_range', Type.FLOAT4, 1),
         new Uniform('cc_neural_point_shadow_depth', Type.UINT4, UBONeuralPointShadow.DEPTH_VECTORS),
-    ], 1);
+    ], 1) : null!;
 }
-if (!JSB) {
+if (HAS_RUNTIME_PROBE_LAYOUT) {
     localDescriptorSetLayout.layouts[UBONeuralPointShadow.NAME] = UBONeuralPointShadow.LAYOUT;
     localDescriptorSetLayout.bindings[UBONeuralPointShadow.BINDING] = UBONeuralPointShadow.DESCRIPTOR;
 }
@@ -896,19 +900,19 @@ export class UBONeuralVolumeSH {
     public static readonly VECTORS = UBONeuralVolumeSH.MAX_PROBES * UBONeuralSurfaceSH.COEFFICIENT_VECTORS;
     public static readonly COUNT = UBONeuralVolumeSH.MAX_PROBES * UBOSHEnum.COUNT;
     public static readonly SIZE = UBONeuralVolumeSH.COUNT * Float32Array.BYTES_PER_ELEMENT;
-    public static readonly NAME = 'CCNeuralVolumeSH';
+    public static readonly NAME = NEURAL_VOLUME_SH_NAME;
     public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_VOLUME_SH;
-    public static readonly DESCRIPTOR = new DescriptorSetLayoutBinding(
+    public static readonly DESCRIPTOR = HAS_RUNTIME_PROBE_LAYOUT ? new DescriptorSetLayoutBinding(
         UBONeuralVolumeSH.BINDING,
         DescriptorType.UNIFORM_BUFFER,
         1,
         ShaderStageFlagBit.FRAGMENT,
         MemoryAccessBit.READ_ONLY,
         ViewDimension.BUFFER,
-    );
-    public static readonly LAYOUT = new UniformBlock(SetIndex.LOCAL, UBONeuralVolumeSH.BINDING, UBONeuralVolumeSH.NAME, [
+    ) : null!;
+    public static readonly LAYOUT = HAS_RUNTIME_PROBE_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralVolumeSH.BINDING, UBONeuralVolumeSH.NAME, [
         new Uniform('cc_neural_volume_probe_sh', Type.FLOAT4, UBONeuralVolumeSH.VECTORS),
-    ], 1);
+    ], 1) : null!;
 }
 if (HAS_NEURAL_VOLUME_SH_LAYOUT) {
     localDescriptorSetLayout.layouts[UBONeuralVolumeSH.NAME] = UBONeuralVolumeSH.LAYOUT;
