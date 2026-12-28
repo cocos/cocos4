@@ -255,15 +255,18 @@ export class PageView extends ScrollView {
      * @zh
      * 垂直滚动的 ScrollBar。
      */
+    // NOTE: Reflect is used instead of `super.verticalScrollBar` to survive the engine's babel
+    // `loose` build, where `super.x = v` compiles to `this.x = v` and would recurse into this
+    // setter. See #355.
     @type(ScrollBar)
     @override
     @visible(false)
     get verticalScrollBar (): ScrollBar | null {
-        return super.verticalScrollBar;
+        return Reflect.get(ScrollView.prototype, 'verticalScrollBar', this);
     }
 
     set verticalScrollBar (value) {
-        super.verticalScrollBar = value;
+        Reflect.set(ScrollView.prototype, 'verticalScrollBar', value, this);
     }
 
     /**
@@ -276,11 +279,11 @@ export class PageView extends ScrollView {
     @override
     @visible(false)
     get horizontalScrollBar (): ScrollBar | null {
-        return super.horizontalScrollBar;
+        return Reflect.get(ScrollView.prototype, 'horizontalScrollBar', this);
     }
 
     set horizontalScrollBar (value) {
-        super.horizontalScrollBar = value;
+        Reflect.set(ScrollView.prototype, 'horizontalScrollBar', value, this);
     }
 
     /**

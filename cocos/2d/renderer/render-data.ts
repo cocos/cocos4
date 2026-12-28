@@ -606,6 +606,8 @@ export class MeshRenderData extends BaseRenderData {
     public frame: SpriteFrame | null = null;
 
     private _byteLength = 0;
+    private _vertexUploadView: Float32Array | null = null;
+    private _indexUploadView: Uint16Array | null = null;
     private _vertexBuffers: Buffer[] = [];
     private _indexBuffer: Buffer = null!;
 
@@ -690,20 +692,29 @@ export class MeshRenderData extends BaseRenderData {
         }
 
         const indexCount = this._ic;
-        const verticesData = new Float32Array(this.vData.buffer, 0, this._byteLength >> 2);
-        const indicesData = new Uint16Array(this.iData.buffer, 0, indexCount);
+        const floatCount = this._byteLength >> 2;
+        let verticesData = this._vertexUploadView;
+        if (!verticesData || verticesData.buffer !== this.vData.buffer || verticesData.length !== floatCount) {
+            verticesData = new Float32Array(this.vData.buffer, 0, floatCount);
+            this._vertexUploadView = verticesData;
+        }
+        let indicesData = this._indexUploadView;
+        if (!indicesData || indicesData.buffer !== this.iData.buffer || indicesData.length !== indexCount) {
+            indicesData = new Uint16Array(this.iData.buffer, 0, indexCount);
+            this._indexUploadView = indicesData;
+        }
 
         const vertexBuffer = this._vertexBuffers[0];
         if (this._byteLength > vertexBuffer.size) {
             vertexBuffer.resize(this._byteLength);
         }
-        vertexBuffer.update(verticesData.buffer as ArrayBuffer, this._byteLength);
+        vertexBuffer.update(verticesData, this._byteLength);
 
         const indexBytes = indexCount << 1;
         if (indexBytes > this._indexBuffer.size) {
             this._indexBuffer.resize(indexBytes);
         }
-        this._indexBuffer.update(indicesData.buffer as ArrayBuffer, indexBytes);
+        this._indexBuffer.update(indicesData, indexBytes);
     }
 
     public freeIAPool (): void {
@@ -740,6 +751,8 @@ export class MeshRenderData extends BaseRenderData {
             this._indexBuffer = null!;
         }
         this._iaInfo = null!;
+        this._vertexUploadView = null;
+        this._indexUploadView = null;
         this.vData = new Float32Array(256 * this.stride);
         this.iData = new Uint16Array(256 * 6);
     }
@@ -772,6 +785,8 @@ export class MeshRenderData extends BaseRenderData {
 
     protected _reallocBuffer (vCount: number, iCount: number): void {
         // copy old data
+        this._vertexUploadView = null;
+        this._indexUploadView = null;
         const oldVData = this.vData;
         this.vData = new Float32Array(vCount);
         if (oldVData) {

@@ -120,6 +120,7 @@ void PostProcessStage::render(scene::Camera *camera) {
     _inputAssembler = _pipeline->getIAByRenderArea(_renderArea);
     auto *pipeline = _pipeline;
     float shadingScale{_pipeline->getPipelineSceneData()->getShadingScale()};
+    const auto &scale = pipeline->getCameraScale(camera);
     auto postSetup = [&](framegraph::PassNodeBuilder &builder, RenderData &data) {
         if (pipeline->isBloomEnabled()) {
             data.outColorTex = framegraph::TextureHandle(builder.readFromBlackboard(RenderPipeline::fgStrHandleBloomOutTexture));
@@ -159,16 +160,8 @@ void PostProcessStage::render(scene::Camera *camera) {
                 ? gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE
                 : gfx::AccessFlagBit::FRAGMENT_SHADER_READ_TEXTURE;
 
-        gfx::TextureInfo textureInfo = {
-            gfx::TextureType::TEX2D,
-            gfx::TextureUsageBit::COLOR_ATTACHMENT,
-            gfx::Format::RGBA8,
-            static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getWidth()) * shadingScale),
-            static_cast<uint32_t>(static_cast<float>(camera->getWindow()->getHeight()) * shadingScale),
-        };
-        if (shadingScale != 1.F) {
-            textureInfo.usage |= gfx::TextureUsageBit::TRANSFER_SRC;
-        }
+        const auto textureInfo = scale.colorTarget(camera, shadingScale, gfx::Format::RGBA8);
+        scale.configureColor(colorAttachmentInfo, camera);
         data.backBuffer = builder.create(fgStrHandlePostProcessOutTexture, textureInfo);
         data.backBuffer = builder.write(data.backBuffer, colorAttachmentInfo);
         builder.writeToBlackboard(fgStrHandlePostProcessOutTexture, data.backBuffer);
@@ -177,31 +170,38 @@ void PostProcessStage::render(scene::Camera *camera) {
         framegraph::RenderTargetAttachment::Descriptor depthAttachmentInfo;
         depthAttachmentInfo.usage = framegraph::RenderTargetAttachment::Usage::DEPTH_STENCIL;
         depthAttachmentInfo.loadOp = gfx::LoadOp::CLEAR;
-        depthAttachmentInfo.beginAccesses = depthAttachmentInfo.endAccesses = gfx::AccessFlagBit::DEPTH_STENCIL_ATTACHMENT_WRITE;
+        depthAttachmentInfo.beginAccesses = scale.hasOutputViewport() ? gfx::AccessFlagBit::NONE : gfx::AccessFlagBit::DEPTH_STENCIL_ATTACHMENT_WRITE;
+        depthAttachmentInfo.endAccesses = gfx::AccessFlagBit::DEPTH_STENCIL_ATTACHMENT_WRITE;
 
         data.depth = framegraph::TextureHandle(builder.readFromBlackboard(RenderPipeline::fgStrHandleOutDepthTexture));
-        if (!data.depth.isValid()) {
+        if (scale.hasOutputViewport() || !data.depth.isValid()) {
             gfx::TextureInfo depthTexInfo{
                 gfx::TextureType::TEX2D,
                 gfx::TextureUsageBit::DEPTH_STENCIL_ATTACHMENT,
                 gfx::Format::DEPTH_STENCIL,
-                static_cast<uint32_t>(static_cast<float>(pipeline->getWidth()) * shadingScale),
-                static_cast<uint32_t>(static_cast<float>(pipeline->getHeight()) * shadingScale),
+                scale.hasOutputViewport() ? textureInfo.width : static_cast<uint32_t>(static_cast<float>(pipeline->getWidth()) * shadingScale),
+                scale.hasOutputViewport() ? textureInfo.height : static_cast<uint32_t>(static_cast<float>(pipeline->getHeight()) * shadingScale),
             };
             data.depth = builder.create(RenderPipeline::fgStrHandleOutDepthTexture, depthTexInfo);
         }
         data.depth = builder.write(data.depth, depthAttachmentInfo);
         builder.writeToBlackboard(RenderPipeline::fgStrHandleOutDepthTexture, data.depth);
 
-        builder.setViewport(pipeline->getViewport(camera), pipeline->getScissor(camera));
+        if (scale.hasOutputViewport()) {
+            builder.setViewport(scale.area);
+        } else {
+            builder.setViewport(pipeline->getViewport(camera), pipeline->getScissor(camera));
+        }
     };
 
-    auto postExec = [this, camera](RenderData const &data, const framegraph::DevicePassResourceTable &table) {
+    const bool useOutput = scale.hasOutputViewport();
+    auto postExec = [this, camera, scaled = scale.enabled(), useOutput](RenderData const &data, const framegraph::DevicePassResourceTable &table) {
         auto *pipeline = _pipeline;
         gfx::RenderPass *renderPass = table.getRenderPass();
 
         auto *cmdBuff = pipeline->getCommandBuffers()[0];
-        const ccstd::array<uint32_t, 1> globalOffsets = {_pipeline->getPipelineUBO()->getCurrentCameraUBOOffset()};
+        const auto *ubo = pipeline->getPipelineUBO();
+        const ccstd::array<uint32_t, 1> globalOffsets = {useOutput ? ubo->getScaledCameraUBOOffset() : ubo->getCurrentCameraUBOOffset()};
         cmdBuff->bindDescriptorSet(globalSet, pipeline->getDescriptorSet(), utils::toUint(globalOffsets.size()), globalOffsets.data());
 
         if (!pipeline->getPipelineSceneData()->getRenderObjects().empty()) {
@@ -226,7 +226,9 @@ void PostProcessStage::render(scene::Camera *camera) {
         }
 
         _uiPhase->render(camera, renderPass);
-        renderProfiler(renderPass, cmdBuff, pipeline->getProfiler(), camera);
+        if (!scaled) {
+            renderProfiler(renderPass, cmdBuff, pipeline->getProfiler(), camera);
+        }
 #if CC_USE_DEBUG_RENDERER
         if (auto *command = pipeline->getRenderCommand(cc::pipeline::DEBUG_RENDERER_COMMAND)) {
             command->beginRenderCommand({renderPass, cmdBuff, pipeline->getPipelineSceneData(), camera});
@@ -236,7 +238,7 @@ void PostProcessStage::render(scene::Camera *camera) {
 
     // add pass
     pipeline->getFrameGraph().addPass<RenderData>(static_cast<uint32_t>(CommonInsertPoint::DIP_POSTPROCESS), RenderPipeline::fgStrHandlePostprocessPass, postSetup, postExec);
-    pipeline->getFrameGraph().presentFromBlackboard(fgStrHandlePostProcessOutTexture, camera->getWindow()->getFramebuffer()->getColorTextures()[0], shadingScale == 1.F);
+    pipeline->presentCamera(camera, fgStrHandlePostProcessOutTexture, scale, useOutput || shadingScale == 1.F);
 }
 
 } // namespace pipeline

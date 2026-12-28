@@ -41,6 +41,9 @@ import {
  * @zh GFX 缓冲。
  */
 export abstract class Buffer extends GFXObject {
+    /** @engineInternal Some drivers can return a buffer wrapper without a backing allocation. */
+    public get isAllocated (): boolean { return true; }
+
     /**
      * @en Usage type of the buffer.
      * @zh 缓冲使用方式。

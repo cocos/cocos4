@@ -528,10 +528,20 @@ export class Camera extends Component {
     }
 
     /**
-     * @en Scale of the internal buffer size,
-     * set to 1 to keep the same with the canvas size.
-     * @zh 相机内部缓冲尺寸的缩放值, 1 为与 canvas 尺寸相同。
+     * @en Legacy pipeline resolution scale for this camera, including UI. Values between 0 and 1
+     * downsample cameras using SOLID_COLOR or SKYBOX. Runtime shadingScale overrides the requested scale.
+     * On the same window, DEFAULT cameras that clear all attachments still follow runtime scaling.
+     * Overlays and unscaled UI-only cameras stay at native resolution. Deferred scales only the final pass and UI.
+     * Scaling copies only color. It neither copies this camera's depth and stencil nor guarantees that the target's
+     * existing depth and stencil are preserved. Disable scaling if a later camera or pass relies on them.
+     * @zh 旧管线中该相机的渲染分辨率比例，包含 UI。清屏模式为 SOLID_COLOR 或 SKYBOX 时，设为 0 到 1 之间可降低分辨率。
+     * 默认为 1。启用后，运行时 shadingScale 优先。同窗口清除全部附件的 DEFAULT 相机仍跟随运行时倍率，
+     * 叠加相机和未启用缩放的纯 UI 相机保持原分辨率。延迟管线只缩放最终合成和 UI。
+     * 缩放时仅写回颜色，不会传递本相机的深度和模板，也不保证保留目标原有的深度和模板。
+     * 若后续相机或渲染阶段依赖这些内容，请关闭缩放。
      */
+    @visible(() => cclegacy.director?.root?.usesCustomPipeline === false)
+    @range([0.1, 1, 0.01])
     get screenScale (): number {
         return this._screenScale;
     }
@@ -722,6 +732,7 @@ export class Camera extends Component {
             this._camera.clearStencil = this._stencil;
             this._camera.clearFlag = this._clearFlags;
             this._camera.visibility = this._visibility;
+            this._camera.screenScale = this._screenScale;
             this._camera.aperture = this._aperture;
             this._camera.shutter = this._shutter;
             this._camera.iso = this._iso;

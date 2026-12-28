@@ -119,6 +119,22 @@ DevicePass::DevicePass(const FrameGraph &graph, ccstd::vector<PassNode *> const 
 }
 
 void DevicePass::passDependency(gfx::RenderPassInfo &rpInfo) {
+    if (!gfx::ENABLE_GRAPH_AUTO_BARRIER && _subpasses.size() == 1 && !_attachments.empty() &&
+        _attachments.front().attachment.desc.syncExternalAccess && gfx::Device::getInstance()->getGfxAPI() == gfx::API::VULKAN) {
+        // Reusing a pooled target must wait for earlier reads, even if its contents are discarded.
+        // Linear upsampling can read outside a framebuffer region, so use global dependencies.
+        using Access = gfx::AccessFlagBit;
+        auto *device = gfx::Device::getInstance();
+        auto writes = Access::COLOR_ATTACHMENT_WRITE;
+        auto reads = Access::COLOR_ATTACHMENT_READ;
+        if (rpInfo.depthStencilAttachment.format != gfx::Format::UNKNOWN) {
+            writes |= Access::DEPTH_STENCIL_ATTACHMENT_WRITE;
+            reads |= Access::DEPTH_STENCIL_ATTACHMENT_READ;
+        }
+        const auto external = writes | Access::FRAGMENT_SHADER_READ_TEXTURE;
+        rpInfo.dependencies.emplace_back(gfx::SubpassDependency{gfx::SUBPASS_EXTERNAL, 0, device->getGeneralBarrier({external, reads | writes})});
+        rpInfo.dependencies.emplace_back(gfx::SubpassDependency{0, gfx::SUBPASS_EXTERNAL, device->getGeneralBarrier({writes, external | reads})});
+    }
     if constexpr (gfx::ENABLE_GRAPH_AUTO_BARRIER) {
         uint32_t index = 0;
 

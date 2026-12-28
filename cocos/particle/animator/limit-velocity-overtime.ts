@@ -23,11 +23,11 @@
 */
 
 import { ccclass, tooltip, displayOrder, range, type, serializable, visible } from 'cc.decorator';
-import { lerp, pseudoRandom, Vec3, Mat4, Quat } from '../../core';
+import { pseudoRandom, Vec3, Mat4, Quat } from '../../core';
 import { ParticleSpace, ParticleModuleRandSeed } from '../enum';
 import { Particle, ParticleModuleBase, PARTICLE_MODULE_NAME } from '../particle';
 import CurveRange from './curve-range';
-import { calculateTransform, isCurveTwoValues } from '../particle-general-function';
+import { applyParticleDrag, calculateTransform, isCurveTwoValues } from '../particle-general-function';
 
 const LIMIT_VELOCITY_RAND_OFFSET = ParticleModuleRandSeed.LIMIT;
 
@@ -72,7 +72,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(4)
     @tooltip('i18n:limitVelocityOvertimeModule.limitX')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showAxisLimit (this: LimitVelocityOvertimeModule): boolean {
         return this.separateAxes;
     })
     public limitX = new CurveRange();
@@ -85,7 +85,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(5)
     @tooltip('i18n:limitVelocityOvertimeModule.limitY')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showAxisLimit (this: LimitVelocityOvertimeModule): boolean {
         return this.separateAxes;
     })
     public limitY = new CurveRange();
@@ -98,7 +98,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(6)
     @tooltip('i18n:limitVelocityOvertimeModule.limitZ')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showAxisLimit (this: LimitVelocityOvertimeModule): boolean {
         return this.separateAxes;
     })
     public limitZ = new CurveRange();
@@ -111,7 +111,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @serializable
     @displayOrder(3)
     @tooltip('i18n:limitVelocityOvertimeModule.limit')
-    @visible(function (this: LimitVelocityOvertimeModule): boolean {
+    @visible(function showSpeedLimit (this: LimitVelocityOvertimeModule): boolean {
         return !this.separateAxes;
     })
     public limit = new CurveRange();
@@ -144,12 +144,29 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
     @tooltip('i18n:limitVelocityOvertimeModule.space')
     public space = ParticleSpace.Local;
 
-    // TODO:functions related to drag are temporarily not supported
-    public drag = null;
+    /** @en Drag applied after limiting velocity. @zh 限速后施加的阻力。 */
+    @type(CurveRange)
+    @serializable
+    @displayOrder(8)
+    @range([0, Number.POSITIVE_INFINITY, 0.01])
+    @tooltip('i18n:limitVelocityOvertimeModule.drag')
+    public drag = new CurveRange();
+
+    /** @en Scale drag by particle size. @zh 阻力随粒子大小缩放。 */
+    @serializable
+    @displayOrder(9)
+    @tooltip('i18n:forceFieldModule.multiplyDragByParticleSize')
     public multiplyDragByParticleSize = false;
+
+    /** @en Scale drag by particle speed. @zh 阻力随粒子速率缩放。 */
+    @serializable
+    @displayOrder(10)
+    @tooltip('i18n:forceFieldModule.multiplyDragByParticleVelocity')
     public multiplyDragByParticleVelocity = false;
+
     public name = PARTICLE_MODULE_NAME.LIMIT;
     private rotation: Quat;
+    private toModule = new Quat();
     private needTransform: boolean;
 
     constructor () {
@@ -168,6 +185,7 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
      */
     public update (space: number, worldTransform: Mat4): void {
         this.needTransform = calculateTransform(space, this.space, worldTransform, this.rotation);
+        if (this.needTransform) Quat.conjugate(this.toModule, this.rotation);
     }
 
     /**
@@ -190,15 +208,15 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
                 this.limitY.evaluate(normalizedTime, randY)!,
                 this.limitZ.evaluate(normalizedTime, randZ)!,
             );
-            if (this.needTransform) {
-                Vec3.transformQuat(_temp_v3_1, _temp_v3_1, this.rotation);
-            }
+            dampedVel.set(p.ultimateVelocity);
+            if (this.needTransform) Vec3.transformQuat(dampedVel, dampedVel, this.toModule);
             Vec3.set(
                 dampedVel,
-                dampenBeyondLimit(p.ultimateVelocity.x, _temp_v3_1.x, this.dampen),
-                dampenBeyondLimit(p.ultimateVelocity.y, _temp_v3_1.y, this.dampen),
-                dampenBeyondLimit(p.ultimateVelocity.z, _temp_v3_1.z, this.dampen),
+                dampenBeyondLimit(dampedVel.x, _temp_v3_1.x, this.dampen),
+                dampenBeyondLimit(dampedVel.y, _temp_v3_1.y, this.dampen),
+                dampenBeyondLimit(dampedVel.z, _temp_v3_1.z, this.dampen),
             );
+            if (this.needTransform) Vec3.transformQuat(dampedVel, dampedVel, this.rotation);
         } else {
             Vec3.normalize(dampedVel, p.ultimateVelocity);
             const rand = isCurveTwoValues(this.limit) ? pseudoRandom(p.randomSeed + LIMIT_VELOCITY_RAND_OFFSET) : 0;
@@ -208,8 +226,11 @@ export default class LimitVelocityOvertimeModule extends ParticleModuleBase {
                 dampenBeyondLimit(p.ultimateVelocity.length(), this.limit.evaluate(normalizedTime, rand)!, this.dampen),
             );
         }
-        Vec3.copy(p.ultimateVelocity, dampedVel);
-        Vec3.copy(p.velocity, p.ultimateVelocity);
+        p.setEffectiveVelocity(dampedVel);
+        // Legacy data can explicitly set drag to null.
+        if (!this.drag) return;
+        const randDrag = isCurveTwoValues(this.drag) ? pseudoRandom(p.randomSeed + LIMIT_VELOCITY_RAND_OFFSET) : 0;
+        applyParticleDrag(p, this, this.drag.evaluate(normalizedTime, randDrag), dt);
     }
 }
 

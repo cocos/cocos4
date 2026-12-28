@@ -66,8 +66,6 @@ import {
     SurfaceTransform,
     Swapchain,
     Texture,
-    TextureBlit,
-    Filter,
     TextureInfo,
     TextureType,
     TextureUsageBit,
@@ -103,7 +101,6 @@ import {
     RasterPass,
     RasterSubpass,
     RaytracePass,
-    RenderData,
     RenderGraph,
     RenderGraphValue,
     RenderGraphVisitor,
@@ -116,8 +113,6 @@ import {
     ResourceTraits,
     SceneData,
     SubresourceView,
-    Subpass,
-    SubpassGraph,
 } from './render-graph';
 import {
     AccessType,
@@ -142,8 +137,7 @@ import {
 } from './define';
 import { LightResource, SceneCulling } from './scene-culling';
 import { Pass, RenderScene } from '../../render-scene';
-import { WebProgramLibrary } from './web-program-library';
-import { recordCommand, RenderQueue as RenderExeQueue } from './web-pipeline-types';
+import { recordCommand } from './web-pipeline-types';
 import { SpotLight, SphereLight } from '../../render-scene/scene';
 
 class ResourceVisitor implements ResourceGraphVisitor {
@@ -239,17 +233,20 @@ class DeviceResource {
 }
 class DeviceTexture extends DeviceResource {
     protected _texture: Texture | null = null;
-    protected _swapchain: Swapchain | null = null;
+    protected _renderSwapchain: RenderSwapchain | null = null;
     protected _framebuffer: Framebuffer | null = null;
     protected _desc: ResourceDesc | null = null;
     protected _trait: ResourceTraits | null = null;
 
     get texture (): Texture | null { return this._texture; }
     set framebuffer (val: Framebuffer | null) { this._framebuffer = val; }
-    get framebuffer (): Framebuffer | null { return this._framebuffer; }
+    get framebuffer (): Framebuffer | null {
+        const renderWindow = this._renderSwapchain && this._renderSwapchain.renderWindow;
+        return (renderWindow && renderWindow.framebuffer) || this._framebuffer;
+    }
     get description (): ResourceDesc | null { return this._desc; }
     get trait (): ResourceTraits | null { return this._trait; }
-    get swapchain (): Swapchain | null { return this._swapchain; }
+    get swapchain (): Swapchain | null { return this._renderSwapchain && this._renderSwapchain.swapchain; }
 
     constructor (name: string, tex: PersistentTexture | Framebuffer | RenderSwapchain | ManagedResource) {
         super(name);
@@ -263,7 +260,7 @@ class DeviceTexture extends DeviceResource {
         } else if (tex instanceof Framebuffer) {
             this._framebuffer = tex;
         } else if (tex instanceof RenderSwapchain) {
-            this._swapchain = tex.swapchain;
+            this._renderSwapchain = tex;
         } else {
             this.createTextureFromDesc(this._desc);
         }
@@ -312,7 +309,8 @@ class DeviceTexture extends DeviceResource {
     }
 
     release (): void {
-        this.framebuffer?.destroy();
+        this._framebuffer?.destroy();
+        this._renderSwapchain = null;
         this._framebuffer = null;
         this.texture?.destroy();
         this._texture = null;
@@ -375,7 +373,7 @@ class BlitDesc {
     private _stageDesc: DescriptorSet | undefined;
     // If VOLUMETRIC_LIGHTING is turned on, it needs to be assigned
     private _lightVolumeBuffer: Buffer | null = null;
-    private _lightMeterScale = 10000.0;
+    private _lightMeterScale = Camera.standardLightMeterScale;
     private _lightBufferData!: Float32Array;
 
     get screenQuad (): PipelineInputAssemblerData | null { return this._screenQuad; }
@@ -758,7 +756,6 @@ class RenderPassLayoutInfo {
 const profilerViewport = new Viewport();
 const renderPassArea = new Rect();
 const resourceVisitor = new ResourceVisitor();
-const textureBlit = new TextureBlit();
 class DeviceRenderPass implements RecordingInterface {
     protected _renderPass: RenderPass;
     protected _framebuffer!: Framebuffer;
@@ -773,13 +770,11 @@ class DeviceRenderPass implements RecordingInterface {
     protected _layoutName: string;
     protected _viewport: Viewport | null = null;
     private _layout: RenderPassLayoutInfo | null = null;
-    private _idxOfRenderData: number = 0;
 
     private _traversalResolves (callback: (resolvePair: ResolvePair) => void): void {
         const subpassGraph = this._rasterPass.subpassGraph;
-        const subpasses = subpassGraph._subpasses;
-        for (const subpass of subpasses) {
-            const resolvePairs = subpass.resolvePairs;
+        for (const v of subpassGraph.v()) {
+            const resolvePairs = subpassGraph.getSubpass(v).resolvePairs;
             for (const resolve of resolvePairs) {
                 callback(resolve);
             }
@@ -899,7 +894,6 @@ class DeviceRenderPass implements RecordingInterface {
         );
     }
     get passMergeInfo (): RenderPassMergeInfo { return rpMergeInfos.get(this._rasterPass)!; }
-    get indexOfRD (): number { return this._idxOfRenderData; }
     get rasterID (): number { return this._rasterID; }
     get layoutName (): string { return this._layoutName; }
     get passID (): number { return this._passID; }
@@ -911,9 +905,6 @@ class DeviceRenderPass implements RecordingInterface {
     get clearStencil (): number { return this._clearStencil; }
     get deviceQueues (): Map<number, DeviceRenderQueue> { return this._deviceQueues; }
     get viewport (): Viewport | null { return this._viewport; }
-    addIdxOfRD (): void {
-        this._idxOfRenderData++;
-    }
     visitResource (resName: string): void {
         const resourceGraph = context.resourceGraph;
         const vertId = resourceGraph.vertex(resName);
@@ -1038,7 +1029,6 @@ class DeviceRenderPass implements RecordingInterface {
         this._layoutName = context.renderGraph.getLayout(id);
         this._passID = cclegacy.rendering.getPassID(this._layoutName);
         this._deviceQueues.clear();
-        this._idxOfRenderData = 0;
         let framebuffer: Framebuffer | null = null;
         const colTextures: Texture[] = [];
         const currFramebuffer = this._framebuffer;
@@ -1068,10 +1058,12 @@ class DeviceRenderPass implements RecordingInterface {
             }
             const resGraph = context.resourceGraph;
             const resId = resGraph.vertex(resName);
-            const resFbo = resGraph.object(resId);
+            const resource = resGraph.object(resId);
             const resDesc = resGraph.getDesc(resId);
-            if (deviceTex.framebuffer && resFbo instanceof Framebuffer && (deviceTex.framebuffer !== resFbo || resFbo !== this._framebuffer)) {
-                framebuffer = this._framebuffer = deviceTex.framebuffer = resFbo;
+            if (resource instanceof Framebuffer) deviceTex.framebuffer = resource;
+            const resFbo = deviceTex.framebuffer;
+            if (resFbo && resFbo !== this._framebuffer) {
+                framebuffer = this._framebuffer = resFbo;
             } else if (deviceTex.texture && needRebuild) {
                 const gfxTex = deviceTex.texture;
                 gfxTex.resize(resDesc.width, resDesc.height);
@@ -1172,8 +1164,9 @@ class DeviceComputePass implements RecordingInterface {
         for (const queue of this._deviceQueues) {
             queue.record();
         }
-        const renderData = context.renderGraph.getData(this._computeInfo.id);
-        updateGlobalDescBinding(renderData, -1, 0, context.renderGraph.getLayout(this._computeInfo.id));
+        const rg = context.renderGraph;
+        const passId = this._computeInfo.id;
+        updateGlobalDescBinding(rg.getData(passId), -1, rg.getLayout(passId));
     }
 
     resetResource (id: number, pass: ComputePass): void {
@@ -1309,32 +1302,26 @@ class DeviceRenderScene implements RecordingInterface {
         recordCommand(context.commandBuffer, this._renderPass, pass, blitDesc.stageDesc!, shader, screenIa);
     }
 
-    protected _updateGlobal (data: RenderData, sceneId: number): void {
-        const devicePass = this._currentQueue.devicePass;
-        devicePass.addIdxOfRD();
-        updateGlobalDescBinding(data, sceneId, devicePass.indexOfRD, context.renderGraph.getLayout(devicePass.rasterID));
-    }
-
     protected _updateRenderData (): void {
-        if (this._currentQueue.isUpdateUBO) return;
-        const devicePass = this._currentQueue.devicePass;
+        const queue = this._currentQueue;
+        if (queue.isUpdateUBO) return;
+        const devicePass = queue.devicePass;
+        const rg = context.renderGraph;
         const rasterId = devicePass.rasterID;
-        const passRenderData = context.renderGraph.getData(rasterId);
+        const layout = rg.getLayout(rasterId);
         const sceneId = this.sceneID;
         // global
-        this._updateGlobal(context.renderGraph.globalRenderData, sceneId);
+        updateGlobalDescBinding(rg.globalRenderData, sceneId, layout);
         // pass
-        this._updateGlobal(passRenderData, sceneId);
+        updateGlobalDescBinding(rg.getData(rasterId), sceneId, layout);
         // queue
-        const queueId = this._currentQueue.queueId;
-        const queueRenderData = context.renderGraph.getData(queueId)!;
-        this._updateGlobal(queueRenderData, sceneId);
+        updateGlobalDescBinding(rg.getData(queue.queueId)!, sceneId, layout);
         // scene
-        const sceneRenderData = context.renderGraph.getData(sceneId)!;
-        if (sceneRenderData) this._updateGlobal(sceneRenderData, sceneId);
+        const sceneRenderData = rg.getData(sceneId);
+        if (sceneRenderData) updateGlobalDescBinding(sceneRenderData, sceneId, layout);
         devicePass.processRenderLayout();
         context.passDescriptorSet?.update();
-        this._currentQueue.isUpdateUBO = true;
+        queue.isUpdateUBO = true;
     }
 
     private _applyViewport (): void {
@@ -1434,7 +1421,6 @@ class ExecutorPools {
     readonly deviceScenePool: RecyclePool<DeviceRenderScene>;
 }
 
-const vbData = new Float32Array(4 * 4);
 const quadRect = new Rect();
 // The attribute length of the volume light
 const volLightAttrCount = 5;
@@ -1850,7 +1836,6 @@ class PreRenderVisitor extends BaseRenderVisitor implements RenderGraphVisitor {
     }
     compute (pass: ComputePass): void {
         if (!this.rg.getValid(this.passID)) return;
-        const devicePasses = context.devicePasses;
         const computeInfo = new ComputePassInfo();
         computeInfo.applyInfo(this.passID, pass);
         this.currPass = new DeviceComputePass(computeInfo);

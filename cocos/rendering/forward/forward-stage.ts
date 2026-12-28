@@ -176,10 +176,9 @@ export class ForwardStage extends RenderStage {
             colors[0].z = camera.clearColor.z;
             colors[0].w = camera.clearColor.w;
         }
-        pipeline.generateRenderArea(camera, this._renderArea);
-
-        const framebuffer = camera.window.framebuffer;
-        const renderPass = pipeline.getRenderPass(camera.clearFlag & this._clearFlag, framebuffer);
+        const scaled = pipeline.getCameraScalePass(camera, this._renderArea);
+        const framebuffer = scaled?.framebuffer ?? camera.window.framebuffer;
+        const renderPass = scaled?.renderPass ?? pipeline.getRenderPass(camera.clearFlag & this._clearFlag, framebuffer);
         cmdBuff.beginRenderPass(
             renderPass,
             framebuffer,
@@ -204,7 +203,8 @@ export class ForwardStage extends RenderStage {
         this._renderQueues[1].recordCommandBuffer(device, renderPass, cmdBuff);
         camera.geometryRenderer?.render(renderPass, cmdBuff, pipeline.pipelineSceneData);
         this._uiPhase.render(camera, renderPass);
-        renderProfiler(device, renderPass, cmdBuff, pipeline.profiler, camera);
+        const outputPass = scaled?.present(pipeline, camera, colors) ?? renderPass;
+        renderProfiler(device, outputPass, cmdBuff, pipeline.profiler, camera);
         cmdBuff.endRenderPass();
     }
 }

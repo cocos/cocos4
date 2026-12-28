@@ -28,8 +28,10 @@ import { BoxCollider2D } from '../../framework';
 import { PHYSICS_2D_PTM_RATIO } from '../../framework/physics-types';
 import { IBoxShape } from '../../spec/i-physics-shape';
 import { Vec2, Rect } from '../../../core';
+import { boxAngleInRadians, rotateBoxPoints } from '../../framework/utils/box-collider-geometry';
 
 const tempAabb = new Rect();
+const bodyCenter = new Vec2();
 
 /** @mangle */
 export class B2BoxShape extends B2Shape2D implements IBoxShape {
@@ -38,6 +40,10 @@ export class B2BoxShape extends B2Shape2D implements IBoxShape {
         const aabb = tempAabb;
 
         const collider = this.collider as BoxCollider2D;
+        if (this._attachedPose) {
+            this._attachedPose.toWorldBoxPoints(collider, this._worldPoints);
+            return this._worldPoints;
+        }
         const size = collider.size;
         const offset = collider.offset;
 
@@ -51,6 +57,9 @@ export class B2BoxShape extends B2Shape2D implements IBoxShape {
         const wp2 = wps[2]; const wp3 = wps[3];
 
         aabb.transformMat4ToPoints(collider.node.worldMatrix, wp0, wp1, wp2, wp3);
+        if (collider.angle !== 0) {
+            rotateBoxPoints(wps, boxAngleInRadians(collider));
+        }
 
         return wps;
     }
@@ -63,11 +72,29 @@ export class B2BoxShape extends B2Shape2D implements IBoxShape {
 
         const width = comp.size.width / 2 / PHYSICS_2D_PTM_RATIO * scaleX;
         const height = comp.size.height / 2 / PHYSICS_2D_PTM_RATIO * scaleY;
+        const pose = this._attachedPose;
+        if (pose) {
+            const shape = B2.PolygonShapeNew() as number;
+            if (pose.sheared) {
+                const vertices = B2.Vec2VectorNew();
+                for (const point of pose.getBoxVertices(comp)) B2.Vec2VectorPush(vertices, point.x, point.y);
+                B2.PolygonShapeSet(shape, B2.Vec2VectorGetPtr(vertices), 4);
+                B2.Vec2VectorDelete(vertices);
+                return [shape];
+            }
+            pose.toBodyPoint(bodyCenter, comp.offset.x, comp.offset.y);
+            const offsetX = bodyCenter.x / PHYSICS_2D_PTM_RATIO;
+            const offsetY = bodyCenter.y / PHYSICS_2D_PTM_RATIO;
+            const fixtureAngle = pose.angle + boxAngleInRadians(comp);
+
+            B2.PolygonShapeSetAsBoxWithCenterAndAngle(shape, width, height, offsetX, offsetY, fixtureAngle);
+            return [shape];
+        }
         const offsetX = (relativePositionX + comp.offset.x * scaleX) / PHYSICS_2D_PTM_RATIO;
         const offsetY = (relativePositionY + comp.offset.y * scaleY) / PHYSICS_2D_PTM_RATIO;
 
         const shape = B2.PolygonShapeNew() as number;
-        B2.PolygonShapeSetAsBoxWithCenterAndAngle(shape, width, height, offsetX, offsetY, 0);
+        B2.PolygonShapeSetAsBoxWithCenterAndAngle(shape, width, height, offsetX, offsetY, boxAngleInRadians(comp));
         return [shape];
     }
 }

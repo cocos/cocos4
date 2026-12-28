@@ -66,7 +66,7 @@ cc::ProductDetails::InstallmentPlanDetails* JniBilling::toInstallmentPlanDetails
     jclass clazz = env->GetObjectClass(obj);
     auto* installmentPlanDetails = new cc::ProductDetails::InstallmentPlanDetails;
     installmentPlanDetails->_commitmentPaymentsCount = callIntMethod(env, clazz, obj, "getInstallmentPlanCommitmentPaymentsCount");
-    installmentPlanDetails->_subsequentCommitmentPaymentsCount = callIntMethod(env, clazz, obj, "subsequentInstallmentPlanCommitmentPaymentsCount");
+    installmentPlanDetails->_subsequentCommitmentPaymentsCount = callIntMethod(env, clazz, obj, "getSubsequentInstallmentPlanCommitmentPaymentsCount");
     return installmentPlanDetails;
 }
 
@@ -191,7 +191,7 @@ cc::Purchase::PendingPurchaseUpdate* JniBilling::toPendingPurchaseUpdate(JNIEnv*
     jmethodID methodId = env->GetMethodID(clazz, "getProducts", "()Ljava/util/List;");
     jobject listObj = env->CallObjectMethod(obj, methodId);
     jclass listClazz = env->GetObjectClass(listObj);
-    jmethodID listGetMethod = env->GetMethodID(listClazz, "get", "(I)Ljava/lang/String;");
+    jmethodID listGetMethod = env->GetMethodID(listClazz, "get", "(I)Ljava/lang/Object;");
     int size = callIntMethod(env, listClazz, listObj, "size");
     for (int i = 0; i < size; ++i) {
         jobject strObj = env->CallObjectMethod(listObj, listGetMethod, i);

@@ -22,13 +22,14 @@
  THE SOFTWARE.
 */
 
-import { DEBUG } from 'internal:constants';
+import { DEBUG, JSB } from 'internal:constants';
 import { assert, js } from '../../core';
-import { UIMeshRenderer } from '../components';
+import type { UIMesh, UIMeshRenderer } from '../components';
 import { UIRenderer } from './ui-renderer';
 
 /** @mangle */
 export class UIRendererManager {
+    public readonly nativeMeshes: UIMesh[] = [];
     private _allRenderers: (UIRenderer | UIMeshRenderer)[] = [];
     private _dirtyRenderers: (UIRenderer | UIMeshRenderer)[] = [];
     private _dirtyVersion = 0;
@@ -72,6 +73,11 @@ export class UIRendererManager {
         }
         this._dirtyRenderers.length = 0;
         this._dirtyVersion++;
+
+        // Append indices once in registration order so dirty updates cannot split batches.
+        if (JSB) {
+            for (const mesh of this.nativeMeshes) mesh._submitNative();
+        }
     }
 }
 

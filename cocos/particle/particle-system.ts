@@ -28,11 +28,13 @@ import { EDITOR, EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { Renderer } from '../misc/renderer';
 import { ModelRenderer } from '../misc/model-renderer';
 import { Material } from '../asset/assets/material';
-import { Mat4, pseudoRandom, Quat, randomRangeInt, Vec2, Vec3, CCBoolean, CCFloat, bits, geometry, cclegacy, warn } from '../core';
-import { scene } from '../render-scene';
+import { Mat4, pseudoRandom, Quat, random, randomRangeInt, Vec2, Vec3, CCBoolean, CCFloat, bits, geometry, cclegacy, warn } from '../core';
+import { RenderScene, scene } from '../render-scene';
 import ColorOverLifetimeModule from './animator/color-overtime';
 import CurveRange, { Mode } from './animator/curve-range';
 import ForceOvertimeModule from './animator/force-overtime';
+import { ParticleCollisionModule } from './animator/particle-collision';
+import { ForceFieldModule } from './animator/force-field';
 import GradientRange from './animator/gradient-range';
 import LimitVelocityOvertimeModule from './animator/limit-velocity-overtime';
 import RotationOvertimeModule from './animator/rotation-overtime';
@@ -40,12 +42,14 @@ import SizeOvertimeModule from './animator/size-overtime';
 import TextureAnimationModule from './animator/texture-animation';
 import VelocityOvertimeModule from './animator/velocity-overtime';
 import Burst from './burst';
+import { SubEmitter, SubEmitterEvent } from './sub-emitter';
 import ShapeModule from './emitter/shape-module';
 import { ParticleCullingMode, ParticleSpace } from './enum';
 import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function';
 import ParticleSystemRenderer from './renderer/particle-system-renderer-data';
 import TrailModule from './renderer/trail';
 import { ParticleSystemRendererBase } from './renderer/particle-system-renderer-base';
+import type { IParticleModule, Particle } from './particle';
 import { PARTICLE_MODULE_PROPERTY } from './particle';
 import { TransformBit } from '../scene-graph/node-enum';
 import { Camera } from '../render-scene/scene';
@@ -53,8 +57,6 @@ import { ParticleCuller } from './particle-culler';
 import { NoiseModule } from './animator/noise-module';
 import { director, DirectorEvent } from '../game/director';
 
-const _world_mat = new Mat4();
-const _world_rol = new Quat();
 const _emitDirection = new Vec3();
 const _alignRotation = new Quat();
 const _startRotation = new Quat();
@@ -77,6 +79,22 @@ const superMaterials = Object.getOwnPropertyDescriptor(Renderer.prototype, 'shar
 @executionOrder(99)
 @executeInEditMode
 export class ParticleSystem extends ModelRenderer {
+    /**
+     * @en Playback speed multiplier shared by all 3D particle systems. Multiplies each component's simulationSpeed.
+     * @zh 所有 3D 粒子系统共用的播放倍率，与各组件的 simulationSpeed 相乘。设为 0 时暂停推进模拟。
+     */
+    public static globalTimeScale = 1.0;
+
+    /** Matching nonempty names allow adjacent compatible CPU billboard emitters to share a draw. */
+    @serializable
+    @displayName('Draw Batch Group')
+    public drawBatchGroup = '';
+
+    /** Sets the playback multiplier shared by all 3D particle systems. */
+    public static setGlobalTimeScale (scale: number): void {
+        ParticleSystem.globalTimeScale = scale;
+    }
+
     /**
      * @en Maximum particle capacity to generate.
      * @zh 粒子系统能生成的最大粒子数量。
@@ -106,14 +124,25 @@ export class ParticleSystem extends ModelRenderer {
     public startColor = new GradientRange();
 
     /**
-     * @en The space of particle scaling.
-     * @zh 计算粒子缩放的空间。
+     * @en Scaling for particle size and simulation offsets. Local excludes ancestor scale; World includes it.
+     * @zh 粒子尺寸和模拟偏移的缩放空间。Local 仅使用自身缩放，World 包含祖先节点缩放。
      */
     @type(ParticleSpace)
     @serializable
     @displayOrder(9)
     @tooltip('i18n:particle_system.scaleSpace')
     public scaleSpace = ParticleSpace.Local;
+
+    /**
+     * Simulation-to-world transform, retaining the emitter's world position and rotation.
+     * @engineInternal
+     */
+    public getParticleWorldMatrix (out: Mat4): Mat4 {
+        if (this.scaleSpace === ParticleSpace.Local) {
+            return Mat4.fromRTS(out, this.node.worldRotation, this.node.worldPosition, this.node.scale);
+        }
+        return this.node.getWorldMatrix(out);
+    }
 
     /**
      * @en Whether to modify particle size on XYZ axis.
@@ -301,6 +330,11 @@ export class ParticleSystem extends ModelRenderer {
     @tooltip('i18n:particle_system.simulationSpeed')
     public simulationSpeed = 1.0;
 
+    /** Sets this component's playback multiplier relative to the global time scale. */
+    public setTimeScale (scale: number): void {
+        this.simulationSpeed = scale;
+    }
+
     /**
      * @en Automatically start playing after particle system initialized.
      * @zh 粒子系统加载后是否自动开始播放。
@@ -410,18 +444,16 @@ export class ParticleSystem extends ModelRenderer {
     @displayOrder(17)
     @tooltip('i18n:particle_system.aabbHalfX')
     get aabbHalfX (): number {
-        const res = this.getBoundingX();
-        if (res) {
-            return res;
-        } else {
-            return 0;
-        }
+        return this._boundingBox?.halfExtents.x ?? this._aabbHalfX;
     }
 
     set aabbHalfX (value: number) {
-        this.setBoundingX(value);
+        if (this._aabbHalfX === value) return;
+        this._aabbHalfX = value;
+        this._setBoundingExtent('x', value);
     }
 
+    // Store only authored extents. Zero keeps an axis automatic across cloning and reloads.
     @serializable
     private _aabbHalfX = 0;
 
@@ -433,16 +465,13 @@ export class ParticleSystem extends ModelRenderer {
     @displayOrder(17)
     @tooltip('i18n:particle_system.aabbHalfY')
     get aabbHalfY (): number {
-        const res = this.getBoundingY();
-        if (res) {
-            return res;
-        } else {
-            return 0;
-        }
+        return this._boundingBox?.halfExtents.y ?? this._aabbHalfY;
     }
 
     set aabbHalfY (value: number) {
-        this.setBoundingY(value);
+        if (this._aabbHalfY === value) return;
+        this._aabbHalfY = value;
+        this._setBoundingExtent('y', value);
     }
 
     @serializable
@@ -456,16 +485,13 @@ export class ParticleSystem extends ModelRenderer {
     @displayOrder(17)
     @tooltip('i18n:particle_system.aabbHalfZ')
     get aabbHalfZ (): number {
-        const res = this.getBoundingZ();
-        if (res) {
-            return res;
-        } else {
-            return 0;
-        }
+        return this._boundingBox?.halfExtents.z ?? this._aabbHalfZ;
     }
 
     set aabbHalfZ (value: number) {
-        this.setBoundingZ(value);
+        if (this._aabbHalfZ === value) return;
+        this._aabbHalfZ = value;
+        this._setBoundingExtent('z', value);
     }
 
     @serializable
@@ -503,6 +529,12 @@ export class ParticleSystem extends ModelRenderer {
         // TODO: can we assert that superMaterials.set is defined ?
         superMaterials.set!.call(this, val);
     }
+
+    /** Point-particle collisions for CPU simulation. */
+    @serializable
+    @type(ParticleCollisionModule)
+    @visible(function isCollisionVisible (this: ParticleSystem) { return !this.renderer.useGPU; })
+    public collisionModule = new ParticleCollisionModule();
 
     // color over lifetime module
     @type(ColorOverLifetimeModule)
@@ -650,9 +682,11 @@ export class ParticleSystem extends ModelRenderer {
         return this._limitVelocityOvertimeModule;
     }
 
-    public set limitVelocityOvertimeModule (val) {
-        if (!val) return;
-        this._limitVelocityOvertimeModule = val;
+    public set limitVelocityOvertimeModule (value: LimitVelocityOvertimeModule | null) {
+        const previous = this._limitVelocityOvertimeModule;
+        if (previous === value) return;
+        this._limitVelocityOvertimeModule = value;
+        this._replaceMotionModule(previous, value);
     }
 
     // rotation overtime module
@@ -705,6 +739,39 @@ export class ParticleSystem extends ModelRenderer {
         this._textureAnimationModule = val;
     }
 
+    @type(ForceFieldModule)
+    @serializable
+    public _forceFieldModule: ForceFieldModule | null = null;
+
+    /** Spatial forces, supported only by the CPU particle renderer. */
+    @type(ForceFieldModule)
+    @displayOrder(24)
+    @visible(function isForceFieldVisible (this: ParticleSystem) { return !this.renderer.useGPU; })
+    @tooltip('i18n:particle_system.forceFieldModule')
+    public get forceFieldModule (): ForceFieldModule | null {
+        if (EDITOR && !this._forceFieldModule) {
+            this._forceFieldModule = new ForceFieldModule();
+            this._forceFieldModule.bindTarget(this.processor);
+        }
+        return this._forceFieldModule;
+    }
+
+    public set forceFieldModule (value: ForceFieldModule | null) {
+        const previous = this._forceFieldModule;
+        if (!value || value === previous) return;
+        this._forceFieldModule = value;
+        this._replaceMotionModule(previous, value);
+    }
+
+    private _replaceMotionModule (previous: IParticleModule | null, value: IParticleModule | null): void {
+        if (previous) previous.target = null;
+        value?.bindTarget(this.processor);
+        // The processor indexes modules by name. Replacing an enabled module in
+        // one pass also avoids sampling the bounds twice.
+        if (value?.enable) this.processor?.enableModule(value.name, true, value);
+        else if (previous?.enable) this.processor?.enableModule(previous.name, false, previous);
+    }
+
     // noise module
     /**
      * @en Noise module which can add some interesting effects.
@@ -754,8 +821,29 @@ export class ParticleSystem extends ModelRenderer {
     }
 
     public set trailModule (val) {
-        if (!val) return;
+        if (!val || val === this._trailModule) return;
+        this._trailModule?.onDisable();
         this._trailModule = val;
+        this._syncTrailModule();
+    }
+
+    private _syncTrailModule (): void {
+        const trail = this._trailModule;
+        if (!this.processor || !trail?.enable) return;
+        if (this.renderer.useGPU) {
+            trail._detachFromScene();
+            return;
+        }
+        if (!trail.inited) trail.onInit(this);
+        trail._initModel();
+        trail._attachToScene();
+    }
+
+    /** @engineInternal */
+    public _getTrailRenderScene (trail: TrailModule): RenderScene | null {
+        if (trail !== this._trailModule || !this.enabledInHierarchy || this._isCulled
+            || !this.processor || this.renderer.useGPU) return null;
+        return this._getRenderScene();
     }
 
     // particle system renderer
@@ -795,7 +883,17 @@ export class ParticleSystem extends ModelRenderer {
     private declare _customData1: Vec2;
     private declare _customData2: Vec2;
 
-    private declare _subEmitters: any[]; // array of { emitter: ParticleSystem, type: 'birth', 'collision' or 'death'}
+    @type([SubEmitter])
+    @serializable
+    @visible(function isSubEmittersVisible (this: ParticleSystem) { return !this.renderer.useGPU; })
+    public subEmitters: SubEmitter[] = [];
+
+    private readonly _emitMatrix = new Mat4();
+    private readonly _emitRotation = new Quat();
+    private readonly _eventMatrix = new Mat4();
+    private readonly _eventOrigin = new Vec3();
+    private readonly _eventOffset = new Vec3();
+    private _dispatchingSubEmitters = false;
 
     private declare _needAttach: boolean;
 
@@ -848,8 +946,6 @@ export class ParticleSystem extends ModelRenderer {
 
         self._customData1 = new Vec2();
         self._customData2 = new Vec2();
-
-        self._subEmitters = []; // array of { emitter: ParticleSystem, type: 'birth', 'collision' or 'death'}
     }
 
     public onFocusInEditor (): void {
@@ -860,10 +956,7 @@ export class ParticleSystem extends ModelRenderer {
         // HACK, TODO
         this.renderer.onInit(this);
         if (this._shapeModule) this._shapeModule.onInit(this);
-        if (this._trailModule && !this.renderer.useGPU && this._trailModule.enable) {
-            this._trailModule.onInit(this);
-        }
-        this.bindModule();
+        this._onProcessorChanged();
         this._resetPosition();
 
         // this._system.add(this);
@@ -891,7 +984,7 @@ export class ParticleSystem extends ModelRenderer {
     public _collectModels (): scene.Model[] {
         this._models.length = 0;
         this._models.push(this.processor.model!);
-        if (this._trailModule && this._trailModule.enable && this._trailModule.getModel()) {
+        if (this._trailModule?.enable && !this.renderer.useGPU && this._trailModule.getModel()) {
             this._models.push(this._trailModule.getModel()!);
         }
         return this._models;
@@ -899,7 +992,7 @@ export class ParticleSystem extends ModelRenderer {
 
     protected _attachToScene (): void {
         this.processor.attachToScene();
-        if (this._trailModule && this._trailModule.enable) {
+        if (this._trailModule?.enable && !this.renderer.useGPU) {
             this._trailModule._attachToScene();
         }
     }
@@ -924,10 +1017,11 @@ export class ParticleSystem extends ModelRenderer {
     }
 
     /**
-     * @en Bind module to particle processor.
-     * @zh 把模块绑定到粒子更新函数上。
+     * @engineInternal
+     * @mangle
      */
-    private bindModule (): void {
+    public _onProcessorChanged (): void {
+        this._syncTrailModule();
         if (this._colorOverLifetimeModule) this._colorOverLifetimeModule.bindTarget(this.processor);
         if (this._sizeOvertimeModule) this._sizeOvertimeModule.bindTarget(this.processor);
         if (this._rotationOvertimeModule) this._rotationOvertimeModule.bindTarget(this.processor);
@@ -936,6 +1030,9 @@ export class ParticleSystem extends ModelRenderer {
         if (this._velocityOvertimeModule) this._velocityOvertimeModule.bindTarget(this.processor);
         if (this._textureAnimationModule) this._textureAnimationModule.bindTarget(this.processor);
         if (this._noiseModule) this._noiseModule.bindTarget(this.processor);
+        if (this._forceFieldModule) this._forceFieldModule.bindTarget(this.processor);
+        // The GPU ignores CPU-only modules, so its trajectory can differ from the CPU's.
+        if (this.renderCulling) this._calculateBounding(false);
     }
 
     // TODO: Fast forward current particle system by simulating particles over given period of time, then pause it.
@@ -1090,6 +1187,7 @@ export class ParticleSystem extends ModelRenderer {
                 this._trailModule._detachFromScene();
             }
         }
+        director.off(DirectorEvent.BEFORE_DRAW, this._updateRenderTransform, this);
         director.off(DirectorEvent.BEFORE_COMMIT, this.beforeRender, this);
         // this._system.remove(this);
         this.processor.onDestroy();
@@ -1103,14 +1201,16 @@ export class ParticleSystem extends ModelRenderer {
 
     protected onEnable (): void {
         super.onEnable();
+        director.on(DirectorEvent.BEFORE_DRAW, this._updateRenderTransform, this);
         director.on(DirectorEvent.BEFORE_COMMIT, this.beforeRender, this);
         if (this.playOnAwake && !EDITOR_NOT_IN_PREVIEW) {
             this.play();
         }
         this.processor.onEnable();
-        if (this._trailModule) this._trailModule.onEnable();
+        if (this._trailModule?.enable && !this.renderer.useGPU) this._trailModule.onEnable();
     }
     protected onDisable (): void {
+        director.off(DirectorEvent.BEFORE_DRAW, this._updateRenderTransform, this);
         director.off(DirectorEvent.BEFORE_COMMIT, this.beforeRender, this);
         this.processor.onDisable();
         if (this._trailModule) this._trailModule.onDisable();
@@ -1125,7 +1225,18 @@ export class ParticleSystem extends ModelRenderer {
         }
     }
 
-    private _calculateBounding (forceRefresh: boolean): void {
+    private _setBoundingExtent (axis: 'x' | 'y' | 'z', value: number): void {
+        if (!this._boundingBox || !this._culler) return;
+        if (value === 0) {
+            this._calculateBounding(false);
+            return;
+        }
+        this._boundingBox.halfExtents[axis] = value;
+        this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
+    }
+
+    /** @engineInternal */
+    public _calculateBounding (forceRefresh: boolean): void {
         const self = this;
         if (self._boundingBox) {
             if (!self._culler) {
@@ -1134,28 +1245,17 @@ export class ParticleSystem extends ModelRenderer {
             self._culler.calculatePositions();
             geometry.AABB.fromPoints(self._boundingBox, self._culler.minPos, self._culler.maxPos);
             if (forceRefresh) {
-                self.aabbHalfX = self._boundingBox.halfExtents.x;
-                self.aabbHalfY = self._boundingBox.halfExtents.y;
-                self.aabbHalfZ = self._boundingBox.halfExtents.z;
+                // The inspector's Reset Bounds action returns all axes to automatic.
+                self._aabbHalfX = self._aabbHalfY = self._aabbHalfZ = 0;
             } else {
-                if (self.aabbHalfX) {
-                    self.setBoundingX(self.aabbHalfX);
-                } else {
-                    self.aabbHalfX = self._boundingBox.halfExtents.x;
-                }
-
-                if (self.aabbHalfY) {
-                    self.setBoundingY(self.aabbHalfY);
-                } else {
-                    self.aabbHalfY = self._boundingBox.halfExtents.y;
-                }
-
-                if (self.aabbHalfZ) {
-                    self.setBoundingZ(self.aabbHalfZ);
-                } else {
-                    self.aabbHalfZ = self._boundingBox.halfExtents.z;
-                }
+                const extent = self._boundingBox.halfExtents;
+                if (self._aabbHalfX) extent.x = self._aabbHalfX;
+                if (self._aabbHalfY) extent.y = self._aabbHalfY;
+                if (self._aabbHalfZ) extent.z = self._aabbHalfZ;
+                self._culler.setBoundingBoxSize(extent);
             }
+            // Resampling already includes the emitter's current world position.
+            if (self._oldPos) self.node.getWorldPosition(self._oldPos);
             self._culler.clear();
         }
     }
@@ -1164,9 +1264,13 @@ export class ParticleSystem extends ModelRenderer {
         const self = this;
         const thisProcessor = self.processor;
         const thisTrailModule = self.trailModule;
-        const scaledDeltaTime = dt * self.simulationSpeed;
+        const scaledDeltaTime = dt * self.simulationSpeed * ParticleSystem.globalTimeScale;
 
         if (!self.renderCulling) {
+            if (self._isCulled) {
+                self._isCulled = false;
+                self._attachToScene();
+            }
             if (self._boundingBox) {
                 self._boundingBox = null;
             }
@@ -1209,16 +1313,17 @@ export class ParticleSystem extends ModelRenderer {
             const cameraLst: Camera[] | undefined = renderScene ? renderScene.cameras : undefined;
             let culled = true;
             if (cameraLst !== undefined && self._boundingBox) {
+                const bounds = thisProcessor.getCullingBounds(self._boundingBox);
                 for (let i = 0; i < cameraLst.length; ++i) {
                     const camera: Camera = cameraLst[i];
                     const visibility = camera.visibility;
                     if ((visibility & self.node.layer) === self.node.layer) {
                         if (EDITOR_NOT_IN_PREVIEW) {
-                            if (camera.name === 'Editor Camera' && geometry.intersect.aabbFrustum(self._boundingBox, camera.frustum)) {
+                            if (camera.name === 'Editor Camera' && geometry.intersect.aabbFrustum(bounds, camera.frustum)) {
                                 culled = false;
                                 break;
                             }
-                        } else if (geometry.intersect.aabbFrustum(self._boundingBox, camera.frustum)) {
+                        } else if (geometry.intersect.aabbFrustum(bounds, camera.frustum)) {
                             culled = false;
                             break;
                         }
@@ -1244,8 +1349,8 @@ export class ParticleSystem extends ModelRenderer {
                 }
             } else {
                 if (self._isCulled) {
-                    self._attachToScene();
                     self._isCulled = false;
+                    self._attachToScene();
                 }
                 if (!self._isSimulating) {
                     self._isSimulating = true;
@@ -1257,7 +1362,11 @@ export class ParticleSystem extends ModelRenderer {
             }
         }
 
-        if (self._isPlaying) {
+        if (thisTrailModule?.enable && !thisTrailModule.inited && !self.renderer.useGPU) {
+            self._syncTrailModule();
+        }
+
+        if (self._isPlaying && ParticleSystem.globalTimeScale !== 0) {
             self._time += scaledDeltaTime;
 
             // Execute emission
@@ -1280,26 +1389,18 @@ export class ParticleSystem extends ModelRenderer {
                     if (!thisProcessor.getModel()?.scene) {
                         thisProcessor.attachToScene();
                     }
-                    if (thisTrailModule && thisTrailModule.enable) {
-                        if (!thisTrailModule.getModel()?.scene) {
-                            thisTrailModule._attachToScene();
-                        }
+                    if (thisTrailModule?.enable && !self.renderer.useGPU && !thisTrailModule.getModel()?.scene) {
+                        thisTrailModule._attachToScene();
                     }
                     self._needAttach = false;
                 }
             }
         }
+    }
 
-        if (!self.renderer.useGPU && thisTrailModule && thisTrailModule.enable) {
-            if (!thisTrailModule.inited) {
-                thisTrailModule.clear();
-                thisTrailModule.destroy();
-                thisTrailModule.onInit(this);
-                // Rebuild trail buffer
-                thisTrailModule.enable = false;
-                thisTrailModule.enable = true;
-            }
-        }
+    private _updateRenderTransform (): void {
+        // Animation and lateUpdate have finished, and the scene has yet to upload material uniforms.
+        this.processor.updateWorldTransform();
     }
 
     protected beforeRender (): void {
@@ -1318,14 +1419,11 @@ export class ParticleSystem extends ModelRenderer {
             self._needAttach = true;
         }
 
-        if (!self._isPlaying) return;
-
-        // update render data
-        thisProcessor.updateRenderData();
-        thisProcessor.beforeRender();
-        // update trail
-        if (thisTrailModule && thisTrailModule.enable) {
-            thisTrailModule.updateRenderData();
+        if (self._isPlaying) {
+            thisProcessor.updateRenderData();
+            thisProcessor.beforeRender();
+        }
+        if ((self._isPlaying || self._isPaused) && thisTrailModule?.enable) {
             thisTrailModule.beforeRender();
         }
     }
@@ -1340,7 +1438,7 @@ export class ParticleSystem extends ModelRenderer {
      * @engineInternal
      * emit is used in burst.ts, so it should be public and marked as engine internal.
      */
-    public emit (count: number, dt: number): void {
+    public emit (count: number, dt: number, worldOrigin?: Vec3): void {
         const self = this;
         const node = self.node;
         const loopDelta = (self._time % self.duration) / self.duration; // loop delta value
@@ -1354,8 +1452,17 @@ export class ParticleSystem extends ModelRenderer {
         }
 
         if (self._simulationSpace === ParticleSpace.World) {
-            node.getWorldMatrix(_world_mat);
-            node.getWorldRotation(_world_rol);
+            self.getParticleWorldMatrix(self._emitMatrix);
+            node.getWorldRotation(self._emitRotation);
+            if (worldOrigin) {
+                self._emitMatrix.m12 = worldOrigin.x;
+                self._emitMatrix.m13 = worldOrigin.y;
+                self._emitMatrix.m14 = worldOrigin.z;
+            }
+        } else if (worldOrigin) {
+            self.getParticleWorldMatrix(self._emitMatrix);
+            Mat4.invert(self._emitMatrix, self._emitMatrix);
+            Vec3.transformMat4(self._eventOffset, worldOrigin, self._emitMatrix);
         }
 
         for (let i = 0; i < count; ++i) {
@@ -1383,7 +1490,7 @@ export class ParticleSystem extends ModelRenderer {
             if (alignToDirection) {
                 Vec3.copy(_emitDirection, particle.velocity);
                 if (self._simulationSpace === ParticleSpace.World) {
-                    Vec3.transformQuat(_emitDirection, _emitDirection, _world_rol);
+                    Vec3.transformQuat(_emitDirection, _emitDirection, self._emitRotation);
                 }
             }
 
@@ -1391,8 +1498,10 @@ export class ParticleSystem extends ModelRenderer {
             Vec3.multiplyScalar(particle.velocity, particle.velocity, curveStartSpeed);
 
             if (self._simulationSpace === ParticleSpace.World) {
-                Vec3.transformMat4(particle.position, particle.position, _world_mat);
-                Vec3.transformQuat(particle.velocity, particle.velocity, _world_rol);
+                Vec3.transformMat4(particle.position, particle.position, self._emitMatrix);
+                Vec3.transformQuat(particle.velocity, particle.velocity, self._emitRotation);
+            } else if (worldOrigin) {
+                particle.position.add(self._eventOffset);
             }
 
             Vec3.copy(particle.ultimateVelocity, particle.velocity);
@@ -1441,12 +1550,13 @@ export class ParticleSystem extends ModelRenderer {
             particle.randomSeed = randomRangeInt(0, 233280);
             particle.loopCount++;
 
-            self.processor.setNewParticle(particle);
+            self.processor.setNewParticle(particle, worldOrigin && (self._simulationSpace === ParticleSpace.World ? worldOrigin : self._eventOffset));
         } // end of particles forLoop.
     }
 
     // initialize particle system as though it had already completed a full cycle.
     private _prewarmSystem (): void {
+        if (this._trailModule?.enable && !this._trailModule.inited && !this.renderer.useGPU) this._syncTrailModule();
         this.startDelay.mode = Mode.Constant; // clear startDelay.
         this.startDelay.constant = 0;
         const dt = 1.0; // should use varying value?
@@ -1516,12 +1626,41 @@ export class ParticleSystem extends ModelRenderer {
         Vec3.copy(this._curWPos, this._oldWPos);
     }
 
-    private addSubEmitter (subEmitter): void {
-        this._subEmitters.push(subEmitter);
+    /** Called for each live CPU particle impact with its world-space contact position. */
+    public onParticleCollision (particle: Particle, worldPosition: Vec3): void {
+        this.triggerSubEmitters(SubEmitterEvent.Collision, worldPosition, true);
     }
-
-    private removeSubEmitter (idx: number): void {
-        this._subEmitters.splice(this._subEmitters.indexOf(idx), 1);
+    /** Dispatch an event at a position in this system's simulation space.
+     * Custom collision handlers can dispatch SubEmitterEvent.Collision here.
+     */
+    public triggerSubEmitters (event: SubEmitterEvent, position: Vec3, worldSpace = false): void {
+        if (!this.subEmitters.length || this._dispatchingSubEmitters || this.renderer.useGPU) return;
+        this._dispatchingSubEmitters = true;
+        try {
+            const origin = this._eventOrigin;
+            if (worldSpace || this.simulationSpace === ParticleSpace.World) {
+                origin.set(position);
+            } else {
+                Vec3.transformMat4(origin, position, this.getParticleWorldMatrix(this._eventMatrix));
+            }
+            for (const entry of this.subEmitters) {
+                if (entry?.event !== event || !(entry.count >= 1) || !entry.emitter?.isValid) continue;
+                const target = entry.emitter.getComponent(ParticleSystem);
+                if (!target?.enabledInHierarchy || !target.processor || target.renderer.useGPU
+                    || target._dispatchingSubEmitters || target._isPaused) continue;
+                if (!(entry.triggerProbability > 0) || (entry.triggerProbability < 1 && random() >= entry.triggerProbability)) continue;
+                if (!target._isPlaying) {
+                    target._isPlaying = true;
+                    target._isStopped = false;
+                    target._isEmitting = false;
+                    if (target.processor.model) target.processor.model.enabled = true;
+                    if (target._trailModule?.enable) target._trailModule.play();
+                }
+                target.emit(Math.floor(entry.count), 0, origin);
+            }
+        } finally {
+            this._dispatchingSubEmitters = false;
+        }
     }
 
     private addBurst (burst: Burst): void {
@@ -1532,42 +1671,6 @@ export class ParticleSystem extends ModelRenderer {
         const i = this.bursts.indexOf(burst);
         if (i > -1) {
             this.bursts.splice(i, 1);
-        }
-    }
-
-    private getBoundingX (): number {
-        return this._aabbHalfX;
-    }
-
-    private getBoundingY (): number {
-        return this._aabbHalfY;
-    }
-
-    private getBoundingZ (): number {
-        return this._aabbHalfZ;
-    }
-
-    private setBoundingX (value: number): void {
-        if (this._boundingBox && this._culler) {
-            this._boundingBox.halfExtents.x = value;
-            this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
-            this._aabbHalfX = value;
-        }
-    }
-
-    private setBoundingY (value: number): void {
-        if (this._boundingBox && this._culler) {
-            this._boundingBox.halfExtents.y = value;
-            this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
-            this._aabbHalfY = value;
-        }
-    }
-
-    private setBoundingZ (value: number): void {
-        if (this._boundingBox && this._culler) {
-            this._boundingBox.halfExtents.z = value;
-            this._culler.setBoundingBoxSize(this._boundingBox.halfExtents);
-            this._aabbHalfZ = value;
         }
     }
 

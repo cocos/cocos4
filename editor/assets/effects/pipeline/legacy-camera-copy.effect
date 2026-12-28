@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Xiamen Yaji Software Co., Ltd.
+
+CCEffect %{
+  techniques:
+  - passes:
+    - vert: legacy-camera-copy-vs
+      frag: legacy-camera-copy-fs
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
+      rasterizerState:
+        cullMode: none
+}%
+
+CCProgram legacy-camera-copy-vs %{
+  precision highp float;
+  #include <builtin/uniforms/cc-global>
+  #include <common/common-define>
+  in vec2 a_position;
+  in vec2 a_texCoord;
+  out vec2 v_uv;
+  void main () {
+    vec2 position = a_position;
+    CC_HANDLE_GET_CLIP_FLIP(position);
+    gl_Position = vec4(position, 0.0, 1.0);
+    v_uv = a_texCoord;
+  }
+}%
+
+CCProgram legacy-camera-copy-fs %{
+  precision highp float;
+  in vec2 v_uv;
+  // Legacy pipelines bind the texture through the material descriptor set.
+  uniform sampler2D cameraColor;
+  layout(location = 0) out vec4 fragColor;
+  void main () {
+    fragColor = texture(cameraColor, v_uv);
+  }
+}%

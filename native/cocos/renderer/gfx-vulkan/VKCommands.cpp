@@ -600,6 +600,16 @@ void cmdFuncCCVKCreateRenderPass(CCVKDevice *device, CCVKGPURenderPass *gpuRende
             VkSubpassDependency2 vkDependency{VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2};
             vkDependency.srcSubpass = dependency.srcSubpass;
             vkDependency.dstSubpass = dependency.dstSubpass;
+            if (dependency.generalBarrier && (dependency.srcSubpass == VK_SUBPASS_EXTERNAL || dependency.dstSubpass == VK_SUBPASS_EXTERNAL)) {
+                // Explicit global dependencies may sample a different pixel in another render pass.
+                const auto *barrier = static_cast<CCVKGeneralBarrier *>(dependency.generalBarrier)->gpuBarrier();
+                vkDependency.srcStageMask = barrier->srcStageMask;
+                vkDependency.dstStageMask = barrier->dstStageMask;
+                vkDependency.srcAccessMask = barrier->vkBarrier.srcAccessMask;
+                vkDependency.dstAccessMask = barrier->vkBarrier.dstAccessMask;
+                dependencyManager.append(vkDependency);
+                continue;
+            }
             vkDependency.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
 
             if (dependency.srcSubpass == dependency.dstSubpass && dependency.srcSubpass < subpassCount) {

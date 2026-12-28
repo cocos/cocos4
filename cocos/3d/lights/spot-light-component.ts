@@ -41,6 +41,24 @@ const { ccclass, range, slide, type, editable, displayOrder, help, executeInEdit
 @executeInEditMode
 export class SpotLight extends Light {
     @serializable
+    private _artisticSoftEdge = 1;
+
+    @editable
+    @slide
+    @range([0, 1, 0.001])
+    @type(CCFloat)
+    @tooltip('i18n:lights.artistic_edge_attenuation')
+    get artisticSoftEdge (): number {
+        return this._artisticSoftEdge;
+    }
+    set artisticSoftEdge (value: number) {
+        this._artisticSoftEdge = Math.min(1, Math.max(0, value));
+        if (this._light) {
+            (this._light as scene.SpotLight).artisticSoftEdge = this._artisticSoftEdge;
+        }
+    }
+
+    @serializable
     private _size = 0.15;
 
     @serializable
@@ -297,6 +315,7 @@ export class SpotLight extends Light {
 
     protected _createLight (): void {
         super._createLight();
+        this.artisticSoftEdge = this._artisticSoftEdge;
         this._type = scene.LightType.SPOT;
         this.size = this._size;
         this.range = this._range;

@@ -421,8 +421,10 @@ bool AudioDecoderSLES::decodeToPcm() {
 
     ccstd::string info = _result.toString();
     ALOGI("Original audio info: %s, total size: %d", info.c_str(), (int)_result.pcmBuffer->size());
-#endif
     return true;
+#else
+    return false;
+#endif
 }
 
 //-----------------------------------------------------------------

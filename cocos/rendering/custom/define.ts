@@ -26,7 +26,6 @@
 import { BufferInfo, Buffer, BufferUsageBit, ClearFlagBit, Color, DescriptorSet, LoadOp,
     Format, Rect, Sampler, StoreOp, Texture, Viewport, MemoryUsageBit,
     UniformBlock,
-    Device,
 } from '../../gfx';
 import { ReflectionProbe } from '../../render-scene/scene/reflection-probe';
 import { Camera, SkyBoxFlagValue } from '../../render-scene/scene/camera';
@@ -446,58 +445,109 @@ export function getDescBindingFromName (bindingName: string): number {
     return -1;
 }
 
+const uploadedUniforms = new WeakMap<Buffer, Float32Array>();
+function isUniformChanged (cached: Float32Array, values: number[]): boolean {
+    return cached.length !== values.length || values.some((v, i) => !Object.is(Math.fround(v), cached[i]));
+}
+
 class DescBuffManager {
     private buffers: Buffer[] = [];
     private currBuffIdx: number = 0;
-    private device: Device;
-    public currUniform: Float32Array;
-    private _root;
+    private currUniform: Float32Array;
+    private lastUploadedBuffer: Buffer | null = null;
     constructor (bufferSize: number, numBuffers: number = 2) {
-        const root = this._root = cclegacy.director.root;
-        const device = root.device;
-        this.device = device;
+        const root = cclegacy.director.root;
+        const device = (root.pipeline as WebPipeline)?.device || root.device;
+        const { buffers } = this;
+        const bufferInfo = new BufferInfo(
+            BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
+            MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
+            bufferSize,
+            bufferSize,
+        );
         this.currUniform = new Float32Array(bufferSize / 4);
         for (let i = 0; i < numBuffers; i++) {
-            const bufferInfo: BufferInfo = new BufferInfo(
-                BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
-                MemoryUsageBit.HOST | MemoryUsageBit.DEVICE,
-                bufferSize,
-                bufferSize,
-            );
-            this.buffers.push(this.device.createBuffer(bufferInfo));
+            buffers.push(device.createBuffer(bufferInfo));
         }
     }
-    getCurrentBuffer (): Buffer {
-        const { director } = cclegacy;
-        this.currBuffIdx = director.getTotalFrames() % this.buffers.length;
-        return this.buffers[this.currBuffIdx];
+    updateBuffer (binding: number, descriptorSet: DescriptorSet, values: number[]): void {
+        const { buffers, currUniform } = this;
+        let lastBuf = this.lastUploadedBuffer;
+        if (!lastBuf || isUniformChanged(currUniform, values)) {
+            if (lastBuf) {
+                uploadedUniforms.delete(lastBuf);
+            }
+            lastBuf = buffers[this.currBuffIdx];
+            this.currBuffIdx = (this.currBuffIdx + 1) % buffers.length;
+            currUniform.set(values);
+            lastBuf.update(currUniform);
+            uploadedUniforms.set(lastBuf, currUniform);
+            this.lastUploadedBuffer = lastBuf;
+        }
+        descriptorSet.bindBuffer(binding, lastBuf);
     }
-    updateData (vals: number[]): void {
-        this.currUniform.set(vals);
-    }
-    updateBuffer (bindId: number, setData: DescriptorSetData): void {
-        const descriptorSet = setData.descriptorSet!;
-        const buffer = this.getCurrentBuffer();
-        buffer.update(this.currUniform);
-        bindGlobalDesc(descriptorSet, bindId, buffer);
+    destroy (): void {
+        const { buffers } = this;
+        for (const buffer of buffers) {
+            uploadedUniforms.delete(buffer);
+            buffer.destroy();
+        }
+        buffers.length = 0;
+        this.lastUploadedBuffer = null;
     }
 }
 
-const buffsMap: Map<string, DescBuffManager> = new Map();
-const currBindBuffs: Map<string, number> = new Map();
+interface ConstantBlockInfo {
+    offset: number;
+    buffer: number[];
+    blockId: number;
+}
 
-const layouts: Map<string, DescriptorSetData> = new Map();
-export function getDescriptorSetDataFromLayout (layoutName: string): DescriptorSetData | undefined {
+interface LayoutUBOCache {
+    descriptorSetData: DescriptorSetData;
+    uniformBlockMap: Map<number, number[]>;
+    constantBlockMap: Map<number, ConstantBlockInfo>;
+}
+
+const pipelineCaches = new WeakMap<WebPipeline, { buffsMap: Map<string, DescBuffManager>; layouts: Map<string, LayoutUBOCache> }>();
+const pendingBlocks: Map<number, number[]> = new Map();
+
+function getUBOCache (webPip: WebPipeline): { buffsMap: Map<string, DescBuffManager>; layouts: Map<string, LayoutUBOCache> } {
+    let cache = pipelineCaches.get(webPip);
+    if (!cache) {
+        cache = { buffsMap: new Map(), layouts: new Map() };
+        pipelineCaches.set(webPip, cache);
+    }
+    return cache;
+}
+
+export function destroyUBOCache (webPip: WebPipeline): void {
+    const cache = pipelineCaches.get(webPip);
+    if (!cache) { return; }
+    for (const manager of cache.buffsMap.values()) {
+        manager.destroy();
+    }
+    pipelineCaches.delete(webPip);
+}
+
+function getLayoutUBOCache (layoutName: string): LayoutUBOCache | undefined {
+    const webPip = cclegacy.director.root.pipeline as WebPipeline;
+    const { layouts } = getUBOCache(webPip);
     const descLayout = layouts.get(layoutName);
     if (descLayout) {
         return descLayout;
     }
-    const webPip = cclegacy.director.root.pipeline as WebPipeline;
-    const stageId = webPip.layoutGraph.locateChild(webPip.layoutGraph.N, layoutName);
-    const layout = webPip.layoutGraph.getLayout(stageId);
-    const layoutData = layout.getSet(UpdateFrequency.PER_PASS);
-    layouts.set(layoutName, layoutData!);
-    return layoutData;
+    const lg = webPip.layoutGraph;
+    const stageId = lg.locateChild(lg.N, layoutName);
+    const layoutData = lg.getLayout(stageId).getSet(UpdateFrequency.PER_PASS);
+    if (!layoutData) { return undefined; }
+    const cache: LayoutUBOCache = { descriptorSetData: layoutData, uniformBlockMap: new Map(), constantBlockMap: new Map() };
+    layouts.set(layoutName, cache);
+    return cache;
+}
+
+export function getDescriptorSetDataFromLayout (layoutName: string): DescriptorSetData | undefined {
+    return getLayoutUBOCache(layoutName)?.descriptorSetData;
 }
 
 export function getDescriptorSetDataFromLayoutId (id: number): DescriptorSetData | undefined {
@@ -507,175 +557,129 @@ export function getDescriptorSetDataFromLayoutId (id: number): DescriptorSetData
     return layoutData;
 }
 
-export function updateGlobalDescBinding (data: RenderData, sceneId: number, idxRD: number, layoutName = 'default'): void {
-    updatePerPassUBO(layoutName, sceneId, idxRD, data);
-}
-
-function getUniformBlock (block: string, layoutName: string): UniformBlock | undefined {
-    const webPip = cclegacy.director.root.pipeline as WebPipeline;
-    const lg = webPip.layoutGraph;
-    const nodeId = lg.locateChild(0xFFFFFFFF, layoutName);
-    const ppl = lg.getLayout(nodeId);
-    const layout = ppl.getSet(UpdateFrequency.PER_PASS)!.descriptorSetLayoutData;
-    const nameID: number = lg.attributeIndex.get(block)!;
-    return layout.uniformBlocks.get(nameID);
-}
-
-function getUniformOffset (uniform: string, block: string, layout: string): number {
-    const uniformBlock = getUniformBlock(block, layout);
-    if (!uniformBlock) return -1;
+function getUniformOffset (uniform: string, uniformBlock: UniformBlock): number {
     let offset = 0;
     for (const currUniform of uniformBlock.members) {
-        const currCount = getUBOTypeCount(currUniform.type);
         if (currUniform.name === uniform) {
             return offset;
         }
-        offset += currCount * currUniform.count;
+        offset += getUBOTypeCount(currUniform.type) * currUniform.count;
     }
     return -1;
 }
 
-const uniformBlockMap: Map<string, number[]> = new Map();
-class ConstantBlockInfo {
-    offset: number = -1;
-    buffer: number[] = [];
-    blockId: number = -1;
-}
-const constantBlockMap: Map<number, ConstantBlockInfo> = new Map();
-function copyToConstantBuffer (target: number[], val: number[], offset: number): boolean {
-    let isImparity = false;
-    if (offset < 0 || offset > target.length) {
-        return isImparity;
-    }
-    const length = Math.min(val.length, target.length - offset);
-
-    for (let i = 0; i < length; i++) {
-        if (target[offset + i] !== val[i]) {
-            target[offset + i] = val[i];
-            isImparity = true;
-        }
-    }
-    return isImparity;
-}
-
-function addConstantBuffer (block: string, layout: string): number[] | null {
-    let buffers = uniformBlockMap.get(block);
+function addConstantBuffer (blockId: number, currBlock: UniformBlock, uniformBlockMap: Map<number, number[]>): number[] {
+    let buffers = uniformBlockMap.get(blockId);
     if (buffers) {
         return buffers;
     }
-    buffers = [];
-    const webPip = cclegacy.director.root.pipeline as WebPipeline;
-    const lg = webPip.layoutGraph;
     let currCount = 0;
-    const currBlock = getUniformBlock(block, layout);
-    if (!currBlock) return null;
     for (const uniform of currBlock.members) {
         currCount += getUBOTypeCount(uniform.type) * uniform.count;
     }
-    buffers.length = currCount;
-    buffers.fill(0);
-    uniformBlockMap.set(block, buffers);
+    buffers = new Array<number>(currCount).fill(0);
+    uniformBlockMap.set(blockId, buffers);
     return buffers;
 }
 
-function updateGlobalDescBuffer (descKey: string, vals: number[]): void {
-    let currDescBuff = buffsMap.get(descKey);
-    if (!currDescBuff) {
-        buffsMap.set(descKey, new DescBuffManager(vals.length * 4, 2));
-        currDescBuff = buffsMap.get(descKey);
+function updateConstantBlock ({ buffer, blockId, offset }: ConstantBlockInfo, data: number[]): void {
+    const length = Math.min(data.length, buffer.length - offset);
+    for (let i = 0; i < length; ++i) {
+        buffer[offset + i] = data[i];
     }
-    currDescBuff!.updateData(vals);
+    pendingBlocks.set(blockId, buffer);
 }
 
-function updateConstantBlock (
-    constantBuff: ConstantBlockInfo,
-    data: number[],
-    descriptorSetData: DescriptorSetData,
-    sceneId: number,
-    idxRD: number,
-): void {
-    const blockId = constantBuff.blockId;
-    const buffer = constantBuff.buffer;
-    const isImparity = copyToConstantBuffer(buffer, data, constantBuff.offset);
-    const bindId = getDescBinding(blockId, descriptorSetData);
-    const desc = descriptorSetData.descriptorSet!;
-    if (isImparity || !desc.getBuffer(bindId) && bindId !== -1) {
-        const descKey = `${blockId}${bindId}${idxRD}${sceneId}`;
-        currBindBuffs.set(descKey, bindId);
-        updateGlobalDescBuffer(descKey, buffer);
-    }
-}
-
-function updateDefaultConstantBlock (blockId: number, sceneId: number, idxRD: number, vals: number[], setData: DescriptorSetData): void {
-    const bindId = getDescBinding(blockId, setData);
-    if (bindId === -1) { return; }
-    const descKey = `${blockId}${bindId}${idxRD}${sceneId}`;
-    currBindBuffs.set(descKey, bindId);
-    updateGlobalDescBuffer(descKey, vals);
-}
-
-export function updatePerPassUBO (layout: string, sceneId: number, idxRD: number, user: RenderData): void {
+export function updateGlobalDescBinding (user: RenderData, sceneId: number, layout = 'default'): void {
     const { constants, samplers, textures, buffers } = user;
+    if (!constants.size && !textures.size && !samplers.size && !buffers.size) {
+        return;
+    }
     const webPip = cclegacy.director.root.pipeline as WebPipeline;
+    const { buffsMap } = getUBOCache(webPip);
     const lg = webPip.layoutGraph;
-    const descriptorSetData = getDescriptorSetDataFromLayout(layout)!;
-    currBindBuffs.clear();
-    for (const [key, data] of constants) {
-        let constantBlock = constantBlockMap.get(key);
-        if (!constantBlock) {
-            const currMemKey = Array.from(lg.constantIndex).find(([_, v]) => v === key)![0];
-            for (const [block, blockId] of lg.attributeIndex) {
-                const constantBuff = addConstantBuffer(block, layout);
-                if (!constantBuff) continue;
-                const offset = getUniformOffset(currMemKey, block, layout);
-                // not found
-                if (offset === -1) {
-                    // Although the current uniformMem does not belong to the current uniform block,
-                    // it does not mean that it should not be bound to the corresponding descriptor.
-                    updateDefaultConstantBlock(blockId, sceneId, idxRD, constantBuff, descriptorSetData);
-                    continue;
+    const { descriptorSetData, uniformBlockMap, constantBlockMap } = getLayoutUBOCache(layout)!;
+    const descriptorSet = descriptorSetData.descriptorSet!;
+    const uniformBlocks = descriptorSetData.descriptorSetLayoutData.uniformBlocks;
+    if (pendingBlocks.size) {
+        pendingBlocks.clear();
+    }
+    if (constants.size) {
+        for (const [key, data] of constants) {
+            let constantBlock = constantBlockMap.get(key);
+            if (!constantBlock) {
+                const currMemKey = Array.from(lg.constantIndex).find(([_, v]) => v === key)![0];
+                for (const [blockId, uniformBlock] of uniformBlocks) {
+                    const constantBuff = addConstantBuffer(blockId, uniformBlock, uniformBlockMap);
+                    const offset = getUniformOffset(currMemKey, uniformBlock);
+                    // not found
+                    if (offset === -1) {
+                        // Although the current uniformMem does not belong to the current uniform block,
+                        // it does not mean that it should not be bound to the corresponding descriptor.
+                        const binding = getDescBinding(blockId, descriptorSetData);
+                        if (binding !== -1 && !descriptorSet.getBuffer(binding)) {
+                            pendingBlocks.set(blockId, constantBuff);
+                        }
+                        continue;
+                    }
+                    constantBlock = { buffer: constantBuff, blockId, offset };
+                    constantBlockMap.set(key, constantBlock);
+                    updateConstantBlock(constantBlock, data);
                 }
-                constantBlockMap.set(key, new ConstantBlockInfo());
-                constantBlock = constantBlockMap.get(key)!;
-                constantBlock.buffer = constantBuff;
-                constantBlock.blockId = blockId;
-                constantBlock.offset = offset;
-                updateConstantBlock(constantBlock, data, descriptorSetData, sceneId, idxRD);
+            } else {
+                updateConstantBlock(constantBlock, data);
             }
-        } else {
-            updateConstantBlock(constantBlock, data, descriptorSetData, sceneId, idxRD);
         }
     }
 
-    const descriptorSet = descriptorSetData.descriptorSet!;
-    for (const [key, value] of textures) {
-        const bindId = getDescBinding(key, descriptorSetData);
-        if (bindId === -1) { continue; }
-        const tex = descriptorSet.getTexture(bindId);
-        if (value !== tex
-        // @ts-ignore
-        || (!tex.gpuTexture && !(tex.gpuTextureView && tex.gpuTextureView.gpuTexture))) {
-            bindGlobalDesc(descriptorSet, bindId, value);
+    if (textures.size) {
+        for (const [key, value] of textures) {
+            const bindId = getDescBinding(key, descriptorSetData);
+            if (bindId === -1) { continue; }
+            const tex = descriptorSet.getTexture(bindId);
+            if (value !== tex
+            // @ts-ignore
+            || (!tex.gpuTexture && !(tex.gpuTextureView && tex.gpuTextureView.gpuTexture))) {
+                bindGlobalDesc(descriptorSet, bindId, value);
+            }
         }
     }
-    for (const [key, value] of samplers) {
-        const bindId = getDescBinding(key, descriptorSetData);
-        if (bindId === -1) { continue; }
-        const sampler = descriptorSet.getSampler(bindId);
-        if (sampler !== value) {
-            bindGlobalDesc(descriptorSet, bindId, value);
+    if (samplers.size) {
+        for (const [key, value] of samplers) {
+            const bindId = getDescBinding(key, descriptorSetData);
+            if (bindId === -1) { continue; }
+            const sampler = descriptorSet.getSampler(bindId);
+            if (sampler !== value) {
+                bindGlobalDesc(descriptorSet, bindId, value);
+            }
         }
     }
-    for (const [key, value] of currBindBuffs) {
-        const buffManager = buffsMap.get(key)!;
-        buffManager.updateBuffer(value, descriptorSetData);
+    if (pendingBlocks.size) {
+        for (const [blockId, values] of pendingBlocks) {
+            const binding = getDescBinding(blockId, descriptorSetData);
+            if (binding === -1) { continue; }
+            const boundBuffer = descriptorSet.getBuffer(binding);
+            const boundValues = boundBuffer ? uploadedUniforms.get(boundBuffer) : undefined;
+            if (boundValues && !isUniformChanged(boundValues, values)) {
+                continue;
+            }
+            const key = `${layout}:${blockId}:${sceneId}`;
+            let manager = buffsMap.get(key);
+            if (!manager) {
+                manager = new DescBuffManager(values.length * 4);
+                buffsMap.set(key, manager);
+            }
+            manager.updateBuffer(binding, descriptorSet, values);
+        }
     }
-    for (const [key, value] of buffers) {
-        const bindId = getDescBinding(key, descriptorSetData);
-        if (bindId === -1) { continue; }
-        const buffer = descriptorSet.getBuffer(bindId);
-        if (!buffer) {
-            bindGlobalDesc(descriptorSet, bindId, value);
+    if (buffers.size) {
+        for (const [key, value] of buffers) {
+            const bindId = getDescBinding(key, descriptorSetData);
+            if (bindId === -1) { continue; }
+            const buffer = descriptorSet.getBuffer(bindId);
+            if (buffer !== value) {
+                bindGlobalDesc(descriptorSet, bindId, value);
+            }
         }
     }
 }
@@ -701,7 +705,7 @@ export function bool (val): boolean {
 export function AlignUp (value: number, alignment: number): number {
     return (value + (alignment - 1)) & ~(alignment - 1);
 }
-const kLightMeterScale = 10000;
+const kLightMeterScale = Camera.standardLightMeterScale;
 export function SetLightUBO (
     light: Light | null,
     bHDR: boolean,
@@ -787,6 +791,10 @@ export function SetLightUBO (
 
     switch (light ? light.type : LightType.UNKNOWN) {
     case LightType.SPHERE:
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = (light as SphereLight).artisticSoftEdge;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 1] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
         break;
@@ -803,12 +811,16 @@ export function SetLightUBO (
         buffer[index++] = direction.y;
         buffer[index] = direction.z;
 
-        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = spotLight.artisticSoftEdge;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 1] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = spotLight.angleAttenuationStrength;
     } break;
     case LightType.POINT:
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = (light as PointLight).artisticSoftEdge;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 1] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = 0;
+        buffer[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
         buffer[offset + UBOForwardLightEnum.LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
         break;
@@ -884,8 +896,8 @@ export const rpMergeInfos: Map<RasterPass, RenderPassMergeInfo> = new Map();
 const rpMergeInfoPool = new RecyclePool<RenderPassMergeInfo>((): RenderPassMergeInfo => new RenderPassMergeInfo(), 16);
 export function resetPassMGState (): void {
     rpMergeInfoPool.reset();
-    rpMergeInfos.clear();
-    rpCombineMap.clear();
+    if (rpMergeInfos.size) rpMergeInfos.clear();
+    if (rpCombineMap.size) rpCombineMap.clear();
     passOrders.length = 0;
 }
 export function processPassMG (pass: RasterPass): void {
@@ -945,9 +957,8 @@ export function genHashValue (pass: RasterPass): void {
     }
 
     const subpassGraph = pass.subpassGraph;
-    const subpasses = subpassGraph._subpasses;
-    for (const subpass of subpasses) {
-        const resolvePairs = subpass.resolvePairs;
+    for (const v of subpassGraph.v()) {
+        const resolvePairs = subpassGraph.getSubpass(v).resolvePairs;
         for (const resolve of resolvePairs) {
             const commonParts = [
                 hashCombineKey(resolve.source),

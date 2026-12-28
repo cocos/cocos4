@@ -159,3 +159,50 @@ test('getBoundingBoxTo', function () {
     expect(bb.width).toBeCloseTo(136.6);
     expect(bb.height).toBeCloseTo(136.6);
 });
+
+describe('UITransform priority changes', () => {
+    const changes = UITransform['priorityChangeNodeMap'];
+
+    afterEach(() => {
+        jest.restoreAllMocks();
+        changes.clear();
+    });
+
+    test('sorts a changed parent once and skips the next empty frame', () => {
+        const parent = new Node();
+        const first = new Node();
+        const second = new Node();
+        parent.addChild(first);
+        parent.addChild(second);
+        const transform = first.addComponent(UITransform);
+        transform['_priority'] = 1;
+        transform.onLoad();
+
+        const changed = jest.fn();
+        parent.on('childrenSiblingOrderChanged', changed);
+        const visit = jest.spyOn(changes, 'forEach');
+        const clear = jest.spyOn(changes, 'clear');
+
+        UITransform._sortSiblings();
+        expect(parent.children).toEqual([second, first]);
+        expect(first.siblingIndex).toBe(1);
+        expect(second.siblingIndex).toBe(0);
+        expect(changes.size).toBe(0);
+
+        UITransform._sortSiblings();
+        expect(changed).toHaveBeenCalledTimes(1);
+        expect(visit).toHaveBeenCalledTimes(1);
+        expect(clear).toHaveBeenCalledTimes(1);
+    });
+
+    test('discards pending changes before scene launch and skips clearing an empty map', () => {
+        const parent = new Node();
+        changes.set(parent.uuid, parent);
+        const clear = jest.spyOn(changes, 'clear');
+
+        UITransform._cleanChangeMap();
+        expect(changes.size).toBe(0);
+        UITransform._cleanChangeMap();
+        expect(clear).toHaveBeenCalledTimes(1);
+    });
+});

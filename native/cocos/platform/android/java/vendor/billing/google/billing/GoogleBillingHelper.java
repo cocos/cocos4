@@ -48,6 +48,7 @@ import com.android.billingclient.api.InAppMessageResult;
 import com.android.billingclient.api.ProductDetails;
 import com.android.billingclient.api.ProductDetailsResponseListener;
 import com.android.billingclient.api.Purchase;
+import com.android.billingclient.api.QueryProductDetailsResult;
 import java.util.List;
 
 import com.android.billingclient.api.PurchasesResponseListener;
@@ -323,7 +324,8 @@ public final class GoogleBillingHelper {
         billing.queryProductDetailsAsync(productIds, productTypes,
             new ProductDetailsResponseListener() {
                 @Override
-                public void onProductDetailsResponse(@NonNull BillingResult billingResult, @NonNull List<ProductDetails> list) {
+                public void onProductDetailsResponse(@NonNull BillingResult billingResult, @NonNull QueryProductDetailsResult result) {
+                    List<ProductDetails> list = result.getProductDetailsList();
                     CocosHelper.runOnGameThread(new Runnable() {
                         @Override
                         public void run() {

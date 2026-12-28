@@ -22,15 +22,16 @@
  THE SOFTWARE.
 */
 
-import { EDITOR, NODEJS, OPPO, TEST, VIVO, WECHAT, WECHAT_MINI_PROGRAM } from 'internal:constants';
+import { EDITOR, NODEJS, TEST } from 'internal:constants';
 import { ccclass, serializable } from 'cc.decorator';
-import { TextureType, TextureInfo, TextureViewInfo, BufferTextureCopy } from '../../gfx';
+import { FormatInfos, TextureType, TextureInfo, TextureViewInfo } from '../../gfx';
+import { PixelFormat, TextureFilter } from './asset-enum';
 import { ImageAsset } from './image-asset';
+import { ImagePixelReader, ImagePixels } from './image-pixels';
 import { PresumedGFXTextureInfo, PresumedGFXTextureViewInfo, SimpleTexture } from './simple-texture';
 import { ITexture2DCreateInfo, Texture2D } from './texture-2d';
-import { legacyCC, ccwindow } from '../../core/global-exports';
-import { errorID, js, sys } from '../../core';
-import { OS } from '../../../pal/system-info/enum-type';
+import { legacyCC } from '../../core/global-exports';
+import { errorID, js } from '../../core';
 
 export type ITextureCubeCreateInfo = ITexture2DCreateInfo;
 /**
@@ -231,8 +232,8 @@ export class TextureCube extends SimpleTexture {
      * @zh 立方体贴图六个面的图，其中每张图中的全部 mip 数据都使用 atlas 方式排布
      */
     set mipmapAtlas (value: ITextureCubeMipmapAtlas | null) {
-        this._mipmapAtlas = value;
-        if (!this._mipmapAtlas) {
+        if (!value) {
+            this._mipmapAtlas = null;
             this.reset({
                 width: 0,
                 height: 0,
@@ -240,50 +241,29 @@ export class TextureCube extends SimpleTexture {
             });
             return;
         }
-        const imageAtlasAsset: ImageAsset = this._mipmapAtlas.atlas.front;
-        if (!imageAtlasAsset.data) {
-            return;
+        // Stage reset's writes (including SimpleTexture's cached dimensions) separately.
+        // Never let reset destroy the live texture or publish a partially uploaded cube.
+        const pending = Object.create(this) as TextureCube;
+        pending._gfxTexture = null;
+        pending._gfxTextureView = null;
+        pending._mipmapAtlas = value;
+        // The atlas already supplies its mip levels. Keep the real sampler unchanged.
+        pending._mipFilter = TextureFilter.NONE;
+        try {
+            const problem = _atlasError(value);
+            if (problem) throw new Error(`TextureCube: ${problem}`);
+            pending._uploadAtlas();
+        } catch (error) {
+            pending._tryDestroyTextureView();
+            pending._tryDestroyTexture();
+            if (!this._gfxTexture) this.loaded = false;
+            throw error;
         }
-        //In ios wechat mini-game platform drawImage and getImageData can not get correct data,so upload to gfxTexture than use readPixels to get data
-        //The performance of upload to gfxTexture and readPixels is not good, so only use this way in the ios wechat mini-game platform
-        if (((WECHAT || WECHAT_MINI_PROGRAM) && sys.os === OS.IOS) || VIVO || OPPO) {
-            this._uploadAtlas();
-            return;
-        }
-        const faceAtlas = this._mipmapAtlas.atlas;
-        const layout = this._mipmapAtlas.layout;
-        const mip0Layout = layout[0];
-
-        const ctx = Object.assign(ccwindow.document.createElement('canvas'), {
-            width: imageAtlasAsset.width,
-            height: imageAtlasAsset.height,
-        }).getContext('2d')!;
-
-        this.reset({
-            width: mip0Layout.width,
-            height: mip0Layout.height,
-            format: imageAtlasAsset.format,
-            mipmapLevel: layout.length,
-        });
-
-        for (let j = 0; j < layout.length; j++) {
-            const layoutInfo = layout[j];
-            _forEachFace(faceAtlas, (face, faceIndex): void => {
-                ctx.clearRect(0, 0, imageAtlasAsset.width, imageAtlasAsset.height);
-                const drawImg = face.data as HTMLImageElement;
-                ctx.drawImage(drawImg, 0, 0);
-                const rawData = ctx.getImageData(layoutInfo.left, layoutInfo.top, layoutInfo.width, layoutInfo.height);
-
-                const bufferAsset = new ImageAsset({
-                    _data: rawData.data,
-                    _compressed: face.isCompressed,
-                    width: rawData.width,
-                    height: rawData.height,
-                    format: face.format,
-                });
-                this._assignImage(bufferAsset, layoutInfo.level, faceIndex);
-            });
-        }
+        pending._mipFilter = this._mipFilter;
+        this._tryDestroyTextureView();
+        this._tryDestroyTexture();
+        Object.assign(this, pending);
+        this._checkTextureLoaded();
     }
 
     get mipmapAtlas (): ITextureCubeMipmapAtlas | null {
@@ -363,6 +343,10 @@ export class TextureCube extends SimpleTexture {
 
     public onLoaded (): void {
         if (this._mipmapMode === MipmapMode.BAKED_CONVOLUTION_MAP) {
+            if (!this._mipmapAtlas) {
+                this.loaded = false;
+                throw new Error('TextureCube: missing mipmap atlas');
+            }
             this.mipmapAtlas = this._mipmapAtlas;
         } else {
             this.mipmaps = this._mipmaps;
@@ -565,45 +549,30 @@ export class TextureCube extends SimpleTexture {
     }
 
     protected _uploadAtlas (): void {
-        const layout = this._mipmapAtlas!.layout;
-        const mip0Layout = layout[0];
+        const { atlas, layout } = this._mipmapAtlas!;
+        const device = this._getGFXDevice();
+        if (!device) throw new Error('TextureCube: no graphics device for mipmap atlas');
+        const limit = device.capabilities.maxCubeMapTextureSize;
+        if (limit > 0 && layout[0].width > limit) throw new Error(`TextureCube: mip level 0 exceeds the device limit of ${limit}`);
+        const reader = new ImagePixelReader();
         this.reset({
-            width: mip0Layout.width,
-            height: mip0Layout.height,
-            format: this._mipmapAtlas!.atlas.front.format,
+            width: layout[0].width,
+            height: layout[0].height,
+            format: atlas.front.format,
             mipmapLevel: layout.length,
         });
+        if (this.isUsingOfflineMipmaps() && (!this._gfxTexture || !this._gfxTextureView)) {
+            throw new Error('TextureCube: failed to create mipmap atlas texture');
+        }
 
-        _forEachFace(this._mipmapAtlas!.atlas, (face, faceIndex): void => {
-            const tex = new Texture2D();
-            tex.image = face;
-            tex.reset({
-                width: face.width,
-                height: face.height,
-                format: face.format,
-            });
-            tex.uploadData(face.data!);
-
-            for (let i = 0; i < layout.length; i++) {
-                const layoutInfo = layout[i];
-
-                const size = tex.getGFXTexture()!.size;
-                const buffer = new Uint8Array(size); // should use the gfxTexture memory size
-                const region = new BufferTextureCopy();
-                region.texOffset.x = layoutInfo.left;
-                region.texOffset.y = layoutInfo.top;
-                region.texExtent.width = layoutInfo.width;
-                region.texExtent.height = layoutInfo.height;
-
-                this._getGFXDevice()!.copyTextureToBuffers(tex.getGFXTexture()!, [buffer], [region]);
-                const bufferAsset = new ImageAsset({
-                    _data: buffer,
-                    _compressed: face.isCompressed,
-                    width: layoutInfo.width,
-                    height: layoutInfo.height,
-                    format: face.format,
-                });
-                this._assignImage(bufferAsset, layoutInfo.level, faceIndex);
+        // Let the shared reader select the platform path. Only keep one face's pixels alive.
+        _forEachFace(atlas, (face, faceIndex): void => {
+            const pixels = _readAtlasFace(reader, face);
+            if (!pixels) throw new Error(`TextureCube: failed to read ${FaceIndex[faceIndex]} face`);
+            for (const { left, top, width, height, level } of layout) {
+                const data = pixels.region(left, top, width, height);
+                if (!data) throw new Error(`TextureCube: invalid ${FaceIndex[faceIndex]} mip ${level}`);
+                this.uploadData(data, level, faceIndex);
             }
         });
     }
@@ -611,6 +580,10 @@ export class TextureCube extends SimpleTexture {
     public initDefault (uuid?: string): void {
         super.initDefault(uuid);
 
+        if (this.isUsingOfflineMipmaps()) {
+            this._mipmapAtlas = null;
+            this._mipmapMode = MipmapMode.NONE;
+        }
         const imageAsset = new ImageAsset();
         imageAsset.initDefault();
         this.mipmaps = [{
@@ -625,11 +598,7 @@ export class TextureCube extends SimpleTexture {
 
     public validate (): boolean {
         if (this._mipmapMode === MipmapMode.BAKED_CONVOLUTION_MAP) {
-            if (this.mipmapAtlas === null || this.mipmapAtlas.layout.length === 0) {
-                return false;
-            }
-            const atlas = this.mipmapAtlas.atlas;
-            return !!(atlas.top && atlas.bottom && atlas.front && atlas.back && atlas.left && atlas.right);
+            return this.loaded && !!this._mipmapAtlas && !_atlasError(this._mipmapAtlas);
         } else {
             return this._mipmaps.length !== 0 && !this._mipmaps.find((x): boolean => !(x.top && x.bottom && x.front && x.back && x.left && x.right));
         }
@@ -637,6 +606,59 @@ export class TextureCube extends SimpleTexture {
 }
 
 legacyCC.TextureCube = TextureCube;
+
+function _readAtlasFace (reader: ImagePixelReader, face: ImageAsset): ImagePixels | null {
+    const pixels = reader.read(face);
+    if (!pixels || pixels.format === face.format || face.format === undefined) return pixels;
+    if (pixels.format !== PixelFormat.RGBA8888 || face.format !== PixelFormat.RGB888) return null;
+
+    // Canvas and GFX return fresh RGBA8 data. Pack decoded RGB faces before slicing rows.
+    const { data } = pixels;
+    let dst = 0;
+    for (let src = 0; src < data.length; src += 4) {
+        data[dst++] = data[src];
+        data[dst++] = data[src + 1];
+        data[dst++] = data[src + 2];
+    }
+    return new ImagePixels(data.subarray(0, dst), face.format, face.width, face.height);
+}
+
+/** uploadData derives its copy extent from level zero, independently of the source view. */
+function _atlasError ({ atlas, layout }: ITextureCubeMipmapAtlas): string | null {
+    if (!atlas?.front || !layout?.length || layout[0]?.level !== 0) return 'missing atlas or mip level 0';
+    const size = layout[0].width;
+    const levels = new Set<number>();
+    let requiredWidth = 0;
+    let requiredHeight = 0;
+    for (const region of layout) {
+        if (!region) return 'missing mip region';
+        const { level, left, top, width, height } = region;
+        if (!Number.isInteger(level) || level < 0 || level >= layout.length || levels.has(level)) return `invalid mip level ${level}`;
+        levels.add(level);
+        const extent = Math.floor(size / (2 ** level));
+        if (extent < 1 || width !== extent || height !== extent
+            || !Number.isInteger(left) || !Number.isInteger(top) || left < 0 || top < 0) return `invalid mip region ${level}`;
+        requiredWidth = Math.max(requiredWidth, left + width);
+        requiredHeight = Math.max(requiredHeight, top + height);
+    }
+
+    let problem: string | null = null;
+    _forEachFace(atlas, (face, index): void => {
+        if (problem) return;
+        const data = face?.data;
+        if (!data || face.isCompressed || !Number.isInteger(face.width) || !Number.isInteger(face.height)) {
+            problem = `unreadable ${FaceIndex[index]} face`;
+        } else if (face.format !== atlas.front.format) {
+            problem = `incompatible pixel format on ${FaceIndex[index]} face`;
+        } else if (face.width < requiredWidth || face.height < requiredHeight) {
+            problem = `mip region outside ${FaceIndex[index]} face`;
+        } else if (ArrayBuffer.isView(data)) {
+            const bytes = FormatInfos[face.format]?.size;
+            if (!bytes || data.byteLength < face.width * face.height * bytes) problem = `invalid pixel data on ${FaceIndex[index]} face`;
+        }
+    });
+    return problem;
+}
 
 interface ITextureCubeSerializeData {
     base: string;

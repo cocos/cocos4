@@ -37,14 +37,17 @@
 #include <memory>
 
 namespace cc {
+class Material;
 namespace gfx {
 class CommandBuffer;
+class Shader;
 class DescriptorSet;
 class DescriptorSetLayout;
 class RenderPass;
 } // namespace gfx
 namespace scene {
 class Camera;
+class Pass;
 class SubModel;
 } // namespace scene
 namespace render {
@@ -118,6 +121,26 @@ public:
     static framegraph::StringHandle fgStrHandlePostprocessPass;
     static framegraph::StringHandle fgStrHandleBloomOutTexture;
     static gfx::Rect getRenderArea(scene::Camera *camera);
+
+    struct CameraScale {
+        gfx::Rect destination{};
+        gfx::Rect area{};
+        float factor{1.F};
+        gfx::Format format{gfx::Format::RGBA8};
+        gfx::InputAssembler *ia{nullptr};
+        scene::Pass *pass{nullptr};
+        gfx::Shader *shader{nullptr};
+        bool enabled() const { return pass != nullptr; }
+        bool hasOutputViewport() const { return destination.width != 0; }
+        gfx::TextureInfo colorTarget(const scene::Camera *camera, float shadingScale, gfx::Format defaultFormat) const;
+        void configureColor(framegraph::RenderTargetAttachment::Descriptor &color, const scene::Camera *camera) const;
+        bool coversTarget(uint32_t w, uint32_t h) const {
+            return !destination.x && !destination.y && destination.width == w && destination.height == h;
+        }
+    };
+    const CameraScale &getCameraScale(const scene::Camera *camera) const;
+    bool hasScaledCameras() const { return !_cameraScales.empty(); }
+    void presentCamera(scene::Camera *camera, framegraph::StringHandle input, const CameraScale &scale, bool move);
 
     RenderPipeline();
     ~RenderPipeline() override;
@@ -211,7 +234,10 @@ protected:
     void updateGeometryRenderer(const ccstd::vector<scene::Camera *> &cameras);
 #endif
 
-    static void framegraphGC();
+    void framegraphGC();
+    void prepareCameraScales(const ccstd::vector<scene::Camera *> &cameras);
+    bool prepareCameraCopy(CameraScale &scale);
+    void trimCameraCopyMaterials();
 
     gfx::CommandBufferList _commandBuffers;
     gfx::QueryPoolList _queryPools;
@@ -230,6 +256,11 @@ protected:
     // manage memory manually
     PipelineUBO *_pipelineUBO{nullptr};
     IntrusivePtr<scene::Model> _profiler;
+    // Each camera recorded into the same command buffer needs its own texture binding.
+    ccstd::vector<IntrusivePtr<Material>> _cameraCopyMaterials;
+    ccstd::unordered_map<const scene::Camera *, CameraScale> _cameraScales;
+    size_t _cameraCopyCount{0};
+    bool _warnedCameraScale{false};
     IntrusivePtr<PipelineSceneData> _pipelineSceneData;
 
 #if CC_USE_GEOMETRY_RENDERER

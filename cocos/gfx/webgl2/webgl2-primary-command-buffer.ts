@@ -45,6 +45,8 @@ let currGPUFBO: IWebGL2GPUFramebuffer;
 const textureBlit = new TextureBlit();
 /** @mangle */
 export class WebGL2PrimaryCommandBuffer extends WebGL2CommandBuffer {
+    private readonly _renderArea = new Rect();
+
     constructor () {
         super();
     }
@@ -57,6 +59,7 @@ export class WebGL2PrimaryCommandBuffer extends WebGL2CommandBuffer {
         clearDepth: number,
         clearStencil: number,
     ): void {
+        this._renderArea.copy(renderArea);
         currGPUFBO = (framebuffer as WebGL2Framebuffer).getGpuFramebuffer();
         WebGL2CmdFuncBeginRenderPass(
             WebGL2DeviceManager.instance,
@@ -76,6 +79,9 @@ export class WebGL2PrimaryCommandBuffer extends WebGL2CommandBuffer {
             const colorViews = currGPUFBO.gpuColorViews;
             for (const colorView of colorViews) {
                 if (colorView.gpuTexture.resolveTex) {
+                    // blitFramebuffer respects the scissor. Resolve the pass area, even if
+                    // the last draw used a smaller viewport (e.g. a split-screen camera).
+                    this.setScissor(this._renderArea);
                     textureBlit.srcExtent.width = currGPUFBO.width;
                     textureBlit.srcExtent.height = currGPUFBO.height;
                     textureBlit.dstExtent.width = currGPUFBO.width;

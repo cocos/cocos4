@@ -29,9 +29,9 @@ import Cache from './cache';
 import assetManager, { AssetManager } from './asset-manager';
 import { resources } from './bundle';
 import dependUtil from './depend-util';
-import downloader, { Downloader } from './downloader';
+import downloader, { DownloadHandler, Downloader } from './downloader';
 import { getUuidFromURL, transform } from './helper';
-import parser, { Parser } from './parser';
+import parser, { ParseHandler, Parser } from './parser';
 import { releaseManager } from './release-manager';
 import { assets, BuiltinBundleName, bundles } from './shared';
 import { parseLoadResArgs, setDefaultProgressCallback } from './utilities';
@@ -39,7 +39,7 @@ import factory from './factory';
 import RequestItem from './request-item';
 
 const ImageFmts = ['.png', '.jpg', '.bmp', '.jpeg', '.gif', '.ico', '.tiff', '.webp', '.image', '.pvr', '.pkm', '.astc'];
-const AudioFmts = ['.mp3', '.ogg', '.wav', '.m4a'];
+const AudioFmts = ['.mp3', '.ogg', '.wav', '.m4a', '.aac'];
 
 function GetTrue (): boolean { return true; }
 
@@ -148,7 +148,11 @@ export class CCLoader {
      * @param completeCallback - Callback invoked when all resources loaded
      * @deprecated since v3.0, loader.load is deprecated, please use assetManager.loadRemote instead
      */
-    public load (res: string|string[]|Record<string, any>, progressCallback?: ((...args) => void)|null, completeCallback?: ((...args) => void)|null): void {
+    public load (
+        res: string|string[]|Record<string, any>,
+        progressCallback?: ((...args) => void)|null,
+        completeCallback?: ((...args) => void)|null,
+    ): void {
         if (completeCallback === undefined) {
             if (progressCallback !== undefined) {
                 completeCallback = progressCallback;
@@ -190,7 +194,7 @@ export class CCLoader {
                     const item = native[i];
                     if (!(item instanceof Asset)) {
                         let asset = item;
-                        const url = (requests[i] as Record<string, any>).url;
+                        const url = (requests[i] as { url: string }).url;
                         if (images.includes(asset)) {
                             factory.create(url, item, '.png', {}, (err, image): void => {
                                 asset = native[i] = image;
@@ -200,7 +204,7 @@ export class CCLoader {
                                 asset = native[i] = audio;
                             });
                         }
-                        assets.add(url, asset);
+                        assets.add(url, asset as Asset);
                     }
                 }
                 if (native.length > 1) {
@@ -236,7 +240,8 @@ export class CCLoader {
      * @deprecated since v3.0 loader.getItem is deprecated, please use assetManager.assets.get instead
      */
     public getItem (id): { content: Asset | null | undefined; } | null {
-        return assetManager.assets.has(id) ? { content: assetManager.assets.get(id) } : null;
+        const key = id as string;
+        return assetManager.assets.has(key) ? { content: assetManager.assets.get(key) } : null;
     }
 
     /**
@@ -307,10 +312,10 @@ export class CCLoader {
         progressCallback?: LoadProgressCallback | LoadCompleteCallback<T>,
         completeCallback?: LoadCompleteCallback<T>,
     ): any {
-        const { type: _type, onProgress, onComplete } = this._parseLoadResArgs(
-type as any,
-            progressCallback as LoadProgressCallback,
-            completeCallback as LoadCompleteCallback<T>,
+        const { type: _type, onProgress, onComplete } = this._parseLoadResArgs<LoadCompleteCallback<T>>(
+            type,
+            progressCallback,
+            completeCallback,
         );
         const extname = path.extname(url);
         if (extname && !resources.getInfoWithPath(url, _type)) {
@@ -358,10 +363,10 @@ type as any,
         progressCallback?: LoadProgressCallback,
         completeCallback?: LoadCompleteCallback<T[]>,
     ): void {
-        const { type: _type, onProgress, onComplete } = this._parseLoadResArgs<LoadCompleteCallback<Asset[]>>(
-type as any,
-            progressCallback as LoadProgressCallback,
-            completeCallback as LoadCompleteCallback<Asset[]>,
+        const { type: _type, onProgress, onComplete } = this._parseLoadResArgs<LoadCompleteCallback<T[]>>(
+            type,
+            progressCallback,
+            completeCallback,
         );
         urls.forEach((url, i): void => {
             const extname = path.extname(url);
@@ -370,7 +375,7 @@ type as any,
                 urls[i] = url.slice(0, -extname.length);
             }
         });
-        resources.load(urls, _type, onProgress, onComplete);
+        resources.load(urls, _type as Constructor<T>, onProgress, onComplete);
     }
 
     /**
@@ -447,12 +452,12 @@ type as any,
         progressCallback?: LoadProgressCallback | LoadDirCompleteCallback<T>,
         completeCallback?: LoadDirCompleteCallback<T>,
     ): any {
-        const { type: _type, onProgress, onComplete } = this._parseLoadResArgs<LoadDirCompleteCallback<Asset>>(
-type as any,
-            progressCallback as LoadProgressCallback,
-            completeCallback as LoadDirCompleteCallback<Asset>,
+        const { type: _type, onProgress, onComplete } = this._parseLoadResArgs<LoadDirCompleteCallback<T>>(
+            type,
+            progressCallback,
+            completeCallback,
         );
-        resources.loadDir(url, _type, onProgress, (err, out): void => {
+        resources.loadDir(url, _type as Constructor<T>, onProgress, (err, out): void => {
             let urls: string[] = [];
             if (!err) {
                 const infos = resources.getDirWithPath(url, _type);
@@ -590,8 +595,8 @@ type as any,
      * @param extMap Handlers for corresponding type in a map
      * @deprecated since v3.0 loader.addDownloadHandlers is deprecated, please use assetManager.downloader.register instead
      */
-    public addDownloadHandlers (extMap: Record<string, (item: { url: string }, cb: ((err: Error | null, data?: any | null) => void)) => void>): void {
-        const handler = Object.create(null);
+    public addDownloadHandlers (extMap: Record<string, (item: { url: string }, cb: ((err: Error | null, data?: any) => void)) => void>): void {
+        const handler: Record<string, DownloadHandler> = Object.create(null);
         for (const type in extMap) {
             const func = extMap[type];
             handler[`.${type}`] = (url, options, onComplete): void => {
@@ -614,8 +619,8 @@ type as any,
      * @param extMap Handlers for corresponding type in a map
      * @deprecated since v3.0 loader.addLoadHandlers is deprecated, please use assetManager.parser.register instead
      */
-    public addLoadHandlers (extMap: Record<string, (config: { content: any }, cb: ((err: Error | null, data?: any | null) => void)) => void>): void {
-        const handler = Object.create(null);
+    public addLoadHandlers (extMap: Record<string, (config: { content: any }, cb: ((err: Error | null, data?: any) => void)) => void>): void {
+        const handler: Record<string, ParseHandler> = Object.create(null);
         for (const type in extMap) {
             const func = extMap[type];
             handler[`.${type}`] = (file, options, onComplete): void => {
@@ -722,7 +727,7 @@ type as any,
      *
      * @deprecated since 3.0, loader.removeItem is deprecated, please use assetManager.assets.remove instead
      */
-    public removeItem (id): boolean {
+    public removeItem (id: string): boolean {
         return !!assets.remove(id);
     }
 
@@ -756,7 +761,8 @@ type as any,
      * @param asset - The asset or its url or its uuid
      * @param autoRelease - Whether to release automatically during scene switch
      *
-     * @deprecated since v3.0 loader.setAutoRelease is deprecated, if you want to prevent some asset from auto releasing, please use Asset.addRef instead
+     * @deprecated since v3.0 loader.setAutoRelease is deprecated.
+     * Use Asset.addRef to prevent an asset from being automatically released.
      */
     public setAutoRelease (asset: Asset|string, autoRelease: boolean): void {
         if (typeof asset === 'object') { asset = asset._uuid; }
@@ -793,7 +799,8 @@ type as any,
      * ```
      * @param asset - The asset or its url or its uuid
      * @param autoRelease - Whether to release automatically during scene switch
-     * @deprecated loader.setAutoReleaseRecursively is deprecated, if you want to prevent some asset from auto releasing, please use Asset.addRef instead
+     * @deprecated loader.setAutoReleaseRecursively is deprecated.
+     * Use Asset.addRef to prevent an asset from being automatically released.
      */
     public setAutoReleaseRecursively (asset: Asset|string, autoRelease: boolean): void {
         if (typeof asset === 'object') { asset = asset._uuid; }
@@ -871,7 +878,7 @@ export const AssetLibrary = {
                 importBase: options.importBase,
                 nativeBase: options.nativeBase,
                 paths: options.rawAssets.assets,
-                uuids: Object.keys(options.rawAssets.assets),
+                uuids: Object.keys(options.rawAssets.assets as Record<string, unknown>),
                 extensionMap: {},
             });
         }
@@ -888,7 +895,7 @@ export const AssetLibrary = {
      * @param {Asset} options.existingAsset - 加载现有资源，此参数仅在编辑器中可用。
      * @deprecated since v3.0 AssetLibrary.loadAsset is deprecated, please use assetManager.loadAny instead
      */
-    loadAsset (uuid: string, callback: ((err: Error | null, data?: any | null) => void), options?): void {
+    loadAsset (uuid: string, callback: ((err: Error | null, data?: any) => void), options?): void {
         assetManager.loadAny(uuid, callback);
     },
 };
@@ -994,7 +1001,7 @@ replaceProperty(macro, 'macro', [
 ]);
 
 const _autoRelease = releaseManager._autoRelease;
-releaseManager._autoRelease = function (oldScene, newScene, persistNodes): void {
+releaseManager._autoRelease = function autoRelease (oldScene, newScene, persistNodes): void {
     _autoRelease.call(releaseManager, oldScene, newScene, persistNodes);
     const releaseSettings = loader._autoReleaseSetting;
     const keys = Object.keys(releaseSettings);

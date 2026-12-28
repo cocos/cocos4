@@ -27,9 +27,10 @@ import {
     ShaderStageFlagBit, TextureFlags, TextureType, TextureUsage, Type,
     Attribute, ColorAttachment, DepthStencilAttachment,
     UniformBlock, UniformSamplerTexture, DescriptorSetLayoutBinding,
-    DrawInfo, UniformInputAttachment, Uniform, BufferUsageBit, MemoryUsageBit,
+    DrawInfo, Uniform, BufferUsageBit, MemoryUsageBit,
     TextureBlit, Filter, FormatInfos,
 } from '../base/define';
+import type { GLBindingMapping, GLGPUShader } from '../gl-shader';
 import { BlendState, DepthStencilState, RasterizerState } from '../base/pipeline-state';
 import { WebGLCmdFuncBindStates, WebGLCmdFuncCreateBuffer, WebGLCmdFuncCreateInputAssember,
     WebGLCmdFuncCreateShader, WebGLCmdFuncDestroyBuffer, WebGLCmdFuncDestroyInputAssembler,
@@ -115,12 +116,7 @@ export interface IWebGLGPUUniformInfo {
     isDirty: boolean;
 }
 
-/** @mangle */
-export interface IWebGLBindingMapping {
-    blockOffsets: number[];
-    samplerTextureOffsets: number[];
-    flexibleSet: number;
-}
+export type IWebGLBindingMapping = GLBindingMapping;
 
 /** @mangle */
 export interface IWebGLGPUBufferView {
@@ -209,19 +205,6 @@ export interface IWebGLGPUSampler {
 }
 
 /** @mangle */
-export interface IWebGLGPUInput {
-    binding: number;
-    name: string;
-    type: Type;
-    stride: number;
-    count: number;
-    size: number;
-
-    glType: GLenum;
-    glLoc: GLint;
-}
-
-/** @mangle */
 export interface IWebGLGPUUniform {
     binding: number;
     name: string;
@@ -246,41 +229,7 @@ export interface IWebGLGPUUniformBlock {
     glActiveUniforms: IWebGLGPUUniform[];
 }
 
-/** @mangle */
-export interface IWebGLGPUUniformSamplerTexture {
-    set: number;
-    binding: number;
-    name: string;
-    type: Type;
-    count: number;
-    units: number[];
-    glUnits: Int32Array;
-
-    glType: GLenum;
-    glLoc: WebGLUniformLocation;
-}
-
-/** @mangle */
-export interface IWebGLGPUShaderStage {
-    type: ShaderStageFlagBit;
-    source: string;
-    glShader: WebGLShader | null;
-}
-
-/** @mangle */
-export interface IWebGLGPUShader {
-    name: string;
-    blocks: UniformBlock[];
-    samplerTextures: UniformSamplerTexture[];
-    subpassInputs: UniformInputAttachment[];
-
-    gpuStages: IWebGLGPUShaderStage[];
-    glProgram: WebGLProgram | null;
-    glInputs: IWebGLGPUInput[];
-    glUniforms: IWebGLGPUUniform[];
-    glBlocks: IWebGLGPUUniformBlock[];
-    glSamplerTextures: IWebGLGPUUniformSamplerTexture[];
-}
+export type IWebGLGPUShader = GLGPUShader<IWebGLGPUUniformBlock>;
 
 /** @mangle */
 export interface IWebGLGPUDescriptorSetLayout {
@@ -387,7 +336,6 @@ export class IWebGLBlitManager {
                 ),
             ],
             samplerTextures: [new UniformSamplerTexture(0, samplerOffset, 'textureSrc', Type.SAMPLER2D, 1)],
-            subpassInputs: [],
             gpuStages: [
                 {
                     type: ShaderStageFlagBit.VERTEX,
@@ -417,7 +365,6 @@ void main() {
             ],
             glProgram: null,
             glInputs: [],
-            glUniforms: [],
             glBlocks: [],
             glSamplerTextures: [],
         };

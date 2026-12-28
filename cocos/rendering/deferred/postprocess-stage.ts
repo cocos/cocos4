@@ -92,16 +92,12 @@ export class PostProcessStage extends RenderStage {
         const device = pipeline.device;
         const sceneData = pipeline.pipelineSceneData;
         const cmdBuff = pipeline.commandBuffers[0];
-        pipeline.pipelineUBO.updateCameraUBO(camera);
+        pipeline.pipelineUBO.updateCameraUBO(camera, true);
 
-        const vp = camera.viewport;
-        this._renderArea.x = vp.x * camera.window.width;
-        this._renderArea.y = vp.y * camera.window.height;
-        this._renderArea.width = vp.width * camera.window.width;
-        this._renderArea.height = vp.height * camera.window.height;
         const renderData = pipeline.getPipelineRenderData();
-        const framebuffer = camera.window.framebuffer;
-        const renderPass = pipeline.getRenderPass(camera.clearFlag, framebuffer);
+        const scaled = pipeline.getCameraScalePass(camera, this._renderArea);
+        const framebuffer = scaled?.framebuffer ?? camera.window.framebuffer;
+        const renderPass = scaled?.renderPass ?? pipeline.getRenderPass(camera.clearFlag, framebuffer);
 
         if (camera.clearFlag & ClearFlagBit.COLOR) {
             colors[0].x = camera.clearColor.x;
@@ -159,7 +155,8 @@ export class PostProcessStage extends RenderStage {
             cmdBuff.draw(inputAssembler);
         }
         this._uiPhase.render(camera, renderPass);
-        renderProfiler(device, renderPass, cmdBuff, pipeline.profiler, camera);
+        const outputPass = scaled?.present(pipeline, camera, colors) ?? renderPass;
+        renderProfiler(device, outputPass, cmdBuff, pipeline.profiler, camera);
 
         cmdBuff.endRenderPass();
     }

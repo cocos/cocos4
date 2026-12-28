@@ -378,6 +378,8 @@ NO_WERROR   cocos/audio/common/utils/primitives.cpp
             )
         elseif(OPENHARMONY)
             cocos_source_files(
+                cocos/audio/openharmony/AudioDecoderAac.cpp
+                cocos/audio/openharmony/AudioDecoderAac.h
                 cocos/audio/openharmony/PcmAudioService.cpp
                 cocos/audio/openharmony/PcmAudioService.h
                 cocos/audio/openharmony/UrlAudioPlayer.cpp
@@ -464,6 +466,9 @@ cocos_source_files(
     cocos/base/etc1.h
     cocos/base/etc2.cpp
     cocos/base/etc2.h
+    cocos/base/GraphDFS.h
+    cocos/base/GraphIterator.h
+    cocos/base/GraphView.h
     cocos/base/HasMemberFunction.h
     cocos/base/IndexHandle.h
     cocos/base/Locked.h
@@ -1529,12 +1534,11 @@ cocos_source_files(
                  cocos/renderer/pipeline/custom/CustomFwd.h
                  cocos/renderer/pipeline/custom/CustomTypes.cpp
                  cocos/renderer/pipeline/custom/CustomTypes.h
-                 cocos/renderer/pipeline/custom/FGDispatcherGraphs.h
+                 cocos/renderer/pipeline/custom/FGDispatcherFwd.h
                  cocos/renderer/pipeline/custom/FGDispatcherTypes.cpp
                  cocos/renderer/pipeline/custom/FGDispatcherTypes.h
                  cocos/renderer/pipeline/custom/FrameGraphDispatcher.cpp
                  cocos/renderer/pipeline/custom/LayoutGraphFwd.h
-                 cocos/renderer/pipeline/custom/LayoutGraphGraphs.h
                  cocos/renderer/pipeline/custom/LayoutGraphNames.h
                  cocos/renderer/pipeline/custom/LayoutGraphSerialization.cpp
                  cocos/renderer/pipeline/custom/LayoutGraphSerialization.h
@@ -1551,7 +1555,6 @@ cocos_source_files(
                  cocos/renderer/pipeline/custom/NativeFwd.h
                  cocos/renderer/pipeline/custom/NativePipeline.cpp
                  cocos/renderer/pipeline/custom/NativePipelineFwd.h
-                 cocos/renderer/pipeline/custom/NativePipelineGraphs.h
                  cocos/renderer/pipeline/custom/NativePipelineTypes.cpp
                  cocos/renderer/pipeline/custom/NativePipelineTypes.h
                  cocos/renderer/pipeline/custom/NativePools.cpp
@@ -1580,7 +1583,6 @@ cocos_source_files(
                  cocos/renderer/pipeline/custom/RenderCommonTypes.cpp
                  cocos/renderer/pipeline/custom/RenderCommonTypes.h
                  cocos/renderer/pipeline/custom/RenderGraphFwd.h
-                 cocos/renderer/pipeline/custom/RenderGraphGraphs.h
                  cocos/renderer/pipeline/custom/RenderGraphTypes.cpp
                  cocos/renderer/pipeline/custom/RenderGraphTypes.h
                  cocos/renderer/pipeline/custom/RenderInterfaceFwd.h
@@ -3689,6 +3691,11 @@ if(OPENHARMONY)
         libohsensor.so
         ${CC_EXTERNAL_LIBS}
     )
+
+    if(USE_AUDIO)
+        list(APPEND LIBS libnative_media_acodec.so libnative_media_codecbase.so libnative_media_core.so
+                         libnative_media_avsource.so libnative_media_avdemuxer.so)
+    endif()
 
     if(USE_GAMEPAD)
         list(APPEND LIBS libohgame_controller.z.so)

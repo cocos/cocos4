@@ -47,6 +47,7 @@ import { DeferredPipelineSceneData } from './deferred-pipeline-scene-data';
 import { renderQueueClearFunc, RenderQueue, convertRenderQueue, renderQueueSortFunc } from '../render-queue';
 import { RenderQueueDesc } from '../pipeline-serialization';
 import { UIPhase } from '../ui-phase';
+import { PostProcessStage } from './postprocess-stage';
 import { Pass } from '../../render-scene/core/pass';
 import { AABB } from '../../core/geometry/aabb';
 import { geometry } from '../../core';
@@ -65,7 +66,7 @@ export class LightingStage extends RenderStage {
     private _deferredLitsBufs: Buffer = null!;
     private _maxDeferredLights = UBODeferredLight.LIGHTS_PER_PASS;
     private _lightBufferData: Float32Array = null!;
-    private _lightMeterScale = 10000.0;
+    private _lightMeterScale = Camera.standardLightMeterScale;
     private _descriptorSet: DescriptorSet = null!;
     private _renderArea = new Rect();
     private _planarQueue: PlanarShadowQueue = null!;
@@ -411,7 +412,10 @@ export class LightingStage extends RenderStage {
             this._planarQueue.recordCommandBuffer(device, renderPass, cmdBuff);
         }
         camera.geometryRenderer?.render(renderPass, cmdBuff, pipeline.pipelineSceneData);
-        this._uiPhase.render(camera, renderPass);
+        // Draw scaled UI once, with stencil. Keep the original path for flows without a final pass.
+        if (!pipeline.getCameraScalePass(camera) || !this._flow.stages.some((stage) => stage.enabled && stage instanceof PostProcessStage)) {
+            this._uiPhase.render(camera, renderPass);
+        }
         cmdBuff.endRenderPass();
     }
 }

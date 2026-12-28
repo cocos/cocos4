@@ -146,6 +146,7 @@ public:
     inline uint32_t getPriority() const { return _entityAttrLayout.priority; }
 
 private:
+    friend class Batcher2d;
     CC_DISALLOW_COPY_MOVE_ASSIGN(RenderEntity);
     // weak reference
     Node* _node{nullptr};
@@ -165,7 +166,7 @@ private:
     RenderEntityType _renderEntityType{RenderEntityType::STATIC};
     uint8_t _staticDrawInfoSize{0};
     bool _vbColorDirty{true};
-    uint8_t _paddings[1];
+    uint32_t _lastTransformVersion{0};
 
     float _opacity{1.0F};
 };

@@ -35,6 +35,8 @@ export * from './physics-system';
 
 export * from '../spec/i-physics-contact';
 
+export * from './components/physics-component-2d';
+
 // rigid body
 export * from './components/rigid-body-2d';
 

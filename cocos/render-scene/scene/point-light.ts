@@ -33,6 +33,11 @@ import { Light, LightType, nt2lm } from './light';
  * @zh 渲染场景中的点光抽象，可以照亮场景中的一个球形区域，目前还不支持生成阴影。
  */
 export class PointLight extends Light {
+    protected _artisticSoftEdge = 1;
+
+    get artisticSoftEdge (): number { return this._artisticSoftEdge; }
+    set artisticSoftEdge (value: number) { this._artisticSoftEdge = value; }
+
     /**
      * @en The world position of the light source.
      * @zh 光源中心点的世界坐标。
@@ -120,6 +125,7 @@ export class PointLight extends Light {
 
     public initialize (): void {
         super.initialize();
+        this._artisticSoftEdge = 1;
 
         this.range = 1.0;
         this.luminanceHDR = 1700 / nt2lm(1.0);

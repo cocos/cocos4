@@ -202,6 +202,11 @@ export class WebGPUDevice extends Device {
         this._formatFeatures[Format.RGB8] = tempFeature;
         this._formatFeatures[Format.RGBA8] = tempFeature;
 
+        this._formatFeatures[Format.BGRA8] = FormatFeatureBit.RENDER_TARGET | FormatFeatureBit.SAMPLED_TEXTURE | FormatFeatureBit.LINEAR_FILTER;
+        if (this._device!.features.has('bgra8unorm-storage')) {
+            this._formatFeatures[Format.BGRA8] |= FormatFeatureBit.STORAGE_TEXTURE;
+        }
+
         tempFeature = FormatFeatureBit.RENDER_TARGET | FormatFeatureBit.SAMPLED_TEXTURE
             | FormatFeatureBit.STORAGE_TEXTURE | FormatFeatureBit.LINEAR_FILTER;
 

@@ -33,6 +33,9 @@ namespace scene {
 
 class SpotLight final : public Light {
 public:
+    inline float getArtisticSoftEdge() const { return _artisticSoftEdge; }
+    inline void setArtisticSoftEdge(float value) { _artisticSoftEdge = value; }
+
     SpotLight();
     ~SpotLight() override;
 
@@ -96,6 +99,7 @@ public:
     inline float getShadowNormalBias() const { return _shadowNormalBias; }
 
 private:
+    float _artisticSoftEdge{1.F};
     bool _needUpdate{false};
     float _luminanceHDR{0.F};
     float _luminanceLDR{0.F};

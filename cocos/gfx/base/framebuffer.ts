@@ -73,6 +73,10 @@ export abstract class Framebuffer extends GFXObject {
         return this._height;
     }
 
+    /** @engineInternal */
+    public get isComplete (): boolean { return this._isComplete; }
+    protected _isComplete = true;
+
     public get needRebuild (): boolean {
         return false;
     }

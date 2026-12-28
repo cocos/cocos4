@@ -1,7 +1,7 @@
 /*
- Copyright (c) 2021-2024 Xiamen Yaji Software Co., Ltd.
+ Copyright (c) 2026 Xiamen Yaji Software Co., Ltd.
 
- https://www.cocos.com
+ https://www.cocos.com/
 
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
@@ -22,18 +22,15 @@
  THE SOFTWARE.
 */
 
-/**
- * ========================= !DO NOT CHANGE THE FOLLOWING SECTION MANUALLY! =========================
- * The following section is auto-generated.
- * ========================= !DO NOT CHANGE THE FOLLOWING SECTION MANUALLY! =========================
- */
-// clang-format off
-#pragma once
-#include <string_view>
-#include <tuple>
-#include "cocos/renderer/pipeline/custom/NativePipelineTypes.h"
-#include "cocos/renderer/pipeline/custom/details/GraphImpl.h"
-#include "cocos/renderer/pipeline/custom/details/Overload.h"
-#include "cocos/renderer/pipeline/custom/details/PathUtils.h"
-
-// clang-format on
+export * from './types';
+export * from './tier-ladder';
+export * from './config-guard';
+export * from './fsr-binding';
+export * from './actions/tier-action';
+export * from './actions/levels';
+export * from './actions/frame-rate-action';
+export * from './actions/scale-action';
+export * from './software-frame-limiter';
+export * from './multi-camera-drs-guard';
+export * from './thermal-controller';
+export * from './thermal';

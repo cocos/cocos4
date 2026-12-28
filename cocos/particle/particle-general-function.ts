@@ -25,18 +25,46 @@
 import { Mat4, Quat, random, randomRange, randomRangeInt, Vec2, Vec3, bits } from '../core/math';
 import CurveRange from './animator/curve-range';
 import GradientRange from './animator/gradient-range';
-import { ParticleSpace } from './enum';
+import { ParticleRenderMode, ParticleSpace } from './enum';
+import type { Particle } from './particle';
 
 export const particleEmitZAxis = new Vec3(0, 0, -1);
 
+interface IParticleDrag {
+    readonly name?: string;
+    multiplyDragByParticleSize: boolean;
+    multiplyDragByParticleVelocity: boolean;
+}
+
+const dragVelocity = new Vec3();
+
+/** Integrate linear or quadratic drag on the composed velocity without reversing it at large time steps. */
+export function applyParticleDrag (p: Particle, settings: IParticleDrag, strength: number, dt: number, toField?: Mat4): void {
+    if (!(strength > 0 && dt > 0)) return;
+    let drag = strength * dt;
+    if (settings.multiplyDragByParticleSize) {
+        // SizeOvertime can change Z independently of startSize3D. Only meshes render that axis.
+        const mesh = p.particleSystem?.renderer?.renderMode === ParticleRenderMode.Mesh;
+        drag *= Math.max(Math.abs(p.size.x), Math.abs(p.size.y), mesh ? Math.abs(p.size.z) : 0);
+    }
+
+    const velocity = p.ultimateVelocity;
+    let factor: number;
+    if (settings.multiplyDragByParticleVelocity) {
+        // Only the speed needs to be measured in field space. The resulting scale is uniform.
+        const speed = toField ? Vec3.transformMat4Normal(dragVelocity, velocity, toField).length() : velocity.length();
+        factor = 1 / (1 + drag * speed);
+    } else {
+        factor = Math.exp(-drag);
+    }
+    p.scaleVelocityByDrag(factor, settings.name);
+}
+
 export function calculateTransform (systemSpace: number, moduleSpace: number, worldTransform: Mat4, outQuat: Quat): boolean {
     if (moduleSpace !== systemSpace) {
-        if (systemSpace === ParticleSpace.World) {
-            Mat4.getRotation(outQuat, worldTransform);
-        } else {
-            Mat4.invert(worldTransform, worldTransform);
-            Mat4.getRotation(outQuat, worldTransform);
-        }
+        Mat4.toSRT(worldTransform, outQuat, null, null);
+        Quat.normalize(outQuat, outQuat);
+        if (systemSpace !== ParticleSpace.World) Quat.conjugate(outQuat, outQuat);
         return true;
     } else {
         Quat.set(outQuat, 0, 0, 0, 1);
