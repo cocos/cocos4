@@ -2,7 +2,7 @@ import { cclegacy, Mat4, Vec3, Vec4, warn } from '../../core';
 import { API, BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../gfx';
 import type { Buffer, Device } from '../../gfx';
 import type { LightProbesData } from '../../gi/light-probe/light-probe';
-import type { LocalReceiverLighting } from '../../gi/light-probe/receivers/local-receivers';
+import type { LocalReceiverLighting } from '../../gi/light-probe/receivers/receiver-lighting';
 import { finishProbeVisibilityWork, limitProbeExtrapolation, surfaceProbeBandwidthLoss } from '../../gi/visibility/probe-visibility';
 import type { RuntimeProbeWeights } from '../../gi/visibility/probe-visibility';
 import type { BakedReceiverVisibility } from '../../gi/cache/receiver/receiver-visibility-cache';

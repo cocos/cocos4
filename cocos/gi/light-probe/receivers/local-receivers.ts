@@ -6,7 +6,9 @@ import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cache/surface/t
 import type { RuntimeProbeWeights } from '../../visibility/probe-visibility';
 import type { ProbePoint } from '../runtime/types';
 import { accumulateProbeLighting, NeuralProbeSurfaceQuality, planarQualitySettings } from './receiver-lighting';
+import type { LocalReceiverLighting } from './receiver-lighting';
 
+export type { LocalReceiverLighting } from './receiver-lighting';
 export { accumulateProbeLighting, getProbePlanarRayCount, NeuralProbeSurfaceQuality, nominalProbeSpacing } from './receiver-lighting';
 
 const faceCount = 6;
@@ -23,12 +25,6 @@ const repaintIntervalMs = 1000 / 30;
 export interface LocalReceiverLight extends ProbeGeometryPose {
     readonly id: string;
     readonly tint: readonly number[];
-}
-
-export interface LocalReceiverLighting {
-    readonly revision: number;
-    readonly result: { readonly coefficients: Float32Array; readonly weight: number } | null;
-    release(): void;
 }
 
 interface Receiver extends LocalReceiverLighting {

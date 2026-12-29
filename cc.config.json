@@ -528,6 +528,13 @@
             }
         },
         {
+            "test": "context.buildTimeConstants.BUILD && context.buildTimeConstants.JSB",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/gi/light-probe/neural/worker-source.ts": "cocos/gi/light-probe/neural/worker-source.jsb.ts"
+            }
+        },
+        {
             "test": "context.buildTimeConstants.PROBE_INFERENCE_ONLY && !context.buildTimeConstants.OPEN_HARMONY",
             "isVirtualModule": false,
             "overrides": {

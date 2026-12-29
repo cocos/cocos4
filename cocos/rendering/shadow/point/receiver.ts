@@ -1,9 +1,15 @@
 import type { Vec3 } from '../../../core';
-import type { Buffer } from '../../../gfx';
+import type { Buffer, Device } from '../../../gfx';
 import type { Model } from '../../../render-scene/scene/model';
 import type { Scene } from '../../../scene-graph/scene';
 import { UBONeuralPointShadow } from '../../define';
-import type { PointShadowSolver } from './point-shadow';
+
+// Keep the model-facing contract independent of the optional Web solver and its Worker.
+interface PointShadowMap {
+    readonly pose: { readonly position: readonly number[] } | null;
+    readonly beforeRelease: Set<() => void>;
+    getBuffer(device: Device): Buffer;
+}
 
 export interface PointShadowBounds {
     readonly min: Readonly<Vec3>;
@@ -11,7 +17,7 @@ export interface PointShadowBounds {
 }
 
 interface ShadowEntry {
-    readonly solver: PointShadowSolver;
+    readonly solver: PointShadowMap;
     readonly bounds?: PointShadowBounds;
 }
 
@@ -30,10 +36,10 @@ export function publishPointShadow (scene: Scene, entry: ShadowEntry, visible: b
 }
 
 /** One depth map per draw. Prefer the smallest explicit region, then the closest enabled light. */
-export function findPointShadow (scene: Scene, center: Readonly<Vec3>): PointShadowSolver | undefined {
+export function findPointShadow (scene: Scene, center: Readonly<Vec3>): PointShadowMap | undefined {
     const fields = scenes.get(scene);
     if (!fields) return undefined;
-    let best: PointShadowSolver | undefined;
+    let best: PointShadowMap | undefined;
     let size = Infinity;
     let distance = Infinity;
     for (const { bounds, solver } of fields) {
@@ -60,7 +66,7 @@ export function findPointShadow (scene: Scene, center: Readonly<Vec3>): PointSha
 /** A draw or SubModel.update can run before the next SH update, even after the light was disabled. */
 export function watchPointShadow (
     model: Model,
-    solver: PointShadowSolver,
+    solver: PointShadowMap,
     depth: Buffer,
     reset: () => void,
 ): (skipRefresh?: boolean) => void {

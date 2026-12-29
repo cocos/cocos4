@@ -1,6 +1,24 @@
+import type { Vec3 } from '../../../core';
+import type { RuntimeProbeWeights } from '../../visibility/probe-visibility';
 import type { ProbePlanarRayCount } from '../../cache/surface/types';
 
 export { nominalProbeSpacing } from '../../visibility/probe-visibility';
+
+export interface LocalReceiverLighting {
+    readonly revision: number;
+    readonly result: { readonly coefficients: Float32Array; readonly weight: number } | null;
+    release(): void;
+}
+
+// The AOT builder follows type imports. A baked receiver only needs this contract,
+// not the concrete local solver or its geometry Worker.
+export interface LocalReceiverRegistry {
+    register(
+        points: readonly Readonly<Vec3>[],
+        normal?: Readonly<Vec3>,
+        weights?: readonly (RuntimeProbeWeights | null)[],
+    ): LocalReceiverLighting | null;
+}
 
 const bandGains = [Math.PI, 2 * Math.PI / 3, 2 * Math.PI / 3, 2 * Math.PI / 3, Math.PI / 4,
     Math.PI / 4, Math.PI / 4, Math.PI / 4, Math.PI / 4];

@@ -6,7 +6,7 @@ import { SH } from '../sh';
 import { finishProbeVisibilityWork } from '../../visibility/probe-visibility';
 import type { RuntimeProbeVisibility, RuntimeProbeWeights } from '../../visibility/probe-visibility';
 import type { BakedReceiverVisibility, ReceiverVisibilityShape } from '../../cache/receiver/receiver-visibility-cache';
-import type { LocalReceiverLighting, ProbeLocalReceivers } from './local-receivers';
+import type { LocalReceiverLighting, LocalReceiverRegistry } from './receiver-lighting';
 
 /**
  * @engineInternal Visibility and local sampling shared by geometry and neural probes.
@@ -24,9 +24,9 @@ export abstract class ProbeReceivers {
 
     protected _runtimeVisibility: RuntimeProbeVisibility | null = null;
     private _runtimeMovableVisibility: RuntimeProbeVisibility | null = null;
-    private _runtimeLocalReceivers: ProbeLocalReceivers | null = null;
-    private _runtimePlanarReceivers: ProbeLocalReceivers | null = null;
-    private _runtimeCoarsePlanarReceivers: ProbeLocalReceivers | null = null;
+    private _runtimeLocalReceivers: LocalReceiverRegistry | null = null;
+    private _runtimePlanarReceivers: LocalReceiverRegistry | null = null;
+    private _runtimeCoarsePlanarReceivers: LocalReceiverRegistry | null = null;
     private _runtimeVisibilityRevision = 0;
 
     constructor () {
@@ -76,7 +76,7 @@ export abstract class ProbeReceivers {
     }
 
     /** @engineInternal Optional local surface solve for static box receivers. */
-    public setRuntimeLocalReceivers (receivers: ProbeLocalReceivers | null): void {
+    public setRuntimeLocalReceivers (receivers: LocalReceiverRegistry | null): void {
         this._runtimeLocalReceivers = receivers;
     }
 
@@ -86,7 +86,7 @@ export abstract class ProbeReceivers {
     }
 
     /** @engineInternal Optional geometry transport on static planes. */
-    public setRuntimePlanarReceivers (receivers: ProbeLocalReceivers | null): void {
+    public setRuntimePlanarReceivers (receivers: LocalReceiverRegistry | null): void {
         this._runtimePlanarReceivers = receivers;
     }
 
@@ -96,7 +96,7 @@ export abstract class ProbeReceivers {
     }
 
     /** @engineInternal Geometry transport for static surfaces outside the detailed solve budget. */
-    public setRuntimeCoarsePlaneReceivers (receivers: ProbeLocalReceivers | null): void {
+    public setRuntimeCoarsePlaneReceivers (receivers: LocalReceiverRegistry | null): void {
         this._runtimeCoarsePlanarReceivers = receivers;
     }
 

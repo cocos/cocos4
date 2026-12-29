@@ -89,7 +89,9 @@ node scripts/pack-neural-probe-model.cjs "/path/to/project/assets/Room.json"
 
 同时选中 `geometry-probes` 或 `neural-probe-training` 会自动保留完整求解器。模型 JSON 属于项目资源，需随场景发布，计算引擎包体时应单独统计。
 
-OpenHarmony 的保留类型构建仍需原始类和接口声明，不使用 JS 版的求解器模块替换。直接使用 ccbuild 的 `preserveType` 接口时，请把 `query.getOverriddenConstantsOfFeatures(features)` 的结果合并到 `flags`。
+OpenHarmony 的保留类型构建仍需要控制器引用的原始类和接口，不使用 JS 版的求解器替换。JSB 发布包不携带内嵌的 Web Worker 脚本。保留类型时，产物里有几何求解器的 TS 文件并不意味着它正在运行。
+
+如果使用的 ccbuild 在 `preserveType` 模式下没有合并功能开关（例如 2.3.24），构建工具需在调用 `buildEngine` 前设置 `flags = { ...query.getOverriddenConstantsOfFeatures(features), ...flags }`，保留调用方指定的值。可在生成的 `__virtual__/internal_constants.ts` 中检查。只选择神经探针和精简推理时，`USE_RUNTIME_PROBES`、`STRIP_PROBE_SOLVER` 和 `PROBE_INFERENCE_ONLY` 应同时为 `true`。
 
 验证裁剪时请检查正式构建产物。`ccbuild` 的全功能构建会选中所有模块，包含运行时训练。微信小游戏的独立 Worker 文件还需单独计入交付体积。
 
