@@ -22,8 +22,9 @@
  THE SOFTWARE.
 */
 
-// Shared by the engine and the ambient PAL declaration. Native packaging maps
-// pal/worker to a backend entry that only exports the factory at runtime.
+// Native TS rewrites even type imports from pal/worker to a factory-only backend.
+// Keep this mirror in sync with the standalone, augmentable @types/pal/worker.d.ts.
+// tests/scripts/pal-worker-types.test.cjs checks both with and without a PAL package.
 export interface IWorker {
     postMessage (message: any, transfer?: Transferable[]): void;
     onMessage (listener: (res: any) => void): void;
