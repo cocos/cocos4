@@ -2,7 +2,8 @@ import { Vec3, Vec4 } from '../../cocos/core';
 import { Director, director } from '../../cocos/game/director';
 import { LightProbes, LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import { createExactProbeVisibility } from '../../cocos/gi/visibility/exact-probe-visibility';
-import { NeuralPointShadow } from '../../cocos/gi/light-probe/runtime/point-shadow';
+import { PointShadowSolver } from '../../cocos/rendering/shadow/point/point-shadow';
+import { findPointShadow, publishPointShadow } from '../../cocos/rendering/shadow/point/receiver';
 import { createProbeDepthVisibility } from '../../cocos/gi/visibility/probe-visibility';
 import { API } from '../../cocos/gfx';
 import type { Device } from '../../cocos/gfx';
@@ -253,7 +254,7 @@ test('starts point shadow tracing immediately and coalesces motion while a trace
     const trace = jest.fn(() => new Promise<Uint16Array>((resolve) => { finish = resolve; }));
     const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
     const updated = jest.fn();
-    const shadow = new NeuralPointShadow(trace, updated, jest.fn());
+    const shadow = new PointShadowSolver(trace, updated, jest.fn());
     try {
         const move = (x: number): void => shadow.setLight({ id: 'moving', range: 10, position: [x, 0, 0] });
         move(0);
@@ -275,27 +276,49 @@ test('starts point shadow tracing immediately and coalesces motion while a trace
     }
 });
 
-test('selects a point shadow volume independently of indirect coefficients', () => {
-    const info = new LightProbeInfo();
+test('point shadow regions do not register indirect probes or change the spotlight path', async () => {
+    const scene = new Scene('shadows');
+    const info = scene.globals.lightProbeInfo;
     const indirect = createField();
-    const direct = new LightProbesData();
-    const shadow = new NeuralPointShadow(async () => new Uint16Array(), jest.fn(), jest.fn());
-    direct.runtimePointShadow = shadow;
+    const solver = new PointShadowSolver(async () => new Uint16Array(4096), jest.fn(), jest.fn());
     const min = new Vec3();
     const max = new Vec3(4, 4, 4);
     const center = new Vec3(1, 1, 1);
+    const entry = { bounds: { min, max }, solver };
+    solver.setLight({ id: 'moving', range: 10, position: [1, 1, 1] });
+    await Promise.resolve();
+    publishPointShadow(scene, entry, true);
+    expect(info.hasRuntimeProbeVolumes).toBe(false);
+    expect(findPointShadow(scene, center)).toBe(solver);
+    expect(findPointShadow(scene, new Vec3(5, 1, 1))).toBeUndefined();
     info.setNeuralProbeField({ data: indirect, owner: indirect, id: 'indirect', priority: 2, min, max });
-    info.setNeuralProbeField({ data: direct, owner: direct, id: 'point-shadow', priority: 1, min, max });
-
     expect(info.findNeuralProbeField(center)?.data).toBe(indirect);
-    expect(info.findNeuralProbeField(center, 'point-shadow')?.data).toBe(direct);
-    expect(info.findNeuralProbeField(new Vec3(5, 1, 1), 'point-shadow')).toBeNull();
     indirect.setRuntimeCoefficients(null);
     expect(info.findNeuralProbeField(center)).toBeNull();
-    expect(info.findNeuralProbeField(center, 'point-shadow')?.data).toBe(direct);
-    direct.runtimePointShadow = null;
-    expect(info.findNeuralProbeField(center, 'point-shadow')).toBeNull();
-    shadow.dispose();
+    expect(findPointShadow(scene, center)).toBe(solver);
+    publishPointShadow(scene, entry, false);
+    expect(findPointShadow(scene, center)).toBeUndefined();
+    solver.dispose();
+    scene.destroy();
+});
+
+test('direct spotlight falloff is shared by probe and non-probe receivers, including outside bounds', () => {
+    const scene = new Scene('direct-spot');
+    const node = new Node('receiver');
+    scene.addChild(node);
+    director.runSceneImmediate(scene);
+    const model = new StationaryReceiver(node);
+    model.allowNeuralProbe = false;
+    const info = scene.globals.lightProbeInfo;
+    info.setNeuralProbeField({
+        data: createField(), owner: model, id: 'other', priority: 1, min: new Vec3(5, 5, 5), max: new Vec3(9, 9, 9),
+    });
+    model.updateSHUBOs();
+    expect(model.getActiveNeuralProbeOwner()).toBe('');
+    expect(model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_PROBE_SPOT_LIGHTING')).toBe(true);
+    info.clearNeuralProbeField(model);
+    model.updateSHUBOs();
+    expect(model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_PROBE_SPOT_LIGHTING')).toBe(false);
 });
 
 test('receiver visibility blocks across a wall and preserves a grazing floor ray on the same side', () => {
@@ -371,6 +394,35 @@ describe('stationary receivers using baked probes', () => {
         expect(model.getActiveNeuralProbeOwner()).toBe('');
     });
 
+    test('disabling baked probes drops old SH before re-enabling in a scene with no data', () => {
+        probes.data = bakedField(2);
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeGreaterThan(0);
+        model.useLightProbe = false;
+        expect(model.coefficients[red]).toBe(0);
+        probes.data = null;
+        model.useLightProbe = true;
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBe(0);
+        probes.data = bakedField(3);
+        model.updateSHUBOs();
+        expect(model.coefficients[red]).toBeGreaterThan(0);
+    });
+
+    test('switching off baked probes leaves the active runtime field intact', () => {
+        probes.data = bakedField(1);
+        model.updateSHUBOs();
+        info.setNeuralProbeField({
+            data: createField(), owner: model, id: 'runtime', priority: 0, min: new Vec3(), max: new Vec3(4, 4, 4),
+        });
+        model.updateSHUBOs();
+        const current = model.coefficients.slice();
+        expect(current[red]).toBeGreaterThan(0);
+        model.useLightProbe = false;
+        expect(model.getActiveNeuralProbeOwner()).toBe('runtime');
+        expect(model.coefficients).toEqual(current);
+    });
+
     test('replacing baked data or updating coefficients refreshes SH without movement', () => {
         probes.data = bakedField(1);
         model.updateSHUBOs();
@@ -388,4 +440,42 @@ describe('stationary receivers using baked probes', () => {
         model.updateSHUBOs();
         expect(model.coefficients[red]).toBeCloseTo(3 * initial);
     });
+});
+
+test('releasing a shadow field clears every live binding before destroying the shared depth UBO', async () => {
+    const scene = new Scene('release');
+    director.runSceneImmediate(scene);
+    const bound = new Map<number, object>();
+    const local = {};
+    const depth = {
+        update: jest.fn(),
+        destroy: jest.fn(() => expect(bound.get(17)).toBe(local)),
+    };
+    const device = { gfxAPI: API.WEBGPU, createBuffer: () => depth };
+    const descriptorSet = {
+        layout: { bindings: [{ binding: 17 }] },
+        getBuffer: (binding: number) => bound.get(binding),
+        bindBuffer: (binding: number, buffer: object) => bound.set(binding, buffer),
+        update: jest.fn(),
+    };
+    const sub = { descriptorSet, onMacroPatchesStateChanged: jest.fn() };
+    const node = new Node('dynamic receiver');
+    scene.addChild(node);
+    const model = new StationaryReceiver(node);
+    Object.assign(model, { _device: device, _localBuffer: local, _subModels: [sub], _receiveShadow: true });
+    const solver = new PointShadowSolver(async () => new Uint16Array(4096), jest.fn(), jest.fn());
+    const entry = { solver };
+    solver.setLight({ id: 'moving', range: 10, position: [1, 1, 1] });
+    await Promise.resolve();
+    publishPointShadow(scene, entry, true);
+    model.updateSHUBOs();
+    expect(bound.get(17)).toBe(depth);
+    expect(solver.beforeRelease.size).toBe(1);
+    publishPointShadow(scene, entry, false);
+    solver.dispose();
+    // No model update or visible frame between light disposal and WebGPU descriptor processing.
+    expect(bound.get(17)).toBe(local);
+    expect(solver.beforeRelease.size).toBe(0);
+    expect(depth.destroy).toHaveBeenCalledTimes(1);
+    expect(model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_NEURAL_POINT_SHADOW')).toBe(false);
 });

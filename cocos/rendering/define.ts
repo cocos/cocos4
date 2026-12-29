@@ -24,8 +24,8 @@
 
 import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
 import {
-    HAS_NEURAL_VOLUME_SH_LAYOUT, HAS_RUNTIME_PROBE_LAYOUT, NEURAL_POINT_SHADOW_NAME, NEURAL_SURFACE_SH_NAME, NEURAL_VOLUME_SH_NAME,
-    PROBE_SURFACE_GRID_SIZE,
+    HAS_NEURAL_VOLUME_SH_LAYOUT, HAS_RUNTIME_PROBE_LAYOUT, HAS_POINT_SHADOW_LAYOUT,
+    NEURAL_POINT_SHADOW_NAME, NEURAL_SURFACE_SH_NAME, NEURAL_VOLUME_SH_NAME, PROBE_SURFACE_GRID_SIZE,
 } from '../gi/light-probe/receivers/settings';
 import { Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
@@ -167,7 +167,8 @@ export enum ModelLocalBindings {
     COUNT,
 }
 export { HAS_NEURAL_VOLUME_SH_LAYOUT };
-const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + (HAS_RUNTIME_PROBE_LAYOUT ? 2 : 0) + Number(HAS_NEURAL_VOLUME_SH_LAYOUT);
+const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + Number(HAS_RUNTIME_PROBE_LAYOUT)
+    + Number(HAS_POINT_SHADOW_LAYOUT) + Number(HAS_NEURAL_VOLUME_SH_LAYOUT);
 const LOCAL_SAMPLER_COUNT = ModelLocalBindings.UBO_NEURAL_SURFACE_SH - ModelLocalBindings.SAMPLER_JOINTS;
 const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - ModelLocalBindings.UBO_NEURAL_VOLUME_SH - 1;
 
@@ -860,12 +861,9 @@ export const UBONeuralSurfaceSH = USE_RUNTIME_PROBES || JSB ? class UBONeuralSur
         new Uniform('cc_neural_surface_box_w', Type.FLOAT4, 1),
     ], 1) : null!;
 } : null!;
-if (HAS_RUNTIME_PROBE_LAYOUT) {
-    registerBlock(localDescriptorSetLayout, UBONeuralSurfaceSH);
-}
 
 /** A point light's static-geometry depth field, with two radial depths per word. */
-export const UBONeuralPointShadow = USE_RUNTIME_PROBES || JSB ? class UBONeuralPointShadow {
+export const UBONeuralPointShadow = HAS_POINT_SHADOW_LAYOUT ? class UBONeuralPointShadow {
     public static readonly RESOLUTION = 64;
     public static readonly DEPTH_VECTORS = UBONeuralPointShadow.RESOLUTION ** 2 / 8;
     public static readonly DEPTH_OFFSET = 4;
@@ -873,7 +871,7 @@ export const UBONeuralPointShadow = USE_RUNTIME_PROBES || JSB ? class UBONeuralP
     public static readonly SIZE = UBONeuralPointShadow.COUNT * 4;
     public static readonly NAME = NEURAL_POINT_SHADOW_NAME;
     public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_POINT_SHADOW;
-    public static readonly DESCRIPTOR = HAS_RUNTIME_PROBE_LAYOUT ? new DescriptorSetLayoutBinding(
+    public static readonly DESCRIPTOR = HAS_POINT_SHADOW_LAYOUT ? new DescriptorSetLayoutBinding(
         UBONeuralPointShadow.BINDING,
         DescriptorType.UNIFORM_BUFFER,
         1,
@@ -881,14 +879,11 @@ export const UBONeuralPointShadow = USE_RUNTIME_PROBES || JSB ? class UBONeuralP
         MemoryAccessBit.READ_ONLY,
         ViewDimension.BUFFER,
     ) : null!;
-    public static readonly LAYOUT = HAS_RUNTIME_PROBE_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralPointShadow.BINDING, UBONeuralPointShadow.NAME, [
+    public static readonly LAYOUT = HAS_POINT_SHADOW_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralPointShadow.BINDING, UBONeuralPointShadow.NAME, [
         new Uniform('cc_neural_point_shadow_position_range', Type.FLOAT4, 1),
         new Uniform('cc_neural_point_shadow_depth', Type.UINT4, UBONeuralPointShadow.DEPTH_VECTORS),
     ], 1) : null!;
 } : null!;
-if (HAS_RUNTIME_PROBE_LAYOUT) {
-    registerBlock(localDescriptorSetLayout, UBONeuralPointShadow);
-}
 
 /** A single table of packed SH coefficients shared by the receivers of one runtime field. */
 export const UBONeuralVolumeSH = USE_RUNTIME_PROBES || JSB ? class UBONeuralVolumeSH {
@@ -910,9 +905,6 @@ export const UBONeuralVolumeSH = USE_RUNTIME_PROBES || JSB ? class UBONeuralVolu
         new Uniform('cc_neural_volume_probe_sh', Type.FLOAT4, UBONeuralVolumeSH.VECTORS),
     ], 1) : null!;
 } : null!;
-if (HAS_NEURAL_VOLUME_SH_LAYOUT) {
-    registerBlock(localDescriptorSetLayout, UBONeuralVolumeSH);
-}
 
 /**
  * @en The sampler for joint texture
@@ -993,6 +985,16 @@ registerSampler(SetIndex.LOCAL, UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING, UNIFOR
 const UNIFORM_REFLECTION_PROBE_DATA_MAP_NAME = 'cc_reflectionProbeDataMap';
 export const UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING = ModelLocalBindings.SAMPLER_REFLECTION_PROBE_DATA_MAP;
 registerSampler(SetIndex.LOCAL, UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING, UNIFORM_REFLECTION_PROBE_DATA_MAP_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEX2D);
+
+// Optional shader bindings have fixed IDs (16, 17, 18). The descriptor list itself
+// must stay dense when a project selects shadows or shared probes independently.
+function appendLocalBlock (block: { LAYOUT: UniformBlock; DESCRIPTOR: DescriptorSetLayoutBinding }): void {
+    localDescriptorSetLayout.layouts[block.LAYOUT.name] = block.LAYOUT;
+    localDescriptorSetLayout.bindings.push(block.DESCRIPTOR);
+}
+if (HAS_RUNTIME_PROBE_LAYOUT) appendLocalBlock(UBONeuralSurfaceSH);
+if (HAS_POINT_SHADOW_LAYOUT) appendLocalBlock(UBONeuralPointShadow);
+if (HAS_NEURAL_VOLUME_SH_LAYOUT) appendLocalBlock(UBONeuralVolumeSH);
 
 /**
  * @en The sampler for reflection probe cubemap for blend.

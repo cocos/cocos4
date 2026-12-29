@@ -1278,7 +1278,7 @@ export class LightProbeInfo {
     }
 
     /** @engineInternal */
-    public findNeuralProbeField (center: Readonly<Vec3>, source: 'indirect' | 'point-shadow' = 'indirect'): NeuralProbeField | null {
+    public findNeuralProbeField (center: Readonly<Vec3>): NeuralProbeField | null {
         if ((!USE_RUNTIME_PROBES && !JSB) || !this._neuralProbeFields) return null;
         let best: NeuralProbeField | null = null;
         let bestSize = Infinity;
@@ -1286,7 +1286,7 @@ export class LightProbeInfo {
         for (const field of this._neuralProbeFields.values()) {
             const { data, min, max, id, priority } = field;
             if (!(x >= min.x && y >= min.y && z >= min.z && x <= max.x && y <= max.y && z <= max.z)) continue;
-            if (source === 'point-shadow' ? !data.runtimePointShadow : !data.hasRuntimeCoefficients) continue;
+            if (!data.hasRuntimeCoefficients) continue;
             const size = (max.x - min.x) * (max.y - min.y) * (max.z - min.z);
             if (!best || priority > best.priority
                 || (priority === best.priority && (size < bestSize || (size === bestSize && id < best.id)))) {

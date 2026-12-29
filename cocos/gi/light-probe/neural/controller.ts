@@ -22,13 +22,14 @@
  THE SOFTWARE.
 */
 
-import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED, ENABLE_PROBE_TRAINER, PROBE_INFERENCE_ONLY } from 'internal:constants';
+import { JSB, MINIGAME, PREVIEW, RUNTIME_BASED, ENABLE_PROBE_TRAINER, PROBE_INFERENCE_ONLY, USE_POINT_LIGHT_SHADOW } from 'internal:constants';
 import type { ProbeSolver } from '../runtime/probe-solver';
 import type { Light } from '../../../3d/lights/light-component';
 import { PointLight } from '../../../3d/lights/point-light-component';
 import { Vec3, warn } from '../../../core';
 import type { NeuralProbeVolume } from '../neural-probe-volume';
-import { capturePointShadowScene } from '../neural-scene';
+import { createPointShadowField, capturePointShadowScene } from '../../../rendering/shadow/point/point-shadow-field';
+import type { GeometryPointShadowField } from '../../../rendering/shadow/point/point-shadow-field';
 import type { NeuralSceneCapture } from '../neural-scene';
 import type { LightProbesData } from '../light-probe';
 import { isLocalCreatorPreview, saveProbeModelsInCreator } from './creator-preview';
@@ -48,8 +49,6 @@ import type { LocalReceiverLight } from '../receivers/local-receivers';
 import { localTransportFormat } from './local-transport';
 import { deserializeProbeModels, readTrainingSourceKeys } from './model-asset';
 import { probeModelContents } from './model-file';
-import { createPointShadowSolver } from '../runtime/point-shadow';
-import type { NeuralPointShadow } from '../runtime/point-shadow';
 import { ProbeBounceBlend, ProbeBounceStage } from '../runtime/probe-bounce-stage';
 import type { RuntimeProbeVisibility } from '../../visibility/probe-visibility';
 import { openProbeWorker, supportsGeometryProbeWorker, usesPackagedGeometryWorker } from '../runtime/probe-worker';
@@ -164,7 +163,7 @@ interface ActiveField {
     coarsePlanarReceivers?: ProbeLocalReceivers;
     /** Last light-list state sent to all three solvers. Undefined until synchronized. */
     receiverLightsEnabled?: boolean;
-    pointShadow?: NeuralPointShadow;
+    pointShadow?: GeometryPointShadowField;
     hasBaseLight: boolean;
     dynamic?: {
         bounce: DynamicProbeBounce;
@@ -228,7 +227,6 @@ function destroyLocalReceivers (field: ActiveField): void {
     if (field.pointShadow) {
         field.pointShadow.dispose();
         field.pointShadow = undefined;
-        if (field.data) field.data.runtimePointShadow = null;
     }
 }
 
@@ -618,19 +616,24 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     function updatePointShadow (field: ActiveField, lights: ProbeLight[]): void {
-        if (PROBE_INFERENCE_ONLY) return;
-        const { data, pointShadow } = field;
-        if (!data || !pointShadow) return;
+        if (!USE_POINT_LIGHT_SHADOW || JSB || PROBE_INFERENCE_ONLY || !field.geometryGuide) return;
+        // Old serialized volumes can still drive one light. New lights own their own lifetime.
         const light = volume.geometryPointShadows
             ? lights.find((candidate): candidate is PointLight => candidate instanceof PointLight
                 && candidate.visibility !== 0 && isEmittingProbeLight(candidate)) : undefined;
-        data.runtimePointShadow = light && pointShadow.available ? pointShadow : null;
-        if (!light) {
-            pointShadow.setLight(null);
-            return;
+        if (light && !light.shadowEnabled && !field.pointShadow) {
+            const scene = volume.node.scene;
+            const root = volume.sourceRoot ?? scene;
+            field.pointShadow = createPointShadowField(scene, async () => {
+                const { snapshot } = await capturePointShadowScene(root, volume.getLightDomain(), () => disposed || active !== field);
+                return snapshot;
+            }, volume.getWorldBounds(), volume.workerScriptPath, (result) => {
+                if (disposed || active !== field) return;
+                change({ pointShadow: result ? { position: [...result.position] as ProbePoint, milliseconds: result.milliseconds } : undefined });
+                onScenePreviewUpdated?.();
+            });
         }
-        const { x, y, z } = light.node.worldPosition;
-        pointShadow.setLight({ id: light.uuid, position: [x, y, z], range: light.range });
+        field.pointShadow?.setLight(light && !light.shadowEnabled ? light : null);
     }
 
     function updateLocalReceivers (field: ActiveField): void {
@@ -963,16 +966,6 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                 next[key] = solver;
                 next.data[bind](solver);
             }
-            next.pointShadow = createPointShadowSolver(async () => {
-                const root = volume.sourceRoot ?? volume.node.scene;
-                const { snapshot } = await capturePointShadowScene(root, receiverSnapshot.lightDomain, () => disposed || active !== next);
-                return snapshot;
-            }, (pose, milliseconds) => {
-                if (disposed || active !== next) return;
-                if (!next.pointShadow?.available && next.data) next.data.runtimePointShadow = null;
-                change({ pointShadow: pose ? { position: pose.position, milliseconds } : undefined });
-                onScenePreviewUpdated?.();
-            }, volume.workerScriptPath);
         }
     }
 

@@ -7,7 +7,7 @@ const lightingFields = ['indirectIntensity'];
 const sections = {
     training: ['modelFile', 'modelAsset', 'trainingQuality', 'maxTrainingPoses', 'editorAutoRetrain', 'autoRetrainOnEdit', 'autoTrain'],
     probes: ['showProbePositions', 'probeCount', 'layoutPositions', 'geometryQuality', 'dynamicIndirectLighting',
-             'modelProbeOcclusion', 'surfaceLightingQuality', 'geometryPointShadows'],
+             'modelProbeOcclusion', 'surfaceLightingQuality'],
     sources: ['sourceRoot', 'lights', 'light', 'lightIndirectScales',
               'useProbeBoundsForLight', 'minLightPosition', 'maxLightPosition'],
     advanced: ['maximumBounces', 'priority', 'trainingLightPath', 'editorPreview', 'showProbeDiagnostics', 'diagnosticReceiver', 'useSurfaceCache', 'bakeSurfaceCacheOnSave',

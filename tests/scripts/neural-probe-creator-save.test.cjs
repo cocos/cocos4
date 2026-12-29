@@ -360,6 +360,10 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
     const query = await StatsQuery.create(path.resolve(__dirname, '../..'));
     const { features } = require('../../editor/engine-features/render-config.json');
     assert.equal(features['light-probe'].default, true);
+    const shadow = 'point-light-shadow';
+    assert.equal(features[shadow].default, false);
+    assert.deepEqual(features[shadow].dependencies, ['3d']);
+    assert.deepEqual(query.getUnitsOfFeatures([shadow]), [shadow]);
     const solvers = ['geometry-probes', 'neural-probes'];
     assert.deepEqual(query.getUnitsOfFeatures(['light-probe']), ['light-probe']);
     for (const solver of solvers) {
@@ -385,6 +389,7 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
             if (webgpu) flags.WEBGPU = true;
             const buildTimeConstants = query.constantManager.genBuildTimeConstants({ mode, platform, flags });
             const context = [platform, mode, ...selected, webgpu && 'WEBGPU'].filter(Boolean).join(' ');
+            assert.equal(buildTimeConstants.USE_POINT_LIGHT_SHADOW, mode !== 'BUILD' || selected.includes(shadow), context);
             assert.equal(buildTimeConstants.ENABLE_PROBE_TRAINER, mode !== 'BUILD' || selected.includes(training));
             assert.equal(buildTimeConstants.PROBE_INFERENCE_ONLY, mode === 'BUILD' && selected.includes(inferenceOnly)
                 && !selected.includes('geometry-probes') && !selected.includes(training), context);
@@ -393,7 +398,7 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
             const overrides = query.evaluateModuleOverrides({ mode, platform, buildTimeConstants });
             // The OpenHarmony preserveType build still needs the original class and interface declarations.
             const solverOverrides = Object.values(overrides).filter(file => path.basename(file) === 'inference-only.ts');
-            assert.equal(solverOverrides.length, buildTimeConstants.PROBE_INFERENCE_ONLY && platform !== 'OPEN_HARMONY' ? 4 : 0, context);
+            assert.equal(solverOverrides.length, buildTimeConstants.PROBE_INFERENCE_ONLY && platform !== 'OPEN_HARMONY' ? 3 : 0, context);
             for (const receiver of receivers) {
                 const file = path.resolve(__dirname, '../../cocos', receiver + '.ts').replace(/\\/g, '/');
                 const stub = Object.entries(overrides).find(([name]) => name.replace(/\\/g, '/') === file);
@@ -407,6 +412,9 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
         }
         assert.equal(enabled('BUILD', ['base']), false);
         assert.equal(enabled('BUILD', ['light-probe']), false);
+        assert.equal(enabled('BUILD', ['3d', shadow]), false);
+        assert.equal(enabled('BUILD', [inferenceOnly, shadow]), true);
+        assert.equal(enabled('BUILD', ['geometry-probes', shadow]), true);
         for (const solver of solvers) assert.equal(enabled('BUILD', [solver]), true);
         assert.equal(enabled('BUILD', both), true);
         assert.equal(enabled('BUILD', [training]), true);
@@ -425,7 +433,7 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
         assert.equal(enabled('EDITOR', ['light-probe']), true);
         assert.equal(enabled('PREVIEW', ['light-probe']), true);
     }
-    assert.doesNotMatch(query.constantManager.genCCEnv(), /\b(?:USE_RUNTIME_PROBES|ENABLE_PROBE_TRAINER)\b/);
+    assert.doesNotMatch(query.constantManager.genCCEnv(), /\b(?:USE_RUNTIME_PROBES|USE_POINT_LIGHT_SHADOW|ENABLE_PROBE_TRAINER)\b/);
     assert.doesNotMatch(query.constantManager.genCCEnv(),
         /\b(?:HAS_GEOMETRY_PROBES|STRIP_PROBE_SOLVER|PROBE_INFERENCE_ONLY|HAS_WEBGPU_PROBE_INFERENCE)\b/);
 });
@@ -761,11 +769,11 @@ test('probe inspector keeps only bounds and intensity on the first screen and hi
             if (!geometry) {
                 value.modelFile = { visible: true };
                 value.modelProbeOcclusion.visible = false;
-                value.surfaceLightingQuality = value.geometryPointShadows = { visible: true };
+                value.surfaceLightingQuality = { visible: true };
                 panel.update.call({ $ }, { type, value });
                 assert.deepEqual($.training.keys, ['modelFile']);
                 assert.deepEqual($.advanced.keys, ['priority', 'editorPreview', 'surfaceCacheAsset', 'futureOption']);
-                assert.deepEqual($.probes.keys, ['showProbePositions', 'probeCount', 'surfaceLightingQuality', 'geometryPointShadows']);
+                assert.deepEqual($.probes.keys, ['showProbePositions', 'probeCount', 'surfaceLightingQuality']);
             }
             value.boundsCenter.visible = false;
             panel.update.call({ $ }, { type, value });

@@ -3,8 +3,9 @@ import type { IWorker } from '../../../misc/worker';
 import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeSpotAperture } from '../runtime/types';
 import { usesPackagedGeometryWorker } from '../runtime/probe-worker';
 import type { ProbeBounceStage } from '../runtime/probe-bounce-stage';
-import { decodeReceiverVisibility, encodeSnapshot, ProbeOcclusionClient } from './probe-occlusion-client';
-import type { GuideEvaluationValues, GuideMessage, GuideProgress, PendingRequest, ProbeGeometryInitialization } from './probe-occlusion-client';
+import { encodeSnapshot } from './geometry-worker-client';
+import { decodeReceiverVisibility, ProbeOcclusionClient } from './probe-occlusion-client';
+import type { GuideEvaluationValues, GuideMessage, GuideProgress, PendingRequest, ProbeGeometryInitialization } from './geometry-worker-client';
 
 export { copyProbeSceneSnapshot, ProbeOcclusionClient } from './probe-occlusion-client';
 export type { ProbeGeometryStatistics, ProbeReceiverVisibilityInitialization } from './probe-occlusion-client';
@@ -190,15 +191,6 @@ export class ProbeGeometryGuideClient extends ProbeOcclusionClient {
 
     public async evaluatePlanarReceivers (poses: readonly ProbeGeometryPose[], coefficientCount: number): Promise<Float32Array[]> {
         return this.evaluateBatch('geometry-guide-evaluate-planar', poses, coefficientCount);
-    }
-
-    public async evaluatePointDepth (position: ProbePoint, range: number, resolution: number): Promise<Uint16Array> {
-        const reply = await this.request({ type: 'geometry-guide-point-depth', position, range, resolution }, 5_000);
-        if (reply.type === 'geometry-guide-point-depth-result' && reply.resolution === resolution) {
-            const depth = reply.depth instanceof ArrayBuffer ? new Uint16Array(reply.depth) : reply.depth;
-            if (depth instanceof Uint16Array && depth.length === resolution * resolution) return depth;
-        }
-        throw new Error('Invalid point light depth map.');
     }
 
     private async evaluateBatch (type: string, poses: readonly ProbeGeometryPose[], coefficientCount: number): Promise<Float32Array[]> {

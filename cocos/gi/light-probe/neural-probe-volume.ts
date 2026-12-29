@@ -366,11 +366,8 @@ export class NeuralProbeVolume extends Component {
         this.setModelProbeOcclusion(value).catch(warn);
     }
 
+    /** @deprecated Kept for previously serialized geometry-guided volumes. Use PointLight.shadowEnabled. */
     @serializable
-    @editable
-    @displayName('i18n:ENGINE.components.probeVolume.geometryPointShadows')
-    @tooltip('i18n:ENGINE.components.probeVolume.geometryPointShadowsTip')
-    @visible(function usesPointShadowGeometry (this: NeuralProbeVolume) { return this.useGeometryGuide; })
     public geometryPointShadows = false;
 
     @serializable

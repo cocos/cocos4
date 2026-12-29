@@ -59,6 +59,16 @@ node scripts/pack-neural-probe-model.cjs "/path/to/project/assets/Room.json"
 
 「模型遮挡」用静态几何过滤接收物可见的探针，减少隔墙串光。它可以独立切换，无需重训。使用预训练模型时，启用此项仍可能触发几何采集和 Worker。
 
+## 点光源直射阴影
+
+1. 在项目的功能裁剪中选中「3D → 点光源阴影」。发布包默认关闭该模块。
+2. 在需要投影的 `PointLight` 上勾选「点光源阴影」，或设置 `light.shadowEnabled = true`。灯光开关也默认关闭。光照探针、神经模型和训练均可省略。
+3. 设置静态不透明网格的「投射阴影」和接收网格的「接收阴影」。可用 Standard 材质验证。自定义材质还需使用支持点光阴影的直射光路径，仅声明接收间接光并不会接入直射阴影。
+
+当前支持有 Worker 的 WebGL 2 和 WebGPU 环境。首次计算时采集静态投影物，移动灯时更新深度图，改动投影物后需重新开关灯的阴影以重新采集。每次绘制最多使用一张 64 × 64 深度图，优先使用覆盖接收物中心的最小指定区域，同等条件下选择最近的灯。动态合批和实例化接收不在支持范围内。低分辨率会影响阴影边缘。
+
+已有脚本仍可用 `prepareGeometryPointShadowField` 指定采集根节点和接收范围，调用方负责更新 `setLight()` 和释放 `dispose()`。旧场景的 `geometryPointShadows` 仍在原几何引导路径生效。**这两种旧用法发布时也要选中点光源阴影模块**。模块裁掉时手动接口返回 `null`。同一盏灯只选择一种管理方式。
+
 ## 平台与构建
 
 几何探针、神经探针和运行时训练默认关闭。前两项依赖原有的「光照探针」，训练依赖神经探针。从之前的开发版升级时，请为用到这些组件的每个构建方案重新选择模块并重建引擎。用 CLI 指定模块列表时，在 `includeModules` 中添加对应的模块名。
@@ -66,7 +76,8 @@ node scripts/pack-neural-probe-model.cjs "/path/to/project/assets/Room.json"
 | 使用的功能 | 需要的模块 |
 | --- | --- |
 | 仅使用烘焙探针 `LightProbeGroup` | `light-probe` |
-| `GeometryProbeVolume` 或 `prepareGeometryPointShadowField` | `geometry-probes` |
+| `GeometryProbeVolume` | `geometry-probes` |
+| `PointLight.shadowEnabled` 或 `prepareGeometryPointShadowField` | `point-light-shadow`，只依赖 3D |
 | `NeuralProbeVolume` 或 `NeuralPlanarMirror` | `neural-probes` |
 | 已绑定模型，只需推理、模型遮挡及缓存读取 | 在 `neural-probes` 基础上加选「神经探针精简构建」`neural-probe-inference-only` |
 | 需要在发布包中训练、重训或补样 | 在 `neural-probes` 基础上加选 `neural-probe-training` |
@@ -74,7 +85,7 @@ node scripts/pack-neural-probe-model.cjs "/path/to/project/assets/Room.json"
 
 编辑器和预览仍支持训练。发布包按模块列表裁剪，绑定模型或切换组件上的自动训练选项不会更改模块列表。只启用推理时，引擎直接读取绑定资产，不读写训练样本缓存，仍支持模型遮挡和表面缓存。旧项目若依赖首次启动自动训练，请在发布前加选训练模块。
 
-单选 `neural-probes` 会保留旧场景的几何引导和运行时表面缓存烘焙。确认所有体积都绑定了模型，且无需 `geometryGuidedIndirect`、几何点光阴影或运行时 `bakeSurfaceCache()` 时，才加选精简构建。精简版仍可在灯移动时更新 SH，也能按静态几何筛选可见探针。旧场景若仍请求几何引导，精简版会提示并使用绑定模型，运行时烘焙表面缓存会返回失败。需要表面缓存时请先在编辑器内烘焙并保存。
+单选 `neural-probes` 会保留旧场景的几何引导和运行时表面缓存烘焙。确认所有体积都绑定了模型，且无需 `geometryGuidedIndirect` 或运行时 `bakeSurfaceCache()` 时，才加选精简构建。精简版仍可在灯移动时更新 SH，也能按静态几何筛选可见探针。旧场景若仍请求几何引导，精简版会提示并使用绑定模型，运行时烘焙表面缓存会返回失败。需要表面缓存时请先在编辑器内烘焙并保存。
 
 同时选中 `geometry-probes` 或 `neural-probe-training` 会自动保留完整求解器。模型 JSON 属于项目资源，需随场景发布，计算引擎包体时应单独统计。
 
@@ -83,7 +94,7 @@ OpenHarmony 的保留类型构建仍需原始类和接口声明，不使用 JS �
 验证裁剪时请检查正式构建产物。`ccbuild` 的全功能构建会选中所有模块，包含运行时训练。微信小游戏的独立 Worker 文件还需单独计入交付体积。
 
 - **Web** 的几何求解和训练需要 Worker，内容安全策略应允许 Blob Worker。WebGL 1 和 WebGL 2 使用 CPU 推理。WebGPU 下，局部传输模型仍用 CPU，全连接模型可使用计算着色器，失败时回退到 CPU。
-- **微信小游戏** 的几何求解、模型遮挡和运行时训练需要打包对应版本的 Worker。组件的 `workerScriptPath` 默认是 `workers/neural-probe.js`。若工程已有 Worker 目录，按 `game.json` 的实际配置修改路径。使用 Worker 分包时先加载分包。
+- **微信小游戏** 的点光源阴影、几何求解、模型遮挡和运行时训练需要打包对应版本的 Worker。组件的 `workerScriptPath` 默认是 `workers/neural-probe.js`。若工程已有 Worker 目录，按 `game.json` 的实际配置修改路径。使用 Worker 分包时先加载分包。
 - **其他小游戏和 Runtime 平台**不能沿用微信的几何 Worker 路径。优先绑定预训练模型，并在目标平台验证所用渲染后端和 Worker 能力。
 - **原生 JSB** 需要预先绑定模型并使用匹配的 TS 和原生引擎。CPU 推理结果通过 [JSB 绑定](../cocos/gi/light-probe/light-probe.jsb.ts)写入运行时 SH。此路径不提供几何 Worker 求解或训练。
 
@@ -94,7 +105,7 @@ node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>"
 node scripts/build-neural-probe-worker.cjs --minigame "<构建目录>" --check
 ```
 
-脚本会从小游戏构建产物 `cocos-js/cc.js` 开始检查引擎分块，自动选择遮挡、几何求解或带训练能力的 Worker。找不到本地引擎或检测到引擎插件时默认保留训练版。自定义目录结构可用 `--occlusion-only` 指定遮挡版，`--runtime-only` 指定包含几何求解的运行时版，或用 `--with-training` 指定训练版。重新裁剪后请重新生成 Worker，并使用相同参数执行 `--check`。
+脚本会从小游戏构建产物 `cocos-js/cc.js` 开始检查引擎分块，按需打入点光阴影、遮挡、几何求解和训练代码。找不到本地引擎或检测到引擎插件时默认保留训练版。自定义目录结构可用 `--occlusion-only` 指定遮挡版，`--runtime-only` 指定包含几何求解的运行时版，或用 `--with-training` 指定训练版。重新裁剪后请重新生成 Worker，并使用相同参数执行 `--check`。
 
 ## 自定义材质
 

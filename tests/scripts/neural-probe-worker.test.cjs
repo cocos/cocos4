@@ -1166,7 +1166,11 @@ test('browser visibility bake keeps the doorway and measures the first opaque su
 
 test('browser Worker recomputes point depth from the light pose and blocks one-sided triangles from either side', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
-    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    const bundled = JSON.parse(bytes.match(/export const pointShadowWorkerSource = (.+);/)[1]);
+    assert.doesNotMatch(bundled, /geometry-guide-evaluate|geometry-guide-prepare-occlusion|train-volume|trainSceneModel/);
+    for (const match of bytes.matchAll(/export const neuralProbe\w*WorkerSource = (.+);/g)) {
+        assert.doesNotMatch(JSON.parse(match[1]), /geometry-guide-point-depth/);
+    }
     class WorkerGlobalScope {}
     const self = new WorkerGlobalScope();
     let receive;
@@ -1189,7 +1193,7 @@ test('browser Worker recomputes point depth from the light pose and blocks one-s
 
     request(1, [0, 1, -2]);
     assert.equal(result.type, 'geometry-guide-error');
-    receive({ data: { id: 2, type: 'geometry-guide-init-receiver-scene', snapshot } });
+    receive({ data: { id: 2, type: 'geometry-guide-init-receiver-scene', pointShadow: true, snapshot } });
     assert.equal(result.type, 'geometry-guide-receivers-ready');
     request(3, [0, 1, -2]);
     assert.equal(result.type, 'geometry-guide-point-depth-result');
@@ -1256,6 +1260,49 @@ test('mini-game Worker follows the active engine chunk and supports explicit bui
     assert.equal(await read(), occlusion);
     assert.throws(() => run('--runtime-only', '--occlusion-only'), /Usage:/);
     assert.throws(() => run('--runtime-only', '--with-training'), /Usage:/);
+
+    // A shadow-only game must not pay for SH, model training or any probe visibility cache.
+    const snapshot = roomWithDoor();
+    const { positions, albedos, twoSided, lightDomain } = snapshot;
+    const packed = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };
+    const { buildTriangleProxy } = await import(source + '../../geometry/triangle-proxy.mjs');
+    const { bakePointDepthFromProxy } = await import(source + '../../visibility/probe-visibility-bake.mjs');
+    const position = [2, 1, -2];
+    const expected = bakePointDepthFromProxy(buildTriangleProxy(snapshot), position, 6, 64);
+    for (const command of ['', 'geometry-guide-prepare-occlusion', 'geometry-guide-evaluate', 'train-volume']) {
+        await fs.writeFile(entry, `send('geometry-guide-point-depth');send('${command}')`);
+        run();
+        const code = await read();
+        assert.match(code, /geometry-guide-point-depth/);
+        if (!command) assert.doesNotMatch(code, /geometry-guide-prepare-occlusion/);
+        if (command !== 'train-volume') assert.doesNotMatch(code, /train-volume/);
+        if (!command || command === 'geometry-guide-prepare-occlusion') assert.doesNotMatch(code, /geometry-guide-evaluate/);
+        let receive, reply;
+        vm.runInNewContext(code, {
+            ArrayBuffer,
+            worker: {
+                onMessage(listener) { receive = listener; },
+                postMessage(message) { reply = structuredClone(message); },
+            },
+        });
+        function send(probeSession, payload) {
+            reply = undefined;
+            receive({ probeSession, payload: { id: 1, packaged: true, ...payload } });
+            assert.equal(reply.probeSession, probeSession);
+            return reply.payload;
+        }
+        const init = { type: 'geometry-guide-init-receiver-scene', pointShadow: true, snapshot: packed };
+        const depth = { type: 'geometry-guide-point-depth', position, range: 6, resolution: 64 };
+        assert.equal(send(1, init).type, 'geometry-guide-receivers-ready');
+        assert.equal(send(2, depth).type, 'geometry-guide-error');
+        if (command) {
+            const other = { type: 'geometry-guide-prepare-occlusion', snapshot: packed, positions: [position], receiverDistance: 6 };
+            assert.equal(send(2, other).type, 'geometry-guide-occlusion-ready');
+        }
+        assert.deepEqual(new Uint16Array(send(1, depth).depth), expected);
+        receive({ probeSession: 1, release: true });
+        assert.equal(send(1, depth).type, 'geometry-guide-error');
+    }
 });
 
 test('finished WeChat and Douyin builds can load a standalone neural probe Worker', async (t) => {
@@ -1465,8 +1512,7 @@ test('packaged WeChat Worker solves probes and local receivers in isolated sessi
     assert.deepEqual(new Float32Array(send(1, evaluate).values[0]), expected);
 
     assert.equal(send(3, { type: 'geometry-guide-init-receiver-scene', snapshot: packed }).type, 'geometry-guide-receivers-ready');
-    const pointDepth = send(3, { type: 'geometry-guide-point-depth', position: pose.input, range: 6, resolution: 32 });
-    assert.equal(new Uint16Array(pointDepth.depth).length, 32 * 32);
+    assert.doesNotMatch(bundled, /geometry-guide-point-depth/);
     const sites = [[0, 0.02, -1, 0, 1, 0], [1, 0.02, 1, 0, 1, 0]];
     const receiverInit = { type: 'geometry-guide-init-receiver-scene', snapshot: packed };
     for (const session of [5, 6, 7]) send(session, receiverInit);

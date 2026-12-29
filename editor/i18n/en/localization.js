@@ -1088,9 +1088,13 @@ module.exports = link(mixin({
             label: "Light Probe",
             description: "Light Probe support.",
         },
+        pointLightShadow: {
+            label: "Point Light Shadows",
+            description: "Cast direct shadows from static meshes with Cast Shadow enabled. Requires WebGL 2 or WebGPU and the Point Light Shadows build feature.",
+        },
         geometryProbes: {
             label: "Geometry Light Probes",
-            description: "Compute indirect lighting from scene geometry and optionally add point light shadows.",
+            description: "Compute indirect lighting from scene geometry.",
         },
         neuralProbeInferenceOnly: {
             label: "Compact Neural Probe Build",

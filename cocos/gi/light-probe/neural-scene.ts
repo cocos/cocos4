@@ -23,41 +23,17 @@
 */
 
 import { MeshRenderer } from '../../3d/framework/mesh-renderer';
-import type { Mesh } from '../../3d/assets/mesh';
-import { createMeshPositionReader, getMeshPositionLayout } from '../../3d/assets/mesh-position-reader';
-import type { MeshPositionLayout } from '../../3d/assets/mesh-position-reader';
 import { PixelFormat } from '../../asset/assets/asset-enum';
 import { Texture2D } from '../../asset/assets/texture-2d';
 import type { Material } from '../../asset/assets/material';
-import { Mat4, Vec3, Vec4, clamp01 } from '../../core';
-import { CullMode, PrimitiveMode } from '../../gfx';
-import { MobilityMode } from '../../scene-graph/node-enum';
+import { Mat4, Vec4, clamp01 } from '../../core';
 import type { Node } from '../../scene-graph/node';
+import { captureStaticScene, getStaticMesh, getTrianglePositionLayout } from '../geometry/static-scene';
+import type { StaticSceneCapture as NeuralSceneCapture, SurfaceMaterial } from '../geometry/static-scene';
 import { isNeuralProbeTrainingMaterial } from './receivers/material';
-import type { ProbeBounds, ProbePoint, ProbeSceneSnapshot } from './runtime/types';
+import type { ProbeBounds, ProbePoint } from './runtime/types';
 
-export interface NeuralSceneDiagnostics {
-    meshRenderers: number;
-    sourceSubMeshes: number;
-    sourceTriangles: number;
-    inactiveRenderers: number;
-    excludedRenderers: number;
-    unsupportedGeometry: number;
-    unsupportedMaterials: number;
-    approximateMaterials: number;
-    degenerateTriangles: number;
-}
-
-export interface NeuralSceneCapture {
-    readonly snapshot: ProbeSceneSnapshot;
-    readonly diagnostics: NeuralSceneDiagnostics;
-}
-
-interface SurfaceMaterial {
-    readonly albedo: ProbePoint;
-    readonly cullMode: CullMode;
-    readonly approximate: boolean;
-}
+export type { StaticSceneDiagnostics as NeuralSceneDiagnostics, StaticSceneCapture as NeuralSceneCapture } from '../geometry/static-scene';
 
 interface SurfaceInputs extends SurfaceMaterial {
     readonly metallic: number;
@@ -66,22 +42,13 @@ interface SurfaceInputs extends SurfaceMaterial {
     readonly metallicRoughnessTexture: unknown;
 }
 
-interface SurfacePiece {
-    readonly positions: Float32Array;
-    readonly material: SurfaceMaterial;
-}
-
 interface TextureAverage {
     readonly albedo: ProbePoint;
     readonly blue: number;
 }
 
-// Bound main-thread copies. Transport simplification is a separate Worker step.
-const triangleLimit = 350_000;
 const textureSampleSide = 8;
 const textureSampleLimit = 64;
-const captureSliceMs = 4;
-const captureBatchTriangles = 512;
 
 function sampleTexture (texture: Texture2D): TextureAverage | null {
     const image = texture.image;
@@ -197,29 +164,8 @@ function readMaterial (material: Material | null, textures: Map<Texture2D, Textu
     return { albedo, cullMode, approximate };
 }
 
-function readOccluderMaterial (material: Material | null): SurfaceMaterial | null {
-    const pass = material?.passes[0];
-    if (!pass || pass.depthStencilState?.depthTest === false || pass.depthStencilState?.depthWrite === false
-        || pass.defines.USE_ALPHA_TEST || pass.blendState.targets.some((target) => target.blend)) return null;
-    return { albedo: [0, 0, 0], cullMode: pass.rasterizerState.cullMode, approximate: false };
-}
-
-type CapturePurpose = 'transport' | 'probe-occlusion' | 'point-shadow';
-
-function getStaticMesh (renderer: MeshRenderer, purpose: CapturePurpose): Mesh | null {
-    const { mesh, node } = renderer;
-    // Exclude skinning and renderer subclasses without pulling optional engine modules into this feature.
-    if (!mesh || renderer.constructor !== MeshRenderer || node.mobility !== MobilityMode.Static
-        || mesh.struct.dynamic || mesh.struct.morph) return null;
-    // Keep baked visibility and live probe occlusion on the same GI selection. Direct shadows
-    // have a separate opt-in and must also work on mesh materials with no probe parameters.
-    const included = purpose === 'point-shadow'
-        ? renderer.shadowCastingMode === MeshRenderer.ShadowCastingMode.ON : renderer.bakeSettings.bakeToLightProbe;
-    return included ? mesh : null;
-}
-
-function getTrianglePositionLayout (mesh: Mesh, primitive: Mesh.IStruct['primitives'][number]): MeshPositionLayout | null {
-    return primitive.primitiveMode === PrimitiveMode.TRIANGLE_LIST ? getMeshPositionLayout(mesh, primitive) : null;
+function includeProbeMesh (renderer: MeshRenderer): boolean {
+    return renderer.bakeSettings.bakeToLightProbe;
 }
 
 let editorObjectIds: WeakMap<object, number> | undefined;
@@ -254,7 +200,7 @@ export function getEditorTrainingInputRevision (root: Node): string {
     const materialRevisions = new Map<Material | null, number[] | null>();
     for (const renderer of root.getComponentsInChildren(MeshRenderer)) {
         if (!renderer.enabledInHierarchy) continue;
-        const mesh = getStaticMesh(renderer, 'transport');
+        const mesh = includeProbeMesh(renderer) ? getStaticMesh(renderer) : null;
         if (!mesh?.data.byteLength) continue;
         const world = renderer.node.worldMatrix;
         const determinant = world.determinant();
@@ -293,187 +239,7 @@ export function captureNeuralScene (
     interrupted: () => boolean,
     options?: { occlusionOnly: boolean },
 ): Promise<NeuralSceneCapture> {
-    return captureStaticScene(root, lightDomain, interrupted, options?.occlusionOnly ? 'probe-occlusion' : 'transport');
+    if (options?.occlusionOnly) return captureStaticScene(root, lightDomain, interrupted, includeProbeMesh);
+    const textures = new Map<Texture2D, TextureAverage | null>();
+    return captureStaticScene(root, lightDomain, interrupted, includeProbeMesh, (material) => readMaterial(material, textures));
 }
-
-/** Independent point shadows use only static, opaque depth-writing casters. */
-export function capturePointShadowScene (
-    root: Node,
-    lightDomain: ProbeBounds,
-    interrupted: () => boolean,
-): Promise<NeuralSceneCapture> {
-    return captureStaticScene(root, lightDomain, interrupted, 'point-shadow');
-}
-
-/* eslint-disable no-await-in-loop -- Yield bounded main-thread slices while sequentially copying geometry. */
-async function captureStaticScene (
-    root: Node,
-    lightDomain: ProbeBounds,
-    interrupted: () => boolean,
-    purpose: CapturePurpose,
-): Promise<NeuralSceneCapture> {
-    const diagnostics: NeuralSceneDiagnostics = {
-        meshRenderers: 0,
-        sourceSubMeshes: 0,
-        sourceTriangles: 0,
-        inactiveRenderers: 0,
-        excludedRenderers: 0,
-        unsupportedGeometry: 0,
-        unsupportedMaterials: 0,
-        approximateMaterials: 0,
-        degenerateTriangles: 0,
-    };
-    const pieces: SurfacePiece[] = [];
-    let areaSum = 0;
-    let reflectedArea = 0;
-    const vertex = new Vec3();
-    const textures = purpose === 'transport' ? new Map<Texture2D, TextureAverage | null>() : null;
-    const materialCache = new Map<Material | null, SurfaceMaterial | null>();
-    let sliceDeadline = performance.now() + captureSliceMs;
-    const checkInterrupted = (): void => {
-        if (interrupted()) throw new Error('Neural probe scene capture was cancelled.');
-    };
-    const yieldSlice = async (): Promise<void> => {
-        await new Promise<void>((resolve) => { setTimeout(resolve, 0); });
-        checkInterrupted();
-        sliceDeadline = performance.now() + captureSliceMs;
-    };
-
-    checkInterrupted();
-    for (const renderer of root.getComponentsInChildren(MeshRenderer)) {
-        if (performance.now() >= sliceDeadline) await yieldSlice();
-        ++diagnostics.meshRenderers;
-        if (!renderer.enabledInHierarchy) {
-            ++diagnostics.inactiveRenderers;
-            continue;
-        }
-        const mesh = getStaticMesh(renderer, purpose);
-        if (!mesh) {
-            ++diagnostics.excludedRenderers;
-            continue;
-        }
-        const meshData = mesh.data;
-        if (!meshData.byteLength) {
-            ++diagnostics.unsupportedGeometry;
-            continue;
-        }
-
-        const world = renderer.node.worldMatrix.clone();
-        const determinant = world.determinant();
-        if (!Number.isFinite(determinant) || determinant === 0) {
-            ++diagnostics.unsupportedGeometry;
-            continue;
-        }
-        for (const [slot, primitive] of mesh.struct.primitives.entries()) {
-            if (performance.now() >= sliceDeadline) await yieldSlice();
-            const layout = getTrianglePositionLayout(mesh, primitive);
-            if (!layout) {
-                ++diagnostics.unsupportedGeometry;
-                continue;
-            }
-
-            const renderMaterial = renderer.getRenderMaterial(slot) ?? null;
-            if (!materialCache.has(renderMaterial)) {
-                const material = textures ? readMaterial(renderMaterial, textures) : readOccluderMaterial(renderMaterial);
-                materialCache.set(renderMaterial, material);
-            }
-            const material = materialCache.get(renderMaterial);
-            if (!material) {
-                ++diagnostics.unsupportedMaterials;
-                continue;
-            }
-            if (material.approximate) ++diagnostics.approximateMaterials;
-
-            const vertexCount = layout.count;
-            if (!vertexCount) {
-                ++diagnostics.unsupportedGeometry;
-                continue;
-            }
-            let readPosition: ReturnType<typeof createMeshPositionReader>;
-            let indices: Uint8Array | Uint16Array | Uint32Array | null;
-            try {
-                readPosition = createMeshPositionReader(meshData.buffer, layout);
-                indices = mesh.readIndices(slot);
-            } catch {
-                ++diagnostics.unsupportedGeometry;
-                continue;
-            }
-
-            const triangleCount = Math.floor((indices?.length ?? vertexCount) / 3);
-            if (diagnostics.sourceTriangles + triangleCount > triangleLimit) {
-                throw new Error(`The scene exceeds the ${triangleLimit} triangle capture limit. `
-                    + 'Narrow the capture root or exclude meshes from probe baking.');
-            }
-            const triangles = new Float32Array(triangleCount * 9);
-            const reverse = (determinant < 0) !== (material.cullMode === CullMode.FRONT);
-            let next = 0;
-            let surfaceArea = 0;
-            for (let first = 0; first < triangleCount * 3; first += 3) {
-                if (first % (captureBatchTriangles * 3) === 0 && performance.now() >= sliceDeadline) await yieldSlice();
-                let valid = true;
-                for (let corner = 0; corner < 3; ++corner) {
-                    const relative = reverse && corner > 0 ? 3 - corner : corner;
-                    const index = indices ? indices[first + relative] : first + relative;
-                    if (index >= vertexCount) {
-                        valid = false;
-                        break;
-                    }
-                    readPosition(index, vertex);
-                    Vec3.transformAffine(vertex, vertex, world);
-                    const start = next + corner * 3;
-                    triangles[start] = vertex.x;
-                    triangles[start + 1] = vertex.y;
-                    triangles[start + 2] = vertex.z;
-                    valid = valid && Number.isFinite(triangles[start]) && Number.isFinite(triangles[start + 1])
-                        && Number.isFinite(triangles[start + 2]);
-                }
-
-                const ax = triangles[next + 3] - triangles[next];
-                const ay = triangles[next + 4] - triangles[next + 1];
-                const az = triangles[next + 5] - triangles[next + 2];
-                const bx = triangles[next + 6] - triangles[next];
-                const by = triangles[next + 7] - triangles[next + 1];
-                const bz = triangles[next + 8] - triangles[next + 2];
-                // Reuse the degeneracy test. Twice the area is sufficient for a weighted mean.
-                const area = valid ? Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx) : 0;
-                if (area <= 1e-12) {
-                    ++diagnostics.degenerateTriangles;
-                    continue;
-                }
-                surfaceArea += area;
-                next += 9;
-            }
-            if (!next) continue;
-            if (textures) {
-                const [r, g, b] = material.albedo;
-                areaSum += surfaceArea;
-                reflectedArea += surfaceArea * (0.2126 * r + 0.7152 * g + 0.0722 * b);
-            }
-            ++diagnostics.sourceSubMeshes;
-            diagnostics.sourceTriangles += next / 9;
-            pieces.push({ positions: triangles.subarray(0, next), material });
-        }
-    }
-
-    const positions = new Float32Array(diagnostics.sourceTriangles * 9);
-    const albedos = new Float32Array(diagnostics.sourceTriangles * 3);
-    const twoSided = new Uint8Array(diagnostics.sourceTriangles);
-    let triangle = 0;
-    for (const piece of pieces) {
-        const count = piece.positions.length / 9;
-        for (let first = 0; first < count; first += captureBatchTriangles) {
-            if (performance.now() >= sliceDeadline) await yieldSlice();
-            const end = Math.min(first + captureBatchTriangles, count);
-            const next = triangle + end - first;
-            positions.set(piece.positions.subarray(first * 9, end * 9), triangle * 9);
-            if (piece.material.cullMode === CullMode.NONE) twoSided.fill(1, triangle, next);
-            if (textures) {
-                for (; triangle < next; ++triangle) albedos.set(piece.material.albedo, triangle * 3);
-            } else triangle = next;
-        }
-    }
-    checkInterrupted();
-    const diffuseReflectance = areaSum > 0 ? reflectedArea / areaSum : undefined;
-    return { snapshot: { positions, albedos, twoSided, lightDomain, diffuseReflectance }, diagnostics };
-}
-/* eslint-enable no-await-in-loop */

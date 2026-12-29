@@ -6,7 +6,7 @@ import { collectProbeSurfaceCacheSites } from '../../cocos/gi/cache/surface/surf
 import { API, Device } from '../../cocos/gfx';
 import { RuntimeProbeReceiver } from '../../cocos/render-scene/scene/runtime-probe-receiver';
 import { Model } from '../../cocos/render-scene/scene/model';
-import { makeNeuralBoxSamples } from '../../cocos/render-scene/scene/neural-box-sh';
+import { makeNeuralBoxSamples } from '../../cocos/gi/light-probe/receivers/shape';
 import { getNeuralSurfacePlane, makeNeuralSurfaceSamples, NeuralSurfaceProbeSamples } from '../../cocos/render-scene/scene/neural-surface-sh';
 import { UBONeuralSurfaceSH, UBOSHEnum } from '../../cocos/rendering/define';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';

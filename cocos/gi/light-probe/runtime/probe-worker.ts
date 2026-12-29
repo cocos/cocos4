@@ -91,15 +91,18 @@ export function supportsGeometryProbeWorker (): boolean {
     return !MINIGAME && !RUNTIME_BASED && typeof Worker === 'function';
 }
 
-export function openProbeWorker (path = 'workers/neural-probe.js'): IWorker {
-    if (usesPackagedGeometryWorker) {
-        let worker = packagedWorkers.get(path);
-        if (!worker) {
-            worker = new PackagedProbeWorker(createWorker(path), path);
-            packagedWorkers.set(path, worker);
-        }
-        return worker.connect();
+/** Share one physical Worker on WeChat, with independent lifetime and messages per solver. */
+export function openPackagedProbeWorker (path = 'workers/neural-probe.js'): IWorker {
+    let worker = packagedWorkers.get(path);
+    if (!worker) {
+        worker = new PackagedProbeWorker(createWorker(path), path);
+        packagedWorkers.set(path, worker);
     }
+    return worker.connect();
+}
+
+export function openProbeWorker (path = 'workers/neural-probe.js'): IWorker {
+    if (usesPackagedGeometryWorker) return openPackagedProbeWorker(path);
     if (MINIGAME || RUNTIME_BASED) return createWorker(path);
     if (JSB) throw new Error('Probe Workers are not supported on native platforms.');
     if (PROBE_INFERENCE_ONLY) return createWebWorkerFromSource(neuralProbeOcclusionWorkerSource);

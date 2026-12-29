@@ -7,7 +7,6 @@ import { finishProbeVisibilityWork } from '../../visibility/probe-visibility';
 import type { RuntimeProbeVisibility, RuntimeProbeWeights } from '../../visibility/probe-visibility';
 import type { BakedReceiverVisibility, ReceiverVisibilityShape } from '../../cache/receiver/receiver-visibility-cache';
 import type { LocalReceiverLighting, ProbeLocalReceivers } from './local-receivers';
-import type { NeuralPointShadow } from '../runtime/point-shadow';
 
 /**
  * @engineInternal Visibility and local sampling shared by geometry and neural probes.
@@ -28,8 +27,6 @@ export abstract class ProbeReceivers {
     private _runtimeLocalReceivers: ProbeLocalReceivers | null = null;
     private _runtimePlanarReceivers: ProbeLocalReceivers | null = null;
     private _runtimeCoarsePlanarReceivers: ProbeLocalReceivers | null = null;
-    /** @engineInternal Shared static geometry shadow for the active point light. */
-    public runtimePointShadow: NeuralPointShadow | null = null;
     private _runtimeVisibilityRevision = 0;
 
     constructor () {

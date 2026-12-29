@@ -18,6 +18,7 @@ function tryDefineGlobal (name: string, value: boolean): boolean {
 
 // No export to global required since we have already done here.
 export const BUILD = tryDefineGlobal('CC_BUILD', false);
+export const USE_POINT_LIGHT_SHADOW = !BUILD;
 export const USE_RUNTIME_PROBES = !BUILD;
 export const ENABLE_PROBE_TRAINER = !BUILD;
 export const HAS_WEBGPU_PROBE_INFERENCE = true;

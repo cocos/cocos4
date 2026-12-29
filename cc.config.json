@@ -189,6 +189,13 @@
         "light-probe": { 
             "modules": [ "light-probe" ] 
         },
+        "point-light-shadow": {
+            "modules": ["point-light-shadow"],
+            "dependentModules": ["3d"],
+            "overrideConstants": {
+                "USE_POINT_LIGHT_SHADOW": true
+            }
+        },
         "geometry-probes": {
             "modules": ["light-probe", "geometry-probes"],
             "dependentModules": ["light-probe"],
@@ -526,8 +533,14 @@
             "overrides": {
                 "cocos/gi/light-probe/solvers/geometry-guide-client.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
                 "cocos/gi/light-probe/receivers/local-receivers.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
-                "cocos/gi/light-probe/runtime/probe-bounce-stage.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
-                "cocos/gi/light-probe/runtime/point-shadow.ts": "cocos/gi/light-probe/solvers/inference-only.ts"
+                "cocos/gi/light-probe/runtime/probe-bounce-stage.ts": "cocos/gi/light-probe/solvers/inference-only.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && !context.buildTimeConstants.OPEN_HARMONY && (!context.buildTimeConstants.USE_POINT_LIGHT_SHADOW || context.buildTimeConstants.NATIVE)",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/rendering/shadow/point/point-shadow-field.ts": "cocos/rendering/shadow/point/disabled.ts"
             }
         },
         {
@@ -961,6 +974,12 @@
             "comment": "Only strip the legacy geometry solver when no selected feature needs it.",
             "type": "boolean",
             "value": "$BUILD && $STRIP_PROBE_SOLVER && !$HAS_GEOMETRY_PROBES && !$ENABLE_PROBE_TRAINER",
+            "internal": true
+        },
+        "USE_POINT_LIGHT_SHADOW": {
+            "comment": "Include direct point light shadows independently of runtime light probes.",
+            "type": "boolean",
+            "value": "!$BUILD",
             "internal": true
         },
         "USE_RUNTIME_PROBES": {

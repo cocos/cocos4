@@ -159,13 +159,11 @@ function createGeometrySession(session) {
     let receiverGuide;
     let receiverPositions;
     let planarGuide;
-    let pointDepth;
     let receiverCache;
 
     function initializeReceiverScene(scene) {
         makeReceiverGuide = scene.createReceiverGuideSteps;
         planarGuide = scene.planarGuide;
-        pointDepth = scene.pointDepth;
         receiverGuide = undefined;
         receiverPositions = undefined;
     }
@@ -194,11 +192,6 @@ function createGeometrySession(session) {
                 receiverCache = surfaceCache;
                 initializeReceiverScene(createReceiverGeometryFromProxy(proxy, data.maximumBounces));
                 postMessage({ type: 'geometry-guide-receivers-ready', id: data.id, statistics: emptyReceiverStatistics });
-            } else if (data.type === 'geometry-guide-point-depth') {
-                if (!pointDepth) throw new Error('Point depth requires an initialized geometry scene.');
-                const { position, range, resolution } = data;
-                const depth = pointDepth(position, range, resolution);
-                postMessage({ type: 'geometry-guide-point-depth-result', id: data.id, resolution, depth: data.packaged ? depth.buffer : depth }, [depth.buffer]);
             } else if (data.type === 'geometry-guide-prepare-planar') {
                 if (!planarGuide) throw new Error('Geometry-guided planar receivers require an initialized scene.');
                 const hitsBefore = receiverCache?.statistics.planarHits;
@@ -339,6 +332,6 @@ function receiveMessage(data, postMessage, useWorkerTimer, extension) {
 
 // Only the training entry registers a model fitting handler. This keeps both
 // platform transports and the shared geometry scheduler identical in each build.
-export function installProbeWorker(extension) {
-    installProbeTransport(receiveMessage, extension);
+export function installProbeWorker(transport = installProbeTransport, extension) {
+    transport(receiveMessage, extension);
 }

@@ -1,5 +1,5 @@
 import { geometry, Mat4, Vec3 } from '../../cocos/core';
-import { getNeuralReceiverBox, makeNeuralBoxSamples } from '../../cocos/render-scene/scene/neural-box-sh';
+import { getNeuralReceiverBox, makeNeuralBoxSamples } from '../../cocos/gi/light-probe/receivers/shape';
 
 const axes = ['x', 'y', 'z'] as const;
 const bounds = new geometry.AABB(0.25, 0.6, -0.75, 1, 0.5, 1.5);

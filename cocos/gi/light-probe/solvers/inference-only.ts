@@ -7,5 +7,4 @@ export { ProbeBounceBlend } from '../runtime/probe-bounce-blend';
 // All consumers of these bindings are guarded by PROBE_INFERENCE_ONLY.
 export const ProbeGeometryGuideClient = null;
 export const ProbeLocalReceivers = null;
-export const createPointShadowSolver = null;
 export const ProbeBounceStage = null;

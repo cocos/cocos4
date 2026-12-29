@@ -35,6 +35,10 @@ module.exports = {
             generateWarnTip: '继续自动生成新探针会覆盖已有探针，该节点的已有探针数据会全部丢失，请问是否仍要继续？',
             editTip: '切换场景中的探针编辑模式',
         },
+        pointLightShadow: {
+            label: '点光源阴影',
+            tip: '对开启投射阴影的静态网格计算点光源直射阴影。支持 WebGL 2 和 WebGPU，构建时需开启「点光源阴影」模块。',
+        },
         probeVolume: {
             maximumBounces: '最大反弹次数',
             maximumBouncesTip: '静态探针和训练支持 1 至 4 次漫反射，默认 3 次。调整后纯几何需重新准备，模型需重训并保存。局部平面补光最多 2 次，动态物体额外反射为 1 次。',
@@ -69,8 +73,6 @@ module.exports = {
             bakeSurfaceCacheOnSave: '保存时更新表面缓存',
             bakeSurfaceCacheOnSaveTip: '在 Creator 保存场景时烘焙或更新表面缓存。',
             occlusionTip: '根据静态几何过滤接收面的探针，减少跨墙插值。切换此项无需重新训练。',
-            geometryPointShadows: '点光实时阴影',
-            geometryPointShadowsTip: '在 Web 上使用静态几何为一盏点光计算直射阴影。',
             surfaceLightingQuality: '表面光照质量',
             surfaceLightingQualityTip: '调整静态接收面数量和漫反射射线数量。无需重新训练。',
             dynamicIndirectLighting: '动态间接光',

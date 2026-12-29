@@ -1,4 +1,4 @@
-import { EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, PREVIEW, USE_RUNTIME_PROBES, WECHAT } from 'internal:constants';
+import { EDITOR_NOT_IN_PREVIEW, JSB, MINIGAME, PREVIEW, USE_RUNTIME_PROBES, USE_POINT_LIGHT_SHADOW, WECHAT } from 'internal:constants';
 
 // Shared by the CPU sampler, baked site order and shader layout.
 export const PROBE_SURFACE_GRID_SIZE = 4;
@@ -6,6 +6,7 @@ export const PROBE_SURFACE_GRID_SIZE = 4;
 // Only Web receivers consume the extra local UBOs. Native keeps the baked probe layout.
 export const HAS_RUNTIME_PROBE_LAYOUT = USE_RUNTIME_PROBES && !JSB;
 export const NEURAL_SURFACE_SH_NAME = 'CCNeuralSurfaceSH';
+export const HAS_POINT_SHADOW_LAYOUT = USE_POINT_LIGHT_SHADOW && !JSB;
 export const NEURAL_POINT_SHADOW_NAME = 'CCNeuralPointShadow';
 export const NEURAL_VOLUME_SH_NAME = 'CCNeuralVolumeSH';
 
@@ -16,7 +17,8 @@ export const HAS_NEURAL_VOLUME_SH_LAYOUT = HAS_RUNTIME_PROBE_LAYOUT && ((MINIGAM
 
 // Effect metadata and guarded GLSL declarations are shared by all feature sets.
 export function isInactiveProbeBlock (name: string): boolean {
-    return (!HAS_RUNTIME_PROBE_LAYOUT && (name === NEURAL_SURFACE_SH_NAME || name === NEURAL_POINT_SHADOW_NAME))
+    return (!HAS_RUNTIME_PROBE_LAYOUT && name === NEURAL_SURFACE_SH_NAME)
+        || (!HAS_POINT_SHADOW_LAYOUT && name === NEURAL_POINT_SHADOW_NAME)
         || (!HAS_NEURAL_VOLUME_SH_LAYOUT && name === NEURAL_VOLUME_SH_NAME);
 }
 

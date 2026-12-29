@@ -84,8 +84,8 @@ export function installProbeTransport(receiveMessage, extension) {
 
 // Occlusion is stateless. Preserve the mini-game session envelope without
 // creating solver sessions, retaining scene captures or scheduling bounces.
-export function installProbeWorker() {
-    installProbeTransport((data, postMessage) => {
+export function installProbeWorker(transport = installProbeTransport) {
+    transport((data, postMessage) => {
         const { probeSession, payload, release } = data ?? {};
         const scoped = Number.isSafeInteger(probeSession) && probeSession > 0;
         if (scoped ? release : data?.probeGeometrySlice === true) return;

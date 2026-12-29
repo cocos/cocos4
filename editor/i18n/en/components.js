@@ -39,6 +39,10 @@ module.exports = {
             generateWarnTip: 'Continuing to automatically generate a new probe will overwrite the existing probe, and all the data of the existing probe on this node will be lost. Do you want to continue?',
             editTip: 'Toggle the probe editing mode in the scene',
         },
+        pointLightShadow: {
+            label: 'Point Light Shadows',
+            tip: 'Cast direct shadows from static meshes with Cast Shadow enabled. Requires WebGL 2 or WebGPU and the Point Light Shadows build feature.',
+        },
         probeVolume: {
             maximumBounces: 'Maximum Bounces',
             maximumBouncesTip: 'Static probes and training use 1 to 4 diffuse bounces (default 3). Refresh geometry or retrain and save models after a change. Local planar refinement uses at most 2 bounces and dynamic objects add only one.',
@@ -73,8 +77,6 @@ module.exports = {
             bakeSurfaceCacheOnSave: 'Bake Surface Cache on Save',
             bakeSurfaceCacheOnSaveTip: 'Bake or update surface cache data when saving the scene in Creator.',
             occlusionTip: 'Use static geometry to filter probes across walls during interpolation. No retraining is required.',
-            geometryPointShadows: 'Geometry-Guided Point Shadows',
-            geometryPointShadowsTip: 'Use static geometry to cast direct shadows from one point light on Web.',
             surfaceLightingQuality: 'Surface Lighting Quality',
             surfaceLightingQualityTip: 'Change the number of static receiving surfaces and diffuse rays without retraining.',
             dynamicIndirectLighting: 'Dynamic Indirect Lighting',

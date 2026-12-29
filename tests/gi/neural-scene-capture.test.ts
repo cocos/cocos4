@@ -5,11 +5,12 @@ import { PixelFormat } from '../../cocos/asset/assets/asset-enum';
 import { Texture2D } from '../../cocos/asset/assets/texture-2d';
 import { Vec3, Vec4, sys } from '../../cocos/core';
 import { API, Attribute, AttributeName, CullMode, Device, deviceManager, Format, PrimitiveMode } from '../../cocos/gfx';
-import { prepareGeometryPointShadowField } from '../../cocos/gi/light-probe/geometry-point-shadow';
-import { createPointShadowSolver } from '../../cocos/gi/light-probe/runtime/point-shadow';
+import { prepareGeometryPointShadowField, capturePointShadowScene } from '../../cocos/rendering/shadow/point/point-shadow-field';
+import * as webWorker from '../../cocos/misc/worker';
+import { createPointShadowSolver } from '../../cocos/rendering/shadow/point/point-shadow';
 import * as worker from '../../cocos/gi/light-probe/runtime/probe-worker';
 import { Scene } from '../../cocos/scene-graph/scene';
-import { captureNeuralScene, capturePointShadowScene, getEditorTrainingInputRevision } from '../../cocos/gi/light-probe/neural-scene';
+import { captureNeuralScene, getEditorTrainingInputRevision } from '../../cocos/gi/light-probe/neural-scene';
 import type { ProbeBounds } from '../../cocos/gi/light-probe/runtime/types';
 import { Node } from '../../cocos/scene-graph/node';
 import { MobilityMode } from '../../cocos/scene-graph/node-enum';
@@ -125,7 +126,7 @@ test('capture checks for cancellation between geometry batches', async () => {
         setTimeout(() => { stop = true; }, 0);
         const capture = captureNeuralScene(root, lightDomain, () => stop);
         expect(indices).toHaveBeenCalledTimes(1);
-        await expect(capture).rejects.toThrow('Neural probe scene capture was cancelled.');
+        await expect(capture).rejects.toThrow('Static scene capture was cancelled.');
     } finally {
         root.destroy();
         mesh.destroy();
@@ -282,7 +283,7 @@ test('custom opaque casters require no probe metadata or albedo uniforms and exc
 });
 
 test.each([true, false])('empty or cancelled point shadow capture starts no Worker (cancel %s)', async (cancel) => {
-    const open = jest.spyOn(worker, 'openProbeWorker');
+    const open = jest.spyOn(webWorker, 'createWebWorkerFromSource');
     const onUpdated = jest.fn();
     const capture = jest.fn(async () => ({
         positions: new Float32Array(cancel ? 9 : 0), albedos: new Float32Array(), twoSided: new Uint8Array(), lightDomain,
@@ -297,4 +298,26 @@ test.each([true, false])('empty or cancelled point shadow capture starts no Work
     expect(solver.available).toBe(false);
     expect(onUpdated).toHaveBeenCalledTimes(cancel ? 0 : 1);
     solver.dispose();
+});
+
+test('point shadow registration is opt-in and does not create duplicate subscriptions', () => {
+    const { PointLight } = jest.requireActual('../../cocos/3d/lights/point-light-component');
+    const previous = PointLight.trackShadow;
+    const light = new PointLight();
+    Object.defineProperty(light, 'enabledInHierarchy', { value: true });
+    const dispose = jest.fn();
+    const track = jest.fn(() => dispose);
+    PointLight.trackShadow = track;
+    try {
+        expect(light.shadowEnabled).toBe(false);
+        expect(track).not.toHaveBeenCalled();
+        light.shadowEnabled = true;
+        light.shadowEnabled = true;
+        expect(track).toHaveBeenCalledTimes(1);
+        light.shadowEnabled = false;
+        light.shadowEnabled = false;
+        expect(dispose).toHaveBeenCalledTimes(1);
+    } finally {
+        PointLight.trackShadow = previous;
+    }
 });

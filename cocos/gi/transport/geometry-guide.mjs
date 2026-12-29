@@ -5,7 +5,7 @@ import {
     boxReceiverRayCount, checkedProbeBounceCount, lightSofteningSquared, coarsePlanarRayCount, defaultProbeBounceCount, defaultProbeRayCount, planarBounceCount,
 } from './settings.mjs';
 import { evaluateSHBasis, probeStride, shBasisCount } from '../math/irradiance.mjs';
-import { bakePointDepthFromProxy, bakeProbeDepthVisibilityFromProxy } from '../visibility/probe-visibility-bake.mjs';
+import { bakeProbeDepthVisibilityFromProxy } from '../visibility/probe-visibility-bake.mjs';
 
 const reciprocalPi = 1 / Math.PI;
 const fourPi = 4 * Math.PI;
@@ -120,7 +120,6 @@ export function createReceiverGeometryFromProxy(proxy, maximumBounces = defaultP
     return {
         createReceiverGuideSteps: makeReceiverGuideFactory(proxy, maximumBounces),
         planarGuide: createPlanarGeometryGuide(proxy, planarBounceCount(maximumBounces)),
-        pointDepth: (position, range, resolution) => bakePointDepthFromProxy(proxy, position, range, resolution),
     };
 }
 

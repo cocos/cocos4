@@ -2,6 +2,7 @@ import { minigame } from 'pal/minigame';
 import { resetWorkerBackendCache } from '../../cocos/misc/worker';
 import type { IWorker } from '../../cocos/misc/worker';
 import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
+import { PointShadowClient } from '../../cocos/rendering/shadow/point/worker-client';
 import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-volume';
 import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/runtime/probe-worker';
 import type { ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
@@ -51,6 +52,9 @@ class LegacyWorker implements IWorker {
         } else if (payload.type === 'geometry-guide-continue-bounces') {
             if (payload.resume) respond({ type: 'geometry-guide-result', values: [new Float32Array(27).fill(3).buffer] });
             else respond({ type: 'geometry-guide-cancelled' });
+        } else if (payload.type === 'geometry-guide-init-receiver-scene' && payload.pointShadow) {
+            expect(new Float32Array(payload.snapshot.positions)).toEqual(new Float32Array(9));
+            respond({ type: 'geometry-guide-receivers-ready', statistics: { probeCount: 0 } });
         } else if (payload.type === 'geometry-guide-point-depth') {
             respond({ type: 'geometry-guide-point-depth-result', resolution: 16, depth: new Uint16Array(16 * 16).fill(5).buffer });
         }
@@ -102,6 +106,7 @@ test('WeChat geometry clients handle ArrayBuffer replies and one Worker with ind
     expect(supportsGeometryProbeWorker()).toBe(true);
     const a = new ProbeGeometryGuideClient(openProbeWorker());
     const b = new ProbeGeometryGuideClient(openProbeWorker());
+    const shadow = new PointShadowClient();
     expect(workerFactory).toHaveBeenCalledTimes(1);
     const host = workerFactory.mock.results[0].value as LegacyWorker;
     try {
@@ -116,10 +121,15 @@ test('WeChat geometry clients handle ArrayBuffer replies and one Worker with ind
         a.destroy();
         expect(host.terminated).toBe(false);
         expect(host.postMessage).toHaveBeenCalledWith({ probeSession: 1, release: true });
-        expect((await b.evaluatePointDepth([0, 0, 0], 1, 16))[0]).toBe(5);
+        await shadow.prepareReceiverScene(snapshot);
+        expect((await shadow.evaluatePointDepth([0, 0, 0], 1, 16))[0]).toBe(5);
+        shadow.destroy();
+        expect(host.postMessage).toHaveBeenCalledWith({ probeSession: 3, release: true });
+        expect((await b.evaluate([pose], 27))[0][0]).toBe(2);
     } finally {
         a.destroy();
         b.destroy();
+        shadow.destroy();
     }
     expect(host.terminated).toBe(true);
 });

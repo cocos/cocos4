@@ -1,12 +1,11 @@
 import { warn } from '../../../core';
 import { BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../../gfx';
 import type { Buffer, Device } from '../../../gfx';
-import { UBONeuralPointShadow } from '../../../rendering/define';
-import { ProbeGeometryGuideClient } from '../solvers/geometry-guide-client';
-import { openProbeWorker } from './probe-worker';
-import type { ProbePoint, ProbeSceneSnapshot } from './types';
+import { UBONeuralPointShadow } from '../../define';
+import { PointShadowClient } from './worker-client';
+import type { ProbePoint, ProbeSceneSnapshot } from '../../../gi/light-probe/runtime/types';
 
-export interface NeuralPointShadowPose {
+export interface PointShadowPose {
     id: string;
     position: ProbePoint;
     range: number;
@@ -14,20 +13,22 @@ export interface NeuralPointShadowPose {
 
 const updateInterval = 1000 / 30;
 
-function samePose (a: NeuralPointShadowPose | null, b: NeuralPointShadowPose | null): boolean {
+function samePose (a: PointShadowPose | null, b: PointShadowPose | null): boolean {
     if (!a || !b) return a === b;
     return a.id === b.id && a.range === b.range && a.position.every((value, i) => value === b.position[i]);
 }
 
 /** Publishes a single shared depth map per field and coalesces rapid point-light motion. */
-export class NeuralPointShadow {
+export class PointShadowSolver {
+    /** Detach all live model bindings before the shared GPU allocation is destroyed. */
+    public readonly beforeRelease = new Set<() => void>();
     private readonly bytes = new ArrayBuffer(UBONeuralPointShadow.SIZE);
     private readonly header = new Float32Array(this.bytes, 0, 4);
     private readonly depth = new Uint32Array(this.bytes, this.header.byteLength);
     private buffer: Buffer | null = null;
     private device: Device | null = null;
-    private wanted: NeuralPointShadowPose | null = null;
-    private published: NeuralPointShadowPose | null = null;
+    private wanted: PointShadowPose | null = null;
+    private published: PointShadowPose | null = null;
     private timer: ReturnType<typeof setTimeout> | null = null;
     private nextUpdate = 0;
     private pending = false;
@@ -35,15 +36,17 @@ export class NeuralPointShadow {
 
     constructor (
         private readonly trace: (position: ProbePoint, range: number, resolution: number) => Promise<Uint16Array | null>,
-        private readonly onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
+        private readonly onUpdated: (pose: PointShadowPose | null, milliseconds: number) => void,
         private readonly close: () => void,
     ) {}
 
+    public get pose (): PointShadowPose | null { return this.published; }
+    public get wantedPose (): PointShadowPose | null { return this.wanted; }
     public get available (): boolean { return !this.unavailable; }
 
     public getBuffer (device: Device): Buffer {
         if (this.device !== device || !this.buffer) {
-            this.buffer?.destroy();
+            this.releaseBuffer();
             this.device = device;
             this.buffer = device.createBuffer(new BufferInfo(
                 BufferUsageBit.UNIFORM | BufferUsageBit.TRANSFER_DST,
@@ -56,7 +59,7 @@ export class NeuralPointShadow {
         return this.buffer;
     }
 
-    public setLight (pose: NeuralPointShadowPose | null): void {
+    public setLight (pose: PointShadowPose | null): void {
         if (this.unavailable || samePose(pose, this.wanted)) return;
         this.wanted = pose;
         if (this.published && (!pose || pose.id !== this.published.id || pose.range !== this.published.range)) this.clear();
@@ -68,10 +71,17 @@ export class NeuralPointShadow {
         this.timer = null;
         this.wanted = null;
         this.unavailable = true;
-        this.buffer?.destroy();
+        this.releaseBuffer();
+        this.close();
+    }
+
+    private releaseBuffer (): void {
+        if (!this.buffer) return;
+        for (const detach of this.beforeRelease) detach();
+        this.beforeRelease.clear();
+        this.buffer.destroy();
         this.buffer = null;
         this.device = null;
-        this.close();
     }
 
     private clear (): void {
@@ -94,7 +104,7 @@ export class NeuralPointShadow {
         }, delay);
     }
 
-    private async evaluate (pose: NeuralPointShadowPose): Promise<void> {
+    private async evaluate (pose: PointShadowPose): Promise<void> {
         this.pending = true;
         const start = performance.now();
         this.nextUpdate = start + updateInterval;
@@ -107,6 +117,7 @@ export class NeuralPointShadow {
                 this.close();
                 return;
             }
+            if (next.length !== this.depth.length * 2) throw new Error('Unexpected point light depth map size.');
             if (this.wanted?.id !== pose.id || this.wanted.range !== pose.range) return;
             this.header.set(pose.position);
             this.header[3] = pose.range;
@@ -121,7 +132,7 @@ export class NeuralPointShadow {
                 this.unavailable = true;
                 this.clear();
                 this.close();
-                warn(`Geometry-guided point light shadows are unavailable. ${String(reason)}`);
+                warn(`Point light shadows are unavailable. ${String(reason)}`);
             }
         } finally {
             this.pending = false;
@@ -133,15 +144,15 @@ export class NeuralPointShadow {
 /** The Worker owns the static capture once the first shadow map is requested. */
 export function createPointShadowSolver (
     acquireSnapshot: () => ProbeSceneSnapshot | Promise<ProbeSceneSnapshot>,
-    onUpdated: (pose: NeuralPointShadowPose | null, milliseconds: number) => void,
+    onUpdated: (pose: PointShadowPose | null, milliseconds: number) => void,
     workerScriptPath?: string,
-): NeuralPointShadow {
-    let client: ProbeGeometryGuideClient | undefined;
-    const shadow = new NeuralPointShadow(async (position, range, resolution) => {
+): PointShadowSolver {
+    let client: PointShadowClient | undefined;
+    const shadow = new PointShadowSolver(async (position, range, resolution) => {
         if (!client) {
             const snapshot = await acquireSnapshot();
             if (!shadow.available || !snapshot.positions.length) return null;
-            client = new ProbeGeometryGuideClient(openProbeWorker(workerScriptPath));
+            client = new PointShadowClient(workerScriptPath);
             await client.prepareReceiverScene(snapshot);
         }
         return client.evaluatePointDepth(position, range, resolution);

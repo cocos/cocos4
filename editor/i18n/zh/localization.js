@@ -1066,9 +1066,13 @@ module.exports = link(mixin({
             label: "光照探针",
             description: "光照探针功能支持。",
         },
+        pointLightShadow: {
+            label: "点光源阴影",
+            description: "对开启投射阴影的静态网格计算点光源直射阴影。支持 WebGL 2 和 WebGPU，构建时需开启「点光源阴影」模块。",
+        },
         geometryProbes: {
             label: "几何光照探针",
-            description: "根据场景几何求解间接光，支持几何点光源阴影。",
+            description: "根据场景几何求解间接光。",
         },
         neuralProbeInferenceOnly: {
             label: "神经探针精简构建",

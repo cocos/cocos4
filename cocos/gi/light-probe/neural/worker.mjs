@@ -1,7 +1,7 @@
 import { buildTriangleProxy } from '../../geometry/triangle-proxy.mjs';
 import { checkedProbeBounceCount } from '../../transport/settings.mjs';
 import { learnProbePlacement } from '../placement/adaptive.mjs';
-import { decodeSnapshot, installProbeWorker } from './worker-runtime.mjs';
+import { decodeSnapshot, installProbeWorker as installRuntimeWorker } from './worker-runtime.mjs';
 import { samplePilotField, trainSceneModel, workerNow } from './train.mjs';
 
 function reuseProbePlacement(positions, stats, placement) {
@@ -81,4 +81,6 @@ function receiveTraining(data, postMessage) {
     }
 }
 
-installProbeWorker(receiveTraining);
+export function installProbeWorker(transport) {
+    installRuntimeWorker(transport, receiveTraining);
+}

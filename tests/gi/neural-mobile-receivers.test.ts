@@ -3,7 +3,7 @@ import { Director, director } from '../../cocos/game/director';
 import { API } from '../../cocos/gfx';
 import type { Buffer, Device } from '../../cocos/gfx';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
-import { makeNeuralBoxSamples } from '../../cocos/render-scene/scene/neural-box-sh';
+import { makeNeuralBoxSamples } from '../../cocos/gi/light-probe/receivers/shape';
 import { NeuralSurfacePreparation, NeuralSurfaceProbeSamples, NeuralSurfaceRefresh } from '../../cocos/render-scene/scene/neural-surface-sh';
 import { UBONeuralSurfaceSH, UBOSHEnum } from '../../cocos/rendering/define';
 

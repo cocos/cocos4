@@ -23,7 +23,7 @@
 */
 
 // Copyright (c) 2017-2020 Xiamen Yaji Software Co., Ltd.
-import { EDITOR, USE_RUNTIME_PROBES } from 'internal:constants';
+import { EDITOR, JSB, USE_RUNTIME_PROBES, USE_POINT_LIGHT_SHADOW } from 'internal:constants';
 import { builtinResMgr } from '../../asset/asset-manager/builtin-res-mgr';
 import { Material } from '../../asset/assets/material';
 import { RenderingSubMesh } from '../../asset/assets/rendering-sub-mesh';
@@ -34,10 +34,10 @@ import { Texture2D } from '../../asset/assets/texture-2d';
 import { SubModel } from './submodel';
 import { IMacroPatch } from '../core/pass';
 import { approx, Mat4, Vec3, Vec4, geometry, cclegacy, EPSILON, v3, v4 } from '../../core';
-import { Attribute, DescriptorSet, Device, Buffer, BufferInfo,
+import { API, Attribute, DescriptorSet, Device, Buffer, BufferInfo,
     BufferUsageBit, MemoryUsageBit, Filter, Address, SamplerInfo, deviceManager, Texture } from '../../gfx';
 import {
-    UBOLocal,
+    UBOLocal, UBONeuralPointShadow,
     UBOLocalEnum, UBOSH, UBOSHEnum, UBOWorldBound, UNIFORM_LIGHTMAP_TEXTURE_BINDING, UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING,
     UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING, UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING,
     UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING,
@@ -50,6 +50,7 @@ import { ProbeType, ReflectionProbe } from './reflection-probe';
 import { ReflectionProbeType } from '../../3d/reflection-probe/reflection-probe-enum';
 import type { LightProbesData } from '../../gi/light-probe/light-probe';
 import type { SH } from '../../gi/light-probe/sh';
+import { findPointShadow, watchPointShadow } from '../../rendering/shadow/point/receiver';
 import { RuntimeProbeReceiver } from './runtime-probe-receiver';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
 
@@ -74,6 +75,9 @@ const highpLightMapPatches: IMacroPatch[] = [
 const lightProbePatches: IMacroPatch[] = [
     { name: 'CC_USE_LIGHT_PROBE', value: true },
 ];
+const pointShadowPatches: IMacroPatch[] = USE_POINT_LIGHT_SHADOW && !JSB ? [{ name: 'CC_USE_NEURAL_POINT_SHADOW', value: true }] : [];
+const probeSpotPatches: IMacroPatch[] = USE_RUNTIME_PROBES && !JSB ? [{ name: 'CC_USE_PROBE_SPOT_LIGHTING', value: true }] : [];
+
 const CC_USE_REFLECTION_PROBE = 'CC_USE_REFLECTION_PROBE';
 const CC_DISABLE_DIRECTIONAL_LIGHT = 'CC_DISABLE_DIRECTIONAL_LIGHT';
 export enum ModelType {
@@ -189,6 +193,9 @@ export class Model {
     }
 
     set useLightProbe (val) {
+        if (!val && this._useLightProbe && this._lastLightProbesData && !(USE_RUNTIME_PROBES && this._runtimeProbes?.active)) {
+            this.clearSHUBOs();
+        }
         this._useLightProbe = val;
         this.onMacroPatchesStateChanged();
     }
@@ -509,6 +516,9 @@ export class Model {
     private _useLightProbe = false;
     private declare _lastLightProbesData?: LightProbesData;
     private declare _lastLightProbeRevision?: number;
+    private declare _pointShadowBuffer?: Buffer;
+    private declare _detachPointShadow?: (skipRefresh?: boolean) => void;
+    private declare _useProbeSpotLighting?: boolean;
     private declare _runtimeProbes?: RuntimeProbeReceiver;
 
     /** @engineInternal Whether all sub-models support runtime probe materials. */
@@ -636,7 +646,9 @@ export class Model {
      * @zh 销毁模型
      */
     public destroy (): void {
+        if (USE_POINT_LIGHT_SHADOW && !JSB) this._detachPointShadow?.(true);
         if (USE_RUNTIME_PROBES) {
+            this._useProbeSpotLighting = false;
             this._runtimeProbes?.destroy();
             this._runtimeProbes = undefined;
             this.allowNeuralProbe = false;
@@ -824,6 +836,7 @@ export class Model {
      * @zh 清除模型的球谐 ubo
      */
     public clearSHUBOs (): void {
+        this._tetrahedronIndex = -1;
         this._lastLightProbesData = undefined;
         if (USE_RUNTIME_PROBES) this._runtimeProbes?.clear();
         if (!this._localSHData) {
@@ -847,6 +860,32 @@ export class Model {
      * @zh 更新模型的球谐 ubo
      */
     public updateSHUBOs (): void {
+        if (!JSB && (USE_POINT_LIGHT_SHADOW || USE_RUNTIME_PROBES)) {
+            const scene = this.node?.scene;
+            // Direct attenuation belongs to the light. The per-light UBO flag decides
+            // whether the calibrated falloff applies, even for lightmapped receivers.
+            const spot = USE_RUNTIME_PROBES && !!scene?.globals.lightProbeInfo.hasRuntimeProbeVolumes;
+            const shadow = USE_POINT_LIGHT_SHADOW && scene && this._receiveShadow && !this.isDynamicBatching && this._worldBounds
+                && (this._device?.gfxAPI === API.WEBGL2 || this._device?.gfxAPI === API.WEBGPU)
+                ? findPointShadow(scene, this._worldBounds.center) : undefined;
+            const depth = shadow?.getBuffer(this._device);
+            const spotChanged = spot !== !!this._useProbeSpotLighting;
+            if (spotChanged) this._useProbeSpotLighting = spot;
+            if (USE_POINT_LIGHT_SHADOW && depth !== this._pointShadowBuffer) {
+                this._detachPointShadow?.(!!depth);
+                if (shadow && depth) {
+                    this._pointShadowBuffer = depth;
+                    this._detachPointShadow = watchPointShadow(this, shadow, depth, () => {
+                        this._detachPointShadow = undefined;
+                        this._pointShadowBuffer = undefined;
+                    });
+                    this.onMacroPatchesStateChanged();
+                    for (let i = 0; i < this._subModels.length; ++i) this._updateLocalSHDescriptors(i, this._subModels[i].descriptorSet);
+                }
+            } else if (spotChanged) {
+                this.onMacroPatchesStateChanged();
+            }
+        }
         let leftRuntimeField = false;
         if (USE_RUNTIME_PROBES) {
             // Do not allocate surface sampling state for baked probes or ordinary 2D models.
@@ -1249,6 +1288,10 @@ export class Model {
             patches = patches ? patches.concat(lightProbePatches) : lightProbePatches;
         }
         if (USE_RUNTIME_PROBES && this._runtimeProbes) patches = this._runtimeProbes.getPatches(patches);
+        if (USE_RUNTIME_PROBES && !JSB && this._useProbeSpotLighting) patches = patches ? patches.concat(probeSpotPatches) : probeSpotPatches;
+        if (USE_POINT_LIGHT_SHADOW && !JSB && this._pointShadowBuffer) {
+            patches = patches ? patches.concat(pointShadowPatches) : pointShadowPatches;
+        }
         const reflectionProbePatches: IMacroPatch[] = [
             { name: CC_USE_REFLECTION_PROBE, value: this._reflectionProbeType },
         ];
@@ -1347,6 +1390,11 @@ export class Model {
     protected _updateLocalSHDescriptors (subModelIndex: number, descriptorSet: DescriptorSet): void {
         if (this._localSHBuffer) descriptorSet.bindBuffer(UBOSHEnum.BINDING, this._localSHBuffer);
         if (USE_RUNTIME_PROBES) this._runtimeProbes?.bind(descriptorSet);
+        if (USE_POINT_LIGHT_SHADOW && !JSB && this._pointShadowBuffer
+            && descriptorSet.layout.bindings.some(({ binding }) => binding === UBONeuralPointShadow.BINDING)) {
+            descriptorSet.bindBuffer(UBONeuralPointShadow.BINDING, this._pointShadowBuffer);
+            descriptorSet.update();
+        }
     }
 
     protected _updateWorldBoundDescriptors (subModelIndex: number, descriptorSet: DescriptorSet): void {
