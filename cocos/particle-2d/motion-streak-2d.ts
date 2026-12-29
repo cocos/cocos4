@@ -31,6 +31,7 @@ import type { IBatcher } from '../2d/renderer/i-batcher';
 import { Vec2 } from '../core';
 import type { RenderData } from '../2d/renderer/render-data';
 import { RenderEntityFillColorType } from '../2d/renderer/render-entity';
+import { IAssembler } from '../2d/renderer/base';
 
 export class Point {
     public point = new Vec2();
@@ -186,8 +187,12 @@ export class MotionStreak extends UIRenderer {
         this.reset();
     }
 
+    getAssembler (): IAssembler {
+        return MotionStreak.Assembler.getAssembler(this);
+    }
+
     protected _flushAssembler (): void {
-        const assembler = MotionStreak.Assembler.getAssembler(this);
+        const assembler = this.getAssembler();
 
         if (this._assembler !== assembler) {
             this._assembler = assembler;
