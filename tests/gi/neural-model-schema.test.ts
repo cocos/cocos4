@@ -1,4 +1,3 @@
-import { webcrypto } from 'node:crypto';
 import { TextEncoder } from 'node:util';
 import { probeModelWeightCount } from '../../cocos/gi/light-probe/neural/model-layout';
 import { layouts, localStride, localTransportFormat, probeStride } from '../../cocos/gi/light-probe/neural/model-schema';
@@ -29,7 +28,7 @@ test('Creator and playback accept the same dense and local probe dimensions befo
     }
 });
 
-test('moving recipe and schema ownership preserves source keys of existing trained assets', async () => {
+test('scene input v1 preserves existing model and cache keys in one hash pass', async () => {
     globalThis.TextEncoder ??= TextEncoder;
     const scene: ProbeSceneSnapshot = {
         positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
@@ -38,7 +37,16 @@ test('moving recipe and schema ownership preserves source keys of existing train
         lightDomain: { min: [-1, -1, -1], max: [1, 1, 1] },
     };
     const placement = { ...scene.lightDomain, count: 8 };
-    const keys = await sceneModelKeys(scene, placement, kinds, webcrypto.subtle as SubtleCrypto);
+    const subtle: SubtleCrypto = require('node:crypto').webcrypto.subtle;
+    const digest = jest.spyOn(subtle, 'digest');
+    let keys: Map<ProbeLightKind, string>;
+    try {
+        keys = await sceneModelKeys(scene, placement, kinds, subtle);
+        // Hash each geometry input once and each light recipe once, including for legacy assets.
+        expect(digest).toHaveBeenCalledTimes(3 + kinds.length);
+    } finally {
+        digest.mockRestore();
+    }
     // Captured with the original cache.ts defaults before splitting the modules.
     expect(Array.from(keys)).toEqual([
         ['omni', '1dcc6447d19c1fe85f4c210e297d3b0aaef707653d120b04b8c663b55a4008f1'],
