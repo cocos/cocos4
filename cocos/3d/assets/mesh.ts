@@ -816,8 +816,8 @@ export class Mesh extends Asset {
                 for (let i = 0; i < struct.vertexBundles.length; i++) {
                     const vtxBdl = struct.vertexBundles[i];
                     for (let j = 0; j < vtxBdl.attributes.length; j++) {
-                        if (vtxBdl.attributes[j].name === (AttributeName.ATTR_POSITION as string)
-                            || vtxBdl.attributes[j].name === (AttributeName.ATTR_NORMAL as string)) {
+                        if (vtxBdl.attributes[j].name === AttributeName.ATTR_POSITION
+                            || vtxBdl.attributes[j].name === AttributeName.ATTR_NORMAL) {
                             const { format } = vtxBdl.attributes[j];
 
                             const inputView = new DataView(
@@ -917,8 +917,8 @@ export class Mesh extends Asset {
                     for (let v = 0; v < dstBundle.view.count; ++v) {
                         dstAttrView = dstVBView.subarray(dstVBOffset, dstVBOffset + attrSize);
                         vbView.set(dstAttrView, srcVBOffset);
-                        if ((attr.name === (AttributeName.ATTR_POSITION as string)
-                            || attr.name === (AttributeName.ATTR_NORMAL as string)) && worldMatrix) {
+                        if ((attr.name === AttributeName.ATTR_POSITION
+                            || attr.name === AttributeName.ATTR_NORMAL) && worldMatrix) {
                             const f32_temp = new Float32Array(vbView.buffer, srcVBOffset, 3);
                             vec3_temp.set(f32_temp[0], f32_temp[1], f32_temp[2]);
                             switch (attr.name) {
@@ -1325,7 +1325,7 @@ export class Mesh extends Asset {
         for (let i = 0; i < vertexBundelIndices.length; i++) {
             const vertexBundleIndex = vertexBundelIndices[i];
             const vertexBundle = this._struct.vertexBundles[vertexBundleIndex];
-            const iAttribute = vertexBundle.attributes.findIndex((a) => a.name === (attributeName as string));
+            const iAttribute = vertexBundle.attributes.findIndex((a) => a.name === attributeName);
             if (iAttribute < 0) {
                 continue;
             }

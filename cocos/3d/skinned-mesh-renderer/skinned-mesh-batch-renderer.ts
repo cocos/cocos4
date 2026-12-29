@@ -361,7 +361,7 @@ export class SkinnedMeshBatchRenderer extends SkinnedMeshRenderer {
                 posFormat = Format.UNKNOWN;
                 for (let a = 0; a < bundle.attributes.length; a++) {
                     const attr = bundle.attributes[a];
-                    if (attr.name === AttributeName.ATTR_POSITION as string) {
+                    if (attr.name === AttributeName.ATTR_POSITION) {
                         posFormat = attr.format;
                         break;
                     }
@@ -380,7 +380,7 @@ export class SkinnedMeshBatchRenderer extends SkinnedMeshRenderer {
                 normalFormat = Format.UNKNOWN;
                 for (let a = 0; a < bundle.attributes.length; a++) {
                     const attr = bundle.attributes[a];
-                    if (attr.name === AttributeName.ATTR_NORMAL as string) {
+                    if (attr.name === AttributeName.ATTR_NORMAL) {
                         normalFormat = attr.format;
                         break;
                     }
@@ -399,7 +399,7 @@ export class SkinnedMeshBatchRenderer extends SkinnedMeshRenderer {
                 tangentFormat = Format.UNKNOWN;
                 for (let a = 0; a < bundle.attributes.length; a++) {
                     const attr = bundle.attributes[a];
-                    if (attr.name === (AttributeName.ATTR_TANGENT) as string) {
+                    if (attr.name === AttributeName.ATTR_TANGENT) {
                         tangentFormat = attr.format;
                         break;
                     }
@@ -419,7 +419,7 @@ export class SkinnedMeshBatchRenderer extends SkinnedMeshRenderer {
                 uvFormat = Format.UNKNOWN;
                 for (let a = 0; a < bundle.attributes.length; a++) {
                     const attr = bundle.attributes[a];
-                    if (attr.name === AttributeName.ATTR_BATCH_UV as string) {
+                    if (attr.name === AttributeName.ATTR_BATCH_UV) {
                         uvFormat = attr.format;
                         break;
                     }
@@ -439,7 +439,7 @@ export class SkinnedMeshBatchRenderer extends SkinnedMeshRenderer {
                 jointFormat = Format.UNKNOWN;
                 for (let a = 0; a < bundle.attributes.length; a++) {
                     const attr = bundle.attributes[a];
-                    if (attr.name === AttributeName.ATTR_JOINTS as string) {
+                    if (attr.name === AttributeName.ATTR_JOINTS) {
                         jointFormat = attr.format;
                         break;
                     }
@@ -527,7 +527,7 @@ export class SkinnedMeshBatchRenderer extends SkinnedMeshRenderer {
                 uvFormat = Format.UNKNOWN;
                 for (let a = 0; a < bundle.attributes.length; a++) {
                     const attr = bundle.attributes[a];
-                    if (attr.name === AttributeName.ATTR_TEX_COORD as string) {
+                    if (attr.name === AttributeName.ATTR_TEX_COORD) {
                         uvFormat = attr.format;
                         break;
                     }
