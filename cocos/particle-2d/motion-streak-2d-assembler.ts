@@ -43,6 +43,8 @@ function normal(out: Vec2, dir: Vec2): Vec2 {
 class MotionStreakAssembler implements IAssembler {
     createData(comp: MotionStreak): RenderData {
         const renderData = comp.requestRenderData();
+        // 在首次设置 dataLength 前声明世界坐标，避免创建本地坐标缓冲区。
+        if (JSB) renderData.renderDrawInfo?.setVertexPositionInWorld(true);
         renderData.dataLength = 4;
         renderData.resize(16, (16 - 2) * 3);
         if (JSB && renderData.chunk) this.initIndices(renderData);
@@ -153,13 +155,14 @@ class MotionStreakAssembler implements IAssembler {
         const indexCount = vertexCount <= 2 ? 0 : (vertexCount - 2) * 3;
         const oldChunk = renderData.chunk;
         renderData.resize(vertexCount, indexCount);
+        // 更换缓冲块时 resize 已经更新哈希。
+        if (renderData.hashDirty) renderData.updateHash();
         if (JSB && renderData.chunk && renderData.chunk !== oldChunk) this.initIndices(renderData);
 
         if (JSB && comp.texture && renderData.chunk) {
             //  Fill all dataList to vData
             this.updateWorldVertexAllData(comp);
 
-            renderData.updateRenderData(comp, comp.texture);
             comp._markForUpdateRenderData();
         }
     }
@@ -205,7 +208,7 @@ class MotionStreakAssembler implements IAssembler {
     }
 
     private updateRenderDataCache(comp: MotionStreak, renderData: RenderData): void {
-        if (renderData.passDirty) {
+        if (renderData.passDirty || (renderData.textureDirty && comp.texture)) {
             renderData.updatePass(comp);
         }
         if (renderData.nodeDirty) {
@@ -213,10 +216,6 @@ class MotionStreakAssembler implements IAssembler {
         }
         if (renderData.textureDirty && comp.texture) {
             renderData.updateTexture(comp.texture);
-            renderData.material = comp.getRenderMaterial(0);
-        }
-        if (renderData.hashDirty) {
-            renderData.updateHash();
         }
     }
 
