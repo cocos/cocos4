@@ -205,8 +205,9 @@ export class TTFUtils {
     }
 
     _resetDynamicAtlas (comp: Label): void {
-        if (comp.cacheMode !== CacheMode.BITMAP) return;
-        const frame = comp.ttfSpriteFrame!;
+        // 文字上传会按画布尺寸重建纹理，即使缓存已关闭，也必须先还原已合图的文字帧。
+        const frame = comp.ttfSpriteFrame;
+        if (!frame?.original) return;
         dynamicAtlasManager.deleteAtlasSpriteFrame(frame);
         frame._resetDynamicAtlasFrame();
     }

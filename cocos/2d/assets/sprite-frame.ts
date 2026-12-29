@@ -940,7 +940,7 @@ export class SpriteFrame extends Asset {
     }
 
     public destroy (): boolean {
-        if (this._packable && dynamicAtlasManager) {
+        if (this._original && dynamicAtlasManager) {
             dynamicAtlasManager.deleteAtlasSpriteFrame(this);
         }
         return super.destroy();
@@ -1354,15 +1354,6 @@ export class SpriteFrame extends Asset {
         sp._texture = self._texture;
         sp._isFlipUVX = self._isFlipUVX;
         sp._isFlipUVY = self._isFlipUVY;
-        if (self._original) {
-            sp._original = {
-                _texture: self._original._texture,
-                _x: self._original._x,
-                _y: self._original._y,
-            };
-        } else {
-            sp._original = null;
-        }
         sp._packable = self._packable;
         sp._pixelsToUnit = self._pixelsToUnit;
         sp._pivot.set(self._pivot);
@@ -1371,6 +1362,14 @@ export class SpriteFrame extends Asset {
         sp._customOutLine.splice(0, sp._customOutLine.length, ...self._customOutLine);
         sp._minPos = self._minPos;
         sp._maxPos = self._maxPos;
+        if (self._original) {
+            // 克隆帧也要登记对图集区域的引用，避免原帧销毁后该区域被覆盖。
+            sp._texture = self._original._texture;
+            sp._rect.x = self._original._x;
+            sp._rect.y = self._original._y;
+            dynamicAtlasManager.packToDynamicAtlas(null, sp);
+            if (!sp._original) sp._calculateUV();
+        }
         if (self._mesh) {
             // Creates a new mesh, and 'this' creates the mesh in the same way. So we can make a copy like this.
             // It must be placed last because the mesh will depend on some of its members when it is created.
