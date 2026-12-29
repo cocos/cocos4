@@ -8,10 +8,14 @@ import type { WebGL2Device } from '../../cocos/gfx/webgl2/webgl2-device';
 import type { IWebGL2GPUBuffer } from '../../cocos/gfx/webgl2/webgl2-gpu-objects';
 
 describe.each(['WebGL 1', 'WebGL 2'])('%s 缓冲区上传', (backend) => {
-    function upload(target: number, source: ArrayBuffer | ArrayBufferView, size: number): ArrayBuffer | ArrayBufferView {
+    function upload (target: number, source: ArrayBuffer | ArrayBufferView, size: number): ArrayBuffer | ArrayBufferView {
         const gl = { bindBuffer: jest.fn(), bufferSubData: jest.fn<void, [number, number, ArrayBuffer | ArrayBufferView]>() };
+        const stateCache = {};
         const device = {
-            gl, stateCache: {}, getStateCache: (): any => { }, extensions: { useVAO: false }
+            gl,
+            stateCache,
+            getStateCache: () => stateCache,
+            extensions: { useVAO: false },
         };
         const gpuBuffer = {
             glTarget: target,
