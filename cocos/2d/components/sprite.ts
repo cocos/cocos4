@@ -36,6 +36,7 @@ import { TextureBase } from '../../asset/assets/texture-base';
 import { Material, RenderTexture } from '../../asset/assets';
 import { NodeEventType } from '../../scene-graph/node-event';
 import type { RenderData } from '../renderer/render-data';
+import { IAssembler } from '../renderer/base';
 
 /**
  * @en
@@ -594,9 +595,13 @@ export class Sprite extends UIRenderer {
         return true;
     }
 
+    getAssembler (): IAssembler {
+        return  Sprite.Assembler.getAssembler(this);
+    }
+
     protected _flushAssembler (): void {
         const self = this;
-        const assembler = Sprite.Assembler.getAssembler(self);
+        const assembler = this.getAssembler();
 
         if (self._assembler !== assembler) {
             self.destroyRenderData();
