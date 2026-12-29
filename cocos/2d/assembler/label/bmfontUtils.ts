@@ -132,21 +132,24 @@ export class BmfontUtils {
                 comp.string,
                 this.generateVertexData,
             );
-            let isResized = false;
-            if (renderData.dataLength !== outputRenderData.quadCount) {
-                this.resetRenderData(comp);
-                renderData.dataLength = outputRenderData.quadCount;
-                renderData.resize(renderData.dataLength, renderData.dataLength / 2 * 3);
-                isResized = true;
+            const vertexCount = outputRenderData.quadCount;
+            const isResized = renderData.dataLength !== vertexCount;
+            if (isResized) {
+                // 已有顶点在排版时原地更新。先补齐新增引用，避免 dataLength 创建临时顶点。
+                const data = renderData.data;
+                for (let i = data.length; i < vertexCount; i++) {
+                    data.push(outputRenderData.vertexBuffer[i]);
+                }
+                // 缩短时只截断渲染用的数组，扩容时也需通过此设置同步原生缓冲区。
+                renderData.dataLength = vertexCount;
+                const indexCount = vertexCount / 4 * 6;
+                renderData.resize(vertexCount, indexCount);
+                // 原生索引随区块创建，Web 在 fillBuffers 中按提交顺序写入索引。
+                if (JSB && indexCount > 0) {
+                    this.createQuadIndices(indexCount);
+                    renderData.chunk.setIndexBuffer(QUAD_INDICES!);
+                }
             }
-            const datalist = renderData.data;
-            for (let i = 0, l = outputRenderData.quadCount; i < l; i++) {
-                datalist[i] = outputRenderData.vertexBuffer[i];
-            }
-
-            const indexCount = renderData.indexCount;
-            this.createQuadIndices(indexCount);
-            renderData.chunk.setIndexBuffer(QUAD_INDICES!);
 
             _comp.actualFontSize = style.actualFontSize;
             _uiTrans.setContentSize(outputLayoutData.nodeContentSize);
@@ -209,13 +212,6 @@ export class BmfontUtils {
                 colorOffset += stride;
             }
         }
-    }
-
-    protected resetRenderData (comp: Label): void {
-        const renderData = comp.renderData;
-        if (!renderData) return;
-        renderData.dataLength = 0;
-        renderData.resize(0, 0);
     }
 
     // callBack function

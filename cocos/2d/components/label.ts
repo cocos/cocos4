@@ -42,6 +42,7 @@ import { TextOutputLayoutData, TextOutputRenderData } from '../assembler/label/t
 import type { RenderData } from '../renderer/render-data';
 import type { LetterFont } from '../assembler/label/letter-font';
 import type { TTF } from '../assembler/label/ttf';
+import { IAssembler } from '../renderer/base';
 
 const tempColor = Color.WHITE.clone();
 /**
@@ -1012,8 +1013,12 @@ export class Label extends UIRenderer {
         return true;
     }
 
+    getAssembler (): IAssembler {
+        return  Label.Assembler.getAssembler(this);
+    }
+
     protected _flushAssembler (): void {
-        const assembler = Label.Assembler.getAssembler(this);
+        const assembler = this.getAssembler();
 
         if (this._assembler !== assembler) {
             this.destroyRenderData();

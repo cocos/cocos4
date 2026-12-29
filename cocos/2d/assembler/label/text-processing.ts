@@ -676,29 +676,25 @@ export class TextProcessing {
         callback: AnyFunction,
     ): void {
         if (!isBmFont) {
-            this.updateQuatCount(outputRenderData); // update vbBuffer count
+            this.ensureVertexCapacity(outputRenderData);
             callback(style, outputLayoutData, outputRenderData);
         } else {
             this._updateQuads(style, layout, outputLayoutData, outputRenderData, inputString, callback);
         }
     }
 
-    private updateQuatCount (outputRenderData: TextOutputRenderData): void {
-        const data: IRenderData[] = outputRenderData.vertexBuffer;
+    private ensureVertexCapacity (outputRenderData: TextOutputRenderData): void {
+        const data = outputRenderData.vertexBuffer;
         const count = outputRenderData.quadCount;
-        if (data.length !== count) {
-            for (let i = data.length; i < count; i++) {
-                data.push({
-                    x: 0,
-                    y: 0,
-                    z: 0,
-                    u: 0,
-                    v: 0,
-                    color: Color.WHITE.clone(),
-                });
-            }
-
-            data.length = count;
+        for (let i = data.length; i < count; i++) {
+            data.push({
+                x: 0,
+                y: 0,
+                z: 0,
+                u: 0,
+                v: 0,
+                color: Color.WHITE.clone(),
+            });
         }
     }
 
@@ -1240,8 +1236,10 @@ export class TextProcessing {
                 const isRotated = this._determineRect(style);
                 const letterPositionX = letterInfo.x + layout.linesOffsetX[letterInfo.line];
                 const offset = outputRenderData.quadCount;
-                outputRenderData.quadCount += 4; // Hard Code
-                this.updateQuatCount(outputRenderData);
+                outputRenderData.quadCount += 4;
+                if (outputRenderData.quadCount > outputRenderData.vertexBuffer.length) {
+                    this.ensureVertexCapacity(outputRenderData);
+                }
                 callback(style, outputLayoutData, outputRenderData, offset, texture, tmpRect, isRotated, letterPositionX - appX, py - appY);
             }
         }
