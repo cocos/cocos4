@@ -42,6 +42,7 @@ import { RenderEntity, RenderEntityType } from '../renderer/render-entity';
 import type { GraphicsAssembler } from '../assembler/graphics/webgl/graphics-assembler';
 import type { MeshRenderData } from '../renderer/render-data';
 import type { InputAssembler } from '../../gfx';
+import { IAssembler } from '../renderer/base';
 
 const attributes = vfmtPosColor.concat([
     new Attribute('a_dist', Format.R32F),
