@@ -53,6 +53,7 @@ public:
     static framegraph::StringHandle fgStrHandleForwardPass;
 
 private:
+    float getCameraShadingScale(const scene::Camera *camera) const override;
     bool activeRenderer(gfx::Swapchain *swapchain);
     void updateUBO(scene::Camera *);
 

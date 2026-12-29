@@ -109,8 +109,9 @@ void PipelineUBO::updateCameraUBOView(const RenderPipeline *pipeline, float *out
     auto *fog = sceneData->getFog();
     const auto isHDR = sceneData->isHDR();
 
-    output[UBOCamera::SCREEN_SCALE_OFFSET + 0] = sceneData->getShadingScale();
-    output[UBOCamera::SCREEN_SCALE_OFFSET + 1] = sceneData->getShadingScale();
+    const float shadingScale = pipeline->getCameraShadingScale(camera);
+    output[UBOCamera::SCREEN_SCALE_OFFSET + 0] = shadingScale;
+    output[UBOCamera::SCREEN_SCALE_OFFSET + 1] = shadingScale;
     output[UBOCamera::SCREEN_SCALE_OFFSET + 2] = 1.0F / output[UBOCamera::SCREEN_SCALE_OFFSET];
     output[UBOCamera::SCREEN_SCALE_OFFSET + 3] = 1.0F / output[UBOCamera::SCREEN_SCALE_OFFSET + 1];
 
@@ -204,10 +205,10 @@ void PipelineUBO::updateCameraUBOView(const RenderPipeline *pipeline, float *out
     output[UBOCamera::GLOBAL_NEAR_FAR_OFFSET + 1] = static_cast<float>(camera->getFarClip());
     output[UBOCamera::GLOBAL_NEAR_FAR_OFFSET + 2] = static_cast<float>(camera->getClipSpaceMinz());
 
-    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 0] = sceneData->getShadingScale() * static_cast<float>(camera->getWindow()->getWidth()) * camera->getViewport().x;
-    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 1] = sceneData->getShadingScale() * static_cast<float>(camera->getWindow()->getHeight()) * camera->getViewport().y;
-    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 2] = sceneData->getShadingScale() * static_cast<float>(camera->getWindow()->getWidth()) * camera->getViewport().z;
-    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 3] = sceneData->getShadingScale() * static_cast<float>(camera->getWindow()->getHeight()) * camera->getViewport().w;
+    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 0] = shadingScale * static_cast<float>(camera->getWindow()->getWidth()) * camera->getViewport().x;
+    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 1] = shadingScale * static_cast<float>(camera->getWindow()->getHeight()) * camera->getViewport().y;
+    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 2] = shadingScale * static_cast<float>(camera->getWindow()->getWidth()) * camera->getViewport().z;
+    output[UBOCamera::GLOBAL_VIEW_PORT_OFFSET + 3] = shadingScale * static_cast<float>(camera->getWindow()->getHeight()) * camera->getViewport().w;
 }
 
 void PipelineUBO::updateShadowUBOView(const RenderPipeline *pipeline, ccstd::array<float, UBOShadow::COUNT> *shadowBufferView,

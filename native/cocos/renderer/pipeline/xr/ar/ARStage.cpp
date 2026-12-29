@@ -83,9 +83,7 @@ void ARStage::render(scene::Camera *camera) {
         framegraph::TextureHandle outputTex;
         framegraph::TextureHandle depth;
     };
-    auto *const sceneData = _pipeline->getPipelineSceneData();
-
-    float shadingScale{sceneData->getShadingScale()};
+    const float shadingScale = _pipeline->getCameraShadingScale(camera);
 
     auto arSetup = [&](framegraph::PassNodeBuilder &builder, RenderData &data) {
         gfx::TextureInfo colorTexInfo = {

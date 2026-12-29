@@ -35,6 +35,11 @@
 #include "profiler/Profiler.h"
 #include "scene/Camera.h"
 #include "scene/RenderScene.h"
+#include "scene/RenderWindow.h"
+#if CC_USE_AR_MODULE
+    #include "ar/ARModule.h"
+    #include "core/scene-graph/Node.h"
+#endif
 
 namespace cc {
 namespace pipeline {
@@ -92,6 +97,31 @@ bool ForwardPipeline::activate(gfx::Swapchain *swapchain) {
     }
 
     return true;
+}
+
+float ForwardPipeline::getCameraShadingScale(const scene::Camera *camera) const {
+    const float scale = getShadingScale();
+    if (!(scale > 0.F && scale < 1.F)) return scale;
+
+    // FrameGraph presents by blitting the entire window. Never replace pixels from
+    // neighboring viewports or earlier cameras that an overlay needs to preserve.
+    auto *const window = camera->getWindow();
+    const auto &vp = camera->getViewport();
+    const auto clear = static_cast<gfx::ClearFlagBit>(camera->getClearFlag());
+    const auto colorMask = gfx::ClearFlagBit::COLOR | static_cast<gfx::ClearFlagBit>(skyboxFlag);
+    if (!window->getSwapchain() || vp.x != 0.F || vp.y != 0.F || vp.z != 1.F || vp.w != 1.F ||
+        !(camera->getVisibility() & static_cast<uint32_t>(LayerList::DEFAULT)) ||
+        (clear & colorMask) == gfx::ClearFlagBit::NONE || !hasAllFlags(clear, gfx::ClearFlagBit::DEPTH_STENCIL) ||
+        static_cast<float>(window->getWidth()) * scale < 1.F || static_cast<float>(window->getHeight()) * scale < 1.F) {
+        return 1.F;
+    }
+#if CC_USE_AR_MODULE
+    auto *const arModule = cc::ar::ARModule::get();
+    if (arModule && arModule->getAPIState() >= 0 && camera->getNode() && arModule->getCameraId() == camera->getNode()->getUuid()) {
+        return 1.F;
+    }
+#endif
+    return scale;
 }
 
 void ForwardPipeline::render(const ccstd::vector<scene::Camera *> &cameras) {
