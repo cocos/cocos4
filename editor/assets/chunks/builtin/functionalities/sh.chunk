@@ -1,3 +1,4 @@
+#include <builtin/functionalities/probe-pass>
 #pragma define-meta CC_USE_LIGHT_PROBE default(false)
 #pragma define-meta CC_USE_NEURAL_SURFACE_SH default(false)
 #pragma define-meta CC_USE_SHARED_NEURAL_SURFACE_SH default(false)
@@ -9,6 +10,7 @@
     #include <builtin/functionalities/neural-surface-sh>
 #endif
 
+#if USE_INSTANCING || !CC_PROBE_SURFACE_ONLY || !CC_USE_NEURAL_SURFACE_SH
 vec3 SHEvaluate(vec3 normal)
 {
     vec3 result;
@@ -47,6 +49,7 @@ vec3 SHEvaluate(vec3 normal)
 
   return result;
 }
+#endif
 
 #if CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
 highp vec3 SHReconstructSurfaceDiffuse(vec3 normal, highp vec4 lr, highp vec4 lg, highp vec4 lb,

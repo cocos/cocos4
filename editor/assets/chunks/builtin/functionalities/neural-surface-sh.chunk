@@ -377,9 +377,13 @@ highp vec4 SHNeuralSurfaceBand(CCNeuralSurfaceCell cell, int index)
 
 highp vec4 SHNeuralSurfacePlanarSample(CCNeuralSurfaceCell cell)
 {
-#if CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
+#if CC_USE_SHARED_NEURAL_SURFACE_SH && !CC_USE_SHARED_NEURAL_LOCAL_BLEND
+    // A shared receiver without a local or coarse solution never uploads planar diffuse.
+    return vec4(0.0);
+#else
+  #if CC_USE_OPTIMIZED_NEURAL_SURFACE_SH
     if (cc_neural_surface_info.z > 0.0) return vec4(0.0);
-#endif
+  #endif
     // The local values already include geometric visibility. Interpolate through
     // the in-plane blocker weights without applying the distant probe masks again.
     ivec4 sites = cell.offsets / 7;
@@ -391,6 +395,7 @@ highp vec4 SHNeuralSurfacePlanarSample(CCNeuralSurfaceCell cell)
     // as the probe bands, so a disappearing donor cannot relight the entire cell.
     diffuse.a /= max(dot(cell.weights, vec4(1.0)), 1e-5);
     return diffuse;
+#endif
 }
 
 #if CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH

@@ -16,12 +16,14 @@ vec3 SHNeuralProbeRadianceFromBands(vec3 direction, float roughness, vec4 linear
     return max(vec3(0.0), constantPart + firstBand * bandWeight.x + secondBand * bandWeight.y);
 }
 
+#if !CC_PROBE_SURFACE_ONLY || !CC_USE_NEURAL_SURFACE_SH
 vec3 SHNeuralProbeRadiance(vec3 direction, float roughness)
 {
     if (cc_sh_quadratic_a.w < 0.5) return vec3(0.0);
     return SHNeuralProbeRadianceFromBands(direction, roughness, cc_sh_linear_const_r, cc_sh_linear_const_g, cc_sh_linear_const_b,
         cc_sh_quadratic_r, cc_sh_quadratic_g, cc_sh_quadratic_b, cc_sh_quadratic_a.rgb);
 }
+#endif
 
 #if CC_USE_NEURAL_SURFACE_SH && (CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH)
 vec3 SHNeuralSurfaceRadiance(vec3 direction, float roughness, float geometricContactAO, CCNeuralSurfaceBands bands, highp vec4 local)

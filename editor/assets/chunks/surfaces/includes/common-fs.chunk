@@ -9,6 +9,7 @@
 
 #define CC_USE_SURFACE_SHADER 1
 
+#include <builtin/functionalities/probe-pass>
 // Surface
 #include <shading-entries/data-structures/fs-input>
 
@@ -21,9 +22,11 @@
   #endif
 #endif
 
-#if CC_USE_LIGHT_PROBE
+#if CC_USE_LIGHT_PROBE && !CC_PROBE_DIRECT_ONLY
   #if !USE_INSTANCING
-    #include <builtin/uniforms/cc-sh>
+    #if !CC_PROBE_SURFACE_ONLY || !CC_USE_NEURAL_SURFACE_SH
+      #include <builtin/uniforms/cc-sh>
+    #endif
   #endif
 #endif
 
@@ -59,7 +62,7 @@
 // Functional
 #include <builtin/functionalities/shadow-map>
 #include <builtin/functionalities/fog>
-#if CC_USE_LIGHT_PROBE
+#if CC_USE_LIGHT_PROBE && !CC_PROBE_DIRECT_ONLY
   #include <builtin/functionalities/sh>
 #endif
 #if CC_USE_REFLECTION_PROBE

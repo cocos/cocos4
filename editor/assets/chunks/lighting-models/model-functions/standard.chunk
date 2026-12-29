@@ -50,16 +50,33 @@ void CCSurfacesLightingCalculateDirect(out vec3 lightingDiffuse, out vec3 lighti
 
 void CCSurfacesLightingCalculateEnvironment(out vec3 lightingDiffuse, out vec3 lightingSpecular, in LightingIntermediateData lightingData, float lightIntensity)
 {
-#if !CC_SURFACES_LIGHTING_DISABLE_DIFFUSE
-  lightingDiffuse = CalculateEnvironmentDiffuse(lightingData, lightIntensity);
+#if CC_PROBE_SURFACE_ONLY && CC_USE_LIGHT_PROBE && !CC_PROBE_DIRECT_ONLY && CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING && (CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH) && !CC_SURFACES_LIGHTING_DISABLE_DIFFUSE && !CC_SURFACES_LIGHTING_DISABLE_SPECULAR
+  // Both lobes shade the same point. Evaluate its visibility and SH interpolation once.
+  highp vec3 probeWorldPosition;
+  HIGHP_VALUE_FROM_STRUCT_DEFINED(probeWorldPosition, lightingData.worldPosition);
+  CCNeuralSurfaceCell cell = SHNeuralSurfaceCell(probeWorldPosition);
+  CCNeuralSurfaceBands bands = SHNeuralSurfaceSampleBands(cell);
+  highp vec4 local = SHNeuralSurfacePlanarSample(cell);
+  lightingDiffuse = CCStandardAmbientDiffuse(lightingData, lightIntensity)
+      + SHEvaluateSurface(lightingData.N, 1.0, bands, local);
+  vec3 reflection = normalize(reflect(-lightingData.V, lightingData.N));
+  vec3 radiance = SHNeuralSurfaceRadiance(reflection, lightingData.specularParam, 1.0, bands, local);
+  #if CC_USE_HDR
+    radiance *= cc_exposure.w * cc_exposure.x;
+  #endif
+  lightingSpecular = CCStandardAmbientSpecular(lightingData, lightIntensity) + radiance;
 #else
-  lightingDiffuse = vec3(0.0);
-#endif
+  #if !CC_SURFACES_LIGHTING_DISABLE_DIFFUSE
+    lightingDiffuse = CalculateEnvironmentDiffuse(lightingData, lightIntensity);
+  #else
+    lightingDiffuse = vec3(0.0);
+  #endif
 
-#if !CC_SURFACES_LIGHTING_DISABLE_SPECULAR
-  lightingSpecular = CalculateEnvironmentSpecular(lightingData, lightIntensity);
-#else
-  lightingSpecular = vec3(0.0);
+  #if !CC_SURFACES_LIGHTING_DISABLE_SPECULAR
+    lightingSpecular = CalculateEnvironmentSpecular(lightingData, lightIntensity);
+  #else
+    lightingSpecular = vec3(0.0);
+  #endif
 #endif
 }
 

@@ -29,6 +29,8 @@ const sharedNeuralSurfaceProbePatches: IMacroPatch[] = [
     { name: 'CC_USE_SHARED_NEURAL_SURFACE_SH', value: true },
 ];
 const sharedLocalBlend = 'CC_USE_SHARED_NEURAL_LOCAL_BLEND';
+// All coefficients are consumed synchronously by updateUBOData before the upload.
+const receiverCoefficients: Vec3[] = [];
 // Shader metadata is shared by all instances of a program. Avoid rescanning the
 // same macro list on every hybrid receiver every frame. Reimports get a new list.
 const localBlendSupport = new WeakMap<object, boolean>();
@@ -178,8 +180,16 @@ export class RuntimeProbeReceiver {
         let capable = false;
         for (const pass of subModel.passes) {
             const blocks = pass.shaderInfo?.builtins.locals.blocks;
-            if (!blocks?.some(({ name }) => name === UBONeuralSurfaceSH.NAME)) continue;
-            if (!blocks.some(({ name }) => name === UBONeuralVolumeSH.NAME)) return false;
+            if (!blocks) continue;
+            let surface = false;
+            let volume = false;
+            for (let i = 0; i < blocks.length; ++i) {
+                const name = blocks[i].name;
+                if (name === UBONeuralSurfaceSH.NAME) surface = true;
+                if (name === UBONeuralVolumeSH.NAME) volume = true;
+            }
+            if (!surface) continue;
+            if (!volume) return false;
             if (requiresLocalBlend) {
                 const defines = pass.shaderInfo.defines;
                 if (!defines) return false;
@@ -398,7 +408,7 @@ export class RuntimeProbeReceiver {
                 ? data.getVisibleRuntimeProbeWeights(center, this._model.tetrahedronIndex, weights, useMovableVisibility) : null;
         }
 
-        const coefficients: Vec3[] = [];
+        const coefficients = receiverCoefficients;
         const sampled = useVisibility
             ? data.getVisibleRuntimeSHCoefficients(this._visibleNeuralProbeWeights, coefficients)
             : data.getInterpolationSHCoefficients(this._model.tetrahedronIndex, weights, coefficients);

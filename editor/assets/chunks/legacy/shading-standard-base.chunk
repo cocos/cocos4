@@ -1,6 +1,7 @@
 // Copyright (c) 2017-2020 Xiamen Yaji Software Co., Ltd.
 // reference: 'moving frostbite to pbr' & UE4 BRDF.usf
 
+#include <builtin/functionalities/probe-pass>
 #include <builtin/uniforms/cc-global>
 #include <common/common-define>
 #include <common/color/gamma>
@@ -22,7 +23,7 @@
   #include <builtin/uniforms/cc-reflection-probe>
   #include <builtin/functionalities/probe>
 #endif
-#if CC_USE_LIGHT_PROBE
+#if CC_USE_LIGHT_PROBE && !CC_PROBE_DIRECT_ONLY
 #include <legacy/sh-fs>
 #endif
 
@@ -297,7 +298,7 @@ vec4 CCStandardShadingBase (StandardSurface s, vec4 shadowPos, float geometricCo
   finalColor += env * lightIntensity * specular * ambientOcclusion;
 
 
-#if CC_USE_LIGHT_PROBE
+#if CC_USE_LIGHT_PROBE && !CC_PROBE_DIRECT_ONLY
 #if (CC_USE_SHARED_NEURAL_SURFACE_SH || CC_USE_OPTIMIZED_NEURAL_SURFACE_SH) && CC_USE_NEURAL_SURFACE_SH && !USE_INSTANCING
   CCNeuralSurfaceCell probeCell = SHNeuralSurfaceCell(s.position);
   CCNeuralSurfaceBands probeBands = SHNeuralSurfaceSampleBands(probeCell);
