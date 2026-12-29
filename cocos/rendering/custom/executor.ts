@@ -1671,7 +1671,7 @@ export class Executor {
             const tex = dTex.texture;
             const desc = context.resourceGraph.getDesc(resId);
             // The graph descriptor is updated in place. Compare against the allocated texture.
-            if (!resourceUses.includes(name) || (tex && (tex.width !== desc.width || tex.height !== desc.height
+            if (!resourceUses.includes(name) || (tex && (tex.getTextureHandle() === 0 || tex.width !== desc.width || tex.height !== desc.height
                 || tex.format !== desc.format || tex.samples !== desc.sampleCount))) {
                 deletes.push(name);
             }

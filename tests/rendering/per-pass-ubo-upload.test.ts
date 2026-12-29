@@ -642,6 +642,15 @@ test('release pipeline reuses live managed attachments and rebuilds them after e
         expect(repaired.depthStencilTexture).toBe(depth);
         expect(draw()).toBe(repaired);
 
+        // A lost attachment with the same dimensions cannot be repaired by resize().
+        jest.spyOn(color, 'getTextureHandle').mockReturnValue(0);
+        const replaced = draw();
+        expect(replaced).not.toBe(repaired);
+        expect(replaced.colorTextures[0]).not.toBe(color);
+        expect(replaced.depthStencilTexture).toBe(depth);
+        expect(color.destroy).toHaveBeenCalledTimes(1);
+        expect(draw()).toBe(replaced);
+
         draw(false);
         expect(color.destroy).toHaveBeenCalledTimes(1);
         expect(depth.destroy).toHaveBeenCalledTimes(1);
