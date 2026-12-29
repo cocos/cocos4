@@ -295,9 +295,7 @@ export class Batcher2D implements IBatcher {
             this._opacityDirty = 0;
             this._pOpacity = 1;
 
-            (window as any).walkCount = 0;
             this.walk(screen.node);
-            console.log((window as any).walkCount);
 
             if (USE_SORTING_2D && sorting2DCount > 0) {
                 this._flushRecordedUIRenderers();
@@ -919,9 +917,6 @@ export class Batcher2D implements IBatcher {
             }
             return;
         }
-
-        (window as any).walkCount++;
-
         const children = node.children;
         const uiProps = node._uiProps;
         const render = uiProps.uiComp as UIRenderer | null;
