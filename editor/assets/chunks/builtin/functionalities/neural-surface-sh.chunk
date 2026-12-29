@@ -81,7 +81,7 @@ bool SHSurfaceCrossesBlocker(highp vec2 receiver, highp vec2 samplePoint, highp 
 // Keep the original geometric cut-off so light never crosses a blocked edge.
 struct CCNeuralMaskFilter {
     ivec4 rows;
-    ivec4 words;
+    highp uvec4 highWord;
     highp uvec4 bits;
     highp vec2 fraction;
     highp vec4 wx;
@@ -105,8 +105,11 @@ CCNeuralMaskFilter SHSurfaceMaskFilter(highp vec2 uv)
     ivec4 last = ivec4(resolution - 1);
     ivec4 columns = clamp(ivec4(base.x) + offsets, ivec4(0), last);
     kernel.rows = clamp(ivec4(base.y) + offsets, ivec4(0), last);
-    kernel.bits = uvec4(1u) << uvec4(columns % 32);
-    kernel.words = columns / 32;
+    const highp uvec4 one = uvec4(1u);
+    kernel.bits = one << uvec4(columns % 32);
+    // Select the high 32-bit word independently for each tap at the 31/32 seam.
+    highp uvec4 wordIndex = uvec4(columns / 32);
+    kernel.highWord = uvec4(0u) - wordIndex;
     kernel.fraction = fract(position);
     kernel.wx = SHSurfaceMaskWeights(kernel.fraction.x);
     kernel.wy = SHSurfaceMaskWeights(kernel.fraction.y);
@@ -119,7 +122,7 @@ highp vec4 SHSurfaceMaskRow(int start, int row, CCNeuralMaskFilter kernel)
     if (kernel.wide) {
         highp uvec4 rows = cc_neural_surface_probe_masks[start + row / 2];
         highp uvec2 pair = row % 2 == 0 ? rows.xy : rows.zw;
-        words = uvec4(pair[kernel.words.x], pair[kernel.words.y], pair[kernel.words.z], pair[kernel.words.w]);
+        words = uvec4(pair.x) ^ (uvec4(pair.x ^ pair.y) & kernel.highWord);
     } else {
         highp uvec4 rows = cc_neural_surface_probe_masks[start + row / 4];
         words = uvec4(rows[row % 4]);
@@ -255,7 +258,9 @@ CCNeuralSurfaceBands SHNeuralSurfaceSampleBands(CCNeuralSurfaceCell cell)
         ivec4 offsets = ivec4(cc_neural_surface_probe_indices[site]) * 7;
         highp vec4 weights = cc_neural_surface_probe_weights[site];
         for (int i = 0; i < 4; ++i) {
-            if (weights[i] > 0.0) SHNeuralAccumulateDonor(bands, offsets[i], weights[i]);
+            if (weights[i] > 0.0 && cc_neural_volume_probe_sh[offsets[i] + 6].w >= 0.0) {
+                SHNeuralAccumulateDonor(bands, offsets[i], weights[i]);
+            }
         }
 #if CC_USE_OPTIMIZED_NEURAL_SURFACE_SH && CC_USE_SHARED_NEURAL_LOCAL_BLEND
         // The last lane on a box face carries local confidence, not an SH component.
@@ -289,12 +294,16 @@ CCNeuralSurfaceBands SHNeuralSurfaceSampleBands(CCNeuralSurfaceCell cell)
             highp float weight = dot(cc_neural_surface_probe_sh[planeCell * SHARED_CELL_DONORS + donor], cell.weights);
             if (weight <= 0.0) continue;
             int id = ids[lane];
+            // A negative padding lane marks exactly zero SH. Do not redistribute
+            // its weight: this donor would have added zero for every visibility.
+            int offset = (id % SHARED_VOLUME_PROBES) * 7;
+            if (cc_neural_volume_probe_sh[offset + 6].w < 0.0) continue;
             int maskSlot = id / SHARED_VOLUME_PROBES - 1;
             if (hasMasks && maskSlot >= 0) {
                 weight *= SHSurfaceProbeVisibility(maskSlot, kernel);
                 if (weight <= 0.0) continue;
             }
-            SHNeuralAccumulateDonor(bands, (id % SHARED_VOLUME_PROBES) * 7, weight);
+            SHNeuralAccumulateDonor(bands, offset, weight);
         }
     }
     return bands;

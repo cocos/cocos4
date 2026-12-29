@@ -242,7 +242,14 @@ export class SharedNeuralVolumeSH {
         this.values.fill(0);
         for (let index = 0; index < data.probes.length; ++index) {
             singleProbe.indices[0] = index;
-            writePackedProbe(data, singleProbe, packed, this.values, index * UBOSHEnum.COUNT);
+            const start = index * UBOSHEnum.COUNT;
+            writePackedProbe(data, singleProbe, packed, this.values, start);
+            // The shared table reserves quadraticA.w. Test the actual packed SH,
+            // including higher bands, so even very dim nonzero donors survive.
+            const end = start + UBOSHEnum.COUNT - 1;
+            let i = start;
+            while (i < end && this.values[i] === 0) ++i;
+            if (i === end) this.values[end] = -1;
         }
         uploadRuntimeProbeSH(this.device, this.buffer, this.values.buffer as ArrayBuffer, data.probes.length * UBOSHEnum.SIZE);
         this.revision = data.revision;

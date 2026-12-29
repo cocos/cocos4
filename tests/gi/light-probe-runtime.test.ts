@@ -194,6 +194,29 @@ test('receiver SH tables upload once per volume revision and release with their 
     expect(destroy).toHaveBeenCalledTimes(1);
 });
 
+test('only empty shared probes bypass visibility, including after a partial coefficient update', () => {
+    const data = new LightProbesData();
+    data.updateProbes([new Vec3(), new Vec3(4, 0, 0), new Vec3(0, 4, 0), new Vec3(0, 0, 4)]);
+    const coefficients = new Float32Array(4 * 27);
+    coefficients[27 + 26] = 1e-12; // Only the last, blue, second-order term is nonzero.
+    coefficients[54] = -1;
+    data.setRuntimeCoefficients(coefficients);
+    const upload = jest.fn();
+    const device = { gfxAPI: API.WEBGL2, createBuffer: () => ({ update: upload, destroy: jest.fn() }) } as unknown as Device;
+    const table = SharedNeuralVolumeSH.acquire(data, device);
+    const flags = (): number[] => {
+        table.update(0);
+        const values = new Float32Array(upload.mock.calls[upload.mock.calls.length - 1][0]);
+        return [1, 2, 3, 4].map((i) => values[i * UBOSHEnum.COUNT - 1]);
+    };
+    expect(flags()).toEqual([-1, 0, 0, -1]);
+    coefficients[0] = 0.01;
+    coefficients[27 + 26] = 0;
+    data.updateRuntimeCoefficients(coefficients, [0, 1]);
+    expect(flags()).toEqual([0, -1, 0, -1]);
+    table.release();
+});
+
 test('receiver SH sharing checks the resolved passes and their local binding', () => {
     const model = new Model();
     const receiver = new RuntimeProbeReceiver(model, {} as Device, true, () => null, jest.fn());
