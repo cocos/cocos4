@@ -25,16 +25,15 @@
 
 import { JSB } from 'internal:constants';
 import type { IAssembler, IAssemblerManager } from '../2d/renderer/base';
-import { MotionStreak, Point } from './motion-streak-2d';
-import { Vec2, Color } from '../core';
 import type { IBatcher } from '../2d/renderer/i-batcher';
 import type { RenderData } from '../2d/renderer/render-data';
+import { Color, Vec2 } from '../core';
+import { MotionStreak, Point } from './motion-streak-2d';
 
 const _normal = new Vec2();
 const _vec2 = new Vec2();
-let QUAD_INDICES: Uint16Array | null = null;
 
-function normal (out: Vec2, dir: Vec2): Vec2 {
+function normal(out: Vec2, dir: Vec2): Vec2 {
     // get perpendicular
     out.x = -dir.y;
     out.y = dir.x;
@@ -42,16 +41,15 @@ function normal (out: Vec2, dir: Vec2): Vec2 {
 }
 
 class MotionStreakAssembler implements IAssembler {
-    createData (comp: MotionStreak): RenderData {
+    createData(comp: MotionStreak): RenderData {
         const renderData = comp.requestRenderData();
-        // 在首次设置 dataLength 前声明世界坐标，避免创建本地坐标缓冲区。
-        if (JSB) renderData.renderDrawInfo?.setVertexPositionInWorld(true);
         renderData.dataLength = 4;
         renderData.resize(16, (16 - 2) * 3);
+        if (JSB && renderData.chunk) this.initIndices(renderData);
         return renderData;
     }
 
-    update (comp: MotionStreak, dt: number): void {
+    update(comp: MotionStreak, dt: number): void {
         const stroke = comp.stroke / 2;
 
         const node = comp.node;
@@ -80,7 +78,6 @@ class MotionStreakAssembler implements IAssembler {
         cur.time = comp.fadeTime + dt;
 
         let vertexCount = 0;
-        let indexCount = 0;
         const renderData = comp.renderData;
         if (points.length < 2 || !renderData) {
             return;
@@ -156,26 +153,26 @@ class MotionStreakAssembler implements IAssembler {
         const indexCount = vertexCount <= 2 ? 0 : (vertexCount - 2) * 3;
         const oldChunk = renderData.chunk;
         renderData.resize(vertexCount, indexCount);
-        // 更换缓冲块时 resize 已经更新哈希。
-        if (renderData.hashDirty) renderData.updateHash();
         if (JSB && renderData.chunk && renderData.chunk !== oldChunk) this.initIndices(renderData);
 
+        if (JSB && comp.texture && renderData.chunk) {
             //  Fill all dataList to vData
             this.updateWorldVertexAllData(comp);
 
+            renderData.updateRenderData(comp, comp.texture);
             comp._markForUpdateRenderData();
         }
     }
 
-    private updateWorldVertexAllData (comp: MotionStreak): void {
-        if (!JSB) return;
+    private updateWorldVertexAllData(comp: MotionStreak): void {
+        // if (!JSB) return;
         const renderData = comp.renderData;
         if (!renderData) return;
         const stride = renderData.floatStride;
         const dataList = renderData.data;
         const vData = renderData.chunk.vb;
         const vertexCount = renderData.vertexCount;
-        for (let i  = 0; i < vertexCount; i++) {
+        for (let i = 0; i < vertexCount; i++) {
             const offset = i * stride;
             vData[offset + 0] = dataList[i].x;
             vData[offset + 1] = dataList[i].y;
@@ -186,29 +183,29 @@ class MotionStreakAssembler implements IAssembler {
         }
     }
 
-    private createQuadIndices (comp: MotionStreak, indexCount: number): void {
-        if (!JSB) return;
-        const renderData = comp.renderData;
-        if (!renderData) return;
-        const chunk = renderData.chunk;
-        const vid = 0;
-        const meshBuffer = chunk.meshBuffer;
-        let indexOffset = meshBuffer.indexOffset;
-        QUAD_INDICES = null;
-        QUAD_INDICES = new Uint16Array(indexCount);
-        for (let i = 0, l = indexCount; i < l; i += 2) {
-            const start = vid + i;
-            QUAD_INDICES[indexOffset++] = start;
-            QUAD_INDICES[indexOffset++] = start + 2;
-            QUAD_INDICES[indexOffset++] = start + 1;
-            QUAD_INDICES[indexOffset++] = start + 1;
-            QUAD_INDICES[indexOffset++] = start + 2;
-            QUAD_INDICES[indexOffset++] = start + 3;
-        }
+    private initIndices(renderData: RenderData): void {
+        // 原生只在新建缓冲块时初始化局部索引，顶点偏移由 setIndexBuffer 加入。
+        const indices = new Uint16Array(renderData.indexCount);
+        this.writeIndices(indices, 0, 0, renderData.vertexCount);
+        renderData.chunk.setIndexBuffer(indices);
     }
 
-    private updateRenderDataCache (comp: MotionStreak, renderData: RenderData): void {
-        if (renderData.passDirty || (renderData.textureDirty && comp.texture)) {
+    private writeIndices(ib: Uint16Array, indexOffset: number, vertexOffset: number, vertexCount: number): number {
+        // 相邻两段共用一对顶点，每段前进两个顶点，写入两个三角形。
+        const end = vertexOffset + vertexCount;
+        for (let start = vertexOffset; start + 3 < end; start += 2) {
+            ib[indexOffset++] = start;
+            ib[indexOffset++] = start + 2;
+            ib[indexOffset++] = start + 1;
+            ib[indexOffset++] = start + 1;
+            ib[indexOffset++] = start + 2;
+            ib[indexOffset++] = start + 3;
+        }
+        return indexOffset;
+    }
+
+    private updateRenderDataCache(comp: MotionStreak, renderData: RenderData): void {
+        if (renderData.passDirty) {
             renderData.updatePass(comp);
         }
         if (renderData.nodeDirty) {
@@ -216,17 +213,20 @@ class MotionStreakAssembler implements IAssembler {
         }
         if (renderData.textureDirty && comp.texture) {
             renderData.updateTexture(comp.texture);
+            renderData.material = comp.getRenderMaterial(0);
+        }
+        if (renderData.hashDirty) {
+            renderData.updateHash();
         }
     }
 
-    fillBuffers (comp: MotionStreak, renderer: IBatcher): void {
+    fillBuffers(comp: MotionStreak, renderer: IBatcher): void {
         const renderData = comp.renderData;
-        if (!renderData) return;
+        if (!renderData || !renderData.indexCount) return;
         const chunk = renderData.chunk;
         const dataList = renderData.data;
 
         const vertexCount = renderData.vertexCount;
-        const indexCount = renderData.indexCount;
 
         const vData = chunk.vb;
         let vertexOffset = 0;
@@ -241,23 +241,8 @@ class MotionStreakAssembler implements IAssembler {
             vertexOffset += 4;
         }
 
-        // fill index data
-        const bid = chunk.bufferId;
-        const vid = chunk.vertexOffset;
         const meshBuffer = chunk.meshBuffer;
-        const ib = chunk.meshBuffer.iData;
-        let indexOffset = meshBuffer.indexOffset;
-        for (let i = 0, l = indexCount; i < l; i += 2) {
-            const start = vid + i;
-            ib[indexOffset++] = start;
-            ib[indexOffset++] = start + 2;
-            ib[indexOffset++] = start + 1;
-            ib[indexOffset++] = start + 1;
-            ib[indexOffset++] = start + 2;
-            ib[indexOffset++] = start + 3;
-        }
-
-        meshBuffer.indexOffset += renderData.indexCount;
+        meshBuffer.indexOffset = this.writeIndices(meshBuffer.iData, meshBuffer.indexOffset, chunk.vertexOffset, vertexCount);
         meshBuffer.setDirty();
     }
 }
@@ -265,7 +250,7 @@ class MotionStreakAssembler implements IAssembler {
 const motionStreakAssembler = new MotionStreakAssembler();
 
 export const MotionStreakAssemblerManager: IAssemblerManager = {
-    getAssembler (comp: MotionStreak): IAssembler {
+    getAssembler(comp: MotionStreak): IAssembler {
         return motionStreakAssembler;
     },
 };
