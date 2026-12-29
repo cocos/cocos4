@@ -118,6 +118,7 @@ import {
     AccessType,
     AttachmentType,
     QueueHint,
+    ResolvePair,
     ResourceDimension,
     ResourceFlags,
     ResourceResidency,
@@ -140,7 +141,14 @@ import { recordCommand } from './web-pipeline-types';
 import { SpotLight, SphereLight } from '../../render-scene/scene';
 
 class ResourceVisitor implements ResourceGraphVisitor {
-    name = '';
+    name: string;
+    constructor (resName = '') {
+        this.name = resName;
+        if (context) {
+            const ppl = context.pipeline as any;
+            ppl.resourceUses.push(resName);
+        }
+    }
     set resName (value: string) {
         this.name = value;
     }
@@ -753,6 +761,7 @@ class DeviceRenderPass implements RecordingInterface {
     protected _framebuffer!: Framebuffer;
     protected _clearColor: Color[] = [];
     protected _deviceQueues: Map<number, DeviceRenderQueue> = new Map();
+    protected _resolveTextures: Map<string, DeviceTexture> = new Map();
     protected _clearDepth = 1;
     protected _clearStencil = 0;
     protected _passID: number;
@@ -761,6 +770,16 @@ class DeviceRenderPass implements RecordingInterface {
     protected _layoutName: string;
     protected _viewport: Viewport | null = null;
     private _layout: RenderPassLayoutInfo | null = null;
+
+    private _traversalResolves (callback: (resolvePair: ResolvePair) => void): void {
+        const subpassGraph = this._rasterPass.subpassGraph;
+        for (const v of subpassGraph.v()) {
+            const resolvePairs = subpassGraph.getSubpass(v).resolvePairs;
+            for (const resolve of resolvePairs) {
+                callback(resolve);
+            }
+        }
+    }
 
     private _getOrCreateDeviceTex (resName: string): DeviceTexture {
         let resTex = context.deviceTextures.get(resName);
@@ -787,19 +806,17 @@ class DeviceRenderPass implements RecordingInterface {
         if (!srcTex) {
             return;
         }
-        // A reused attachment must not keep the previous pass's resolve target.
-        const gpuTex = (srcTex as any).gpuTexture;
-        const subpasses = this._rasterPass.subpassGraph;
-        for (const v of subpasses.v()) {
-            for (const pair of subpasses.getSubpass(v).resolvePairs) {
-                if (pair.source === srcName) {
-                    const target = this._getOrCreateDeviceTex(pair.target);
-                    gpuTex.resolveTex = (target.getGPUTexture() as any).gpuTexture;
-                    return;
-                }
-            }
+        const resolvedTexes = this._resolveTextures;
+        // resolve msaa
+        this._traversalResolves((resolvePair: ResolvePair) => {
+            const resolvedTex = this._getOrCreateDeviceTex(resolvePair.target);
+            resolvedTexes.set(resolvePair.source, resolvedTex);
+        });
+        const currResolved = resolvedTexes.get(srcName);
+        if (currResolved) {
+            const gpuTex = (srcTex as any).gpuTexture;
+            gpuTex.resolveTex = (currResolved.getGPUTexture() as any).gpuTexture;
         }
-        if (gpuTex?.resolveTex) gpuTex.resolveTex = null;
     }
 
     constructor (rasterID: number, rasterPass: RasterPass) {
@@ -1032,8 +1049,7 @@ class DeviceRenderPass implements RecordingInterface {
         // The texture inside the fbo was destroyed？
         const isInsideTexDestroy = currFramebuffer?.colorTextures.some((colTex) => !colTex || colTex.getTextureHandle() === 0)
                                || (currFBDepthTex && currFBDepthTex.getTextureHandle() === 0);
-        const needRebuild = !currFramebuffer?.isComplete || currFramebuffer.needRebuild || isInsideTexDestroy
-            || width !== currentWidth || height !== currentHeight;
+        const needRebuild = width !== currentWidth || height !== currentHeight || (currFramebuffer?.needRebuild ?? false) || isInsideTexDestroy;
         for (const [resName, rasterV] of pass.rasterViews) {
             let deviceTex = context.deviceTextures.get(resName)!;
             if (!deviceTex) {
@@ -1667,13 +1683,13 @@ export class Executor {
         for (const [name, dTex] of deviceTexs) {
             const resId = context.resourceGraph.vertex(name);
             const trait = context.resourceGraph.getTraits(resId);
-            if (trait.residency !== ResourceResidency.MANAGED) continue;
-            const tex = dTex.texture;
-            const desc = context.resourceGraph.getDesc(resId);
-            // The graph descriptor is updated in place. Compare against the allocated texture.
-            if (!resourceUses.includes(name) || (tex && (tex.getTextureHandle() === 0 || tex.width !== desc.width || tex.height !== desc.height
-                || tex.format !== desc.format || tex.samples !== desc.sampleCount))) {
-                deletes.push(name);
+            if (!resourceUses.includes(name)) {
+                switch (trait.residency) {
+                case ResourceResidency.MANAGED:
+                    deletes.push(name);
+                    break;
+                default:
+                }
             }
         }
         for (const name of deletes) {

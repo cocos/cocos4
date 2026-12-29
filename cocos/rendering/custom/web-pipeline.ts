@@ -1658,7 +1658,6 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
             throw new Error('RenderGraph cannot be built without being created');
         }
         resetPassMGState();
-        this._resourceUses.length = 0;
         if (DEBUG) {
             if (!this._compiler) {
                 this._compiler = new Compiler(this, renderGraph, this._resourceGraph, this._lg);
@@ -1667,7 +1666,7 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
         }
         for (const v of renderGraph.v()) {
             if (renderGraph.h(RenderGraphValue.RasterPass, v) && (!DEBUG || renderGraph.getValid(v))) {
-                genHashValue(renderGraph.value(RenderGraphValue.RasterPass, v), this._resourceGraph, this._resourceUses);
+                genHashValue(renderGraph.value(RenderGraphValue.RasterPass, v));
             }
         }
     }
