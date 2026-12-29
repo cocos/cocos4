@@ -42,7 +42,6 @@ import { RenderEntity, RenderEntityType } from '../renderer/render-entity';
 import type { GraphicsAssembler } from '../assembler/graphics/webgl/graphics-assembler';
 import type { MeshRenderData } from '../renderer/render-data';
 import type { InputAssembler } from '../../gfx';
-import { IAssembler } from '../renderer/base';
 
 const attributes = vfmtPosColor.concat([
     new Attribute('a_dist', Format.R32F),
@@ -715,15 +714,6 @@ export class Graphics extends UIRenderer {
                 ia.indexCount = indexCount;
                 renderData.lastFilledIndex = indexCount;
             }
-
-            const vb = new Float32Array(renderData.vData.buffer, 0, renderData.vertexStart * componentPerVertex);
-            ia.vertexBuffers[0].update(vb as unknown as ArrayBuffer);
-            ia.vertexCount = renderData.vertexStart;
-            const ib = new Uint16Array(renderData.iData.buffer, 0, renderData.indexStart);
-            ia.indexBuffer!.update(ib as unknown as ArrayBuffer);
-            ia.indexCount = renderData.indexStart;
-            renderData.lastFilledVertex = renderData.vertexStart;
-            renderData.lastFilledIndex = renderData.indexStart;
         }
 
         this._uploadedOpacity = opacity;
