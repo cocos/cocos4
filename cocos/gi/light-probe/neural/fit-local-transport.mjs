@@ -1,5 +1,5 @@
 import { cosineBandGain } from '../../math/irradiance.mjs';
-import { trainingProbePaths } from '../../transport/geometry-guide.mjs';
+import { finishGeometryWork, trainingProbePaths } from '../../transport/geometry-guide.mjs';
 import { localBasis, localResponse, localStride, sampleSpotCone } from './local-transport-worker.mjs';
 
 // Each unit is an oriented local scattering kernel. Learn its receptive field
@@ -121,7 +121,11 @@ function spatialPriority(paths, offset, probe, domain, scale) {
     return 1 / Math.sqrt(1 + lightDistance2 / (0.18 ** 2)) / (1 + probeDistance2 / (scale * scale)) ** 0.25;
 }
 
-export function learnLocalKernels(proxy, probes, settings, progress) {
+export function learnLocalKernels(...args) {
+    return finishGeometryWork(learnLocalKernelsSteps(...args));
+}
+
+export function* learnLocalKernelsSteps(proxy, probes, settings, progress) {
     const budget = Math.min(128, Math.max(48, Math.round(6.5 * Math.sqrt(settings.trainingCount))));
     // Use the per-axis standard deviation of a probe footprint when comparing
     // spatial variance to direction/normal variance. For a uniform disk this
@@ -130,6 +134,7 @@ export function learnLocalKernels(proxy, probes, settings, progress) {
     const weights = [];
     let p = 0;
     for (const { paths, stride, directions, footprints } of trainingProbePaths(proxy, probes, settings.maximumBounces)) {
+        yield;
         const raysPerProbe = directions.length;
         const points = [];
         for (let i = 0; i < paths.length; i += stride) {
@@ -162,7 +167,11 @@ export function learnLocalKernels(proxy, probes, settings, progress) {
 // Non-negative, regularized least squares for the sparse output layer. The prior
 // is the Monte Carlo transport estimate. No free bias: an unlit kernel can never
 // inject a constant glow. Solve one probe at a time to bound scratch memory.
-export function fitLocalReadout(weights, samples, targets, rows, probeCount, epochs, progress, calibrationPoses, baselineCount = rows.length) {
+export function fitLocalReadout(...args) {
+    return finishGeometryWork(fitLocalReadoutSteps(...args));
+}
+
+export function* fitLocalReadoutSteps(weights, samples, targets, rows, probeCount, epochs, progress, calibrationPoses, baselineCount = rows.length) {
     const count = rows.length;
     const trainCount = count - calibrationPoses;
     // Sampled spot cones have a uniform outer cosine in [0, 1], covering
@@ -185,6 +194,7 @@ export function fitLocalReadout(weights, samples, targets, rows, probeCount, epo
         const units = [];
         flux?.fill(0);
         for (; offset < weights.length && weights[offset] === probe; offset += localStride) {
+            if (offset % (localStride * 8) === 0) yield;
             const readout = new Float32Array(27);
             localBasis(weights, offset, basis);
             for (let j = 0; j < 27; ++j) readout[j] = basis[Math.floor(j / 3)] * weights[offset + 7 + j % 3];
@@ -247,6 +257,7 @@ export function fitLocalReadout(weights, samples, targets, rows, probeCount, epo
         let selected = 0;
         const best = new Float32Array(units.length).fill(1);
         for (let step = 1; units.length && step <= epochs; ++step) {
+            yield;
             let change = 0;
             for (const { index, active, trainingEnd, readout, penalty, norm } of units) {
                 const old = weights[index];

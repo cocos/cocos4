@@ -1,8 +1,9 @@
+import { finishGeometryWork } from '../../transport/geometry-guide.mjs';
 import { buildTriangleProxy } from '../../geometry/triangle-proxy.mjs';
 import { checkedProbeBounceCount } from '../../transport/settings.mjs';
-import { learnProbePlacement } from '../placement/adaptive.mjs';
+import { learnProbePlacementSteps } from '../placement/adaptive.mjs';
 import { decodeSnapshot, installProbeWorker as installRuntimeWorker } from './worker-runtime.mjs';
-import { samplePilotField, trainSceneModel, workerNow } from './train.mjs';
+import { samplePilotFieldSteps, trainSceneModelSteps, workerNow } from './train.mjs';
 
 function reuseProbePlacement(positions, stats, placement) {
     if (!Array.isArray(positions) || positions.length !== placement.count
@@ -18,30 +19,35 @@ function reuseProbePlacement(positions, stats, placement) {
     return { positions, stats: counters };
 }
 
-export function trainProbeVolume(snapshot, placement, options = {}, report = () => {}, exportSamples) {
+export function trainProbeVolume(...args) {
+    return finishGeometryWork(trainProbeVolumeSteps(...args));
+}
+
+function* trainProbeVolumeSteps(snapshot, placement, options = {}, report = () => {}, exportSamples) {
     const start = workerNow();
     report('proxy', 0);
     const maximumBounces = checkedProbeBounceCount(options.maximumBounces);
     const baseProxy = buildTriangleProxy(snapshot);
+    yield;
     let proxyMs = workerNow() - start;
     report('placement', 0);
     const placementStart = workerNow();
     const { positions, stats } = options.probePositions
         ? reuseProbePlacement(options.probePositions, options.probePlacementStats, placement)
-        : learnProbePlacement(baseProxy, placement, (scene, points, count) => samplePilotField(scene, points, count, maximumBounces), report);
+        : yield* learnProbePlacementSteps(baseProxy, placement, (scene, points, count) => samplePilotFieldSteps(scene, points, count, maximumBounces), report);
     const placementMs = workerNow() - placementStart;
     if (options.probePositions) report('placement', 1);
     const referenceStart = workerNow();
     const proxy = options.lightKind === 'spot' ? baseProxy.spotlightProxy() : baseProxy;
     proxyMs += workerNow() - referenceStart;
-    const artifact = trainSceneModel(proxy, { ...options, probes: positions }, report, exportSamples);
+    const artifact = yield* trainSceneModelSteps(proxy, { ...options, probes: positions }, report, exportSamples);
     artifact.placement = { positions, stats, placementMs };
     artifact.geometry = { triangles: snapshot.positions.length / 9, patches: artifact.training.patchCount };
     artifact.timings.proxyMs = proxyMs;
     return artifact;
 }
 
-function receiveTraining(data, postMessage) {
+function* receiveTraining(data, postMessage) {
     if (data?.type !== 'train-volume') return;
     const { snapshot, placement, options, packaged } = data;
     try {
@@ -56,7 +62,7 @@ function receiveTraining(data, postMessage) {
             },
         } : options;
         let sampleCache;
-        const artifact = trainProbeVolume(scene, placement, trainingOptions, (phase, progress) => {
+        const artifact = yield* trainProbeVolumeSteps(scene, placement, trainingOptions, (phase, progress) => {
             postMessage({ type: 'progress', phase, progress });
         }, options?.captureSamples ? (value) => { sampleCache = value; } : undefined);
         if (packaged) {

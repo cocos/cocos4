@@ -206,6 +206,48 @@ test('local receiver progress extends the inactivity deadline and a stalled requ
     }
 });
 
+test.each(['prepare', 'evaluate'])('a shared planar %s timeout leaves an in-flight main pose usable', async (step) => {
+    jest.useFakeTimers();
+    const client = new ProbeGeometryGuideClient(openProbeWorker());
+    const host = workerFactory.mock.results[0].value as LegacyWorker;
+    const poses = [{ input: [0, 0, 0], kind: 'omni' as const }];
+    try {
+        await client.prepare(snapshot, [[0, 0, 0]], 1);
+        const prepare = step === 'prepare';
+        const plane = prepare ? client.preparePlanarReceivers([], 32) : client.evaluatePlanarReceivers(poses, 3);
+        const timedOut = expect(plane).rejects.toThrow('timed out');
+        jest.advanceTimersByTime((prepare ? 10_000 : 15_000) - 100);
+        host.postMessage.mockImplementationOnce(() => {});
+        const main = client.evaluate(poses, 27);
+        jest.advanceTimersByTime(101);
+        await timedOut;
+        expect(host.terminated).toBe(false);
+        expect(host.postMessage.mock.calls[3][0].payload).toMatchObject({ id: 2, interrupt: true, expired: true });
+        host.reply(1, { type: 'geometry-guide-error', id: 2, message: 'late plane failure' });
+        host.reply(1, { type: 'geometry-guide-result', id: 3, values: [new Float32Array(27).fill(3).buffer] });
+        expect((await main)[0][0]).toBe(3);
+        expect((await client.evaluate(poses, 27))[0][0]).toBe(1);
+    } finally {
+        client.destroy();
+        jest.useRealTimers();
+    }
+});
+
+test('a dedicated planar receiver session still closes on inactivity', async () => {
+    jest.useFakeTimers();
+    const client = new ProbeGeometryGuideClient(openProbeWorker());
+    const host = workerFactory.mock.results[0].value as LegacyWorker;
+    try {
+        const failed = expect(client.preparePlanarReceivers([], 32)).rejects.toThrow('stopped responding');
+        jest.advanceTimersByTime(10_001);
+        await failed;
+        expect(host.terminated).toBe(true);
+    } finally {
+        client.destroy();
+        jest.useRealTimers();
+    }
+});
+
 test('a failed packaged host rejects live requests from all sessions and permits recreation', async () => {
     const a = new ProbeGeometryGuideClient(openProbeWorker());
     const b = new ProbeGeometryGuideClient(openProbeWorker());

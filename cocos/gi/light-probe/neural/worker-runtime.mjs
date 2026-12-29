@@ -8,11 +8,11 @@ import {
     boxReceiverRayCount, coarsePlanarRayCount, checkedProbeBounceCount, defaultProbeRayCount, planarBounceCount,
 } from '../../transport/settings.mjs';
 import { createGeometrySurfaceCache, decodeGeometrySurfaceCache, encodeGeometrySurfaceCache } from '../../cache/surface/geometry-surface-cache.mjs';
-import { learnProbePlacement } from '../placement/adaptive.mjs';
+import { learnProbePlacementSteps } from '../placement/adaptive.mjs';
 import { attachReceiverVisibility, decodeSnapshot, handleOcclusionRequest, installProbeTransport } from './worker-occlusion.mjs';
 // Geometry volumes still need the same deterministic pilot samples for
 // adaptive probe placement. Rollup can drop all model fitting paths.
-import { samplePilotField } from './train.mjs';
+import { samplePilotFieldSteps } from './train.mjs';
 
 export { decodeSnapshot };
 
@@ -65,11 +65,12 @@ function runGeometrySlice(postMessage, useWorkerTimer = false, initialSlice = fa
     } else if (step.done || queue === localGeometryJobs) {
         queue.shift();
         if (!step.done) {
-            // Box and planar solvers own separate sessions. Let each advance
-            // without reordering two requests that mutate the same session.
-            const following = queue.filter((entry) => entry.session === job.session);
+            // Preserve each receiver session's ordering. Serialize training across
+            // sessions too, so only one large transport table is resident at a time.
+            const follow = entry => job.training ? entry.training : entry.session === job.session;
+            const following = queue.filter(follow);
             for (let i = queue.length - 1; i >= 0; --i) {
-                if (queue[i].session === job.session) queue.splice(i, 1);
+                if (follow(queue[i])) queue.splice(i, 1);
             }
             queue.push(job, ...following);
         }
@@ -176,8 +177,8 @@ function createGeometrySession(session) {
                 const { placement, spotRays } = data.options ?? {};
                 const maximumBounces = checkedProbeBounceCount(data.options?.maximumBounces);
                 if (!data.positions && !placement) throw new Error('Geometry probe positions or a placement volume are required.');
-                const positions = data.positions ?? learnProbePlacement(proxy, placement,
-                    (scene, points, count) => samplePilotField(scene, points, count, maximumBounces)).positions;
+                const positions = data.positions ?? (yield* learnProbePlacementSteps(proxy, placement,
+                    (scene, points, count) => samplePilotFieldSteps(scene, points, count, maximumBounces))).positions;
                 geometryGuide = yield* createProbeGeometryGuideSteps(proxy, positions, { spotRays, maximumBounces });
                 initializeReceiverScene(geometryGuide);
                 const occluders = data.receiverDistance === undefined ? undefined : geometryGuide.receiverOccluders();
@@ -251,9 +252,10 @@ function receive(data, postMessage, session, extension) {
     if (handleOcclusionRequest(data, postMessage)) return;
     if (data?.type === 'geometry-guide-continue-bounces') {
         if (data.resume === false && data.interrupt === true) {
-            // A Worker message can interrupt a deferred job between any two slices.
-            for (const queue of [pausedGeometryJobs, mainGeometryJobs, refinementGeometryJobs]) {
-                const index = queue.findIndex(job => job.deferRefinement && job.session === session && job.id === data.id);
+            // Discard a stale refinement or a timed-out shared request between slices.
+            for (const queue of [pausedGeometryJobs, mainGeometryJobs, refinementGeometryJobs, localGeometryJobs]) {
+                const index = queue.findIndex(job => job.session === session && job.id === data.id
+                    && (job.deferRefinement || (data.expired === true && job.expirable)));
                 if (index < 0) continue;
                 queue.splice(index, 1);
                 postMessage({ type: 'geometry-guide-cancelled', id: data.id });
@@ -290,6 +292,7 @@ function receive(data, postMessage, session, extension) {
                 session,
                 id: data.id,
                 steps,
+                expirable: session > 0 && (local || data.type === 'geometry-guide-evaluate'),
                 deferRefinement: progressive
                     && data.type === 'geometry-guide-evaluate' && data.deferRefinement === true,
                 reportProgress: () => postMessage({ type: 'geometry-guide-progress', id: data.id }),
@@ -297,8 +300,13 @@ function receive(data, postMessage, session, extension) {
         } else finishGeometryWork(steps);
         return;
     }
-    if (extension) extension(data, postMessage);
-    else postMessage({ type: 'error', message: 'Unsupported probe request in the runtime Worker.' });
+    if (extension) {
+        const steps = extension(data, postMessage);
+        // Share the existing background queue and session cancellation on WeChat.
+        // Dedicated Workers and synchronous offline callers need no timer round trips.
+        if (session) localGeometryJobs.push({ session, training: true, steps, reportProgress() {} });
+        else finishGeometryWork(steps);
+    } else postMessage({ type: 'error', message: 'Unsupported probe request in the runtime Worker.' });
 }
 
 function receiveMessage(data, postMessage, useWorkerTimer, extension) {

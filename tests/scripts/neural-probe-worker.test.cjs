@@ -1390,6 +1390,68 @@ test('mobile spotlight preview takes a shorter paired sample set and settles to 
     }
 });
 
+test('shared WeChat training yields to moving lights and releasing a training session cancels its remaining steps', async () => {
+    const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
+    const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);
+    const { trainProbeVolume } = await import(source + 'worker.mjs');
+    const { positions, albedos, twoSided, lightDomain } = roomWithDoor();
+    const snapshot = { positions: positions.buffer, albedos: albedos.buffer, twoSided: twoSided.buffer, lightDomain };
+    const placement = { min: [-2.5, 0.15, -2.5], max: [2.5, 2.8, 2.5], count: 8 };
+    const probePositions = [-1, 1].flatMap(x => [0.2, 1].flatMap(y => [-1, 1].map(z => [x, y, z])));
+    for (const timers of [true, false]) {
+        const options = { trainingCount: 12, heldoutCount: 3, epochs: 4, localTransport: timers,
+            lightKind: timers ? 'spot' : 'omni', probePositions };
+        const expected = trainProbeVolume(roomWithDoor(), placement, options);
+        const pending = [];
+        const replies = [];
+        let receive;
+        let clock = 0;
+        vm.runInNewContext(bundled, {
+            ArrayBuffer,
+            Date: { now: () => ++clock },
+            ...(timers ? { setTimeout: fn => pending.push(fn) } : {}),
+            worker: {
+                onMessage(fn) { receive = fn; },
+                postMessage(message) {
+                    if (message.probeGeometrySlice) {
+                        assert.equal(timers, false);
+                        pending.push(() => receive(message));
+                    } else replies.push(structuredClone(message));
+                },
+            },
+        });
+        const send = (probeSession, payload) => receive({ probeSession, payload: { packaged: true, ...payload } });
+        const tick = () => {
+            assert.equal(pending.length, 1);
+            pending.shift()();
+        };
+        const train = { type: 'train-volume', snapshot, placement, options };
+        send(2, { type: 'geometry-guide-init', snapshot, positions: [probePositions[0]], id: 1 });
+        send(2, { type: 'geometry-guide-prepare-planar', sites: [], raysPerSite: 32, id: 9 });
+        send(2, { type: 'geometry-guide-continue-bounces', resume: false, interrupt: true, expired: true, id: 9 });
+        assert.ok(replies.some(m => m.payload.id === 9 && m.payload.type === 'geometry-guide-cancelled'));
+        send(1, train);
+        tick();
+        assert.ok(replies.some(m => m.payload.type === 'progress'));
+        send(2, { type: 'geometry-guide-evaluate', id: 2, cooperative: true,
+            poses: [{ input: [0, 1, -1], kind: 'omni', range: 6 }] });
+        while (!replies.some(m => m.payload.type === 'geometry-guide-result')) tick();
+        assert.ok(!replies.some(m => m.payload.type === 'result'));
+        send(3, train);
+        tick();
+        tick();
+        assert.ok(!replies.some(m => m.probeSession === 3), 'two large training jobs must not run together');
+        receive({ probeSession: 1, release: true });
+        replies.length = 0;
+        while (pending.length) tick();
+        assert.ok(replies.every(m => m.probeSession === 3));
+        const result = replies.pop().payload;
+        assert.equal(result.type, 'result');
+        assert.deepEqual(new Float32Array(result.artifact.weights), expected.weights);
+        assert.deepEqual(result.artifact.validation.map(v => new Float32Array(v.expected)), expected.validation.map(v => v.expected));
+    }
+});
+
 test('packaged Worker with native timers resumes cooperative slices without host messages', async () => {
     const bytes = await fs.readFile(path.join(__dirname, source, 'worker-source.ts'), 'utf8');
     const bundled = JSON.parse(bytes.match(/export const neuralProbeWorkerSource = (.+);/)[1]);

@@ -1,3 +1,5 @@
+import { finishGeometryWork } from '../../transport/geometry-guide.mjs';
+
 const resolution = [15, 7, 9];
 const pilotCount = 12;
 const fitIterations = 7;
@@ -171,13 +173,15 @@ function seedCenters(sites, indices, anchors, weights, count) {
     return selected;
 }
 
-function fitCenters(sites, indices, anchors, weights, count) {
+function* fitCenters(sites, indices, anchors, weights, count) {
     let centers = seedCenters(sites, indices, anchors, weights, count);
     // Weighted Lloyd iterations learn a set of positions from the sampled light field.
     // Snap each fitted center to a site in its own cell so it stays outside obstacles.
     for (let iteration = 0; iteration < fitIterations; ++iteration) {
         const cells = centers.map(() => []);
-        for (const index of indices) {
+        for (let i = 0; i < indices.length; ++i) {
+            if (i % 128 === 0) yield;
+            const index = indices[i];
             const point = sites[index].position;
             let nearest = 0;
             let bestDistance = Infinity;
@@ -296,7 +300,13 @@ function validationError(sites, validation, field, centers) {
     return Math.sqrt(residual / Math.max(magnitude, 1e-18));
 }
 
-export function learnProbePlacement(proxy, config, samplePilotField, progress = () => {}) {
+export function learnProbePlacement(proxy, config, samplePilotField, progress) {
+    return finishGeometryWork(learnProbePlacementSteps(proxy, config, function* (...args) {
+        return samplePilotField(...args);
+    }, progress));
+}
+
+export function* learnProbePlacementSteps(proxy, config, samplePilotField, progress = () => {}) {
     const { min, max, count } = config;
     if (min?.length !== 3 || max?.length !== 3 || min.some((x, axis) => !Number.isFinite(x) || !Number.isFinite(max[axis]) || x >= max[axis])
         || !Number.isInteger(count) || count < 8 || count > 128) {
@@ -319,21 +329,21 @@ export function learnProbePlacement(proxy, config, samplePilotField, progress = 
         throw new Error('探针范围内的可用空间不足。');
     }
     progress('placement', 0.15);
-    const field = samplePilotField(proxy, sites.map(({ position }) => position), pilotCount);
+    const field = yield* samplePilotField(proxy, sites.map(({ position }) => position), pilotCount);
     progress('placement', 0.7);
     if (field.length !== sites.length * pilotCount * 3 || !field.every(Number.isFinite)) {
         throw new Error('用于布点的光场采样无效。');
     }
     const size = Math.hypot(...min.map((value, axis) => max[axis] - value));
     const weights = siteWeights(proxy, sites, lattice, field, size * 0.05);
-    const uniform = fitCenters(sites, training, anchors, weights.map(() => 1), count);
+    const uniform = yield* fitCenters(sites, training, anchors, weights.map(() => 1), count);
     // Learn the strength of the adaptive weights on separate calibration sites.
     // Keep uniform placement available when it represents the field better.
     let learned = uniform;
     let strength = 0;
     let bestError = validationError(sites, calibration, field, uniform);
     for (const exponent of [0.12, 0.35, 0.7, 1]) {
-        const positions = fitCenters(sites, training, anchors, weights.map(weight => weight ** exponent), count);
+        const positions = yield* fitCenters(sites, training, anchors, weights.map(weight => weight ** exponent), count);
         const error = validationError(sites, calibration, field, positions);
         if (error < bestError) {
             learned = positions;

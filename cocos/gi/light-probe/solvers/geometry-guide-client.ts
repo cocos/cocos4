@@ -3,7 +3,7 @@ import type { IWorker } from '../../../misc/worker';
 import type { ProbeLightKind, ProbePlacement, ProbePoint, ProbeSceneSnapshot, ProbeSpotAperture } from '../runtime/types';
 import { usesPackagedGeometryWorker } from '../runtime/probe-worker';
 import type { ProbeBounceStage } from '../runtime/probe-bounce-stage';
-import { encodeSnapshot } from './geometry-worker-client';
+import { encodeSnapshot, ProbePoseTimeout } from './geometry-worker-client';
 import { decodeReceiverVisibility, ProbeOcclusionClient } from './probe-occlusion-client';
 import type { GuideEvaluationValues, GuideMessage, GuideProgress, PendingRequest, ProbeGeometryInitialization } from './geometry-worker-client';
 
@@ -36,6 +36,7 @@ interface ProbeGeometryOptions {
 /** Each volume owns one static geometry snapshot in its Worker session. */
 export class ProbeGeometryGuideClient extends ProbeOcclusionClient {
     private deferredBounces = false;
+    private mainPrepared = false;
     public readonly backendReason?: string;
 
     constructor (worker: IWorker, preferred: ProbeGeometryBackendPreference = 'worker') {
@@ -82,7 +83,9 @@ export class ProbeGeometryGuideClient extends ProbeOcclusionClient {
             throw new Error('Geometry Worker returned a different bounce count. Rebuild the packaged Worker.');
         }
         const statistics = { ...reply.statistics, backend: this.backend, backendReason: this.backendReason };
-        return { statistics, positions: layout, ...decodeReceiverVisibility(reply) };
+        const visibility = decodeReceiverVisibility(reply);
+        this.mainPrepared = true;
+        return { statistics, positions: layout, ...visibility };
     }
 
     public async bakeSurfaceCache (
@@ -169,6 +172,7 @@ export class ProbeGeometryGuideClient extends ProbeOcclusionClient {
         if (reply.type !== 'geometry-guide-receivers-ready' || reply.statistics?.probeCount !== 0) {
             throw new Error('Invalid local probe receiver scene.');
         }
+        this.mainPrepared = false;
     }
 
     public async prepareReceivers (positions: readonly ProbePoint[]): Promise<void> {
@@ -226,7 +230,7 @@ export class ProbeGeometryGuideClient extends ProbeOcclusionClient {
     }
 
     private requestSolver (
-        message: object,
+        message: { type: string; [key: string]: unknown },
         timeout: number,
         transfer: ArrayBuffer[] = [],
         cooperative = false,
@@ -245,6 +249,35 @@ export class ProbeGeometryGuideClient extends ProbeOcclusionClient {
                     request.timer = setTimeout(timedOut, Math.min(timeout, Math.max(0, deadline - Date.now())));
                 };
             }
+            // Sparse planes borrow the main solver. Their watchdog must not close
+            // the field's session or reject unrelated pending probe updates.
+            const sharedPlane = this.mainPrepared && (message.type === 'geometry-guide-prepare-planar'
+                || message.type === 'geometry-guide-evaluate-planar');
+            const keepSession = usesPackagedGeometryWorker && cooperative && (message.type === 'geometry-guide-evaluate' || sharedPlane);
+            if (!stage && !keepSession) return;
+            const interrupt = (expired: boolean): void => {
+                if (this.pending.get(id) !== request) return;
+                this.pending.delete(id);
+                clearTimeout(request.timer);
+                try {
+                    this.worker.postMessage({
+                        type: 'geometry-guide-continue-bounces',
+                        id,
+                        resume: false,
+                        interrupt: true,
+                        ...(expired && { expired: true }),
+                        ...(usesPackagedGeometryWorker ? { packaged: true } : {}),
+                    });
+                } catch (error) {
+                    const failure = new Error(`Could not interrupt a geometry probe refinement: ${String(error)}`);
+                    this.destroy(failure);
+                    request.reject(failure);
+                    return;
+                }
+                if (expired) request.reject(new ProbePoseTimeout('Geometry probe request timed out in the shared Worker queue.'));
+                else request.resolve({ type: 'geometry-guide-cancelled', id });
+            };
+            if (keepSession) request.onTimeout = (): void => interrupt(true);
             if (!stage) return;
             const { resolve, reject } = request;
             request.resolve = (reply): void => {
@@ -255,23 +288,7 @@ export class ProbeGeometryGuideClient extends ProbeOcclusionClient {
                 stage.interrupt = undefined;
                 reject(error);
             };
-            stage.interrupt = (): void => {
-                if (this.pending.get(id) !== request) return;
-                this.pending.delete(id);
-                clearTimeout(request.timer);
-                request.resolve({ type: 'geometry-guide-cancelled', id });
-                try {
-                    this.worker.postMessage({
-                        type: 'geometry-guide-continue-bounces',
-                        id,
-                        resume: false,
-                        interrupt: true,
-                        ...(usesPackagedGeometryWorker ? { packaged: true } : {}),
-                    });
-                } catch (error) {
-                    this.destroy(new Error(`Could not interrupt a geometry probe refinement: ${String(error)}`));
-                }
-            };
+            stage.interrupt = (): void => interrupt(false);
         });
     }
 }

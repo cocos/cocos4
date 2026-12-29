@@ -47,6 +47,7 @@ class FakeGeometryWorker implements IWorker {
     public terminated = false;
     public failEvaluation = false;
     public holdFirst = false;
+    public holdEvaluation = false;
     public deferredBounces = true;
     public holdContinuation = false;
     private receive: ((data: any) => void) | null = null;
@@ -68,6 +69,7 @@ class FakeGeometryWorker implements IWorker {
             const selected = custom ?? positions.map((point) => point.map((value, i) => min[i] + (0.5 + value * 0.1) * (max[i] - min[i])));
             this.receive?.({ type: 'geometry-guide-ready', id, positions: selected, deferredBounces: this.deferredBounces, statistics: { probeCount: 8 }, occluders });
         } else if (type === 'geometry-guide-evaluate') {
+            if (this.holdEvaluation) return;
             const values = poses.map(() => new Float32Array(8 * 27).fill(progressive ? 0.25 : 1));
             if (this.failEvaluation) this.receive?.({ type: 'geometry-guide-error', id, message: 'test failure' });
             else if (!progressive || !this.holdFirst) this.receive?.({ type: progressive ? 'geometry-guide-first-bounce' : 'geometry-guide-result', id, values });
@@ -426,6 +428,51 @@ test('preview opts out of staged bounces without publishing a former request aft
         expect.objectContaining({ type: 'geometry-guide-evaluate', poses: [expect.objectContaining({ input: [1, 0, 0] })] }),
     ]);
     expect(controller.state.phase).toBe('ready');
+});
+
+test.each(['full', 'progressive', 'refinement'])('queued %s timeout keeps SH and retries the newest lamp pose', async (mode) => {
+    const { scene, volume, lampNode } = fixture();
+    volume.experimentalProgressiveBounces = mode !== 'full';
+    controller = new GeometryProbeController(volume);
+    await expect(controller.refresh()).resolves.toBe(true);
+    const field = volume.runtimeProbeData!;
+    jest.useFakeTimers();
+    try {
+        worker.holdEvaluation = mode !== 'refinement';
+        worker.holdContinuation = mode === 'refinement';
+        lampNode.setPosition(1, 0, 0);
+        controller.update();
+        const [request] = worker.postMessage.mock.lastCall!;
+        if (mode === 'refinement') {
+            director.emit(Director.EVENT_AFTER_DRAW);
+            await Promise.resolve();
+            await Promise.resolve();
+        }
+        const published = field.revision;
+        jest.advanceTimersByTime(5001);
+        jest.useRealTimers();
+        await settleUpdate();
+        expect(controller.state.phase).toBe('ready');
+        expect(worker.terminated).toBe(false);
+        expect(worker.postMessage.mock.lastCall![0]).toMatchObject({ id: request.id, interrupt: true, resume: false, expired: true });
+        expect(scene.globals.lightProbeInfo.findNeuralProbeField(new Vec3())?.owner).toBe(volume);
+        expect(volume.runtimeProbeData).toBe(field);
+        expect(field.hasRuntimeCoefficients).toBe(true);
+        worker.reply(request.id, 100);
+        expect(field.revision).toBe(published);
+
+        worker.holdEvaluation = false;
+        worker.holdContinuation = false;
+        lampNode.setPosition(2, 0, 0);
+        controller.update();
+        expect(worker.postMessage.mock.lastCall![0].poses[0].input).toEqual([2, 0, 0]);
+        director.emit(Director.EVENT_AFTER_DRAW);
+        await settleUpdate();
+        expect(field.revision).toBeGreaterThan(published);
+        expect(controller.state.phase).toBe('ready');
+    } finally {
+        jest.useRealTimers();
+    }
 });
 
 test('unsupported platforms and Worker evaluation failure restore ordinary lighting', async () => {

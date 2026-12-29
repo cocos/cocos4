@@ -1,4 +1,5 @@
 import { Vec3 } from '../../cocos/core';
+import { ProbePoseTimeout } from '../../cocos/gi/light-probe/solvers/geometry-worker-client';
 import { NeuralProbeSurfaceQuality, nominalProbeSpacing, ProbeLocalReceivers } from '../../cocos/gi/light-probe/receivers/local-receivers';
 import type { LocalReceiverLight, LocalReceiverLighting } from '../../cocos/gi/light-probe/receivers/local-receivers';
 import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
@@ -241,6 +242,39 @@ test('geometry fallback only samples planes where a single donor dominates the i
         expect(evaluate).toHaveBeenCalledTimes(2);
         receivers.setLights([]);
         expect(receiver.result).toBeNull();
+    } finally {
+        receivers.dispose();
+        jest.useRealTimers();
+    }
+});
+
+test('a shared planar queue timeout preserves previous lighting and retries the newest selection', async () => {
+    jest.useFakeTimers();
+    const prepare = jest.fn(async () => {});
+    const evaluate = jest.fn(async (_, count: number) => [new Float32Array(count).fill(1)]);
+    const receivers = new ProbeLocalReceivers({ prepareReceivers: prepare, evaluateReceivers: evaluate },
+        new Vec3(), jest.fn(), undefined, 'fallback');
+    try {
+        const points = Array.from({ length: 16 }, (_, i) => new Vec3(i % 4, Math.floor(i / 4), 0));
+        const weights = points.map(() => ({ indices: [1], weights: [1] }));
+        const receiver = receivers.register(points, new Vec3(0, 0, 1), weights)!;
+        receivers.setLights([lightAt(0)]);
+        await advance(1);
+        await advance(250);
+        expect(receiver.result?.coefficients[0]).toBe(2);
+
+        evaluate.mockRejectedValueOnce(new ProbePoseTimeout());
+        receivers.setLights([lightAt(1)]);
+        await advance(1);
+        expect(receiver.result?.coefficients[0]).toBe(2);
+        expect(evaluate).toHaveBeenCalledTimes(2);
+        evaluate.mockImplementationOnce(async (_, count) => [new Float32Array(count).fill(3)]);
+        receivers.setLights([lightAt(2)]);
+        await advance(100);
+        await advance(250);
+        expect(prepare).toHaveBeenCalledTimes(2);
+        expect(evaluate.mock.calls.map(([lights]) => lights[0].input[0])).toEqual([0, 1, 2]);
+        expect(receiver.result?.coefficients[0]).toBe(6);
     } finally {
         receivers.dispose();
         jest.useRealTimers();

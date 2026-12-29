@@ -2,6 +2,7 @@ import { Vec3, warn } from '../../../core';
 import { PROBE_SURFACE_GRID_SIZE as planarGridSize } from './settings';
 import { getCoarsePlanePoints } from './shape';
 import type { ProbeGeometryPose } from '../solvers/geometry-guide-client';
+import { ProbePoseTimeout } from '../solvers/geometry-worker-client';
 import type { ProbePlanarRayCount, ProbePlanarSite } from '../../cache/surface/types';
 import type { RuntimeProbeWeights } from '../../visibility/probe-visibility';
 import type { ProbePoint } from '../runtime/types';
@@ -455,6 +456,13 @@ export class ProbeLocalReceivers {
             this.boxCount = boxes.length;
             this.solveMs = now - started;
             this.scheduleRepaint();
+        } catch (error) {
+            if (!(error instanceof ProbePoseTimeout)) throw error;
+            if (this.disposed || this.guide !== guide) return;
+            // A late layout may already have reached the Worker. Rebind the
+            // newest selection on retry while keeping the displayed result.
+            this.preparedQuality = undefined;
+            this.dirty = true;
         } finally {
             this.pending = false;
             this.schedule(false);

@@ -1,7 +1,8 @@
+import { finishGeometryWork } from '../../transport/geometry-guide.mjs';
 import { emitterRadius as radius } from '../../transport/settings.mjs';
 import { cosineBandGain, probeStride } from '../../math/irradiance.mjs';
 import { predictLocalTransport } from './local-transport-worker.mjs';
-import { fitLocalReadout } from './fit-local-transport.mjs';
+import { fitLocalReadoutSteps } from './fit-local-transport.mjs';
 
 const offsets = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
@@ -48,12 +49,13 @@ function neighbours(proxy, pose, random) {
 // Score a provisional fit on training rows only. Sum the squared cosine-
 // convolved SH residual, which measures diffuse error over all normals.
 // The floor avoids spending the budget on near-black Monte Carlo noise.
-function rankResiduals(weights, probeCount, poses, targets, rows) {
+function* rankResiduals(weights, probeCount, poses, targets, rows) {
     const pilot = { weights: weights.slice(), probeCount, training: { spotQuadrature: 1, planeVisibility: 1 } };
-    fitLocalReadout(pilot.weights, poses, targets, rows, probeCount, 1, () => {}, 0);
+    yield* fitLocalReadoutSteps(pilot.weights, poses, targets, rows, probeCount, 1, () => {}, 0);
     const candidates = [];
     let energy = 0;
     for (const row of rows) {
+        yield;
         const pose = poses[row];
         const prediction = predictLocalTransport(pilot, pose);
         let reference = 0;
@@ -79,6 +81,11 @@ function rankResiduals(weights, probeCount, poses, targets, rows) {
 // the authored budget for a near-surface sweep and a second, error-driven
 // pass. Cold and cached training therefore use exactly the same rows.
 export function sampleLocalTransport(proxy, weights, probeCount, poses, count, calibration, random, trace) {
+    return finishGeometryWork(sampleLocalTransportSteps(proxy, weights, probeCount, poses, count, calibration, random,
+        function* (batch, start) { return trace(batch, start); }));
+}
+
+export function* sampleLocalTransportSteps(proxy, weights, probeCount, poses, count, calibration, random, trace) {
     const batch = Math.min(96, Math.floor(count / 8));
     const first = count - batch;
     const keys = new Set(poses.map(p => p.join(',')));
@@ -93,10 +100,10 @@ export function sampleLocalTransport(proxy, weights, probeCount, poses, count, c
         const row = first - batch + i;
         if (replace(row, nearSurfacePose(proxy, poses[row], i))) ++surfaceSamples;
     }
-    const prefix = trace(poses.slice(0, first), 0);
+    const prefix = yield* trace(poses.slice(0, first), 0);
     const rows = [];
     for (let i = 0; i < first; ++i) if (i < 32 || i >= 32 + calibration) rows.push(i);
-    const ranked = rankResiduals(weights, probeCount, poses, prefix, rows);
+    const ranked = yield* rankResiduals(weights, probeCount, poses, prefix, rows);
     let refinedSamples = 0;
     for (let i = 0; i < Math.min(batch, ranked.length * 3); ++i) {
         const candidate = ranked[i % ranked.length];
@@ -110,7 +117,7 @@ export function sampleLocalTransport(proxy, weights, probeCount, poses, count, c
     }
     const targets = new Float32Array(poses.length * probeCount * probeStride);
     targets.set(prefix);
-    targets.set(trace(poses.slice(first), first), prefix.length);
+    targets.set(yield* trace(poses.slice(first), first), prefix.length);
     const sampling = { adaptiveSampling: true, sampleBudget: count, surfaceSamples, refinedSamples, highErrorPoses: ranked.length };
     return { samples: poses, targets, trainingCount: count, sampling };
 }

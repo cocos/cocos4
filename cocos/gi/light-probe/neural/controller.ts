@@ -39,6 +39,7 @@ import { createDynamicProbeBounce } from './dynamic-bounce';
 import type { DynamicProbeBounce, DynamicProbeBounceStats } from './dynamic-bounce';
 import { prepareReceiverVisibility } from '../receivers/receiver-visibility';
 import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from '../solvers/geometry-guide-client';
+import { ProbePoseTimeout } from '../solvers/geometry-worker-client';
 import type { ProbeGeometryStatistics } from '../solvers/geometry-guide-client';
 import { createProbeInference, probeInferenceBatchSize } from './inference';
 import type { ProbeInference } from './inference';
@@ -477,6 +478,11 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             return field.geometryGuide === guide ? values : [];
         } catch (error) {
             if (!current() || field.geometryGuide !== guide) return [];
+            if (error instanceof ProbePoseTimeout && field.data) {
+                // Keep the published samples. The next update retries the latest lamp pose.
+                warn(error.message);
+                return [];
+            }
             field.geometryGuide = undefined;
             field.receiverSnapshot = undefined;
             destroyLocalReceivers(field);

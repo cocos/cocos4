@@ -17,11 +17,15 @@ export interface ProbeGeometryStatistics {
     surfaceCache?: ProbeSurfaceCacheStatistics;
 }
 
+/** Only the queued request expired. The initialized solver and its last field are still valid. */
+export class ProbePoseTimeout extends Error {}
+
 export interface PendingRequest {
     resolve: (message: GuideMessage) => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
     refreshTimer?: () => void;
+    onTimeout?: () => void;
     firstBounce?: (values: GuideEvaluationValues) => Promise<boolean>;
 }
 
@@ -135,7 +139,10 @@ export class GeometryWorkerClient {
         if (this.closed) return Promise.reject(new Error('Geometry-guided probe Worker is unavailable.'));
         const id = ++this.nextId;
         return new Promise((resolve, reject) => {
-            const timedOut = (): void => this.destroy(new Error('Geometry-guided probe Worker stopped responding.'));
+            const timedOut = (): void => {
+                if (request.onTimeout) request.onTimeout();
+                else this.destroy(new Error('Geometry-guided probe Worker stopped responding.'));
+            };
             const request: PendingRequest = { resolve, reject, timer: setTimeout(timedOut, timeout) };
             configure?.(request, id, timedOut);
             this.pending.set(id, request);

@@ -35,6 +35,7 @@ import { captureNeuralScene } from './neural-scene';
 import { createRuntimeProbeData } from './runtime-probe-field';
 import { prepareReceiverVisibility } from './receivers/receiver-visibility';
 import { copyProbeSceneSnapshot, ProbeGeometryGuideClient } from './solvers/geometry-guide-client';
+import { ProbePoseTimeout } from './solvers/geometry-worker-client';
 import type { ProbeGeometryBackendPreference, ProbeGeometryPose, ProbeGeometryStatistics } from './solvers/geometry-guide-client';
 import { equalPoses, equalValues, lightKind, ProbeLightBatch, ProbeLightSources, sampleLight } from './runtime/light-sources';
 import type { NeuralProbeVolume } from './neural-probe-volume';
@@ -301,7 +302,7 @@ export class GeometryProbeController implements ProbeSolver {
             return next;
         } catch (error) {
             if (current()) {
-                if (this.active && (!install || this.onUpdated || switchSurfaceCache)) {
+                if (this.active && (!install || this.onUpdated || switchSurfaceCache || error instanceof ProbePoseTimeout)) {
                     const reason = `Geometry probe preparation failed. Previous lighting remains active. ${String(error)}`;
                     this._state = { ...previousState, phase: 'ready', reason };
                     warn(reason);
@@ -360,7 +361,7 @@ export class GeometryProbeController implements ProbeSolver {
             }
             this.publish(field);
         }).catch((error: unknown) => {
-            if (current()) this.fallback(String(error));
+            if (current()) this.handleSolveFailure(error);
         });
     }
 
@@ -386,6 +387,13 @@ export class GeometryProbeController implements ProbeSolver {
         this.active = null;
         this.volume.setGeometryField(null);
         if (hadField) this.onUpdated?.();
+    }
+
+    private handleSolveFailure (error: unknown): void {
+        // Only a queued pose timed out. syncLights retries the latest pose on the
+        // next update, keeping the previous SH (or first bounce) visible meanwhile.
+        if (error instanceof ProbePoseTimeout) warn(error.message);
+        else this.fallback(String(error));
     }
 
     private fallback (reason: string, log = true): void {
@@ -534,7 +542,7 @@ export class GeometryProbeController implements ProbeSolver {
             this._state = { ...this._state, evaluationMs: performance.now() - started };
             this.publish(field);
         } catch (error) {
-            if (current()) this.fallback(String(error));
+            if (current()) this.handleSolveFailure(error);
         } finally {
             if (field.pendingFirstBounce === bounce) field.pendingFirstBounce = undefined;
             if (sample.bounce === bounce) sample.bounce = undefined;
