@@ -133,9 +133,6 @@ class PassVisitor implements RenderGraphVisitor {
         }
         if (validPass) return;
         if (rg.getValid(this.sceneID)) {
-            for (const readName of pass.rasterViews.keys()) {
-                context.pipeline.resourceUses.push(readName);
-            }
             let resourceGraph;
             let vertID;
             for (const rasterName of readViews) {
@@ -383,7 +380,6 @@ export class Compiler {
     }
     compile (rg: RenderGraph): void {
         context.set(this._pipeline, this._resourceGraph, rg, this._layoutGraph);
-        context.pipeline.resourceUses.length = 0;
         this._visitor.colorMap.colors.length = context.resourceGraph.nv();
         depthFirstSearch(this._resourceGraph, this._visitor, this._visitor.colorMap);
     }

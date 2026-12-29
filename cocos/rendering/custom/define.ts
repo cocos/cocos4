@@ -44,7 +44,7 @@ import {
 } from './types';
 import { Vec4, geometry, toRadian, cclegacy, RecyclePool } from '../../core';
 import { RenderWindow } from '../../render-scene/core/render-window';
-import { RasterPass, RenderData, RenderGraph } from './render-graph';
+import { RasterPass, RenderData, RenderGraph, ResourceGraph } from './render-graph';
 import { WebPipeline } from './web-pipeline';
 import { DescriptorSetData, LayoutGraphData } from './layout-graph';
 import { AABB } from '../../core/geometry';
@@ -926,12 +926,18 @@ export function processPassMG (pass: RasterPass): void {
     passOrders.push(pass);
 }
 
-export function genHashValue (pass: RasterPass): void {
+export function genHashValue (pass: RasterPass, resources: ResourceGraph, resourceUses: string[]): void {
     const hashCodeParts: string[] = [];
     const combineHashParts: string[] = [];
     for (const [name, raster] of pass.rasterViews) {
+        // The compiler only runs in debug. Track live attachments here in both builds
+        // so the executor can keep compatible render targets across frames.
+        resourceUses.push(name);
+        const desc = resources.getDesc(resources.vertex(name));
         const commonParts = [
             hashCombineKey(name),
+            hashCombineKey(desc.format),
+            hashCombineKey(desc.sampleCount),
             hashCombineKey(raster.slotName),
             hashCombineKey(raster.accessType),
             hashCombineKey(raster.attachmentType),
@@ -960,6 +966,7 @@ export function genHashValue (pass: RasterPass): void {
     for (const v of subpassGraph.v()) {
         const resolvePairs = subpassGraph.getSubpass(v).resolvePairs;
         for (const resolve of resolvePairs) {
+            resourceUses.push(resolve.target);
             const commonParts = [
                 hashCombineKey(resolve.source),
                 hashCombineKey(resolve.target),

@@ -7,15 +7,20 @@ import {
     Color,
     DescriptorType,
     Format,
+    Framebuffer,
     LoadOp,
     MemoryUsageBit,
     Rect,
+    SampleCount,
     ShaderStageFlagBit,
     StoreOp,
+    Texture,
+    TextureType,
     Type,
     Uniform,
     UniformBlock,
 } from '../../cocos/gfx';
+import type { Camera } from '../../cocos/render-scene/scene/camera';
 import { updateGlobalDescBinding } from '../../cocos/rendering/custom/define';
 import { Executor } from '../../cocos/rendering/custom/executor';
 import { RenderData } from '../../cocos/rendering/custom/render-graph';
@@ -31,9 +36,10 @@ import {
     RenderPhaseData,
     RenderStageData,
 } from '../../cocos/rendering/custom/layout-graph';
-import { QueueHint, ResourceResidency, UpdateFrequency } from '../../cocos/rendering/custom/types';
+import { QueueHint, ResourceFlags, ResourceResidency, UpdateFrequency } from '../../cocos/rendering/custom/types';
 import { WebPipeline } from '../../cocos/rendering/custom/web-pipeline';
 import { WebSetter } from '../../cocos/rendering/custom/web-pipeline-types';
+import { mockEnv } from '../utils/mock-cc-env';
 
 interface TrackedUBOStats {
     liveBytes: number;
@@ -582,6 +588,129 @@ describe('Custom pipeline per-pass UBO upload', () => {
             second.cleanup();
         }
     });
+});
+
+test('release pipeline reuses live managed attachments and rebuilds them after eviction or descriptor changes', () => {
+    const { ppl, cleanup } = createUBOTestPipeline();
+    const executor = new Executor(ppl, ppl.device, ppl.resourceGraph, ppl.layoutGraph, 64, 64);
+    const begin = jest.spyOn(ppl.device.commandBuffer, 'beginRenderPass');
+    const debug = mockEnv('DEBUG', false);
+    const draw = (managed = true, width = 64): Framebuffer => {
+        begin.mockClear();
+        ppl.beginSetup();
+        const pass = ppl.addRenderPass(width, 64, 'default');
+        pass.addRenderTarget(managed ? 'ManagedColor' : 'Color0');
+        if (managed) pass.addDepthStencil('ManagedDepth');
+        pass.addQueue(QueueHint.NONE).addDraw3D({ viewport: new Rect(0, 0, 1, 1) } as unknown as Camera, []);
+        ppl.endSetup();
+        executor.execute(ppl.renderGraph!);
+        ppl.endFrame();
+
+        expect(begin).toHaveBeenCalledTimes(1);
+        const framebuffer = begin.mock.calls[0][1];
+        if (managed) {
+            for (const texture of [framebuffer.colorTextures[0]!, framebuffer.depthStencilTexture!]) {
+                // EmptyTexture always returns zero, which would force a rebuild even for a live attachment.
+                if (!jest.isMockFunction(texture.destroy)) {
+                    const destroy = jest.spyOn(texture, 'destroy');
+                    jest.spyOn(texture, 'getTextureHandle').mockImplementation(() => (destroy.mock.calls.length ? 0 : 1));
+                }
+            }
+        }
+        return framebuffer;
+    };
+
+    try {
+        ppl.addRenderTarget('ManagedColor', Format.RGBA8, 64, 64, ResourceResidency.MANAGED);
+        ppl.addDepthStencil('ManagedDepth', Format.DEPTH_STENCIL, 64, 64, ResourceResidency.MANAGED);
+        const first = draw();
+        const color = first.colorTextures[0]!;
+        const depth = first.depthStencilTexture!;
+        const second = draw();
+        expect(color.destroy).not.toHaveBeenCalled();
+        expect(depth.destroy).not.toHaveBeenCalled();
+        expect(second).toBe(first);
+        expect(second.colorTextures[0]).toBe(color);
+        expect(second.depthStencilTexture).toBe(depth);
+
+        // A failed completeness check must not pin an invalid framebuffer in the pass cache.
+        const incomplete = jest.spyOn(second, 'isComplete', 'get').mockReturnValue(false);
+        const repaired = draw();
+        incomplete.mockRestore();
+        expect(repaired).not.toBe(second);
+        expect(repaired.colorTextures[0]).toBe(color);
+        expect(repaired.depthStencilTexture).toBe(depth);
+        expect(draw()).toBe(repaired);
+
+        draw(false);
+        expect(color.destroy).toHaveBeenCalledTimes(1);
+        expect(depth.destroy).toHaveBeenCalledTimes(1);
+        const resumed = draw();
+        expect(resumed.colorTextures[0]).not.toBe(color);
+        expect(resumed.depthStencilTexture).not.toBe(depth);
+
+        ppl.updateRenderTarget('ManagedColor', 32, 64);
+        ppl.updateDepthStencil('ManagedDepth', 32, 64);
+        const resized = draw(true, 32);
+        expect(resized.colorTextures[0]!.width).toBe(32);
+        expect(resized.depthStencilTexture!.width).toBe(32);
+
+        ppl.updateRenderTarget('ManagedColor', 32, 64, Format.RGBA16F);
+        const reformatted = draw(true, 32);
+        expect(reformatted.colorTextures[0]!.format).toBe(Format.RGBA16F);
+        expect(reformatted.renderPass.colorAttachments[0].format).toBe(Format.RGBA16F);
+        expect(draw(true, 32)).toBe(reformatted);
+    } finally {
+        debug.restore();
+        begin.mockRestore();
+        executor.release();
+        ppl.destroy();
+        cleanup();
+    }
+});
+
+test('release pipeline updates and clears the resolve target on a reused MSAA attachment', () => {
+    const { ppl, cleanup } = createUBOTestPipeline();
+    const executor = new Executor(ppl, ppl.device, ppl.resourceGraph, ppl.layoutGraph, 64, 64);
+    const debug = mockEnv('DEBUG', false);
+    const create = ppl.device.createTexture.bind(ppl.device);
+    // Give each EmptyTexture a live handle and a distinct backend resolve slot.
+    const textures = jest.spyOn(ppl.device, 'createTexture').mockImplementation((info) => Object.assign(create(info), {
+        getTextureHandle: () => 1,
+        gpuTexture: { resolveTex: null },
+    }));
+    interface ResolveSlot { resolveTex: unknown }
+    const gpu = (name: string): ResolveSlot => {
+        const texture = executor._context.deviceTextures.get(name)!.texture as Texture & { gpuTexture: ResolveSlot };
+        return texture.gpuTexture;
+    };
+    const draw = (target?: string): ResolveSlot => {
+        ppl.beginSetup();
+        const pass = ppl.addMultisampleRenderPass(64, 64, SampleCount.X4, 0);
+        pass.addRenderTarget('MSAA');
+        if (target) pass.resolveRenderTarget('MSAA', target);
+        pass.addQueue(QueueHint.NONE).addDraw3D({ viewport: new Rect(0, 0, 1, 1) } as unknown as Camera, []);
+        ppl.endSetup();
+        executor.execute(ppl.renderGraph!);
+        ppl.endFrame();
+        return gpu('MSAA');
+    };
+    try {
+        const usage = ResourceFlags.COLOR_ATTACHMENT;
+        ppl.addTexture('MSAA', TextureType.TEX2D, Format.RGBA8, 64, 64, 1, 1, 1, SampleCount.X4, usage, ResourceResidency.MANAGED);
+        const source = draw('Temp0');
+        expect(source.resolveTex).toBe(gpu('Temp0'));
+        expect(draw('Color0')).toBe(source);
+        expect(source.resolveTex).toBe(gpu('Color0'));
+        expect(draw()).toBe(source);
+        expect(source.resolveTex).toBeNull();
+    } finally {
+        textures.mockRestore();
+        debug.restore();
+        executor.release();
+        ppl.destroy();
+        cleanup();
+    }
 });
 
 describe('WebSetter constant setters', () => {
