@@ -235,7 +235,7 @@ protected:
 #endif
 
     void framegraphGC();
-    void prepareCameraScales(const ccstd::vector<scene::Camera *> &cameras);
+    void prepareCameraScales(const ccstd::vector<scene::Camera *> &cameras, bool resolveShadingScale = false);
     bool prepareCameraCopy(CameraScale &scale);
     void trimCameraCopyMaterials();
 

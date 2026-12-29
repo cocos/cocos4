@@ -113,7 +113,8 @@ void ForwardPipeline::render(const ccstd::vector<scene::Camera *> &cameras) {
     }
 
     ensureEnoughSize(cameras);
-    prepareCameraScales(cameras);
+    // Forward renders directly into the window unless a camera copy is scheduled.
+    prepareCameraScales(cameras, true);
     _pipelineUBO->updateMultiCameraUBO(_globalDSManager, cameras);
     _pipelineUBO->updateGlobalUBO(cameras[0]);
 
