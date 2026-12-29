@@ -206,6 +206,10 @@ test('concurrent Creator saves persist and bind each trained volume independentl
     const snapshots = [];
     let remainingMatchingKeyChecks = Infinity;
     let dirty = false;
+    let failSave;
+    let recording = false;
+    let cancelled = 0;
+    let unrelatedEdit = false;
     let releaseFirstSave;
     let enterFirstSave;
     const firstSaveStarted = new Promise((resolve) => { enterFirstSave = resolve; });
@@ -246,23 +250,49 @@ test('concurrent Creator saves persist and bind each trained volume independentl
                         return [['omni', remainingMatchingKeyChecks-- > 0 ? sourceKey : changedSourceKey]];
                     }
                     assert.equal(args[0].method, 'inspectVolume');
-                    return volumes.find(({ componentUuid }) => componentUuid === receiver.componentUuid);
+                    // The scene process returns a snapshot, not a reference to the live component.
+                    return { ...volumes.find(({ componentUuid }) => componentUuid === receiver.componentUuid) };
                 }
-                case 'query-dirty': return dirty;
-                case 'begin-recording': return 'undo-record';
+                case 'query-dirty': return dirty || unrelatedEdit;
+                case 'begin-recording':
+                    assert.equal(recording, false);
+                    assert.equal(args[1].auto, false);
+                    recording = true;
+                    return 'undo-record';
+                case 'reset-property':
                 case 'set-property': {
                     const [property] = args;
                     assert.equal(property.uuid, nodeUuid);
+                    assert.equal(property.record, false);
                     const volume = volumes.find(({ index, supportsBinary }) => property.path ===
                         `__comps__.${index}.${supportsBinary ? 'modelFile' : 'modelAsset'}`);
-                    assert.equal(property.dump.type, volume?.supportsBinary ? 'cc.BufferAsset' : 'cc.JsonAsset');
                     assert.ok(volume, 'the save must bind a specific component on the shared node');
-                    volume.boundUuid = property.dump.value.uuid;
+                    if (method === 'reset-property') {
+                        volume.boundUuid = null;
+                        volume.boundType = null;
+                    } else {
+                        const asset = [...assets.values()].find((item) => item.uuid === property.dump.value.uuid);
+                        assert.equal(property.dump.type, asset.url.endsWith('.bin') ? 'cc.BufferAsset' : 'cc.JsonAsset');
+                        volume.boundUuid = property.dump.value.uuid;
+                        volume.boundType = property.dump.type;
+                    }
                     dirty = true;
                     return true;
                 }
-                case 'end-recording': return true;
+                case 'cancel-recording':
+                case 'end-recording':
+                    assert.ok(recording);
+                    assert.equal(args[0], 'undo-record');
+                    recording = false;
+                    if (method === 'cancel-recording') {
+                        ++cancelled;
+                        // Cancelling history alone must not undo the actual binding or clear other edits.
+                        dirty = volumes.some(({ boundUuid }, i) => boundUuid !== (snapshots.at(-1)?.[i] ?? null));
+                    }
+                    return true;
                 case 'save-scene':
+                    assert.ok(recording, 'do not commit an undo entry until the save succeeds');
+                    if (failSave) return failSave();
                     if (!snapshots.length) {
                         enterFirstSave();
                         await firstSaveGate;
@@ -353,6 +383,68 @@ test('concurrent Creator saves persist and bind each trained volume independentl
     const invalidScene = await callRoute(routes.post[0], requests[0], token);
     assert.equal(invalidScene.statusCode, 409);
     assert.equal(volumes[0].boundUuid, moved.body.uuid);
+
+    sceneUrl = 'db://assets/New/Game.scene';
+    const save = (index, weight) => callRoute(routes.post[0], { ...requests[index], model: modelAsset(weight) }, token);
+    await t.test('a failed scene save restores the previous asset and the retry reuses the staged file', async () => {
+        const previous = snapshots.at(-1);
+        failSave = () => false;
+        const failure = await save(0, 9);
+        assert.equal(failure.statusCode, 409);
+        assert.deepEqual(volumes.map(({ boundUuid }) => boundUuid), previous);
+        assert.equal(snapshots.at(-1), previous);
+        assert.equal(dirty, false);
+        assert.equal(cancelled, 1);
+        const imported = assets.size;
+        failSave = undefined;
+        const retry = await save(0, 9);
+        assert.equal(retry.statusCode, 200);
+        assert.equal(assets.size, imported);
+        assert.deepEqual(snapshots.at(-1), [retry.body.uuid, previous[1]]);
+        assert.equal(recording, false);
+    });
+
+    await t.test('a rejected save restores a legacy JSON binding and then an initially empty slot', async (t) => {
+        const legacyUuid = volumes[1].boundUuid;
+        const log = t.mock.method(console, 'error', () => {});
+        failSave = () => { throw new Error('test scene save failure'); };
+        assert.equal((await save(1, 10)).statusCode, 500);
+        assert.match(log.mock.calls[0].arguments[1].message, /test scene save failure/);
+        assert.equal(volumes[1].boundUuid, legacyUuid);
+        assert.equal(dirty, false);
+        assert.equal(recording, false);
+        volumes[1].boundUuid = null;
+        snapshots.push(volumes.map(({ boundUuid }) => boundUuid));
+        failSave = () => undefined;
+        assert.equal((await save(1, 10)).statusCode, 409);
+        assert.equal(volumes[1].boundUuid, null);
+        assert.equal(dirty, false);
+        assert.equal(recording, false);
+    });
+
+    await t.test('a reordered modelFile slot restores a legacy JsonAsset with its original type', async () => {
+        Object.assign(volumes[0], { boundUuid: legacy.uuid, boundType: 'cc.JsonAsset' });
+        snapshots.push(volumes.map(({ boundUuid }) => boundUuid));
+        failSave = () => { volumes[0].index = 2; return false; };
+        assert.equal((await save(0, 10)).statusCode, 409);
+        assert.equal(volumes[0].boundUuid, legacy.uuid);
+        assert.equal(volumes[0].boundType, 'cc.JsonAsset');
+        assert.equal(dirty, false);
+    });
+
+    await t.test('save failure keeps edits made concurrently in the scene', async () => {
+        const previous = volumes[0].boundUuid;
+        failSave = () => { unrelatedEdit = true; return false; };
+        assert.equal((await save(0, 11)).statusCode, 409);
+        assert.equal(volumes[0].boundUuid, previous);
+        assert.match((await save(0, 11)).body.error, /unsaved scene edits/);
+        unrelatedEdit = false;
+        failSave = () => { volumes[0].boundUuid = 'user-selected'; return false; };
+        assert.equal((await save(0, 12)).statusCode, 409);
+        assert.equal(volumes[0].boundUuid, 'user-selected');
+        assert.equal(dirty, true);
+        assert.equal(recording, false);
+    });
 });
 
 test('runtime probes are opt-in for builds and include the baked probe feature unit', async () => {

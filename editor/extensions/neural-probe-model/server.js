@@ -182,8 +182,31 @@ async function requireCleanScene() {
     }
 }
 
+function setBinding(receiver, target, uuid, type) {
+    const property = {
+        uuid: receiver.nodeUuid,
+        path: `__comps__.${target.index}.${target.supportsBinary ? 'modelFile' : 'modelAsset'}`,
+        record: false,
+    };
+    if (!uuid) return Editor.Message.request('scene', 'reset-property', property);
+    return Editor.Message.request('scene', 'set-property', {
+        ...property,
+        dump: { type: type || (target.supportsBinary ? 'cc.BufferAsset' : 'cc.JsonAsset'), value: { uuid } },
+    });
+}
+
+async function restoreBinding(receiver, attemptedUuid, previous) {
+    // Cancel only discards history. Resolve the component again in case the user reordered or rebound it.
+    const current = await inspectVolume(receiver);
+    if (current.boundUuid !== attemptedUuid || current.supportsBinary !== previous.supportsBinary) return;
+    await setBinding(receiver, current, previous.boundUuid, previous.boundType);
+    if ((await inspectVolume(receiver)).boundUuid !== previous.boundUuid) {
+        throw new RequestError(409, 'Creator could not restore the previous model. Check the volume before saving.');
+    }
+}
+
 async function saveModel(receiver, model) {
-    const initial = await inspectVolume(receiver);
+    const initial = { ...await inspectVolume(receiver) };
     if (!validateModel(model, initial)) {
         throw new RequestError(400, 'The trained model is invalid or does not match the volume currently open in Creator.');
     }
@@ -199,34 +222,33 @@ async function saveModel(receiver, model) {
     await requireCleanScene();
     if (target.boundUuid === asset.uuid) { return asset; }
 
-    const undoId = await Editor.Message.request('scene', 'begin-recording', receiver.nodeUuid);
+    // Auto recordings may close at the end of the frame, before the asynchronous save completes.
+    const undoId = await Editor.Message.request('scene', 'begin-recording', receiver.nodeUuid, { auto: false });
+    let bindingAttempted = false;
     try {
+        await requireCleanScene();
         const current = await inspectVolume(receiver);
         if (current.supportsBinary !== initial.supportsBinary || current.boundUuid !== initial.boundUuid || !matchesVolume(model, current)) {
             throw new RequestError(409, 'The volume was edited while the preview was saving.');
         }
-        const updated = await Editor.Message.request('scene', 'set-property', {
-            uuid: receiver.nodeUuid,
-            path: `__comps__.${current.index}.${current.supportsBinary ? 'modelFile' : 'modelAsset'}`,
-            dump: { type: current.supportsBinary ? 'cc.BufferAsset' : 'cc.JsonAsset', value: { uuid: asset.uuid } },
-            record: false,
-        });
+        bindingAttempted = true;
+        const updated = await setBinding(receiver, current, asset.uuid);
         if (updated === false || (await inspectVolume(receiver)).boundUuid !== asset.uuid) {
             throw new RequestError(409, 'Creator could not bind the model to the target NeuralProbeVolume.');
         }
+        const saved = await Editor.Message.request('scene', 'save-scene');
+        if (saved === false || (!saved && await Editor.Message.request('scene', 'query-dirty'))) {
+            throw new RequestError(409, 'Creator could not save the scene. The imported asset is still available.');
+        }
     } catch (error) {
-        if (undoId) { await Editor.Message.request('scene', 'cancel-recording', undoId); }
+        try {
+            if (bindingAttempted) await restoreBinding(receiver, asset.uuid, initial);
+        } finally {
+            if (undoId) { await Editor.Message.request('scene', 'cancel-recording', undoId); }
+        }
         throw error;
     }
     if (undoId) { await Editor.Message.request('scene', 'end-recording', undoId); }
-
-    if ((await inspectVolume(receiver)).boundUuid !== asset.uuid) {
-        throw new RequestError(409, 'The target volume changed before Creator could save the scene.');
-    }
-    const saved = await Editor.Message.request('scene', 'save-scene');
-    if (!saved && await Editor.Message.request('scene', 'query-dirty')) {
-        throw new RequestError(409, 'Creator bound the model, but could not save the scene. The imported asset is still available.');
-    }
     return asset;
 }
 

@@ -4,7 +4,7 @@ const { join } = require('path');
 const { webcrypto } = require('crypto');
 
 module.paths.push(join(Editor.App.path, 'node_modules'));
-const { director } = require('cc');
+const { director, JsonAsset } = require('cc');
 
 function point(vector) {
     return [vector.x, vector.y, vector.z];
@@ -25,10 +25,12 @@ exports.methods = {
         if (!volume) { return null; }
 
         const { min, max } = volume.getWorldBounds();
+        const bound = 'modelFile' in volume ? volume.modelFile : volume.modelAsset;
         return {
             index: volume.node.components.indexOf(volume),
             supportsBinary: 'modelFile' in volume,
-            boundUuid: ('modelFile' in volume ? volume.modelFile : volume.modelAsset)?.uuid || null,
+            boundUuid: bound?.uuid || null,
+            boundType: bound && (bound instanceof JsonAsset ? 'cc.JsonAsset' : 'cc.BufferAsset'),
             bounds: { min: point(min), max: point(max) },
             lightDomain: volume.getLightDomain(),
             probeCount: volume.probeCount,
