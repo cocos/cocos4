@@ -191,6 +191,9 @@ public:
     inline bool isEnabled() const { return _enabled; }
     inline bool getUseLightProbe() const { return _useLightProbe; }
     inline void setUseLightProbe(bool val) {
+        if (!val && _useLightProbe && !_useNeuralProbe && _lastLightProbesData) {
+            clearSHUBOs();
+        }
         _useLightProbe = val;
         onMacroPatchesStateChanged();
     }

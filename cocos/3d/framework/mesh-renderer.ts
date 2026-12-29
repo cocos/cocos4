@@ -31,6 +31,7 @@ import { Vec4, Enum, cclegacy, CCBoolean, CCFloat, assertIsTrue, _decorator, CCI
 import { scene } from '../../render-scene';
 import { MorphModel } from '../models/morph-model';
 import { Root } from '../../root';
+import { getClassByName } from '../../core/utils/js-typed';
 import { MobilityMode, TransformBit } from '../../scene-graph/node-enum';
 import { ModelRenderer } from '../../misc/model-renderer';
 import { MorphRenderingInstance } from '../assets/morph-rendering';
@@ -1206,7 +1207,10 @@ export class MeshRenderer extends ModelRenderer {
     }
 
     private _updateNeuralProbeReceiver (): void {
-        if ((!USE_RUNTIME_PROBES && !JSB) || !this._model || !cclegacy.internal.LightProbesData) return;
+        if (!this._model || !cclegacy.internal.LightProbesData) return;
+        // A preserved TS build can include a volume without setting the feature constant.
+        // Loading only the baked LightProbesData class must not opt native models in.
+        if (!USE_RUNTIME_PROBES && !(JSB && (getClassByName('cc.NeuralProbeVolume') || getClassByName('cc.GeometryProbeVolume')))) return;
         const primitives = this._mesh?.struct.primitives;
         // All sub-models share one SH block. Preserve existing behavior for mixed material families.
         this._model.allowNeuralProbe = !!primitives?.length && primitives.every(

@@ -1,4 +1,6 @@
 import { USE_RUNTIME_PROBES } from 'internal:constants';
+import { MeshRenderer } from '../../cocos/3d/framework/mesh-renderer';
+import * as registry from '../../cocos/core/utils/js-typed';
 import { Vec3, Vec4 } from '../../cocos/core';
 import { getClassByName } from '../../cocos/core/utils/js-typed';
 import { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
@@ -34,4 +36,28 @@ test('baked probe interpolation with runtime features omitted', () => {
     expect(vertices[0]).toEqual(location);
     data.reset();
     expect(data.empty()).toBe(true);
+});
+
+test('native baked-only projects skip receiver checks, including when preserved TS ignores feature flags', () => {
+    const flags = jest.requireMock('internal:constants');
+    const previous = flags.JSB;
+    const registryLookup = jest.spyOn(registry, 'getClassByName');
+    const renderer = new MeshRenderer();
+    const model = { allowNeuralProbe: false };
+    const getRenderMaterial = jest.fn(() => ({ effectAsset: { name: 'builtin-standard' } }));
+    Object.assign(renderer, { _model: model, _mesh: { struct: { primitives: [{}] } }, getRenderMaterial });
+    try {
+        flags.JSB = true;
+        registryLookup.mockReturnValue(undefined!);
+        renderer['_updateNeuralProbeReceiver']();
+        expect(getRenderMaterial).not.toHaveBeenCalled();
+        expect(model.allowNeuralProbe).toBe(false);
+        registryLookup.mockImplementation((name) => name === 'cc.NeuralProbeVolume' ? class {} : undefined!);
+        renderer['_updateNeuralProbeReceiver']();
+        expect(getRenderMaterial).toHaveBeenCalledTimes(1);
+        expect(model.allowNeuralProbe).toBe(true);
+    } finally {
+        flags.JSB = previous;
+        registryLookup.mockRestore();
+    }
 });
