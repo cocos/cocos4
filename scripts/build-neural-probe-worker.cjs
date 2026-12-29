@@ -81,7 +81,7 @@ async function emitModelSchema(root, ts, formats, check) {
     await emit(path.join(root, 'model-schema.ts'), schema, check);
     const json = JSON.stringify({ layouts, probeStride, localStride, localTransportFormat }, null, 2) + '\n';
     await emit(path.join(editor, 'model-schema.json'), json, check);
-    for (const name of ['model-layout', 'model-float-storage', 'model-binary']) {
+    for (const name of ['model-layout', 'model-float-storage', 'model-binary', 'probe-asset-folder']) {
         const source = await fs.readFile(path.join(root, name + '.ts'), 'utf8');
         const js = generatedHeader + ts.transpileModule(source, {
             compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, newLine: ts.NewLineKind.LineFeed },

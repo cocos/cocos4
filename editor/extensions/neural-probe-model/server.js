@@ -4,10 +4,10 @@ const { createHash, randomBytes, timingSafeEqual } = require('crypto');
 const { promises: fs } = require('fs');
 const { isAbsolute, relative, resolve, sep } = require('path');
 const { encodeProbeBinary } = require('./model-binary');
+const { probeAssetFolder } = require('./probe-asset-folder');
 const { matchesVolume, validateModel } = require('./validation');
 
 const extensionName = 'neural-probe-model';
-const folder = 'db://assets/NeuralProbeModels';
 const maxBytes = 16 * 1024 * 1024;
 const maxPendingSaves = 32;
 const token = randomBytes(32).toString('hex');
@@ -115,11 +115,22 @@ function isChild(path, parent) {
     return remainder && !isAbsolute(remainder) && remainder !== '..' && !remainder.startsWith(`..${sep}`);
 }
 
-async function resolveFolder() {
+async function resolveFolder(sceneUuid, boundUuid) {
+    // Resolve both locations in the editor. The preview request cannot choose a write path.
+    const scene = await Editor.Message.request('asset-db', 'query-asset-info', sceneUuid);
+    const bound = boundUuid && await Editor.Message.request('asset-db', 'query-asset-info', boundUuid);
+    const folder = probeAssetFolder(scene?.url, bound?.url);
+    if (!folder) throw new RequestError(409, 'Save the scene under the project assets folder before saving the model.');
     const assetsRoot = await fs.realpath(resolve(Editor.Project.path, 'assets'));
+    if (folder === 'db://assets') return { folder, folderPath: assetsRoot };
     const info = await Editor.Message.request('asset-db', 'query-asset-info', folder);
     if (!info) {
-        // Create the folder using Asset DB so the editor can see its metadata.
+        const parent = folder.slice(0, folder.lastIndexOf('/'));
+        const path = parent === 'db://assets' ? assetsRoot : await Editor.Message.request('asset-db', 'query-path', parent);
+        const physicalParent = path && await fs.realpath(path);
+        if (!physicalParent || (physicalParent !== assetsRoot && !isChild(physicalParent, assetsRoot))) {
+            throw new RequestError(409, 'The model directory must be inside the project assets folder.');
+        }
         await Editor.Message.request('asset-db', 'create-asset', folder, null);
     }
     const folderPath = await Editor.Message.request('asset-db', 'query-path', folder);
@@ -127,15 +138,15 @@ async function resolveFolder() {
     if (!physicalFolder || !isChild(physicalFolder, assetsRoot)) {
         throw new RequestError(409, 'The NeuralProbeModels folder is unavailable in this project.');
     }
-    return physicalFolder;
+    return { folder, folderPath: physicalFolder };
 }
 
 function fingerprint(content) {
     return createHash('sha256').update(content).digest('hex');
 }
 
-async function storeModel(receiver, model, binary) {
-    const folderPath = await resolveFolder();
+async function storeModel(receiver, model, { supportsBinary: binary, boundUuid }) {
+    const { folder, folderPath } = await resolveFolder(receiver.sceneUuid, boundUuid);
     const owner = { sceneUuid: receiver.sceneUuid, componentUuid: receiver.componentUuid };
     const data = { format: model.format, models: model.models, owner };
     const content = binary ? Buffer.from(encodeProbeBinary(data)) : JSON.stringify(data);
@@ -179,7 +190,7 @@ async function saveModel(receiver, model) {
 
     await requireCleanScene();
     await verifySourceKeys(receiver, model);
-    const asset = await storeModel(receiver, model, initial.supportsBinary);
+    const asset = await storeModel(receiver, model, initial);
     const target = await inspectVolume(receiver);
     if (target.boundUuid !== initial.boundUuid || !matchesVolume(model, target)) {
         throw new RequestError(409, 'The volume was edited while the preview was saving.');

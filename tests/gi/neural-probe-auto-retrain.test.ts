@@ -253,9 +253,13 @@ test('binary startup never requests a JSON view and old scripts can restore the 
     expect(convert).toHaveBeenCalledTimes(2);
 });
 
-test('Scene View binds the imported binary only during Save and rolls back a rejected save', async () => {
+test.each([
+    ['db://assets/NeuralProbeModels/old.json', 'db://assets/Maps/Cave/NeuralProbeModels'],
+    ['db://assets/Shared/GI/old.json', 'db://assets/Shared/GI'],
+])('Scene View updates %s only on Save and rolls back a rejected save', async (oldUrl, folder) => {
     const { volume } = await fixture();
-    const previous = volume.modelFile;
+    const previous = volume.modelFile!;
+    previous._uuid = 'old-model';
     const scenePreview = createNeuralProbeController(volume, jest.fn());
     controller = scenePreview;
     await scenePreview.start();
@@ -273,10 +277,12 @@ test('Scene View binds the imported binary only during Save and rolls back a rej
     file._uuid = 'saved-model';
     let imported = false;
     const request = async (_pkg: string, operation: string, url: string, content: Uint8Array) => {
-        if (url === scene.uuid) return { url: 'db://assets/test.scene' };
-        if (url === 'db://assets/NeuralProbeModels') return {};
+        if (url === scene.uuid) return { url: 'db://assets/Maps/Cave/test.scene' };
+        if (url === previous.uuid) return { url: oldUrl };
+        if (url === folder) return {};
         if (operation === 'query-asset-info') return imported ? file : null;
-        expect(url).toMatch(/scene-view-.*\.bin$/);
+        expect(url.startsWith(`${folder}/scene-view-`)).toBe(true);
+        expect(url.endsWith('.bin')).toBe(true);
         expect(Buffer.isBuffer(content)).toBe(true);
         file._nativeAsset = Uint8Array.from(content).buffer;
         imported = true;

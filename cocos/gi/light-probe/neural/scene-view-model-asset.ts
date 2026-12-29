@@ -30,9 +30,8 @@ import { director } from '../../../game/director';
 import type { Scene } from '../../../scene-graph/scene';
 import type { ProbeModelEditorReference } from './creator-preview';
 import { serializeProbeModelsBinary } from './model-asset';
+import { probeAssetFolder } from './probe-asset-folder';
 import type { ProbeModel } from './types';
-
-const folder = 'db://assets/NeuralProbeModels';
 
 export interface SceneViewProbeBinding {
     current(): boolean;
@@ -126,6 +125,12 @@ export function deferSceneViewProbeSave (candidate: SceneSaveCandidate): (() => 
     return (): void => { pendingSceneAssets.delete(candidate); };
 }
 
+async function sceneViewFolder (sceneUuid: string, boundUuid?: string): Promise<string | null> {
+    const scene = await Editor.Message.request('asset-db', 'query-asset-info', sceneUuid);
+    const bound = boundUuid ? await Editor.Message.request('asset-db', 'query-asset-info', boundUuid) : null;
+    return probeAssetFolder(scene?.url, bound?.url);
+}
+
 /** Prepare and persist the current binary cache through the normal Scene View save transaction. */
 export function deferSceneViewProbeSurfaceCacheSave (options: SceneViewProbeSurfaceCacheSave): (() => void) | null {
     const { scene, componentUuid } = options;
@@ -135,16 +140,16 @@ export function deferSceneViewProbeSurfaceCacheSave (options: SceneViewProbeSurf
         async prepare (): Promise<SceneViewProbeBinding | null> {
             const sceneUuid = scene.uuid;
             if (!sceneUuid || director.getScene() !== scene) return null;
-            const sceneAsset = await Editor.Message.request('asset-db', 'query-asset-info', sceneUuid);
-            if (typeof sceneAsset?.url !== 'string' || !sceneAsset.url.endsWith('.scene') || director.getScene() !== scene) return null;
-
             const previous = options.getAsset();
+            const folder = await sceneViewFolder(sceneUuid, previous?.uuid);
+            if (!folder || director.getScene() !== scene) return null;
             const prepared = await options.prepare();
             if (!prepared) return null;
             const current = (): boolean => director.getScene() === scene && scene.uuid === sceneUuid
                 && options.getAsset() === previous && prepared.current();
             if (!current() || !prepared.cache.byteLength || (previous?.validate() && sameBytes(previous.buffer(), prepared.cache))) return null;
-            const imported = await importSceneViewProbeSurfaceCache({ sceneUuid, componentUuid }, prepared.cache, current);
+            const name = `surface-cache-${sceneUuid}-${componentUuid}`.replace(/[^\w-]/g, '_');
+            const imported = await importNeuralAsset(folder, name, prepared.cache, current);
             if (!imported || !current()) return null;
 
             const asset = await loadProbeBuffer(imported.uuid, prepared.cache);
@@ -196,26 +201,24 @@ export async function importSceneViewProbeAsset (
     owner: SceneViewProbeAssetOwner,
     models: readonly ProbeModel[],
     current: () => boolean,
+    boundUuid?: string,
 ): Promise<BufferAsset | null> {
     if (!EDITOR_NOT_IN_PREVIEW || !current()) return null;
+    const folder = await sceneViewFolder(owner.sceneUuid, boundUuid);
+    if (!folder || !current()) return null;
     const bytes = serializeProbeModelsBinary(models, owner);
-    const imported = await importNeuralAsset('scene-view', bytes, current);
+    const imported = await importNeuralAsset(folder, 'scene-view', bytes, current);
     if (!imported || !current()) return null;
     const asset = await loadProbeBuffer(imported.uuid, bytes);
     return current() ? asset : null;
 }
 
-export async function importSceneViewProbeSurfaceCache (
-    owner: SceneViewProbeAssetOwner,
-    cache: ArrayBuffer,
+async function importNeuralAsset (
+    folder: string,
+    name: string,
+    content: ArrayBuffer,
     current: () => boolean,
 ): Promise<ProbeModelEditorReference | null> {
-    if (!EDITOR_NOT_IN_PREVIEW || !current() || !cache.byteLength) return null;
-    const name = `surface-cache-${owner.sceneUuid}-${owner.componentUuid}`.replace(/[^\w-]/g, '_');
-    return importNeuralAsset(name, cache, current);
-}
-
-async function importNeuralAsset (name: string, content: ArrayBuffer, current: () => boolean): Promise<ProbeModelEditorReference | null> {
     if (!EDITOR_NOT_IN_PREVIEW || !current()) return null;
     const subtle = getSceneViewSubtleCrypto();
     // Node's Web Crypto accepts views from the scene's JS realm even when it rejects its ArrayBuffer.
@@ -226,7 +229,7 @@ async function importNeuralAsset (name: string, content: ArrayBuffer, current: (
     const existing = await Editor.Message.request('asset-db', 'query-asset-info', url);
     if (!current()) return null;
     if (bytes && typeof existing?.uuid === 'string') return { uuid: existing.uuid, url };
-    if (!await Editor.Message.request('asset-db', 'query-asset-info', folder)) {
+    if (folder !== 'db://assets' && !await Editor.Message.request('asset-db', 'query-asset-info', folder)) {
         if (!current()) return null;
         // Another volume can create the same folder while this import is pending.
         try {

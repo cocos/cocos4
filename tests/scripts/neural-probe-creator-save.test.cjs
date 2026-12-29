@@ -151,6 +151,23 @@ test('Scene View preview button edits the numeric property while the model check
     }
 });
 
+test('probe outputs follow a saved scene or an explicit project asset location', () => {
+    const { probeAssetFolder } = require('../../editor/extensions/neural-probe-model/probe-asset-folder');
+    const scene = 'db://assets/Dungeon/地牢 1.scene';
+    const managed = 'db://assets/Dungeon/NeuralProbeModels';
+    assert.equal(probeAssetFolder('db://assets/Preview.scene'), 'db://assets/NeuralProbeModels');
+    assert.equal(probeAssetFolder(scene), managed);
+    assert.equal(probeAssetFolder(scene, 'db://assets/NeuralProbeModels/legacy.json'), managed);
+    assert.equal(probeAssetFolder(scene, 'db://assets/Old/NeuralProbeModels/model.bin'), managed);
+    assert.equal(probeAssetFolder(scene, 'db://assets/Art/GI/custom.bin'), 'db://assets/Art/GI');
+    assert.equal(probeAssetFolder(scene, 'db://assets/GI.json'), 'db://assets');
+    assert.equal(probeAssetFolder(scene, 'db://internal/example.bin'), managed);
+    assert.equal(probeAssetFolder(scene, 'db://assets/../escape/model.bin'), managed);
+    for (const invalid of [undefined, 'db://internal/a.scene', 'db://assets/a.prefab', 'db://assets/../a.scene']) {
+        assert.equal(probeAssetFolder(invalid, 'db://assets/old.bin'), null);
+    }
+});
+
 test('concurrent Creator saves persist and bind each trained volume independently', { timeout: 5000 }, async (t) => {
     const project = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-creator-save-'));
     const previousEditor = global.Editor;
@@ -184,6 +201,8 @@ test('concurrent Creator saves persist and bind each trained volume independentl
         probeCount: positions.length,
     }));
     const assets = new Map();
+    let sceneUrl = 'db://assets/Bundles/Ruins/Game.scene';
+    await fs.mkdir(path.join(project, 'assets', 'Bundles', 'Ruins'), { recursive: true });
     const snapshots = [];
     let remainingMatchingKeyChecks = Infinity;
     let dirty = false;
@@ -202,10 +221,12 @@ test('concurrent Creator saves persist and bind each trained volume independentl
             if (module === 'asset-db') {
                 const [url, content] = args;
                 switch (method) {
-                    case 'query-asset-info': return assets.get(url);
+                    case 'query-asset-info':
+                        if (url === sceneUuid) return { url: sceneUrl };
+                        return assets.get(url) || [...assets.values()].find((info) => info.uuid === url);
                     case 'query-path': return assetPath(url);
                     case 'create-asset': {
-                        const info = { uuid: `asset-${assets.size}` };
+                        const info = { uuid: `asset-${assets.size}`, url };
                         if (content === null) await fs.mkdir(assetPath(url));
                         else await fs.writeFile(assetPath(url), content);
                         assets.set(url, info);
@@ -274,6 +295,7 @@ test('concurrent Creator saves persist and bind each trained volume independentl
     assert.deepEqual(snapshots, [[responses[0].uuid, null], responses.map(({ uuid }) => uuid)]);
     for (const [index, response] of responses.entries()) {
         const owner = { sceneUuid, componentUuid: volumes[index].componentUuid };
+        assert.ok(response.url.startsWith('db://assets/Bundles/Ruins/NeuralProbeModels/'));
         const file = await fs.readFile(assetPath(response.url));
         if (volumes[index].supportsBinary) {
             assert.match(response.url, /\.bin$/);
@@ -302,6 +324,35 @@ test('concurrent Creator saves persist and bind each trained volume independentl
     assert.equal(assets.size, 4, 'the staged result may remain available without changing the existing binding');
     assert.equal(volumes[0].boundUuid, responses[0].uuid);
     assert.deepEqual(await fs.readFile(assetPath(responses[0].url)), before);
+
+    remainingMatchingKeyChecks = Infinity;
+    const repeated = await callRoute(routes.post[0], requests[0], token);
+    assert.equal(repeated.body.uuid, responses[0].uuid, 'an unchanged save reuses the same model');
+    sceneUrl = 'db://assets/New/Game.scene';
+    await fs.mkdir(assetPath('db://assets/New'));
+    const moved = await callRoute(routes.post[0], { ...requests[0], model: update }, token);
+    assert.equal(moved.statusCode, 200);
+    assert.ok(moved.body.url.startsWith('db://assets/New/NeuralProbeModels/'));
+    assert.deepEqual(await fs.readFile(assetPath(responses[0].url)), before);
+
+    const custom = 'db://assets/Art';
+    await fs.mkdir(assetPath(custom));
+    assets.set(custom, { uuid: 'custom-dir', url: custom });
+    const legacy = assets.get(responses[1].url);
+    assets.delete(legacy.url);
+    await fs.rename(assetPath(legacy.url), assetPath(custom + '/old.json'));
+    legacy.url = custom + '/old.json';
+    assets.set(legacy.url, legacy);
+    const changed = await callRoute(routes.post[0], { ...requests[1], model: modelAsset(4) }, token);
+    assert.equal(changed.statusCode, 200);
+    assert.ok(changed.body.url.startsWith(custom + '/'));
+    assert.notEqual(changed.body.uuid, legacy.uuid);
+    assert.equal(JSON.parse(await fs.readFile(assetPath(legacy.url))).models[0].weights[0], 2);
+
+    sceneUrl = 'db://internal/readonly.scene';
+    const invalidScene = await callRoute(routes.post[0], requests[0], token);
+    assert.equal(invalidScene.statusCode, 409);
+    assert.equal(volumes[0].boundUuid, moved.body.uuid);
 });
 
 test('runtime probes are opt-in for builds and include the baked probe feature unit', async () => {
@@ -596,6 +647,7 @@ test('Scene View saves persist and reuse a binary Surface Cache alongside a one-
         '../../../core': { warn: (error) => warnings.push(String(error)) },
         '../../../game/director': { director: { getScene: () => scene } },
         './model-asset': {},
+        './probe-asset-folder': require('../../editor/extensions/neural-probe-model/probe-asset-folder'),
     };
     const exports = {};
     vm.runInNewContext(outputText, {
@@ -605,11 +657,12 @@ test('Scene View saves persist and reuse a binary Surface Cache alongside a one-
             async request(packageName, message, url, contents) {
                 assert.equal(packageName, 'asset-db');
                 if (message === 'query-asset-info') {
-                    if (url === scene.uuid) return { url: 'db://assets/fixture.scene' };
-                    if (url === 'db://assets/NeuralProbeModels') return { uuid: 'folder' };
+                    if (url === scene.uuid) return { url: 'db://assets/Bundle/fixture.scene' };
+                    if (url === 'db://assets/Bundle/NeuralProbeModels') return { uuid: 'folder' };
                     return created.get(url);
                 }
                 assert.equal(message, 'create-asset');
+                assert.ok(url.startsWith('db://assets/Bundle/NeuralProbeModels/'));
                 assert.match(url, /surface-cache-fixture-scene-fixture-volume-[a-f0-9]{64}\.bin$/);
                 assert.ok(Buffer.isBuffer(contents));
                 assert.deepEqual(Array.from(contents), Array.from(new Uint8Array(latest)));

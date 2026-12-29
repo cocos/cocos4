@@ -1197,9 +1197,7 @@ export class NeuralProbeVolume extends Component {
         return (async () => {
             const sceneUuid = this.node.scene?.uuid;
             if (!sceneUuid || !current()) return null;
-            const sceneAsset = await Editor.Message.request('asset-db', 'query-asset-info', sceneUuid);
-            if (typeof sceneAsset?.url !== 'string' || !sceneAsset.url.endsWith('.scene') || !current()) return null;
-            const asset = await importSceneViewProbeAsset({ sceneUuid, componentUuid: this.uuid }, models, current);
+            const asset = await importSceneViewProbeAsset({ sceneUuid, componentUuid: this.uuid }, models, current, this.modelFile?.uuid);
             if (!asset || !current()) return null;
 
             const apply = (value: NeuralProbeVolume['modelFile']): void => {
