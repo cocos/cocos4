@@ -172,6 +172,7 @@ public:
 
     float getShadingScale() const;
     void setShadingScale(float scale);
+    virtual float getCameraShadingScale(const scene::Camera * /*camera*/) const { return getShadingScale(); }
 
     inline scene::Model *getProfiler() const { return _profiler; }
     inline void setProfiler(scene::Model *value) { _profiler = value; }

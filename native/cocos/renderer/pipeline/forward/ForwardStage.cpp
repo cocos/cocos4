@@ -140,7 +140,8 @@ void ForwardStage::render(scene::Camera *camera) {
     auto *pipeline = static_cast<ForwardPipeline *>(_pipeline);
     auto *const sceneData = _pipeline->getPipelineSceneData();
 
-    float shadingScale{sceneData->getShadingScale()};
+    const float shadingScale = _pipeline->getCameraShadingScale(camera);
+    const bool upscale = shadingScale > 0.F && shadingScale < 1.F;
     _renderArea = RenderPipeline::getRenderArea(camera);
     // Command 'updateBuffer' must be recorded outside render passes, cannot put them in execute lambda
     dispenseRenderObject2Queues();
@@ -212,7 +213,8 @@ void ForwardStage::render(scene::Camera *camera) {
         }
 #endif
 
-        colorAttachmentInfo.beginAccesses = colorAttachmentInfo.endAccesses = gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
+        colorAttachmentInfo.beginAccesses = upscale ? gfx::AccessFlagBit::NONE : gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
+        colorAttachmentInfo.endAccesses = upscale ? gfx::AccessFlagBit::TRANSFER_READ : gfx::AccessFlagBit::COLOR_ATTACHMENT_WRITE;
 
         data.outputTex = builder.write(data.outputTex, colorAttachmentInfo);
         builder.writeToBlackboard(RenderPipeline::fgStrHandleOutColorTexture, data.outputTex);
@@ -275,7 +277,8 @@ void ForwardStage::render(scene::Camera *camera) {
 
     // add pass
     pipeline->getFrameGraph().addPass<RenderData>(static_cast<uint32_t>(ForwardInsertPoint::IP_FORWARD), ForwardPipeline::fgStrHandleForwardPass, forwardSetup, forwardExec);
-    pipeline->getFrameGraph().presentFromBlackboard(RenderPipeline::fgStrHandleOutColorTexture, camera->getWindow()->getFramebuffer()->getColorTextures()[0], true);
+    // Moving aliases the window attachment and leaves the viewport at the reduced size.
+    pipeline->getFrameGraph().presentFromBlackboard(RenderPipeline::fgStrHandleOutColorTexture, camera->getWindow()->getFramebuffer()->getColorTextures()[0], !upscale);
 }
 
 } // namespace pipeline

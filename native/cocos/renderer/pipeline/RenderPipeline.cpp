@@ -291,7 +291,7 @@ void RenderPipeline::ensureEnoughSize(const ccstd::vector<scene::Camera *> &came
 }
 
 gfx::Viewport RenderPipeline::getViewport(scene::Camera *camera) {
-    auto scale{_pipelineSceneData->getShadingScale()};
+    const float scale = getCameraShadingScale(camera);
     const gfx::Rect &rect = getRenderArea(camera);
     return {
         static_cast<int>(static_cast<float>(rect.x) * scale),
@@ -301,7 +301,7 @@ gfx::Viewport RenderPipeline::getViewport(scene::Camera *camera) {
 }
 
 gfx::Rect RenderPipeline::getScissor(scene::Camera *camera) {
-    auto scale{_pipelineSceneData->getShadingScale()};
+    const float scale = getCameraShadingScale(camera);
     const gfx::Rect &rect = getRenderArea(camera);
     return {
         static_cast<int>(static_cast<float>(rect.x) * scale),
