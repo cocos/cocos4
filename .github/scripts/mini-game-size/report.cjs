@@ -25,10 +25,8 @@ function valid (record) {
 }
 
 const reasons = {
-    'partial-pin': 'Set both `MINIGAME_SIZE_CLI_URL` and `MINIGAME_SIZE_CLI_SHA256` or clear both for automatic selection.',
+    'partial-pin': 'Set both `MINIGAME_SIZE_CLI_URL` and `MINIGAME_SIZE_CLI_SHA256` or clear both to use the default CLI.',
     'invalid-pin': 'The manual CLI URL or SHA-256 is invalid.',
-    'manifest-unavailable': 'Could not download `latest-win.json` from the Cocos CDN.',
-    'invalid-manifest': 'The Windows Node CLI release in `latest-win.json` failed validation.',
 };
 
 function report (base, head, cli = {}) {
@@ -37,8 +35,8 @@ function report (base, head, cli = {}) {
         const reason = Object.hasOwn(reasons, cli.reason) ? reasons[cli.reason] : 'The CLI selection or build job was skipped.';
         return lines.concat('', 'Not measured. ' + reason).join('\n');
     }
-    if (cli.source === 'manifest' || cli.source === 'manual') {
-        const source = cli.source === 'manifest' ? '`latest-win.json`' : 'manual pin';
+    if (cli.source === 'default' || cli.source === 'manual') {
+        const source = cli.source === 'default' ? 'repository default' : 'manual pin';
         const version = validVersion(cli.version) ? ' `' + cli.version + '`' : '';
         const build = /^\d{12}$/.test(cli.build) ? ', build `' + cli.build + '`' : '';
         const digest = /^[\da-f]{64}$/.test(cli.sha256) ? ', SHA-256 `' + cli.sha256.slice(0, 12) + '…`' : '';

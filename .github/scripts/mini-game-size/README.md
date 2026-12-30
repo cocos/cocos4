@@ -4,16 +4,16 @@ The Web Interface check resolves the first parent of the tested PR merge commit 
 
 ## Select the Windows Node CLI
 
-By default, one Ubuntu job reads [latest-win.json](https://download.cocos.org/CocosSDK/latest-win.json) once per workflow run. The CLI release process updates this manifest after validation. The resolver accepts only the versioned Windows x64 Node CLI ZIP on the Cocos CDN. Both Windows jobs receive the same URL, retry interrupted transfers up to twice and verify the same SHA-256 before extraction. A release during the comparison cannot switch one side to another CLI.
+Both Windows jobs use the same public Windows x64 Node CLI. [resolve-cli.cjs](./resolve-cli.cjs) pins the versioned ZIP URL and SHA-256. A new CLI release does not change the comparison. To upgrade the default, verify the new ZIP and all three plugins, then update the URL and digest together. Each job retries interrupted downloads up to twice and verifies the digest before extraction.
 
-To pin a specific release or work around a CDN manifest outage, set **both** GitHub Actions repository variables. A manual pin takes precedence and bypasses the manifest request. Clear **both** to resume automatic updates. Fork pull requests may receive neither variable. Those runs use the public manifest.
+To override the default for runs that receive repository variables, set **both** GitHub Actions variables below. Clear **both** to restore the default. Fork PRs without access to the variables use the pinned release.
 
 | Variable | Value |
 | --- | --- |
 | `MINIGAME_SIZE_CLI_URL` | Public HTTPS URL of a versioned Windows Node CLI ZIP approved for use on public PRs. |
 | `MINIGAME_SIZE_CLI_SHA256` | The trusted SHA-256 digest of that exact ZIP, 64 hexadecimal digits. |
 
-An incomplete or invalid override, missing manifest or invalid manifest skips the Windows builds. The existing PR report still includes the original measurements and explains why mini-games were not measured.
+An incomplete or invalid override skips the Windows builds. The existing PR report still includes the original measurements and explains why mini-games were not measured.
 
 The archive must work without login and include its dependencies, the WeChat, Douyin and Taobao mini-game plugins, `dist/cli.js` and `packages/engine-compiler/dist/index.js` (CLI 0.2.0-beta.4 API). These paths can be at the archive root or inside one top-level directory. The CLI must accept `--engine-path`. Keep credentials, signed URLs and private SDKs out of this PR workflow.
 

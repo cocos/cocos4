@@ -2,8 +2,11 @@
 
 const fs = require('node:fs');
 
-const manifestUrl = 'https://download.cocos.org/CocosSDK/latest-win.json';
-const maxBytes = 16 * 1024;
+// Keep both sides on the same toolchain, including fork PRs without repository variables.
+const defaultCli = {
+    url: 'https://download.cocos.org/CocosSDK/cocos-cli-win-261229134751-0.2.0-beta.5.zip',
+    sha256: '285c15edd020f89ee6e3fdedb60c100467ee698c5a6bddf0860b243f8d2d9728',
+};
 
 // Accept the publisher's numeric core and optional prerelease. Numeric identifiers have no leading zeroes.
 function validVersion (version) {
@@ -18,7 +21,9 @@ function releaseInfo (url) {
     return match && validVersion(match[2]) ? { build: match[1], version: match[2] } : { build: '', version: '' };
 }
 
-function manualPin (url, sha256) {
+function resolveCli ({ url, sha256 } = {}) {
+    if (!url && !sha256) return { ...defaultCli, source: 'default', ...releaseInfo(defaultCli.url) };
+    // Never combine a partial override with the default archive or digest.
     if (!url || !sha256) return { reason: 'partial-pin' };
     const invalid = { reason: 'invalid-pin' };
     if (!/^[\da-f]{64}$/i.test(sha256) || /[\r\n]/.test(url)) return invalid;
@@ -31,40 +36,12 @@ function manualPin (url, sha256) {
     }
 }
 
-async function resolveCli ({ url, sha256 } = {}, fetchImpl = fetch) {
-    // An incomplete pin must never silently select a different release.
-    if (url || sha256) return manualPin(url, sha256);
-    const invalid = { reason: 'invalid-manifest' };
-    const unavailable = { reason: 'manifest-unavailable' };
-    try {
-        const response = await fetchImpl(manifestUrl, { redirect: 'error', signal: AbortSignal.timeout(15000) });
-        if (response.status !== 200 || !response.body) return unavailable;
-        let size = 0;
-        const chunks = [];
-        for await (const chunk of response.body) {
-            size += chunk.length;
-            if (size > maxBytes) return invalid;
-            chunks.push(chunk);
-        }
-        const item = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const release = typeof item?.url === 'string' ? releaseInfo(item.url) : null;
-        if (item?.schemaVersion !== 1 || item.releaseType !== 'nodejs'
-            || item.platform !== 'win32' || item.arch !== 'x64'
-            || !release?.version || release.version !== item.version
-            || typeof item.sha256 !== 'string' || !/^[\da-f]{64}$/.test(item.sha256)) return invalid;
-        return { url: item.url, sha256: item.sha256, source: 'manifest', ...release };
-    } catch (error) {
-        return error instanceof SyntaxError ? invalid : unavailable;
-    }
-}
-
 if (require.main === module) {
-    resolveCli({ url: process.env.CLI_URL, sha256: process.env.CLI_SHA256 }).then(result => {
-        if (result.reason) console.log('::warning::Mini-game CLI selection failed (' + result.reason + ')');
-        for (const [key, value] of Object.entries(result)) {
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, key + '=' + value + '\n');
-        }
-    });
+    const result = resolveCli({ url: process.env.CLI_URL, sha256: process.env.CLI_SHA256 });
+    if (result.reason) console.log('::warning::Mini-game CLI selection failed (' + result.reason + ')');
+    for (const [key, value] of Object.entries(result)) {
+        fs.appendFileSync(process.env.GITHUB_OUTPUT, key + '=' + value + '\n');
+    }
 }
 
 module.exports = { resolveCli, validVersion };
