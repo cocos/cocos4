@@ -2,10 +2,11 @@ import { createWebWorkerFromSource } from '../../../misc/worker';
 import { openPackagedProbeWorker, usesPackagedGeometryWorker } from '../../../gi/light-probe/runtime/probe-worker';
 import type { ProbePoint, ProbeSceneSnapshot } from '../../../gi/light-probe/runtime/types';
 import { encodeSnapshot, GeometryWorkerClient, ProbePoseTimeout } from '../../../gi/light-probe/solvers/geometry-worker-client';
-import type { GuideMessage } from '../../../gi/light-probe/solvers/geometry-worker-client';
+import type { GuideMessage, PendingRequest } from '../../../gi/light-probe/solvers/geometry-worker-client';
 import { pointShadowWorkerSource } from '../../../gi/light-probe/neural/worker-source';
 
 const depthTimeout = 5_000;
+type DepthRequest = PendingRequest & { owner?: object };
 
 /** Reject at the deadline, but let the solver wait for the serial Worker before retrying. */
 export class PointShadowTimeout extends ProbePoseTimeout {
@@ -17,44 +18,91 @@ export class PointShadowTimeout extends ProbePoseTimeout {
 /** Direct point shadows use only a static BVH. Never start the probe bounce solver or trainer. */
 export class PointShadowClient extends GeometryWorkerClient {
     constructor (workerScriptPath?: string) {
-        super(usesPackagedGeometryWorker ? openPackagedProbeWorker(workerScriptPath) : createWebWorkerFromSource(pointShadowWorkerSource));
+        const worker = usesPackagedGeometryWorker ? openPackagedProbeWorker(workerScriptPath) : createWebWorkerFromSource(pointShadowWorkerSource);
+        // Observe progress on this shadow session only. The common client correctly
+        // drops replies to disposed requests, but they still prove the FIFO advanced.
+        super({
+            postMessage: (message, transfer) => worker.postMessage(message, transfer),
+            terminate: () => worker.terminate(),
+            onError: (listener) => worker.onError(listener),
+            onMessage: (listener) => worker.onMessage((data: GuideMessage) => {
+                listener(data);
+                if (data?.type === 'geometry-guide-point-depth-result' && (data.noCasters
+                    || data.depth?.byteLength === data.resolution * data.resolution * Uint16Array.BYTES_PER_ELEMENT)) {
+                    this.noteReply(data.id);
+                }
+            }),
+        });
     }
 
     public get isClosed (): boolean { return this.closed; }
 
     private legacyLayers?: readonly number[];
+    private lastDepthId = 0;
     private lastReplyId = 0;
     private lastReplyTime = -Infinity;
     private recoveryTimer?: ReturnType<typeof setTimeout>;
+    private recoveryUsed = false;
     private readonly expired: Map<number, () => void> = new Map();
 
-    protected handleProgress (data: GuideMessage): boolean {
-        // Point tiles run synchronously in submission order. A newer reply also proves
-        // earlier work finished, even if its own response was lost in transit.
-        if (data.id > this.lastReplyId) {
-            this.lastReplyId = data.id;
-            this.lastReplyTime = performance.now();
-        }
+    private noteReply (id: number): void {
+        if (this.closed || !Number.isSafeInteger(id) || id <= this.lastReplyId || id > this.lastDepthId) return;
+        this.lastReplyId = id;
+        this.lastReplyTime = performance.now();
+        this.recoveryUsed = false;
+        this.cancelRecoveryTimer();
         if (this.expired.size) {
-            for (const [id, resume] of this.expired) {
-                if (id > data.id) continue;
-                this.pending.delete(id);
-                this.expired.delete(id);
-                resume();
-            }
-            if (!this.expired.size) {
-                clearTimeout(this.recoveryTimer);
-                this.recoveryTimer = undefined;
-            }
+            // Tiles are computed serially, so all earlier work also finished.
+            this.resumeThrough(id);
+            this.armRecovery();
         }
-        return false;
+    }
+
+    private resumeThrough (id: number): void {
+        for (const [key, resume] of this.expired) {
+            if (key > id) continue;
+            this.pending.delete(key);
+            this.expired.delete(key);
+            resume();
+        }
+    }
+
+    private cancelRecoveryTimer (): void {
+        if (this.recoveryTimer === undefined) return;
+        clearTimeout(this.recoveryTimer);
+        this.recoveryTimer = undefined;
+    }
+
+    private armRecovery (lone = false): void {
+        if (!this.expired.size || this.expired.size !== this.pending.size || this.recoveryUsed || this.recoveryTimer !== undefined) return;
+        // Allow one recovery round per uninterrupted stall. A new reply resets
+        // both the budget and the wait, even if other expired lights remain.
+        this.recoveryTimer = setTimeout(() => {
+            this.recoveryTimer = undefined;
+            this.recoveryUsed = true;
+            this.resumeThrough(this.lastDepthId);
+        }, lone ? 0 : 2 * depthTimeout);
+    }
+
+    public releaseDepth (owner: object): void {
+        for (const [id, request] of this.pending) {
+            if ((request as DepthRequest).owner !== owner) continue;
+            clearTimeout(request.timer);
+            this.pending.delete(id);
+            const resume = this.expired.get(id);
+            this.expired.delete(id);
+            if (resume) resume();
+            else request.reject(new PointShadowTimeout());
+        }
+        // Removing the final live request can leave only expired siblings.
+        if (this.expired.size) this.armRecovery();
+        else this.cancelRecoveryTimer();
     }
 
     public destroy (error?: Error): void {
-        clearTimeout(this.recoveryTimer);
+        this.cancelRecoveryTimer();
         super.destroy(error);
-        for (const resume of this.expired.values()) resume();
-        this.expired.clear();
+        this.resumeThrough(this.lastDepthId);
     }
 
     public async prepareReceiverScene (snapshot: ProbeSceneSnapshot & { casterLayers?: number[] }): Promise<void> {
@@ -66,6 +114,7 @@ export class PointShadowClient extends GeometryWorkerClient {
         if (reply.type !== 'geometry-guide-receivers-ready' || reply.statistics?.probeCount !== 0) {
             throw new Error('Invalid point shadow scene.');
         }
+        this.lastReplyId = reply.id;
         if (usesPackagedGeometryWorker && !('casterLayers' in reply)) this.legacyLayers = casterLayers;
     }
 
@@ -75,6 +124,7 @@ export class PointShadowClient extends GeometryWorkerClient {
         resolution: number,
         initialRange?: number,
         visibility = -1,
+        owner: object | undefined = undefined,
     ): Promise<Uint16Array | undefined> {
         // A stale packaged Worker cannot filter casters. Preserve all-visible scenes and never publish a wrong shadow.
         const layers = this.legacyLayers;
@@ -86,7 +136,9 @@ export class PointShadowClient extends GeometryWorkerClient {
             }
         }
         const message = { type: 'geometry-guide-point-depth', position, range, resolution, initialRange, visibility };
-        const reply = await this.request(message, depthTimeout, [], (request, id, timedOut) => {
+        const reply = await this.request(message, depthTimeout, [], (request: DepthRequest, id, timedOut) => {
+            this.lastDepthId = id;
+            request.owner = owner;
             request.onTimeout = (): void => {
                 // Only older work can delay this tile. A busy sibling must not keep
                 // extending the deadline of a lost response.
@@ -100,16 +152,8 @@ export class PointShadowClient extends GeometryWorkerClient {
                     request.timer = setTimeout(timedOut, remaining);
                     return;
                 }
-                // Retain expired IDs until the Worker catches up. A lone light keeps
-                // its normal retry. For a stalled group, allow one recovery round
-                // after two more windows of silence in case replies were lost.
                 const drained = new Promise<void>((resume) => { this.expired.set(id, resume); });
-                if (this.expired.size === this.pending.size && this.recoveryTimer === undefined) {
-                    this.recoveryTimer = setTimeout(() => {
-                        // Any one light may have been disabled or disposed in the meantime.
-                        for (const resume of this.expired.values()) resume();
-                    }, this.pending.size === 1 ? 0 : 2 * depthTimeout);
-                }
+                this.armRecovery(this.pending.size === 1);
                 request.reject(new PointShadowTimeout(drained));
             };
         });

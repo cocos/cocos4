@@ -204,6 +204,8 @@ export function createPointShadowSolver (
     workerScriptPath?: string,
     sharedScene?: Scene,
 ): PointShadowSolver {
+    // A solver may switch light identifiers. Its request owner remains unique and local.
+    const requestOwner = {};
     let geometry: ShadowGeometry | undefined;
     let initialRange: number | undefined;
     const release = (): void => {
@@ -213,6 +215,8 @@ export function createPointShadowSolver (
         if (--held.users === 0) {
             if (sharedScene && sceneGeometry.get(sharedScene) === held) sceneGeometry.delete(sharedScene);
             held.client?.destroy();
+        } else {
+            held.client?.releaseDepth(requestOwner);
         }
     };
     return new PointShadowSolver(async (position, range, resolution, visibility) => {
@@ -231,6 +235,6 @@ export function createPointShadowSolver (
         }
         const client = await geometry.ready;
         if (!geometry || !client) return null;
-        return client.evaluatePointDepth(position, range, resolution, initialRange, visibility);
+        return client.evaluatePointDepth(position, range, resolution, initialRange, visibility, requestOwner);
     }, onUpdated, release);
 }

@@ -1,6 +1,7 @@
 import * as worker from '../../cocos/misc/worker';
 import type { ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 import { createPointShadowSolver } from '../../cocos/rendering/shadow/point/point-shadow';
+import { PointShadowClient } from '../../cocos/rendering/shadow/point/worker-client';
 import type { PointShadowPose, PointShadowSolver } from '../../cocos/rendering/shadow/point/point-shadow';
 import type { Scene } from '../../cocos/scene-graph/scene';
 import * as debug from '../../cocos/core/platform/debug';
@@ -242,6 +243,91 @@ test('a late response for a disabled sibling cannot strand a lost tile', async (
     await advance();
     expect(a.pose).toBeNull();
     expect(b.pose).toEqual(light(2, 2));
+});
+
+test('a late tile from a disposed lamp grants one new retry to the surviving lamp', async () => {
+    const { bind, requests, complete, terminate } = fixture();
+    const updated = jest.fn();
+    const a = bind(light(1, 1), updated);
+    const b = bind(light(2, 2));
+    await advance();
+    await advance(5000);
+    await advance(10_000);
+    expect(requests).toHaveLength(4);
+    await advance(6000);
+    a.dispose();
+    complete(2);
+    b.setLight(light(2, 3));
+    await advance(9000);
+    expect(requests).toHaveLength(4);
+    // Duplicate and reordered acknowledgements must not reset the deadline.
+    complete(2);
+    complete(0);
+    await advance(1000);
+    expect(requests).toHaveLength(5);
+    expect(requests[4].position[0]).toBe(3);
+    await advance(5000);
+    complete(2);
+    await advance(45_000);
+    expect(requests).toHaveLength(5);
+    expect(terminate).not.toHaveBeenCalled();
+    expect(updated).not.toHaveBeenCalled();
+    // Another real completion lets B recover, without publishing an expired tile.
+    complete(4);
+    await advance();
+    expect(b.pose).toBeNull();
+    complete(5);
+    await advance();
+    expect(b.pose).toEqual(light(2, 3));
+});
+
+test('progress just before recovery postpones the retry of a tile that is still running', async () => {
+    const { bind, requests, complete } = fixture();
+    bind(light(1, 1));
+    const b = bind(light(2, 2));
+    await advance();
+    await advance(5000);
+    await advance(9000);
+    complete(0);
+    await advance();
+    await advance(1000);
+    expect(requests.map((tile) => tile.position[0])).toEqual([1, 2, 1]);
+    await advance(2000);
+    complete(1);
+    await advance();
+    expect(requests[3].position[0]).toBe(2);
+    complete(2);
+    complete(3);
+    await advance();
+    expect(b.pose).toEqual(light(2, 2));
+});
+
+test('disposal removes only that solver’s live or expired requests even with identical poses', async () => {
+    const { bind, complete, terminate } = fixture();
+    const depth = jest.spyOn(PointShadowClient.prototype, 'evaluatePointDepth');
+    const keeper = bind(light(1, 1));
+    const transient = bind(light(1, 1));
+    await advance();
+    const client = depth.mock.instances[0] as unknown as { pending: Map<number, unknown>; expired: Map<number, unknown> };
+    const counts = (): number[] => [client.pending.size, client.expired.size];
+    expect(counts()).toEqual([2, 0]);
+    transient.dispose();
+    expect(counts()).toEqual([1, 0]);
+    const others = Array.from({ length: 8 }, () => bind(light(1, 1)));
+    await advance();
+    await advance(5000);
+    expect(counts()).toEqual([9, 9]);
+    others.forEach((solver) => solver.dispose());
+    expect(counts()).toEqual([1, 1]);
+    expect(terminate).not.toHaveBeenCalled();
+    complete(0);
+    await advance(500);
+    complete(10);
+    await advance();
+    expect(keeper.pose).toEqual(light(1, 1));
+    expect(counts()).toEqual([0, 0]);
+    keeper.dispose();
+    expect(terminate).toHaveBeenCalledTimes(1);
 });
 
 test('actual Worker failure still rejects all in-flight lights and clears their maps', async () => {
