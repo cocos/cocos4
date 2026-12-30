@@ -148,6 +148,102 @@ test('an unchanged light retries automatically, never revives another owner and 
     expect(terminate).toHaveBeenCalledTimes(1);
 });
 
+test('a stalled serial Worker drains old tiles before retrying only the latest poses', async () => {
+    const { bind, requests, complete, terminate } = fixture();
+    const a = bind(light(1, 0));
+    const b = bind(light(2, 0));
+    await advance();
+    complete(0);
+    complete(1);
+    await advance(50);
+    a.setLight(light(1, 1));
+    b.setLight(light(2, -1));
+    await advance();
+    // A takes 12 s, then each tile takes 3 s. Neither lamp should refill the stalled queue.
+    await advance(5000);
+    a.setLight(light(1, 2));
+    b.setLight(light(2, -2));
+    await advance(5000);
+    a.setLight(light(1, 13));
+    b.setLight(light(2, -13));
+    await advance(2000);
+    expect(requests).toHaveLength(4);
+    complete(2);
+    await advance();
+    expect(a.pose).toEqual(light(1, 0));
+    expect(requests[4].position[0]).toBe(13);
+    b.setLight(light(2, -14));
+    await advance(3000);
+    complete(3);
+    await advance();
+    expect(b.pose).toEqual(light(2, 0));
+    expect(requests[5].position[0]).toBe(-14);
+    // Each retry is queued for 3 s, so its round trip exceeds the 5 s processing timeout.
+    await advance(3000);
+    complete(4);
+    await advance(3000);
+    complete(5);
+    await advance(60_000);
+    expect([a.pose, b.pose]).toEqual([light(1, 13), light(2, -14)]);
+    expect(requests).toHaveLength(6);
+    expect(terminate).not.toHaveBeenCalled();
+});
+
+test('a busy sibling cannot postpone recovery of an earlier lost reply', async () => {
+    const { bind, requests, complete } = fixture();
+    const a = bind(light(1, 0));
+    const b = bind(light(2, -1));
+    await advance();
+    complete(1);
+    await advance(4000);
+    b.setLight(light(2, -5));
+    await advance();
+    complete(2);
+    await advance(1000);
+    await advance(300);
+    expect(requests).toHaveLength(4);
+    complete(3);
+    await advance();
+    expect([a.pose, b.pose]).toEqual([light(1, 0), light(2, -5)]);
+});
+
+test('a silent Worker gets one bounded recovery attempt, even if both replies were lost', async () => {
+    const { bind, requests, complete, terminate } = fixture();
+    const a = bind(light(1, 1));
+    const b = bind(light(2, 2));
+    await advance();
+    await advance(5000);
+    await advance(10_000);
+    await advance(5000);
+    await advance(60_000);
+    expect(requests).toHaveLength(4);
+    expect(terminate).not.toHaveBeenCalled();
+    complete(2);
+    complete(3);
+    await advance(500);
+    expect(requests).toHaveLength(6);
+    complete(4);
+    complete(5);
+    await advance();
+    expect([a.pose, b.pose]).toEqual([light(1, 1), light(2, 2)]);
+});
+
+test('a late response for a disabled sibling cannot strand a lost tile', async () => {
+    const { bind, requests, complete } = fixture();
+    const a = bind(light(1, 1));
+    const b = bind(light(2, 2));
+    await advance();
+    await advance(6000);
+    a.setLight(null);
+    complete(0);
+    await advance(10_000);
+    expect(requests).toHaveLength(3);
+    complete(2);
+    await advance();
+    expect(a.pose).toBeNull();
+    expect(b.pose).toEqual(light(2, 2));
+});
+
 test('actual Worker failure still rejects all in-flight lights and clears their maps', async () => {
     const { bind, complete, kill, terminate } = fixture();
     const a = bind(light(1, 0));

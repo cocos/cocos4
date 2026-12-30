@@ -3,7 +3,7 @@ import { BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../../gfx';
 import type { Buffer, Device } from '../../../gfx';
 import { UBONeuralPointShadow } from '../../define';
 import type { Scene } from '../../../scene-graph/scene';
-import { PointShadowClient } from './worker-client';
+import { PointShadowClient, PointShadowTimeout } from './worker-client';
 import { ProbePoseTimeout } from '../../../gi/light-probe/solvers/geometry-worker-client';
 import type { ProbePoint, ProbeSceneSnapshot } from '../../../gi/light-probe/runtime/types';
 
@@ -153,8 +153,9 @@ export class PointShadowSolver {
         } catch (reason) {
             if (!this.unavailable) {
                 if (reason instanceof ProbePoseTimeout) {
-                    // setLight already clears incompatible maps. Retry the latest pose after the queue has had time to drain.
+                    // Keep coalescing setLight calls until the queue makes progress.
                     this.nextUpdate = performance.now() + depthRetryDelayMs;
+                    if (reason instanceof PointShadowTimeout) await reason.drained;
                     return;
                 }
                 this.unavailable = true;

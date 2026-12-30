@@ -53,9 +53,10 @@ type GuideReply =
         statistics: ProbeGeometryStatistics }
         & ProbeReceiverVisibilityReply)
     | ({ type: 'geometry-guide-occlusion-ready'; id: number; surfaceCache?: ProbeSurfaceCacheStatistics } & ProbeReceiverVisibilityReply)
-    | { type: 'geometry-guide-receivers-ready'; id: number; statistics: ProbeGeometryStatistics }
+    | { type: 'geometry-guide-receivers-ready'; id: number; statistics: ProbeGeometryStatistics; casterLayers?: boolean }
     | { type: 'geometry-guide-planar-ready'; id: number; siteCount: number; raysPerSite: number }
-    | { type: 'geometry-guide-point-depth-result'; id: number; resolution: number; depth: Uint16Array | ArrayBuffer }
+    | { type: 'geometry-guide-point-depth-result'; id: number; resolution: number; noCasters?: false; depth: Uint16Array | ArrayBuffer }
+    | { type: 'geometry-guide-point-depth-result'; id: number; resolution: number; noCasters: true; depth?: never }
     | { type: 'geometry-guide-result'; id: number; values: GuideEvaluationValues }
     | { type: 'geometry-guide-cancelled'; id: number }
     | { type: 'geometry-guide-receiver-cache-decoded'; id: number; payload?: ArrayBuffer }
