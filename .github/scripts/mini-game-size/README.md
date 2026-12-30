@@ -1,12 +1,12 @@
 # Empty 2D mini-game package check
 
-The Web Interface check builds the PR base commit and the PR merge commit on separate Windows runners. Both use the merge commit's `scene-2d.scene`, measurement scripts and release settings. Each platform uses a fresh project. Compare changes within each platform because platform plugins can add different startup files.
+The Web Interface check resolves the first parent of the tested PR merge commit once. Both the original API and size checks and the mini-game checks compare that parent with the same merge commit. The two mini-game builds run on separate Windows runners. Both use the merge commit's `scene-2d.scene`, measurement scripts and release settings. Each platform uses a fresh project. Compare changes within each platform because platform plugins can add different startup files.
 
 ## Select the Windows Node CLI
 
-By default, one Ubuntu job reads [latest-win.json](https://download.cocos.org/CocosSDK/latest-win.json) once per workflow run. The CLI release process updates this manifest after validation. The resolver accepts only the versioned Windows x64 Node CLI ZIP on the Cocos CDN. Both Windows jobs receive the same URL and verify the same SHA-256 before extraction. A release during the comparison cannot switch one side to another CLI.
+By default, one Ubuntu job reads [latest-win.json](https://download.cocos.org/CocosSDK/latest-win.json) once per workflow run. The CLI release process updates this manifest after validation. The resolver accepts only the versioned Windows x64 Node CLI ZIP on the Cocos CDN. Both Windows jobs receive the same URL, retry interrupted transfers up to twice and verify the same SHA-256 before extraction. A release during the comparison cannot switch one side to another CLI.
 
-To pin a specific release or work around a CDN manifest outage, set **both** GitHub Actions repository variables. A manual pin takes precedence and bypasses the manifest request. Clear **both** to resume automatic updates.
+To pin a specific release or work around a CDN manifest outage, set **both** GitHub Actions repository variables. A manual pin takes precedence and bypasses the manifest request. Clear **both** to resume automatic updates. Fork pull requests may receive neither variable. Those runs use the public manifest.
 
 | Variable | Value |
 | --- | --- |

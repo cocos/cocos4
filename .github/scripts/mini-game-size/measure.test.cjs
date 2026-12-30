@@ -55,7 +55,7 @@ test('match whole roots and count engine subpackages once in both engine and tot
     }
 });
 
-test('reject incomplete, mismatched and linked builds', t => {
+test('reject incomplete or mismatched builds', t => {
     const { dir, write, read } = build(t);
     assert.throws(() => measure(dir, 'bytedance-mini-game'), /platform/);
     write('game.js', '');
@@ -63,7 +63,20 @@ test('reject incomplete, mismatched and linked builds', t => {
     write('game.js', 'ok');
     fs.unlinkSync(path.join(dir, 'cocos-js/cc.js'));
     assert.throws(read, /cc.js/);
-    fs.symlinkSync(path.join(dir, 'game.js'), path.join(dir, 'cocos-js/cc.js'));
+});
+
+test('reject a symlink in the build', t => {
+    const { dir, read } = build(t);
+    const link = path.join(dir, 'cocos-js/cc.js');
+    fs.unlinkSync(link);
+    try {
+        fs.symlinkSync(path.join(dir, 'game.js'), link);
+    } catch (error) {
+        if (process.platform === 'win32' && error.code === 'EPERM') {
+            return t.skip('Windows denied permission to create a symlink');
+        }
+        throw error;
+    }
     assert.throws(read, /non-regular/);
 });
 
