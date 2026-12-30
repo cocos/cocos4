@@ -181,7 +181,7 @@ function compileDeserializeNative (_self: _Deserializer, klass: CCClassConstruct
     let simplePropsToRead = simpleProps;
     const advancedProps: string[] = [];
     let advancedPropsToRead = advancedProps;
-    const advancedPropsValueType: any = [];
+    const advancedPropsValueType: Array<SerializableClassConstructor | false> = [];
 
     ((): void => {
         const props: string[] = klass.__values__;
@@ -218,7 +218,7 @@ function compileDeserializeNative (_self: _Deserializer, klass: CCClassConstruct
                 if (advancedPropsToRead !== advancedProps) {
                     advancedPropsToRead.push(propNameToRead);
                 }
-                advancedPropsValueType.push((defaultValue instanceof cclegacy.ValueType) && defaultValue.constructor);
+                advancedPropsValueType.push(defaultValue instanceof cclegacy.ValueType && (defaultValue.constructor as SerializableClassConstructor));
             }
         }
     })();
@@ -243,7 +243,11 @@ function compileDeserializeNative (_self: _Deserializer, klass: CCClassConstruct
                 const valueTypeCtor = advancedPropsValueType[i];
                 if (valueTypeCtor) {
                     if (fastMode || prop) {
-                        s._deserializeFastDefinedObject(o[propName] as Record<PropertyKey, unknown>, prop as SerializedGeneralTypedObject, valueTypeCtor);
+                        s._deserializeFastDefinedObject(
+                            o[propName] as Record<PropertyKey, unknown>,
+                            prop as SerializedGeneralTypedObject,
+                            valueTypeCtor,
+                        );
                     } else {
                         o[propName] = null;
                     }
@@ -315,7 +319,7 @@ type SerializedGeneralTypedObject = {
     __id__: never;
     __uuid__: never;
     __type__?: NotKnownTypeTag;
-} & Record<NotTypeTag, SerializedFieldValue>;
+} & Record<NotTypeTag, unknown>;
 
 interface SerializedObjectReference {
     __type__: never;
@@ -335,10 +339,6 @@ type SerializedObject = SerializedTypedArray | SerializedTypedArrayRef | Seriali
 type SerializedValue = SerializedObject | SerializedValue[] | string | number | boolean | null;
 
 type SerializedPropertyKey = string | number;
-
-type SerializedFieldObjectValue = SerializedObjectReference | SerializedUUIDReference | unknown;
-
-type SerializedFieldValue = string | number | boolean | null | SerializedFieldObjectValue;
 
 type NotA<T, ReservedNames> = T extends ReservedNames ? never : T;
 
@@ -627,7 +627,7 @@ class _Deserializer {
             },
 
             readSuper: () => {
-                const superConstructor = js.getSuper(constructor);
+                const superConstructor: SerializableClassConstructor | null | undefined = js.getSuper(constructor);
                 if (superConstructor) {
                     this._deserializeInto(value, object, superConstructor);
                 }
@@ -691,7 +691,7 @@ class _Deserializer {
      */
     public _deserializeAndAssignField (
         obj: Record<PropertyKey, unknown> | unknown[],
-        serializedField: SerializedFieldObjectValue,
+        serializedField: unknown,
         propName: string,
     ): boolean {
         const id = (serializedField as Partial<SerializedObjectReference>).__id__;
@@ -723,7 +723,7 @@ class _Deserializer {
         return false;
     }
 
-    private _deserializeObjectField (serializedField: SerializedFieldObjectValue): Record<string, any> | null {
+    private _deserializeObjectField (serializedField: unknown): Record<string, any> | null {
         const id = (serializedField as Partial<SerializedObjectReference>).__id__;
         if (typeof id === 'number') {
             const field = this.deserializedList[id];
@@ -861,7 +861,7 @@ export function deserializeDynamic (data: SerializedData | CCON, details: Detail
     // TODO: this should be a HACK, we've changed the method signature
     // workaround: mark pool as type of any.
     // issue: https://github.com/cocos/cocos-engine/issues/14642
-    const deserializer = (_Deserializer.pool as any).get(details, classFinder, reportMissingClass, customEnv, ignoreEditorOnly);
+    const deserializer: _Deserializer = (_Deserializer.pool as any).get(details, classFinder, reportMissingClass, customEnv, ignoreEditorOnly);
 
     cclegacy.game._isCloning = true;
     const res = deserializer.deserialize(data);
@@ -885,7 +885,7 @@ export function parseUuidDependenciesDynamic (serialized: unknown): string[] {
     const depends: string[] = [];
     const parseDependRecursively = (data: any, out: string[]): void => {
         if (!data || typeof data !== 'object' || typeof data.__id__ === 'number') { return; }
-        const uuid = data.__uuid__;
+        const uuid = (data as Partial<SerializedUUIDReference>).__uuid__;
         if (Array.isArray(data)) {
             for (let i = 0, l = data.length; i < l; i++) {
                 parseDependRecursively(data[i], out);
