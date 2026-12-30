@@ -38,6 +38,7 @@ export class PointShadowSolver {
     private buffer: Buffer | null = null;
     private device: Device | null = null;
     private wanted: PointShadowPose | null = null;
+    private selectable: PointShadowPose | null = null;
     // Includes empty masks, so an unmoved light with no eligible casters does not request another tile.
     private lastSolved: PointShadowPose | null = null;
     private timer: ReturnType<typeof setTimeout> | null = null;
@@ -55,6 +56,7 @@ export class PointShadowSolver {
 
     public get pose (): PointShadowPose | null { return this.header[3] > 0 ? this.lastSolved : null; }
     public get wantedPose (): PointShadowPose | null { return this.wanted; }
+    public get receiverPose (): PointShadowPose | null { return this.selectable; }
     public get available (): boolean { return !this.unavailable; }
 
     public getBuffer (device: Device): Buffer {
@@ -76,13 +78,28 @@ export class PointShadowSolver {
         if (this.unavailable || samePose(pose, this.wanted)) return;
         this.wanted = pose;
         if (this.lastSolved && (!pose || !compatible(this.lastSolved, pose))) this.clear();
+        this.updateSelection();
         this.schedule();
+    }
+
+    private updateSelection (): void {
+        const captured = this.pose;
+        const live = this.wanted;
+        this.selectable = null;
+        if (!captured || !live) return;
+        // Match CCNeuralPointShadowFactor once per light, not once per receiver.
+        const dx = captured.position[0] - live.position[0];
+        const dy = captured.position[1] - live.position[1];
+        const dz = captured.position[2] - live.position[2];
+        const cutoff = 2 * Math.min(0.32, Math.max(0.06, captured.range / UBONeuralPointShadow.RESOLUTION));
+        if (dx * dx + dy * dy + dz * dz < cutoff * cutoff) this.selectable = live;
     }
 
     public dispose (): void {
         if (this.timer !== null) clearTimeout(this.timer);
         this.timer = null;
         this.wanted = null;
+        this.selectable = null;
         this.unavailable = true;
         this.releaseBuffer();
         this.close();
@@ -99,6 +116,7 @@ export class PointShadowSolver {
 
     private clear (): void {
         this.lastSolved = null;
+        this.selectable = null;
         this.header[3] = 0;
         this.buffer?.update(this.bytes);
         this.onUpdated(null, 0);
@@ -117,6 +135,18 @@ export class PointShadowSolver {
         }, delay);
     }
 
+    /** Two 16-bit distances per word. All ones means both rays missed. */
+    private packDepth (values: Uint16Array): boolean {
+        if (values.length !== this.depth.length * 2) throw new Error('Unexpected point light depth map size.');
+        let hit = false;
+        for (let i = 0; i < this.depth.length; ++i) {
+            const pair = values[2 * i] | (values[2 * i + 1] << 16);
+            this.depth[i] = pair;
+            if (pair !== -1) hit = true;
+        }
+        return hit;
+    }
+
     private async evaluate (pose: PointShadowPose): Promise<void> {
         this.pending = true;
         const start = performance.now();
@@ -131,23 +161,20 @@ export class PointShadowSolver {
                 return;
             }
             if (!this.wanted || !compatible(this.wanted, pose)) return;
-            if (next === undefined) {
-                // A valid mask with no casters must not take another lamp's only shadow slot.
+            // Eligible geometry can still be completely outside the light sphere.
+            if (!next || !this.packDepth(next)) {
                 this.clear();
                 this.lastSolved = pose;
                 return;
             }
-            if (next.length !== this.depth.length * 2) throw new Error('Unexpected point light depth map size.');
             this.header.set(pose.position);
             this.header[3] = pose.range;
             // Each component stays exactly representable even in mediump light arrays.
             const owner = pose.owner ?? 0;
             this.owner[0] = owner & 1023;
             this.owner[1] = owner >>> 10;
-            for (let word = 0; word < this.depth.length; ++word) {
-                this.depth[word] = next[2 * word] | (next[2 * word + 1] << 16);
-            }
             this.lastSolved = pose;
+            this.updateSelection();
             this.buffer?.update(this.bytes);
             this.onUpdated(pose, performance.now() - start);
         } catch (reason) {

@@ -46,11 +46,8 @@ export class SpotLight extends Light {
     get artisticSoftEdge (): number { return this._artisticSoftEdge; }
     set artisticSoftEdge (value: number) { this._artisticSoftEdge = value; }
 
-    /** @engineInternal Whether this spot light drives an active runtime probe volume. */
-    public get usesProbeLighting (): boolean {
-        if (!USE_RUNTIME_PROBES && !JSB) return false;
-        return this.node?.scene?.globals.lightProbeInfo.usesRuntimeProbeLight(this) ?? false;
-    }
+    /** @engineInternal Opt-in direct attenuation, independent of probe membership and SH readiness. */
+    public usesProbeLighting = false;
 
     protected _dir: Vec3 = new Vec3(1.0, -1.0, -1.0);
 
@@ -273,6 +270,7 @@ export class SpotLight extends Light {
 
     public initialize (): void {
         super.initialize();
+        if (USE_RUNTIME_PROBES && !JSB) this.usesProbeLighting = false;
         this._artisticSoftEdge = 1;
 
         const size = 0.15;

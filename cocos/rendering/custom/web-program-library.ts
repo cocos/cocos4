@@ -441,113 +441,50 @@ function populateLocalShaderInfo (
     }
 }
 
-function getIDescriptorSetLayoutInfoUniformBlockCapacity (info: IDescriptorSetLayoutInfo): number {
-    let capacity = 0;
-    for (const binding of info.bindings) {
-        if (binding.descriptorType === DescriptorType.UNIFORM_BUFFER
-            || binding.descriptorType === DescriptorType.DYNAMIC_UNIFORM_BUFFER) {
-            capacity += binding.count;
-        }
-    }
-    return capacity;
-}
-
-function getIDescriptorSetLayoutInfoSamplerTextureCapacity (info: IDescriptorSetLayoutInfo): number {
-    let capacity = 0;
-    for (const binding of info.bindings) {
-        if (binding.descriptorType !== DescriptorType.UNIFORM_BUFFER
-            && binding.descriptorType !== DescriptorType.DYNAMIC_UNIFORM_BUFFER) {
-            capacity += binding.count;
-        }
-    }
-    return capacity;
-}
-
-function setFlattenedUniformBlockBinding (
-    setOffsets: number[],
-    descriptors: UniformBlock[],
-): void {
-    for (const d of descriptors) {
-        d.flattened = setOffsets[d.set] + d.binding;
-    }
-}
-
-function setFlattenedSamplerTextureBinding (
-    setOffsets: number[],
-    uniformBlockCapacities: number[],
-    descriptors: UniformSamplerTexture[]
-    | UniformSampler[]
-    | UniformTexture[]
-    | UniformStorageBuffer[]
-    | UniformStorageImage[]
-    | UniformInputAttachment[],
-): void {
-    for (const d of descriptors) {
-        d.flattened = setOffsets[d.set] + d.binding - uniformBlockCapacities[d.set];
-    }
-}
-
 function calculateFlattenedBinding (
     descriptorSets: (DescriptorSetLayoutData | null)[],
     fixedInstanceDescriptorSetLayout: IDescriptorSetLayoutInfo | null,
     shaderInfo: ShaderInfo,
 ): void {
-    // Descriptors of UniformBlock starts from 0, and Descriptors of SamplerTexture starts from the end of UniformBlock.
-    const uniformBlockCapacities = new Array<number>(4);
-    {
-        const passCapacity = descriptorSets[UpdateFrequency.PER_PASS]?.uniformBlockCapacity || 0;
-        const phaseCapacity = descriptorSets[UpdateFrequency.PER_PHASE]?.uniformBlockCapacity || 0;
-        const batchCapacity = descriptorSets[UpdateFrequency.PER_BATCH]?.uniformBlockCapacity || 0; // dynamic size
-        const instanceCapacity = fixedInstanceDescriptorSetLayout
-            ? getIDescriptorSetLayoutInfoUniformBlockCapacity(fixedInstanceDescriptorSetLayout)
-            : (descriptorSets[UpdateFrequency.PER_INSTANCE]?.uniformBlockCapacity || 0);
-
-        // update uniform block capacities
-        uniformBlockCapacities[_setIndex[UpdateFrequency.PER_PASS]] = passCapacity;
-        uniformBlockCapacities[_setIndex[UpdateFrequency.PER_PHASE]] = phaseCapacity;
-        uniformBlockCapacities[_setIndex[UpdateFrequency.PER_BATCH]] = batchCapacity;
-        uniformBlockCapacities[_setIndex[UpdateFrequency.PER_INSTANCE]] = instanceCapacity;
-
-        // calculate uniform block offsets
-        const passOffset = 0;
-        const phaseOffset = passOffset + passCapacity;
-        const instanceOffset = phaseOffset + phaseCapacity;
-        const batchOffset = instanceOffset + instanceCapacity;
-
-        // save uniform block offsets by set index
-        const uniformBlockOffsets = new Array<number>(4);
-        uniformBlockOffsets[_setIndex[UpdateFrequency.PER_PASS]] = passOffset;
-        uniformBlockOffsets[_setIndex[UpdateFrequency.PER_PHASE]] = phaseOffset;
-        uniformBlockOffsets[_setIndex[UpdateFrequency.PER_BATCH]] = batchOffset;
-        uniformBlockOffsets[_setIndex[UpdateFrequency.PER_INSTANCE]] = instanceOffset;
-
-        // update flattened uniform block binding
-        setFlattenedUniformBlockBinding(uniformBlockOffsets, shaderInfo.blocks);
+    // GL binds uniform blocks and sampled textures in separate namespaces.
+    const blockOffsets: number[] = [];
+    const samplerOffsets: number[] = [];
+    const localBindings: number[] = [];
+    let blocks = 0;
+    let samplers = 0;
+    for (const rate of [UpdateFrequency.PER_PASS, UpdateFrequency.PER_PHASE, UpdateFrequency.PER_INSTANCE, UpdateFrequency.PER_BATCH]) {
+        const set = _setIndex[rate];
+        if (rate === UpdateFrequency.PER_INSTANCE && fixedInstanceDescriptorSetLayout) {
+            // Fixed binding IDs can be sparse or interleaved. Reserve the entire layout
+            // so that different shader variants agree on each slot and on the material base.
+            for (const { binding, descriptorType, count } of fixedInstanceDescriptorSetLayout.bindings) {
+                if (descriptorType === DescriptorType.UNIFORM_BUFFER || descriptorType === DescriptorType.DYNAMIC_UNIFORM_BUFFER) {
+                    localBindings[binding] = blocks;
+                    blocks += count;
+                } else if (descriptorType === DescriptorType.SAMPLER_TEXTURE) {
+                    localBindings[binding] = samplers;
+                    samplers += count;
+                }
+            }
+        } else {
+            // Generated layouts place all uniform blocks before the samplers.
+            const layout = descriptorSets[rate];
+            const blockCount = layout?.uniformBlockCapacity || 0;
+            blockOffsets[set] = blocks;
+            samplerOffsets[set] = samplers - blockCount;
+            blocks += blockCount;
+            samplers += layout?.samplerTextureCapacity || 0;
+        }
     }
-    {
-        // calculate sampler texture capacities
-        const passCapacity = descriptorSets[UpdateFrequency.PER_PASS]?.samplerTextureCapacity || 0;
-        const phaseCapacity = descriptorSets[UpdateFrequency.PER_PHASE]?.samplerTextureCapacity || 0;
-        // const batchCapacity = descriptorSets[UpdateFrequency.PER_BATCH]?.capacity || 0; // dynamic size
-        const instanceCapacity = fixedInstanceDescriptorSetLayout
-            ? getIDescriptorSetLayoutInfoSamplerTextureCapacity(fixedInstanceDescriptorSetLayout)
-            : (descriptorSets[UpdateFrequency.PER_INSTANCE]?.samplerTextureCapacity || 0);
 
-        // calculate sampler texture offsets
-        const passOffset = 0;
-        const phaseOffset = passOffset + passCapacity;
-        const instanceOffset = phaseOffset + phaseCapacity;
-        const batchOffset = instanceOffset + instanceCapacity;
-
-        // save sampler texture offsets by set index
-        const samplerTextureOffsets = new Array<number>(4);
-        samplerTextureOffsets[_setIndex[UpdateFrequency.PER_PASS]] = passOffset;
-        samplerTextureOffsets[_setIndex[UpdateFrequency.PER_PHASE]] = phaseOffset;
-        samplerTextureOffsets[_setIndex[UpdateFrequency.PER_BATCH]] = batchOffset;
-        samplerTextureOffsets[_setIndex[UpdateFrequency.PER_INSTANCE]] = instanceOffset;
-
-        // update flattened sampler texture binding
-        setFlattenedSamplerTextureBinding(samplerTextureOffsets, uniformBlockCapacities, shaderInfo.samplerTextures);
+    const localSet = _setIndex[UpdateFrequency.PER_INSTANCE];
+    for (const block of shaderInfo.blocks) {
+        block.flattened = fixedInstanceDescriptorSetLayout && block.set === localSet
+            ? localBindings[block.binding] : blockOffsets[block.set] + block.binding;
+    }
+    for (const sampler of shaderInfo.samplerTextures) {
+        sampler.flattened = fixedInstanceDescriptorSetLayout && sampler.set === localSet
+            ? localBindings[sampler.binding] : samplerOffsets[sampler.set] + sampler.binding;
     }
 }
 

@@ -1,4 +1,5 @@
 import { JSB, MINIGAME, RUNTIME_BASED, ENABLE_PROBE_TRAINER, PROBE_INFERENCE_ONLY, WECHAT } from 'internal:constants';
+import { minigame } from 'pal/minigame';
 import { createWebWorkerFromSource, createWorker, getWorkerCapabilities } from '../../../misc/worker';
 import type { IWorker } from '../../../misc/worker';
 import { neuralProbeOcclusionWorkerSource, neuralProbeRuntimeWorkerSource, neuralProbeWorkerSource } from '../neural/worker-source';
@@ -84,6 +85,24 @@ class PackagedProbeWorker {
 }
 
 const packagedWorkers = new Map<string, PackagedProbeWorker>();
+const defaultWorkerPath = 'workers/neural-probe.js';
+
+// Old scenes serialize the default path. Resolve it and automatic shadows from the
+// same main-package file, even when the Worker itself lives in a subpackage.
+function readPackagedWorkerPath (): string {
+    try {
+        const fs = minigame.getFileSystemManager() as { readFileSync (path: string, encoding: string): string };
+        const { generatedBy, path } = JSON.parse(fs.readFileSync('cc-neural-probe-worker.json', 'utf8'));
+        if (generatedBy === 'scripts/build-neural-probe-worker.cjs'
+            && typeof path === 'string' && path.endsWith('/neural-probe.js') && !/[\\:]/.test(path)
+            && path.split('/').every((part) => part && part !== '.' && part !== '..')) return path;
+    } catch {
+        // Older packages have no generated path file.
+    }
+    return defaultWorkerPath;
+}
+
+let packagedWorkerPath: string | undefined;
 
 export function supportsGeometryProbeWorker (): boolean {
     if (JSB) return false;
@@ -92,7 +111,8 @@ export function supportsGeometryProbeWorker (): boolean {
 }
 
 /** Share one physical Worker on WeChat, with independent lifetime and messages per solver. */
-export function openPackagedProbeWorker (path = 'workers/neural-probe.js'): IWorker {
+export function openPackagedProbeWorker (scriptPath = defaultWorkerPath): IWorker {
+    const path = scriptPath === defaultWorkerPath ? (packagedWorkerPath ??= readPackagedWorkerPath()) : scriptPath;
     let worker = packagedWorkers.get(path);
     if (!worker) {
         worker = new PackagedProbeWorker(createWorker(path), path);
@@ -101,7 +121,7 @@ export function openPackagedProbeWorker (path = 'workers/neural-probe.js'): IWor
     return worker.connect();
 }
 
-export function openProbeWorker (path = 'workers/neural-probe.js'): IWorker {
+export function openProbeWorker (path = defaultWorkerPath): IWorker {
     if (usesPackagedGeometryWorker) return openPackagedProbeWorker(path);
     if (MINIGAME || RUNTIME_BASED) return createWorker(path);
     if (JSB) throw new Error('Probe Workers are not supported on native platforms.');

@@ -235,7 +235,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     // JSB consumes pre-trained assets even when a preserved TypeScript build omits the feature flags.
     const modelOnly = JSB || PROBE_INFERENCE_ONLY;
     const scenePreview = !!onScenePreviewUpdated;
-    let state: NeuralProbeRuntimeState = {
+    const idle: NeuralProbeRuntimeState = {
         phase: 'idle',
         progress: 0,
         trainingRuns: 0,
@@ -247,7 +247,14 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         activationMs: 0,
         totalMs: 0,
     };
+    let state = idle;
     let active: ActiveField | null = null;
+    // Track requests (including failed loads) independently from the last usable field.
+    // Scene View owns its own binding transaction when a trained model is saved.
+    let requestedFile = scenePreview ? null : volume.modelFile;
+    let requestedContents = probeModelContents(requestedFile);
+    const bindingCurrent = (): boolean => scenePreview
+        || (volume.modelFile === requestedFile && probeModelContents(requestedFile) === requestedContents);
     const lightSources = new ProbeLightSources();
     let requestedKinds = new Set<ProbeLightKind>();
     let preparing = false;
@@ -709,7 +716,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         if (captured) {
             const { keys } = captured;
             if (Array.from(savedKeys).some(([kind, key]) => keys.get(kind) !== key)) {
-                discardAsset(staleModelNotice);
+                if (!active || !Array.from(active.models).every(([kind, { model }]) => model.sourceKey && keys.get(kind) === model.sourceKey)) {
+                    discardAsset(staleModelNotice);
+                }
                 return training.loadTrainedModels(placement, kinds, recipes, false, current, captured);
             }
         }
@@ -726,6 +735,16 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const freshness = await volume.checkTrainingSources(models);
             if (!current() || volume.modelFile !== asset) return false;
             if (freshness === 'stale') {
+                // A file from another scene can be stale even while the old field is still valid.
+                if (active) {
+                    const previous = new Map(Array.from(active.models, ([kind, item]) => [kind, item.model] as const));
+                    const keep = await volume.checkTrainingSources(previous).catch(() => 'unverified');
+                    if (!current()) return false;
+                    if (keep === 'current') {
+                        change({ phase: 'stale', modelNotice: staleModelNotice });
+                        return false;
+                    }
+                }
                 discardAsset(staleModelNotice);
                 return false;
             }
@@ -750,7 +769,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         try {
             models = deserializeProbeModels(probeModelContents(asset), placement, volume.getLightDomain(), volume.maximumBounces);
         } catch (error) {
-            if (PREVIEW && !JSB) {
+            if (PREVIEW && !JSB && !active) {
                 discardAsset('The saved model does not match this probe volume. Retrain and save the model.');
                 change({ error: String(error) });
                 return null;
@@ -763,7 +782,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         change({ missingLightKinds });
         const missingNotice = 'The saved asset lacks a model for a configured light type. Retrain and save the model.';
         if (!ordered.length) {
-            if (PREVIEW && !JSB) {
+            if (PREVIEW && !JSB && !active) {
                 discardAsset(missingNotice);
                 return null;
             }
@@ -773,18 +792,21 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         return { ordered, source: 'asset' };
     }
 
-    function discardAsset (notice: string): void {
+    function clearField (): void {
         volume.clearRuntimeProbeField();
         destroyField(active);
         active = null;
+    }
+
+    function discardAsset (notice: string): void {
+        clearField();
         change({ phase: 'stale', modelNotice: notice, model: undefined, models: undefined, modelSource: undefined, dynamicIndirect: undefined });
     }
 
     async function prepare (id: number, kinds: ProbeLightKind[], force: boolean, automatic: boolean): Promise<void> {
         const started = performance.now();
-        const asset = volume.modelFile;
-        const current = (): boolean => !disposed && generation === id
-            && (!automatic || (volume.autoRetrainOnEdit && volume.modelFile === asset));
+        const current = (): boolean => !disposed && generation === id && bindingCurrent()
+            && (!automatic || volume.autoRetrainOnEdit);
         const placement = volume.getProbePlacement();
         change({
             progress: 0,
@@ -1148,7 +1170,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     async function switchGuide (ordered: readonly ProbeModel[], source: ProbeModelSource): Promise<void> {
         const id = ++generation;
         const mode = volume.geometryGuidedIndirect;
-        const current = (): boolean => !disposed && generation === id && volume.geometryGuidedIndirect === mode;
+        const current = (): boolean => !disposed && generation === id && bindingCurrent() && volume.geometryGuidedIndirect === mode;
         preparing = true;
         try {
             await activate({ ordered, source }, current, performance.now(), current);
@@ -1224,15 +1246,32 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         }
     }
 
+    function cancelPendingGuides (): void {
+        ++surfaceCacheRevision;
+        pendingSurfaceCacheGuide = undefined;
+        for (const guide of pendingGuides) guide.destroy();
+        pendingGuides.clear();
+    }
+
     async function start (force = false): Promise<void> {
         if (disposed || ((JSB || !ENABLE_PROBE_TRAINER) && force) || (scenePreview && (force || !volume.modelFile))) return;
         cancelEditorTraining();
         const id = ++generation;
         cancelDebounce?.();
         trainer?.cancel();
+        const rebinding = !bindingCurrent();
+        if (rebinding) {
+            requestedFile = volume.modelFile;
+            requestedContents = probeModelContents(requestedFile);
+            cancelPendingGuides();
+        }
         lightSources.reset();
         requestedKinds = new Set(sources().map(lightKind));
-        if (!requestedKinds.size) {
+        if (rebinding && (!requestedFile || !requestedKinds.size)) {
+            clearField();
+            state = { ...idle, trainingRuns: state.trainingRuns };
+        }
+        if (!requestedKinds.size || (!force && !volume.modelFile && (!volume.autoTrain || !trainer))) {
             preparing = false;
             change({ phase: 'idle', error: undefined });
             return;
@@ -1254,16 +1293,18 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     const timer = setTimeout(settle, autoRetrainDelayMs);
                     cancelDebounce = settle;
                 });
-                if (disposed || generation !== id) return;
-                if (!volume.modelFile && !volume.autoTrain) {
-                    change({ phase: 'idle' });
-                    return;
-                }
+                if (disposed || generation !== id || !bindingCurrent()) return;
             }
             await prepare(id, kinds, force, automatic && volume.autoRetrainOnEdit);
         } catch (error) {
-            if (!disposed && id === generation) {
-                change({ phase: 'error', error: error instanceof Error ? error.message : String(error) });
+            if (!disposed && id === generation && bindingCurrent()) {
+                const message = error instanceof Error ? error.message : String(error);
+                change({ phase: 'error', error: message });
+                if (rebinding && active) {
+                    const modelNotice = `Failed to replace the probe model. Keeping the last active lighting. ${message}`;
+                    change({ modelNotice });
+                    warn(modelNotice);
+                }
             }
         } finally {
             if (id === generation) preparing = false;
@@ -1278,8 +1319,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         const kinds = (['omni', 'spot', 'directional'] as const).filter((kind) => requestedKinds.has(kind));
         const id = ++generation;
         const started = performance.now();
-        const asset = volume.modelFile;
-        const current = (): boolean => !disposed && generation === id && volume.modelFile === asset;
+        const current = (): boolean => !disposed && generation === id && bindingCurrent();
         preparing = true;
         change({
             phase: 'worker-queue',
@@ -1328,6 +1368,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         refreshSurfaceCache: modelOnly ? (): Promise<boolean> => Promise.resolve(false) : refreshSurfaceCache,
         update (): void {
             if (disposed) return;
+            if (!bindingCurrent()) {
+                start().catch(warn);
+                return;
+            }
             const lights = sources();
             if (active) tick(active, lights);
             if (!preparing && lights.some((light) => !requestedKinds.has(lightKind(light)) && !active?.models.has(lightKind(light)))) {
@@ -1342,8 +1386,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             ++generation;
             cancelDebounce?.();
             trainer?.cancel();
-            for (const guide of pendingGuides) guide.destroy();
-            pendingGuides.clear();
+            cancelPendingGuides();
             destroyField(active);
             active = null;
         },

@@ -21,6 +21,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
+import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
 import { Root } from '../../root';
 import { Node } from '../../scene-graph';
 import { Camera } from '../scene/camera';
@@ -160,6 +161,8 @@ export class RenderScene {
     private _batches: DrawBatch2D[] = [];
     private _directionalLights: DirectionalLight[] = [];
     private _sphereLights: SphereLight[] = [];
+    /** @engineInternal Collect once per scene, before models select their shader variants. */
+    public declare hasCalibratedSpotLights?: boolean;
     private _spotLights: SpotLight[] = [];
     private _pointLights: PointLight[] = [];
     private _rangedDirLights: RangedDirectionalLight[] = [];
@@ -209,9 +212,11 @@ export class RenderScene {
         }
 
         const spotLights = this._spotLights;
+        if (USE_RUNTIME_PROBES && !JSB) this.hasCalibratedSpotLights = false;
         for (let i = 0; i < spotLights.length; i++) {
             const light = spotLights[i];
             light.update();
+            if (USE_RUNTIME_PROBES && !JSB && light.usesProbeLighting) this.hasCalibratedSpotLights = true;
         }
 
         const pointLights = this._pointLights;

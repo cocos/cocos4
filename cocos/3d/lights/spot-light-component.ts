@@ -22,7 +22,8 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
-import { toRadian,  CCBoolean, CCFloat, _decorator } from '../../core';
+import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
+import { toRadian, CCBoolean, CCFloat, _decorator } from '../../core';
 import { scene } from '../../render-scene';
 import { Light, PhotometricTerm } from './light-component';
 import { Camera, PCFType, ShadowType } from '../../render-scene/scene';
@@ -55,6 +56,25 @@ export class SpotLight extends Light {
         this._artisticSoftEdge = Math.min(1, Math.max(0, value));
         if (this._light) {
             (this._light as scene.SpotLight).artisticSoftEdge = this._artisticSoftEdge;
+        }
+    }
+
+    @serializable
+    private _useCalibratedAttenuation = false;
+
+    /**
+     * @en Use cone-calibrated direct falloff for this light on Web with runtime probes enabled.
+     * @zh 在启用实时探针模块的 Web 端，为这盏灯使用按光锥校准的直射光衰减。
+     */
+    @visible(() => USE_RUNTIME_PROBES && !JSB)
+    @editable
+    @type(CCBoolean)
+    @tooltip('i18n:lights.useCalibratedAttenuation')
+    get useCalibratedAttenuation (): boolean { return this._useCalibratedAttenuation; }
+    set useCalibratedAttenuation (value: boolean) {
+        this._useCalibratedAttenuation = value;
+        if (USE_RUNTIME_PROBES && !JSB && this._light) {
+            (this._light as scene.SpotLight).usesProbeLighting = value;
         }
     }
 
@@ -316,6 +336,7 @@ export class SpotLight extends Light {
     protected _createLight (): void {
         super._createLight();
         this.artisticSoftEdge = this._artisticSoftEdge;
+        if (USE_RUNTIME_PROBES && !JSB) this.useCalibratedAttenuation = this._useCalibratedAttenuation;
         this._type = scene.LightType.SPOT;
         this.size = this._size;
         this.range = this._range;

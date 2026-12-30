@@ -705,7 +705,8 @@ export class NeuralProbeVolume extends Component {
                 if (this._started && this.node.scene) this.scheduleModelLoad();
             } else {
                 field?.syncPriority();
-                this._controller?.update();
+                if (this._controller) this._controller.update();
+                else if (this._started && this.modelFile && this.node.scene) this.scheduleModelLoad();
             }
         }
         if (PREVIEW && !JSB) {
@@ -1383,6 +1384,8 @@ export class NeuralProbeVolume extends Component {
 
     private startModelLoad (): void {
         try {
+            // A late binding can also be withdrawn before EVENT_AFTER_DRAW.
+            if (!this.modelFile && !this.autoTrain) return;
             if ((JSB || !ENABLE_PROBE_TRAINER) && !this.modelFile) {
                 warn(JSB ? '[NeuralProbe] Native neural probes require a model trained in Creator.'
                     : '[NeuralProbe] Bind a trained model asset or enable neural-probe-training.');

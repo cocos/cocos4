@@ -1,3 +1,4 @@
+import { SpotLight as SpotLightComponent } from '../../cocos/3d/lights/spot-light-component';
 import { Vec3, Vec4 } from '../../cocos/core';
 import { Director, director } from '../../cocos/game/director';
 import { LightProbes, LightProbesData } from '../../cocos/gi/light-probe/light-probe';
@@ -51,11 +52,15 @@ test('spot lights pack the runtime probe flag independently of soft edge and ang
         data: createField(), owner: light, id: 'spot', priority: 0, min: new Vec3(), max: new Vec3(4, 4, 4),
         usesLight: (candidate) => candidate === light,
     });
+    expect(read()).toEqual([1, 0, 0, 0.25]);
+    light.usesProbeLighting = true;
     light.artisticSoftEdge = 0;
     expect(read()).toEqual([0, 1, 0, 0.25]);
     light.artisticSoftEdge = 0.75;
     expect(read()).toEqual([0.75, 1, 0, 0.25]);
     info.clearNeuralProbeField(light);
+    expect(read()).toEqual([0.75, 1, 0, 0.25]);
+    light.usesProbeLighting = false;
     expect(read()).toEqual([0.75, 0, 0, 0.25]);
 });
 
@@ -173,10 +178,10 @@ test('model sampling reacts to mobility changes at an unchanged receiver center'
     expect(model.coefficients[constantRed]).toBeGreaterThan(0);
     expect(query).toHaveBeenCalledTimes(4);
     const useProbeSpot = (): boolean => !!model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_PROBE_SPOT_LIGHTING');
-    expect(useProbeSpot()).toBe(true);
+    expect(useProbeSpot()).toBe(false);
     data.setRuntimeCoefficients(null);
     model.updateSHUBOs();
-    expect(useProbeSpot()).toBe(true);
+    expect(useProbeSpot()).toBe(false);
     scene.globals.lightProbeInfo.clearNeuralProbeField(model);
     model.updateSHUBOs();
     expect(useProbeSpot()).toBe(false);
@@ -315,15 +320,37 @@ test('direct spotlight falloff is shared by probe and non-probe receivers, inclu
     const model = new StationaryReceiver(node);
     model.allowNeuralProbe = false;
     const info = scene.globals.lightProbeInfo;
+    const pending = new LightProbesData();
     info.setNeuralProbeField({
-        data: createField(), owner: model, id: 'other', priority: 1, min: new Vec3(5, 5, 5), max: new Vec3(9, 9, 9),
+        data: pending, owner: model, id: 'other', priority: 1, min: new Vec3(5, 5, 5), max: new Vec3(9, 9, 9),
     });
-    model.updateSHUBOs();
+    const remote = new Node('remote spot');
+    remote.setPosition(100, 0, 0);
+    scene.addChild(remote);
+    const component = remote.addComponent(SpotLightComponent);
+    const other = node.addComponent(SpotLightComponent);
+    const renderScene = scene.renderScene!;
+    const enabled = (): boolean => {
+        renderScene.update(1);
+        model.updateSHUBOs();
+        return !!model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_PROBE_SPOT_LIGHTING');
+    };
+    expect(enabled()).toBe(false);
     expect(model.getActiveNeuralProbeOwner()).toBe('');
-    expect(model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_PROBE_SPOT_LIGHTING')).toBe(true);
+    expect(pending.hasRuntimeCoefficients).toBe(false);
+    expect(component.useCalibratedAttenuation).toBe(false);
+    component.useCalibratedAttenuation = true;
+    expect(enabled()).toBe(true);
+    expect(renderScene.spotLights.find((l) => component.ownsRenderLight(l))?.usesProbeLighting).toBe(true);
+    expect(renderScene.spotLights.find((l) => other.ownsRenderLight(l))?.usesProbeLighting).toBe(false);
     info.clearNeuralProbeField(model);
-    model.updateSHUBOs();
-    expect(model.getMacroPatches(0)?.some(({ name }) => name === 'CC_USE_PROBE_SPOT_LIGHTING')).toBe(false);
+    expect(enabled()).toBe(true);
+    component.enabled = false;
+    expect(enabled()).toBe(false);
+    component.enabled = true;
+    expect(enabled()).toBe(true);
+    component.useCalibratedAttenuation = false;
+    expect(enabled()).toBe(false);
 });
 
 test('receiver visibility blocks across a wall and preserves a grazing floor ray on the same side', () => {

@@ -282,6 +282,7 @@ module.exports = link(mixin({
         postprocess: '如果后效没有被指定，将使用全局后效。',
     },
     lights: {
+        useCalibratedAttenuation: '根据光锥角和灯的尺寸校准这盏聚光灯的直射衰减。默认沿用原有衰减，不影响探针间接光。',
         artistic_edge_attenuation: '艺术化边缘柔和度，0表示完全使用物理方式计算（仅限Surface Shader）',
         color: '光源颜色',
         use_color_temperature: '是否启用光源色温',

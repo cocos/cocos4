@@ -8,7 +8,7 @@ export type { PointShadowBounds } from './field-types';
 
 // Keep the model-facing contract independent of the optional Web solver and its Worker.
 interface PointShadowMap {
-    readonly pose: { readonly position: readonly number[]; readonly range: number } | null;
+    readonly receiverPose: { readonly position: readonly number[]; readonly range: number } | null;
     readonly beforeRelease: Set<() => void>;
     getBuffer(device: Device): Buffer;
 }
@@ -47,7 +47,7 @@ export function findPointShadow (scene: Scene, model: Model): PointShadowMap | u
     for (const { bounds, solver, visibility } of fields) {
         // Match the forward and additive queues, including custom model visibility flags.
         if (!visibility || ((visibility & layer) !== layer && !(visibility & visFlags))) continue;
-        const pose = solver.pose;
+        const pose = solver.receiverPose;
         if (!pose) continue;
         let volume = Infinity;
         if (bounds) {

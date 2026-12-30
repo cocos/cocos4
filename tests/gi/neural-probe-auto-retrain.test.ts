@@ -1,5 +1,7 @@
 import { webcrypto } from 'node:crypto';
 import { TextEncoder } from 'node:util';
+import { Vec3, Vec4 } from '../../cocos/core';
+import { createCPUProbeInference } from '../../cocos/gi/light-probe/neural/cpu-inference';
 import { director, Director } from '../../cocos/game/director';
 import { SphereLight } from '../../cocos/3d/lights/sphere-light-component';
 import { SpotLight } from '../../cocos/3d/lights/spot-light-component';
@@ -348,6 +350,228 @@ test('scene save bakes the bound model positions before a different requested pr
     } finally {
         workers.restore();
     }
+});
+
+describe('runtime binding', () => {
+    const flags = jest.requireMock('internal:constants');
+    const preview = flags.PREVIEW;
+    beforeEach(() => { flags.PREVIEW = false; });
+    afterEach(() => { flags.PREVIEW = preview; });
+    const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+    test('a component started without auto training accepts its first model after startup', async () => {
+        const { volume, apply, capture } = await fixture();
+        const file = volume.modelFile;
+        volume.modelFile = null;
+        Object.defineProperty(volume, 'enabledInHierarchy', { value: true });
+        try {
+            volume['start']();
+            volume['update']();
+            director.emit(Director.EVENT_AFTER_DRAW);
+            expect(apply).not.toHaveBeenCalled();
+            volume.modelFile = file;
+            volume['update']();
+            director.emit(Director.EVENT_AFTER_DRAW);
+            await settle();
+            expect(volume.runtimeState?.phase).toBe('ready');
+            expect(apply).toHaveBeenCalledTimes(1);
+            expect(capture).not.toHaveBeenCalled();
+        } finally {
+            volume['onDisable']();
+        }
+    });
+
+    test('swaps once per final binding or data reference, then detaches through the legacy setter', async () => {
+        const { volume, state, snapshot, sourceKeyFor, makeModel, apply, clear, capture } = await fixture();
+        await state.start();
+        const model = makeModel(await sourceKeyFor(snapshot));
+        model.weights[0] = 4;
+        const file = new BufferAsset();
+        file._nativeAsset = serializeProbeModelsBinary([model]);
+        volume.modelFile = null;
+        volume.modelFile = file;
+        state.update();
+        state.update();
+        await settle();
+        expect(state.state.model?.weights[0]).toBe(4);
+        expect(apply).toHaveBeenCalledTimes(2);
+        expect(clear).not.toHaveBeenCalled();
+        model.weights[0] = 7;
+        file._nativeAsset = serializeProbeModelsBinary([model]);
+        state.update();
+        await settle();
+        expect(state.state.model?.weights[0]).toBe(7);
+        volume.modelAsset = null;
+        state.update();
+        state.update();
+        expect(clear).toHaveBeenCalledTimes(1);
+        expect(state.state.phase).toBe('idle');
+        expect(state.state.model).toBeUndefined();
+        expect(state.state.models).toBeUndefined();
+        expect(state.state.modelSource).toBeUndefined();
+        expect(capture).not.toHaveBeenCalled();
+    });
+
+    test('a binary to JSON swap updates interpolated SH without a dark frame and still responds to light motion', async () => {
+        const { volume, state, snapshot, sourceKeyFor, makeModel, apply, lightNode, light } = await fixture();
+        apply.mockRestore();
+        Object.defineProperty(light, 'enabledInHierarchy', { value: true });
+        const create = createProbeInference as jest.MockedFunction<typeof createProbeInference>;
+        create.mockImplementationOnce(createCPUProbeInference).mockImplementationOnce(createCPUProbeInference);
+        const key = await sourceKeyFor(snapshot);
+        const make = (gain: number): ProbeModel => {
+            const m = makeModel(key);
+            // Route X through one neuron in each hidden layer to the red DC coefficient of every probe.
+            const [inputs, first, second, outputs] = m.layers;
+            const layer2 = (inputs + 1) * first;
+            const output = layer2 + (first + 1) * second;
+            m.weights[0] = m.weights[layer2] = 1;
+            for (let i = 0; i < outputs; i += m.probeStride) {
+                m.weights[output + i * second] = gain;
+                m.weights[output + outputs * second + i] = gain;
+                m.validation[0].expected[i] = gain;
+            }
+            return m;
+        };
+        const position = new Vec3();
+        const field = (): LightProbesData | undefined => volume.node.scene!.globals.lightProbeInfo.findNeuralProbeField(position)?.data;
+        const sample = (): number => {
+            const weights = new Vec4();
+            const data = field()!;
+            const coefficients: Vec3[] = [];
+            const index = data.getInterpolationWeights(position, 0, weights);
+            expect(data.getInterpolationSHCoefficients(index, weights, coefficients)).toBe(true);
+            return coefficients[0].x;
+        };
+        const binary = new BufferAsset();
+        binary._nativeAsset = serializeProbeModelsBinary([make(0.01)]);
+        volume.modelFile = binary;
+        await state.start();
+        const initial = sample();
+        expect(initial).toBeGreaterThan(0);
+        const replacement = new JsonAsset();
+        replacement.json = serializeProbeModels([make(0.02)]);
+        volume.modelAsset = replacement;
+        state.update();
+        expect(sample()).toBe(initial);
+        await settle();
+        expect(sample() / initial).toBeCloseTo(2, 5);
+        lightNode.setPosition(0.25, 0, 0);
+        state.update();
+        await settle();
+        expect(sample()).toBeGreaterThan(2 * initial);
+        volume.modelAsset = null;
+        state.update();
+        expect(field()).toBeFalsy();
+    });
+
+    test('ignores a superseded load even before the next component tick', async () => {
+        const { volume, state, snapshot, sourceKeyFor, makeModel, apply, clear } = await fixture();
+        await state.start();
+        const file = new JsonAsset();
+        const model = makeModel(await sourceKeyFor(snapshot));
+        file.json = serializeProbeModels([model]);
+        volume.modelAsset = file;
+        state.update();
+        model.weights[0] = 9;
+        file.json = serializeProbeModels([model]);
+        await settle();
+        expect(apply).toHaveBeenCalledTimes(1);
+        state.update();
+        await settle();
+        expect(apply).toHaveBeenCalledTimes(2);
+        expect(state.state.model?.weights[0]).toBe(9);
+        expect(clear).not.toHaveBeenCalled();
+    });
+
+    test('a pending first inference cannot publish after unbinding or destroy the new field', async () => {
+        const { volume, state, apply, clear, light } = await fixture();
+        Object.defineProperty(light, 'enabledInHierarchy', { value: true });
+        jest.spyOn(light, 'luminousFlux', 'get').mockReturnValue(100);
+        const file = volume.modelAsset!;
+        await state.start();
+        let finish!: (values: Float32Array[]) => void;
+        const pending = new Promise<Float32Array[]>((resolve) => { finish = resolve; });
+        const obsolete = { backend: 'webgpu' as const, run: jest.fn(() => pending), destroy: jest.fn() };
+        (createProbeInference as jest.MockedFunction<typeof createProbeInference>).mockReturnValueOnce(obsolete);
+        const next = new JsonAsset();
+        next.json = file.json;
+        volume.modelFile = next;
+        state.update();
+        await settle();
+        expect(obsolete.run).toHaveBeenCalledTimes(1);
+        expect(clear).not.toHaveBeenCalled();
+        expect(state.getContributingLights()).toEqual([light]);
+        volume.modelFile = null;
+        state.update();
+        expect(state.getContributingLights()).toEqual([]);
+        volume.modelFile = file;
+        state.update();
+        await settle();
+        finish([new Float32Array(volume.probeCount * 27)]);
+        await settle();
+        expect(obsolete.destroy).toHaveBeenCalledTimes(1);
+        expect(clear).toHaveBeenCalledTimes(1);
+        expect(apply).toHaveBeenCalledTimes(2);
+        expect(state.state.phase).toBe('ready');
+    });
+
+    test.each([true, false])('an invalid replacement retains the last field and reports the failure once (preview %s)', async (inPreview) => {
+        const { volume, state, apply, clear } = await fixture();
+        await state.start();
+        flags.PREVIEW = inPreview;
+        const original = state.state.model;
+        const parse = jest.spyOn(modelAssets, 'deserializeProbeModels');
+        volume.modelFile = new JsonAsset();
+        state.update();
+        await settle();
+        state.update();
+        await settle();
+        expect(parse).toHaveBeenCalledTimes(1);
+        expect(state.state.error).toBeTruthy();
+        expect(state.state.modelNotice).toContain('Keeping the last active lighting');
+        expect(state.state.model).toBe(original);
+        expect(clear).not.toHaveBeenCalled();
+        expect(apply).toHaveBeenCalledTimes(1);
+    });
+
+    test('preview distinguishes a stale replacement from a change that invalidates both fields', async () => {
+        const { volume, state, clear, makeModel, snapshot, sourceKeyFor } = await fixture();
+        await state.start();
+        const previous = state.state.model;
+        flags.PREVIEW = true;
+        const key = await sourceKeyFor(snapshot);
+        const keys = jest.spyOn(cache, 'sceneModelKeys').mockResolvedValue(new Map([['omni', key]]));
+        const foreign = new JsonAsset();
+        foreign.json = serializeProbeModels([makeModel('f'.repeat(64))]);
+        volume.modelFile = foreign;
+        state.update();
+        await settle();
+        expect(state.state.phase).toBe('stale');
+        expect(state.state.model).toBe(previous);
+        expect(clear).not.toHaveBeenCalled();
+        keys.mockResolvedValue(new Map([['omni', 'a'.repeat(64)]]));
+        await state.start();
+        expect(state.state.model).toBeUndefined();
+        expect(clear).toHaveBeenCalledTimes(1);
+    });
+
+    test('unbinding with auto training uses the normal cache and does not reload it on each tick', async () => {
+        const { volume, state, snapshot, sourceKeyFor, makeModel, read, clear } = await fixture();
+        await state.start();
+        volume.autoTrain = true;
+        const key = await sourceKeyFor(snapshot);
+        jest.spyOn(cache, 'sceneModelKeys').mockResolvedValue(new Map([['omni', key]]));
+        read.mockResolvedValue(makeModel(key));
+        volume.modelFile = null;
+        state.update();
+        expect(clear).toHaveBeenCalledTimes(1);
+        await settle();
+        state.update();
+        await settle();
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(state.state.modelSource).toBe('cache');
+    });
 });
 
 test('Scene View automatic startup only runs a bound model', async () => {

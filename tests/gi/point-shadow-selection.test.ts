@@ -1,6 +1,7 @@
 import { Vec3 } from '../../cocos/core';
 import { Model } from '../../cocos/render-scene/scene/model';
 import { findPointShadow, publishPointShadow } from '../../cocos/rendering/shadow/point/receiver';
+import { PointShadowSolver } from '../../cocos/rendering/shadow/point/point-shadow';
 import type { PointShadowBounds } from '../../cocos/rendering/shadow/point/receiver';
 import { Node } from '../../cocos/scene-graph/node';
 import { Scene } from '../../cocos/scene-graph/scene';
@@ -24,7 +25,7 @@ describe('point shadow selection for a single model', () => {
     });
 
     function publish (position: number[], range: number, bounds?: PointShadowBounds): TestEntry {
-        const solver = { pose: { position, range }, beforeRelease: new Set<() => void>(), getBuffer: jest.fn() };
+        const solver = { receiverPose: { position, range }, beforeRelease: new Set<() => void>(), getBuffer: jest.fn() };
         const entry = { solver, bounds, visibility: model.node.layer };
         publishPointShadow(scene, entry, true);
         return entry;
@@ -52,6 +53,48 @@ describe('point shadow selection for a single model', () => {
         position[0] = 0;
         position[1] = 0;
         expect(findPointShadow(scene, model)).toBe(light.solver);
+    });
+
+    test('all misses leave the slot free, while one valid hit and a partially faded map still count', async () => {
+        const far = publish([2, 0, 0], 8);
+        const tile = new Uint16Array(64 * 64).fill(0xffff);
+        const pose = (x: number) => ({ id: 'near', position: [x, 0, 0] as [number, number, number], range: 8 });
+        jest.useFakeTimers();
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+        const trace = jest.fn(async () => tile);
+        const solver = new PointShadowSolver(trace, (result) => publishPointShadow(scene, entry, !!result), jest.fn());
+        const entry = { visibility: model.node.layer, solver };
+        try {
+            solver.setLight(pose(0));
+            await Promise.resolve();
+            expect(solver.pose).toBeNull();
+            expect(findPointShadow(scene, model)).toBe(far.solver);
+            clock.mockReturnValue(50);
+            solver.setLight(pose(0));
+            expect(trace).toHaveBeenCalledTimes(1);
+
+            tile[tile.length - 1] = 65534;
+            solver.setLight(pose(1));
+            await Promise.resolve();
+            expect(findPointShadow(scene, model)).toBe(solver);
+            solver.setLight(pose(1.2));
+            expect(findPointShadow(scene, model)).toBe(solver);
+            solver.setLight(pose(1.25));
+            expect(findPointShadow(scene, model)).toBe(far.solver);
+            solver.setLight(pose(1));
+            expect(findPointShadow(scene, model)).toBe(solver);
+            tile.fill(65535);
+            clock.mockReturnValue(100);
+            solver.setLight(pose(1.1));
+            // The missed tile replaces the previous valid map.
+            jest.runOnlyPendingTimers();
+            await Promise.resolve();
+            expect(findPointShadow(scene, model)).toBe(far.solver);
+        } finally {
+            solver.dispose();
+            clock.mockRestore();
+            jest.useRealTimers();
+        }
     });
 
     test('changing a light mask or model visibility flags updates selection without moving either light', () => {

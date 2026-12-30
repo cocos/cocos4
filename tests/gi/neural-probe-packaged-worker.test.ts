@@ -4,11 +4,14 @@ import type { IWorker } from '../../cocos/misc/worker';
 import { ProbeGeometryGuideClient } from '../../cocos/gi/light-probe/solvers/geometry-guide-client';
 import { PointShadowClient } from '../../cocos/rendering/shadow/point/worker-client';
 import { GeometryProbeVolume } from '../../cocos/gi/light-probe/geometry-probe-volume';
+import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
 import { openProbeWorker, supportsGeometryProbeWorker } from '../../cocos/gi/light-probe/runtime/probe-worker';
 import type { ProbeSceneSnapshot } from '../../cocos/gi/light-probe/runtime/types';
 
 const workerFactory = jest.fn(() => new LegacyWorker());
 const platform = minigame as unknown as Record<string, unknown>;
+const packagedPath = 'preload-workers/neural-probe.js';
+const readFileSync = jest.fn(() => JSON.stringify({ generatedBy: 'scripts/build-neural-probe-worker.cjs', path: packagedPath }));
 
 interface PackagedMessage {
     probeSession: number;
@@ -72,8 +75,57 @@ const snapshot: ProbeSceneSnapshot = {
 beforeEach(() => {
     workerFactory.mockClear();
     platform.createWorker = workerFactory;
-    platform.getFileSystemManager = () => ({ accessSync: (): void => {}, statSync: () => ({ size: 128 }) });
+    platform.getFileSystemManager = (): object => ({ readFileSync, accessSync: (): void => {}, statSync: (): object => ({ size: 128 }) });
     resetWorkerBackendCache();
+});
+
+test('automatic point shadows, training and geometry use the same Worker in a custom subpackage', () => {
+    const automatic = new PointShadowClient();
+    const manual = new PointShadowClient(new NeuralProbeVolume().workerScriptPath);
+    const training = openProbeWorker(new NeuralProbeVolume().workerScriptPath);
+    const geometry = openProbeWorker(new GeometryProbeVolume().workerScriptPath);
+    const visibility = openProbeWorker();
+    try {
+        expect(readFileSync).toHaveBeenCalledWith('cc-neural-probe-worker.json', 'utf8');
+        expect(readFileSync).toHaveBeenCalledTimes(1);
+        expect(workerFactory).toHaveBeenCalledTimes(1);
+        expect(workerFactory).toHaveBeenCalledWith(packagedPath);
+    } finally {
+        automatic.destroy();
+        manual.destroy();
+        training.terminate();
+        geometry.terminate();
+        visibility.terminate();
+    }
+});
+
+test('an explicit script path takes precedence for both point shadows and probe volumes', () => {
+    const override = 'manual/custom-worker.js';
+    const shadow = new PointShadowClient(override);
+    const volume = openProbeWorker(override);
+    try {
+        expect(workerFactory).toHaveBeenCalledTimes(1);
+        expect(workerFactory).toHaveBeenCalledWith(override);
+    } finally {
+        shadow.destroy();
+        volume.terminate();
+    }
+});
+
+test.each([
+    undefined,
+    JSON.stringify({ path: packagedPath }),
+    JSON.stringify({ generatedBy: 'scripts/build-neural-probe-worker.cjs', path: '../outside/neural-probe.js' }),
+])('legacy packages and invalid lookups retain the standard Worker location (%s)', (lookup: string | undefined) => {
+    jest.isolateModules(() => {
+        readFileSync.mockImplementationOnce(() => {
+            if (!lookup) throw new Error('No lookup in this package');
+            return lookup;
+        });
+        const runtime = jest.requireActual('../../cocos/gi/light-probe/runtime/probe-worker');
+        runtime.openProbeWorker().terminate();
+        expect(workerFactory).toHaveBeenCalledWith('workers/neural-probe.js');
+    });
 });
 
 test('legacy geometry backend requests use the Worker without requesting GPU resources', async () => {
