@@ -28,19 +28,25 @@ export function capturePointShadowScene (root: Node, lightDomain: ProbeBounds, c
 /** Shared by the light component, the manual API and legacy serialized volumes. */
 export function createPointShadowField (
     scene: Scene,
-    acquire: () => ProbeSceneSnapshot | Promise<ProbeSceneSnapshot>,
+    acquire?: () => ProbeSceneSnapshot | Promise<ProbeSceneSnapshot>,
     bounds?: PointShadowBounds,
     workerPath?: string,
     changed?: (result: GeometryPointShadowField['result']) => void,
 ): GeometryPointShadowField {
     let disposed = false;
     let result: GeometryPointShadowField['result'] = null;
-    const solver = createPointShadowSolver(acquire, (pose, milliseconds) => {
+    const capture = acquire ?? (async (cancelled: () => boolean, [x, y, z]: ProbePoint, range: number): Promise<ProbeSceneSnapshot> => {
+        const { snapshot } = await capturePointShadowScene(scene, {
+            min: [x - range, y - range, z - range], max: [x + range, y + range, z + range],
+        }, cancelled);
+        return snapshot;
+    });
+    const solver = createPointShadowSolver(capture, (pose, milliseconds) => {
         publishPointShadow(scene, entry, !!pose);
         result = pose ? { position: pose.position, milliseconds } : null;
         changed?.(result);
-    }, workerPath);
-    const entry = { bounds, solver };
+    }, workerPath, acquire || bounds || workerPath ? undefined : scene);
+    const entry = { bounds, solver, visibility: 0 };
     return {
         get available (): boolean { return solver.available; },
         get result (): GeometryPointShadowField['result'] { return result; },
@@ -50,11 +56,12 @@ export function createPointShadowField (
                 solver.setLight(null);
                 return;
             }
+            entry.visibility = light.visibility;
             const { x, y, z } = light.node.worldPosition;
             const pose = solver.wantedPose;
-            if (pose && pose.id === light.uuid && pose.range === light.range
+            if (pose && pose.id === light.uuid && pose.owner === light.shadowOwner && pose.range === light.range
                 && x === pose.position[0] && y === pose.position[1] && z === pose.position[2]) return;
-            solver.setLight({ id: light.uuid, position: [x, y, z], range: light.range });
+            solver.setLight({ id: light.uuid, owner: light.shadowOwner, position: [x, y, z], range: light.range });
         },
         dispose (): void {
             if (disposed) return;
@@ -95,15 +102,7 @@ export function trackPointLight (light: PointLight): (() => void) | undefined {
         if (!current) return;
         if (!field) {
             if (light.baked || !light.visibility || !(light.range > 0)) return;
-            field = createPointShadowField(current, async () => {
-                const { x, y, z } = light.node.worldPosition;
-                const r = light.range;
-                // The domain sets BVH bias only. Casters and receivers are not clipped to the starting range.
-                const { snapshot } = await capturePointShadowScene(current, {
-                    min: [x - r, y - r, z - r], max: [x + r, y + r, z + r],
-                }, () => scene !== current);
-                return snapshot;
-            });
+            field = createPointShadowField(current);
         }
         field.setLight(light);
     };

@@ -31,6 +31,9 @@ import { Light, PhotometricTerm } from './light-component';
 import { CCFloat, CCInteger } from '../../core';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
 
+// Assign once per pooled render light. Zero identifies an unbound light.
+let nextShadowOwner = 0;
+
 /**
  * @en The point light component, multiple point lights can be added to one scene.
  * @zh 点光源组件，场景中可以添加多个点光源。
@@ -163,6 +166,8 @@ export class PointLight extends Light {
 
     @serializable
     private _shadowEnabled = false;
+    /** @engineInternal Shared with the render light, including manual and legacy shadow fields. */
+    public declare shadowOwner?: number;
     private declare _stopShadow?: () => void;
 
     /**
@@ -207,6 +212,11 @@ export class PointLight extends Light {
         this.range = this._range;
 
         if (this._light) {
+            if (USE_POINT_LIGHT_SHADOW && !JSB) {
+                const light = this._light as scene.PointLight;
+                if (!light.shadowOwner && nextShadowOwner < 0xfffff) light.shadowOwner = ++nextShadowOwner;
+                this.shadowOwner = light.shadowOwner;
+            }
             (this._light as scene.PointLight).luminanceHDR = this._luminanceHDR;
             (this._light as scene.PointLight).luminanceLDR = this._luminanceLDR;
         }

@@ -865,9 +865,9 @@ export class Model {
             // Direct attenuation belongs to the light. The per-light UBO flag decides
             // whether the calibrated falloff applies, even for lightmapped receivers.
             const spot = USE_RUNTIME_PROBES && !!scene?.globals.lightProbeInfo.hasRuntimeProbeVolumes;
-            const shadow = USE_POINT_LIGHT_SHADOW && scene && this._receiveShadow && !this.isDynamicBatching && this._worldBounds
+            const shadow = USE_POINT_LIGHT_SHADOW && scene && this._receiveShadow && !this.isDynamicBatching
                 && (this._device?.gfxAPI === API.WEBGL2 || this._device?.gfxAPI === API.WEBGPU)
-                ? findPointShadow(scene, this._worldBounds.center) : undefined;
+                ? findPointShadow(scene, this) : undefined;
             const depth = shadow?.getBuffer(this._device);
             const spotChanged = spot !== !!this._useProbeSpotLighting;
             if (spotChanged) this._useProbeSpotLighting = spot;

@@ -1,4 +1,3 @@
-import type { Vec3 } from '../../core';
 import type { Buffer, DescriptorSet, Device } from '../../gfx';
 import type { Scene } from '../../scene-graph/scene';
 import type { IMacroPatch } from '../core/pass';
@@ -26,7 +25,7 @@ interface PointShadowMap {
 }
 
 // Native has no Web point-shadow map or per-model Web buffer bindings.
-export function findPointShadow (scene: Scene, center: Readonly<Vec3>): PointShadowMap | undefined { return undefined; }
+export function findPointShadow (scene: Scene, model: Model): PointShadowMap | undefined { return undefined; }
 export function watchPointShadow (model: Model, solver: PointShadowMap, depth: Buffer, reset: () => void): (skipRefresh?: boolean) => void {
     return reset;
 }

@@ -15,6 +15,10 @@ function readDomain(value) {
     return { min: Array.from(min), max: Array.from(max) };
 }
 
+export function surfaceBiasForDiagonal(diagonal) {
+    return Math.max(1e-6, Math.min(0.01, diagonal * 2e-5));
+}
+
 function prepareTriangles(snapshot, options) {
     const { positions, albedos, twoSided } = snapshot;
     const lightDomain = readDomain(snapshot.lightDomain);
@@ -32,7 +36,7 @@ function prepareTriangles(snapshot, options) {
     const surfaceCache = options.surfaceCache?.matchesSnapshot(snapshot) ? options.surfaceCache : undefined;
     const dimensions = lightDomain.max.map((value, axis) => value - lightDomain.min[axis]);
     const diagonal = Math.hypot(...dimensions);
-    const surfaceBias = Math.max(1e-6, Math.min(0.01, diagonal * 2e-5));
+    const surfaceBias = surfaceBiasForDiagonal(diagonal);
     const bvh = buildStaticTriangleBVH(positions, surfaceBias, surfaceCache?.hierarchy);
     const { order, validCount, edges, normals, bounds: worldBounds,
         occluded, surfaceDistance, firstHitDistance, triangleDistance, packNodes } = bvh;

@@ -1,4 +1,4 @@
-import { buildOcclusionProxy } from '../../../gi/geometry/triangle-proxy.mjs';
+import { buildOcclusionProxy, surfaceBiasForDiagonal } from '../../../gi/geometry/triangle-proxy.mjs';
 import { bakePointDepthFromProxy } from '../../../gi/visibility/probe-visibility-bake.mjs';
 import { decodeSnapshot, installProbeTransport } from '../../../gi/light-probe/neural/worker-occlusion.mjs';
 
@@ -28,8 +28,10 @@ export function installPointShadowTransport(receive, extension) {
             }
             const proxy = scenes.get(session);
             if (!proxy) throw new Error('Point depth requires an initialized shadow scene.');
-            const { position, range, resolution } = request;
-            const depth = bakePointDepthFromProxy(proxy, position, range, resolution);
+            const { position, range, resolution, initialRange } = request;
+            // Keep the original per-light ray bias even if another lamp populated the shared BVH.
+            const bias = initialRange > 0 ? surfaceBiasForDiagonal(Math.hypot(initialRange, initialRange, initialRange) * 2) : undefined;
+            const depth = bakePointDepthFromProxy(proxy, position, range, resolution, bias);
             send({ type: 'geometry-guide-point-depth-result', id, resolution, depth: packaged ? depth.buffer : depth }, [depth.buffer]);
         } catch (error) {
             send({ type: 'geometry-guide-error', id, message: error instanceof Error ? error.message : String(error) });

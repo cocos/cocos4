@@ -10,6 +10,8 @@ export class PointShadowClient extends GeometryWorkerClient {
         super(usesPackagedGeometryWorker ? openPackagedProbeWorker(workerScriptPath) : createWebWorkerFromSource(pointShadowWorkerSource));
     }
 
+    public get isClosed (): boolean { return this.closed; }
+
     public async prepareReceiverScene (snapshot: ProbeSceneSnapshot): Promise<void> {
         const encoded = encodeSnapshot(snapshot);
         // Keep the receiver handshake for mini games that still have an older packaged Worker.
@@ -20,8 +22,8 @@ export class PointShadowClient extends GeometryWorkerClient {
         }
     }
 
-    public async evaluatePointDepth (position: ProbePoint, range: number, resolution: number): Promise<Uint16Array> {
-        const reply = await this.request({ type: 'geometry-guide-point-depth', position, range, resolution }, 5_000);
+    public async evaluatePointDepth (position: ProbePoint, range: number, resolution: number, initialRange?: number): Promise<Uint16Array> {
+        const reply = await this.request({ type: 'geometry-guide-point-depth', position, range, resolution, initialRange }, 5_000);
         if (reply.type === 'geometry-guide-point-depth-result' && reply.resolution === resolution) {
             const depth = reply.depth instanceof ArrayBuffer ? new Uint16Array(reply.depth) : reply.depth;
             if (depth instanceof Uint16Array && depth.length === resolution * resolution) return depth;

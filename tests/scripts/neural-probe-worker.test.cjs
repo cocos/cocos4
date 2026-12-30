@@ -1218,6 +1218,17 @@ test('browser Worker recomputes point depth from the light pose and blocks one-s
     assert.equal(result.type, 'geometry-guide-error');
     request(9, [2, NaN, -2]);
     assert.equal(result.type, 'geometry-guide-error');
+
+    // The same BVH can serve two lights with different initial ranges. Near-wall
+    // self-intersection bias must not come from whichever light built the tree.
+    const nearWall = [2, 1, -0.00015];
+    request(10, nearWall, { initialRange: 1 });
+    const close = result.depth;
+    assert.ok(close[forward] < 2);
+    request(11, nearWall, { initialRange: 320 });
+    assert.ok(result.depth[forward] > close[forward]);
+    request(12, nearWall, { initialRange: 1 });
+    assert.deepEqual(result.depth, close);
 });
 
 test('mini-game Worker follows the active engine chunk and supports explicit build variants', async (t) => {

@@ -7,6 +7,7 @@
 layout(set = 2, binding = 17) uniform CCNeuralPointShadow {
     highp vec4 cc_neural_point_shadow_position_range;
     highp uvec4 cc_neural_point_shadow_depth[512];
+    highp vec4 cc_neural_point_shadow_owner;
 };
 
 highp vec2 CCNeuralShadowSignNotZero(highp vec2 value)
@@ -47,8 +48,10 @@ highp float CCNeuralPointShadowTap(ivec2 texel, highp vec3 normal, highp float p
 }
 
 highp float CCNeuralPointShadowFactor(highp vec3 worldPosition, highp vec3 normal,
-    highp vec3 lightPosition, highp float lightRange)
+    highp vec3 lightPosition, highp float lightRange, highp vec2 owner)
 {
+    // Reject other lights before sampling. The pose tolerance below only fades a moving owner's stale map.
+    if (all(equal(owner, vec2(0.0))) || any(notEqual(owner, cc_neural_point_shadow_owner.xy))) return 1.0;
     highp vec4 captured = cc_neural_point_shadow_position_range;
     if (captured.w <= 0.0 || abs(captured.w - lightRange) > max(0.001, lightRange * 0.001)) return 1.0;
     highp float poseDelta = length(lightPosition - captured.xyz);

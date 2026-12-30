@@ -29,10 +29,12 @@ import { Light, LightType, nt2lm } from './light';
 
 /**
  * @en The point light representation in the render scene, it will light up a spherical area in the scene.
- * It doesn't support shadow generation currently.
- * @zh 渲染场景中的点光抽象，可以照亮场景中的一个球形区域，目前还不支持生成阴影。
+ * Static caster shadows are available with the optional Point Light Shadows feature on WebGL 2 and WebGPU.
+ * @zh 渲染场景中的点光抽象，可以照亮场景中的一个球形区域，可在 WebGL 2 和 WebGPU 上通过点光源阴影模块为静态物体生成阴影。
  */
 export class PointLight extends Light {
+    /** @engineInternal Identity for the optional static point-shadow map. */
+    public declare shadowOwner?: number;
     protected _artisticSoftEdge = 1;
 
     get artisticSoftEdge (): number { return this._artisticSoftEdge; }

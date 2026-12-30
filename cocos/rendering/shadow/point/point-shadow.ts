@@ -2,11 +2,13 @@ import { warn } from '../../../core';
 import { BufferInfo, BufferUsageBit, MemoryUsageBit } from '../../../gfx';
 import type { Buffer, Device } from '../../../gfx';
 import { UBONeuralPointShadow } from '../../define';
+import type { Scene } from '../../../scene-graph/scene';
 import { PointShadowClient } from './worker-client';
 import type { ProbePoint, ProbeSceneSnapshot } from '../../../gi/light-probe/runtime/types';
 
 export interface PointShadowPose {
     id: string;
+    owner?: number;
     position: ProbePoint;
     range: number;
 }
@@ -15,7 +17,7 @@ const updateInterval = 1000 / 30;
 
 function samePose (a: PointShadowPose | null, b: PointShadowPose | null): boolean {
     if (!a || !b) return a === b;
-    return a.id === b.id && a.range === b.range && a.position.every((value, i) => value === b.position[i]);
+    return a.id === b.id && a.owner === b.owner && a.range === b.range && a.position.every((value, i) => value === b.position[i]);
 }
 
 /** Publishes a single shared depth map per field and coalesces rapid point-light motion. */
@@ -24,7 +26,8 @@ export class PointShadowSolver {
     public readonly beforeRelease = new Set<() => void>();
     private readonly bytes = new ArrayBuffer(UBONeuralPointShadow.SIZE);
     private readonly header = new Float32Array(this.bytes, 0, 4);
-    private readonly depth = new Uint32Array(this.bytes, this.header.byteLength);
+    private readonly depth = new Uint32Array(this.bytes, this.header.byteLength, UBONeuralPointShadow.DEPTH_VECTORS * 4);
+    private readonly owner = new Float32Array(this.bytes, UBONeuralPointShadow.OWNER_OFFSET * 4, 2);
     private buffer: Buffer | null = null;
     private device: Device | null = null;
     private wanted: PointShadowPose | null = null;
@@ -62,7 +65,10 @@ export class PointShadowSolver {
     public setLight (pose: PointShadowPose | null): void {
         if (this.unavailable || samePose(pose, this.wanted)) return;
         this.wanted = pose;
-        if (this.published && (!pose || pose.id !== this.published.id || pose.range !== this.published.range)) this.clear();
+        if (this.published && (!pose || pose.id !== this.published.id || pose.owner !== this.published.owner
+            || pose.range !== this.published.range)) {
+            this.clear();
+        }
         this.schedule();
     }
 
@@ -118,9 +124,13 @@ export class PointShadowSolver {
                 return;
             }
             if (next.length !== this.depth.length * 2) throw new Error('Unexpected point light depth map size.');
-            if (this.wanted?.id !== pose.id || this.wanted.range !== pose.range) return;
+            if (this.wanted?.id !== pose.id || this.wanted.owner !== pose.owner || this.wanted.range !== pose.range) return;
             this.header.set(pose.position);
             this.header[3] = pose.range;
+            // Each component stays exactly representable even in mediump light arrays.
+            const owner = pose.owner ?? 0;
+            this.owner[0] = owner & 1023;
+            this.owner[1] = owner >>> 10;
             for (let word = 0; word < this.depth.length; ++word) {
                 this.depth[word] = next[2 * word] | (next[2 * word + 1] << 16);
             }
@@ -141,21 +151,67 @@ export class PointShadowSolver {
     }
 }
 
-/** The Worker owns the static capture once the first shadow map is requested. */
+type Capture = (cancelled: () => boolean, position: ProbePoint, range: number) => ProbeSceneSnapshot | Promise<ProbeSceneSnapshot>;
+
+interface ShadowGeometry {
+    users: number;
+    client?: PointShadowClient;
+    ready?: Promise<PointShadowClient | null>;
+}
+
+// Only automatic shadows have identical caster selection. An explicit root, bounds or
+// Worker script belongs to its caller, even when it happens to be in the same scene.
+const sceneGeometry = new WeakMap<Scene, ShadowGeometry>();
+
+async function prepareGeometry (
+    geometry: ShadowGeometry,
+    capture: Capture,
+    position: ProbePoint,
+    range: number,
+    workerPath?: string,
+): Promise<PointShadowClient | null> {
+    const snapshot = await capture(() => geometry.users === 0, position, range);
+    if (!geometry.users || !snapshot.positions.length) return null;
+    const client = new PointShadowClient(workerPath);
+    geometry.client = client;
+    await client.prepareReceiverScene(snapshot);
+    return client;
+}
+
+/** One in-flight capture and Worker BVH per scene. Each light still owns its depth map and update schedule. */
 export function createPointShadowSolver (
-    acquireSnapshot: () => ProbeSceneSnapshot | Promise<ProbeSceneSnapshot>,
+    acquireSnapshot: Capture,
     onUpdated: (pose: PointShadowPose | null, milliseconds: number) => void,
     workerScriptPath?: string,
+    sharedScene?: Scene,
 ): PointShadowSolver {
-    let client: PointShadowClient | undefined;
-    const shadow = new PointShadowSolver(async (position, range, resolution) => {
-        if (!client) {
-            const snapshot = await acquireSnapshot();
-            if (!shadow.available || !snapshot.positions.length) return null;
-            client = new PointShadowClient(workerScriptPath);
-            await client.prepareReceiverScene(snapshot);
+    let geometry: ShadowGeometry | undefined;
+    let initialRange: number | undefined;
+    const release = (): void => {
+        if (!geometry) return;
+        const held = geometry;
+        geometry = undefined;
+        if (--held.users === 0) {
+            if (sharedScene && sceneGeometry.get(sharedScene) === held) sceneGeometry.delete(sharedScene);
+            held.client?.destroy();
         }
-        return client.evaluatePointDepth(position, range, resolution);
-    }, onUpdated, () => client?.destroy());
-    return shadow;
+    };
+    return new PointShadowSolver(async (position, range, resolution) => {
+        // An idle light may still hold its last valid map after a Worker failure.
+        if (sharedScene && geometry?.client?.isClosed) release();
+        if (!geometry) {
+            const cached = sharedScene && sceneGeometry.get(sharedScene);
+            geometry = cached && !cached.client?.isClosed ? cached : { users: 0 };
+            ++geometry.users;
+            if (sharedScene) {
+                sceneGeometry.set(sharedScene, geometry);
+                initialRange ??= range;
+            }
+            // Store the promise, not the snapshot. Its buffers can only be transferred once.
+            geometry.ready ??= prepareGeometry(geometry, acquireSnapshot, position, range, workerScriptPath);
+        }
+        const client = await geometry.ready;
+        if (!geometry || !client) return null;
+        return client.evaluatePointDepth(position, range, resolution, initialRange);
+    }, onUpdated, release);
 }

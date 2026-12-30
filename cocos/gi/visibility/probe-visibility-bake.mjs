@@ -28,23 +28,23 @@ function getOctahedralDirections(resolution) {
     return directions;
 }
 
-function fillDepthTile(proxy, position, maxDistance, directions, depths, offset) {
+function fillDepthTile(proxy, position, maxDistance, directions, depths, offset, bias) {
     for (let i = 0; i < directions.length; ++i) {
         // Occluders remain opaque from either side even when their material reflects only on the front.
-        const distance = proxy.firstHitDistance(position, directions[i], maxDistance);
+        const distance = proxy.firstHitDistance(position, directions[i], maxDistance, undefined, bias);
         depths[offset + i] = distance === maxDistance ? 65535 : Math.floor(distance * 65535 / maxDistance);
     }
 }
 
 /** Recompute a single light-space depth tile without recapturing static geometry. */
-export function bakePointDepthFromProxy(proxy, position, range, resolution) {
+export function bakePointDepthFromProxy(proxy, position, range, resolution, bias) {
     if (!Array.isArray(position) || position.length !== 3 || !position.every(Number.isFinite)
         || !(Number.isFinite(range) && range > 0) || !pointDepthResolutions.has(resolution)) {
         throw new RangeError('Point depth requires a finite world position, positive range and a resolution of 32, 48 or 64.');
     }
     const directions = getOctahedralDirections(resolution);
     const depth = new Uint16Array(directions.length);
-    fillDepthTile(proxy, position, range, directions, depth, 0);
+    fillDepthTile(proxy, position, range, directions, depth, 0, bias);
     return depth;
 }
 

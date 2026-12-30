@@ -1,4 +1,3 @@
-import type { Vec3 } from '../../../core';
 import type { Buffer, Device } from '../../../gfx';
 import type { Model } from '../../../render-scene/scene/model';
 import type { Scene } from '../../../scene-graph/scene';
@@ -9,13 +8,14 @@ export type { PointShadowBounds } from './field-types';
 
 // Keep the model-facing contract independent of the optional Web solver and its Worker.
 interface PointShadowMap {
-    readonly pose: { readonly position: readonly number[] } | null;
+    readonly pose: { readonly position: readonly number[]; readonly range: number } | null;
     readonly beforeRelease: Set<() => void>;
     getBuffer(device: Device): Buffer;
 }
 
 interface ShadowEntry {
     readonly solver: PointShadowMap;
+    readonly visibility: number;
     readonly bounds?: PointShadowBounds;
 }
 
@@ -33,30 +33,44 @@ export function publishPointShadow (scene: Scene, entry: ShadowEntry, visible: b
     fields.add(entry);
 }
 
-/** One depth map per draw. Prefer the smallest explicit region, then the closest enabled light. */
-export function findPointShadow (scene: Scene, center: Readonly<Vec3>): PointShadowMap | undefined {
+/** Among lights reaching this model, prefer the smallest explicit region, then the closest light. */
+export function findPointShadow (scene: Scene, model: Model): PointShadowMap | undefined {
     const fields = scenes.get(scene);
-    if (!fields) return undefined;
+    if (!fields || !model.worldBounds) return undefined;
+    const { center, halfExtents } = model.worldBounds;
+    const { x, y, z } = center;
+    const { layer } = model.node;
+    const { visFlags } = model;
     let best: PointShadowMap | undefined;
     let size = Infinity;
     let distance = Infinity;
-    for (const { bounds, solver } of fields) {
+    for (const { bounds, solver, visibility } of fields) {
+        // Match the forward and additive queues, including custom model visibility flags.
+        if (!visibility || ((visibility & layer) !== layer && !(visibility & visFlags))) continue;
         const pose = solver.pose;
         if (!pose) continue;
         let volume = Infinity;
-        const { x, y, z } = center;
         if (bounds) {
             const { min, max } = bounds;
             if (x < min.x || y < min.y || z < min.z || x > max.x || y > max.y || z > max.z) continue;
             volume = (max.x - min.x) * (max.y - min.y) * (max.z - min.z);
         }
-        const p = pose.position;
-        const d = (p[0] - x) ** 2 + (p[1] - y) ** 2 + (p[2] - z) ** 2;
-        if (volume < size || (volume === size && d < distance)) {
-            best = solver;
-            size = volume;
-            distance = d;
+        const { position, range } = pose;
+        const dx = position[0] - x;
+        const dy = position[1] - y;
+        const dz = position[2] - z;
+        const d = dx * dx + dy * dy + dz * dz;
+        if (volume > size || (volume === size && d >= distance)) continue;
+        // A large receiver can be partly lit even when its center is outside the light sphere.
+        if (d >= range * range) {
+            const gapX = Math.max(0, Math.abs(dx) - halfExtents.x);
+            const gapY = Math.max(0, Math.abs(dy) - halfExtents.y);
+            const gapZ = Math.max(0, Math.abs(dz) - halfExtents.z);
+            if (gapX * gapX + gapY * gapY + gapZ * gapZ >= range * range) continue;
         }
+        best = solver;
+        size = volume;
+        distance = d;
     }
     return best;
 }

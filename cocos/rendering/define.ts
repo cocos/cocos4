@@ -867,7 +867,8 @@ export const UBONeuralPointShadow = HAS_POINT_SHADOW_LAYOUT ? class UBONeuralPoi
     public static readonly RESOLUTION = 64;
     public static readonly DEPTH_VECTORS = UBONeuralPointShadow.RESOLUTION ** 2 / 8;
     public static readonly DEPTH_OFFSET = 4;
-    public static readonly COUNT = UBONeuralPointShadow.DEPTH_OFFSET + UBONeuralPointShadow.DEPTH_VECTORS * 4;
+    public static readonly OWNER_OFFSET = UBONeuralPointShadow.DEPTH_OFFSET + UBONeuralPointShadow.DEPTH_VECTORS * 4;
+    public static readonly COUNT = UBONeuralPointShadow.OWNER_OFFSET + 4;
     public static readonly SIZE = UBONeuralPointShadow.COUNT * 4;
     public static readonly NAME = NEURAL_POINT_SHADOW_NAME;
     public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_POINT_SHADOW;
@@ -882,6 +883,7 @@ export const UBONeuralPointShadow = HAS_POINT_SHADOW_LAYOUT ? class UBONeuralPoi
     public static readonly LAYOUT = HAS_POINT_SHADOW_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralPointShadow.BINDING, UBONeuralPointShadow.NAME, [
         new Uniform('cc_neural_point_shadow_position_range', Type.FLOAT4, 1),
         new Uniform('cc_neural_point_shadow_depth', Type.UINT4, UBONeuralPointShadow.DEPTH_VECTORS),
+        new Uniform('cc_neural_point_shadow_owner', Type.FLOAT4, 1),
     ], 1) : null!;
 } : null!;
 

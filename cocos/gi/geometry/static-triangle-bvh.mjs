@@ -187,9 +187,9 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
         return Math.sqrt(bestSquared);
     }
 
-    function firstHitDistance(origin, direction, limit, hit) {
+    function firstHitDistance(origin, direction, limit, hit, bias = surfaceBias) {
         setInverseDirection(direction[0], direction[1], direction[2]);
-        const epsilon = 0.5 * surfaceBias;
+        const epsilon = 0.5 * bias;
         let closest = limit;
         for (let index = 0; index < nodes.length;) {
             const node = nodes[index];
