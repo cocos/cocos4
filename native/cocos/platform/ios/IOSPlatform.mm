@@ -29,6 +29,7 @@
 
 #import <UIKit/UIKit.h>
 #include <dispatch/dispatch.h>
+#include <chrono>
 #include "base/memory/Memory.h"
 #include "modules/Accelerometer.h"
 #include "modules/Battery.h"
@@ -113,7 +114,7 @@ int32_t IOSPlatform::init() {
 
 void IOSPlatform::exit() {
     _quitLoop = true;
-    if (_exitState != ExitState::MANUAL_CLOSE) {
+    if (_exitState != ExitState::MANUAL_CLOSE && _exitState != ExitState::AWAITING_MANUAL_ACK) {
         return;
     }
 
@@ -176,7 +177,7 @@ void IOSPlatform::requestExit() {
 }
 
 void IOSPlatform::beginClose(ExitState state) {
-    if (_exitState != ExitState::RUNNING) {
+    if (_exitState != ExitState::RUNNING && _exitState != ExitState::AWAITING_MANUAL_ACK) {
         return;
     }
     // A close listener may call game.end() again during the broadcast.
@@ -184,6 +185,12 @@ void IOSPlatform::beginClose(ExitState state) {
     cc::WindowEvent ev;
     ev.type = cc::WindowEvent::Type::CLOSE;
     cc::events::WindowEvent::broadcast(ev);
+
+    // An early game.end() can precede registration of the JS close handler.
+    // Allow a fresh request from the game or UIKit, and still accept a late exit().
+    if (_exitState == ExitState::MANUAL_CLOSE) {
+        _exitState = ExitState::AWAITING_MANUAL_ACK;
+    }
 }
 
 void IOSPlatform::onDestroy() {
@@ -191,9 +198,15 @@ void IOSPlatform::onDestroy() {
         return;
     }
     _exitState = ExitState::DESTROYING;
-    // System termination may need to drive JS until it calls exit().
-    // A scheduled manual exit has already received that signal.
+    // UIKit allows about five seconds for the entire termination callback.
+    // Limit the JS wait to leave time for native teardown.
+    constexpr auto JS_CLOSE_TIMEOUT = std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + JS_CLOSE_TIMEOUT;
     while (!_quitLoop) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            CC_LOG_WARNING("iOS termination timed out waiting for the JS close handler");
+            break;
+        }
         runTask();
     }
     UniversalPlatform::onDestroy();

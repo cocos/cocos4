@@ -67,6 +67,7 @@ private:
         RUNNING,
         SYSTEM_CLOSE,
         MANUAL_CLOSE,
+        AWAITING_MANUAL_ACK,
         EXIT_SCHEDULED,
         DESTROYING,
     };
