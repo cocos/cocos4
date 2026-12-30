@@ -205,7 +205,7 @@ function destroyModels (models: Map<ProbeLightKind, ActiveModel> | undefined): v
 }
 
 function destroyField (field: ActiveField | null): void {
-    if (!PROBE_INFERENCE_ONLY && field) destroyLocalReceivers(field);
+    if (!JSB && !PROBE_INFERENCE_ONLY && field) destroyLocalReceivers(field);
     field?.geometryGuide?.destroy();
     destroyModels(field?.models);
 }
@@ -232,6 +232,8 @@ function destroyLocalReceivers (field: ActiveField): void {
 }
 
 export function createNeuralProbeController (volume: NeuralProbeVolume, onScenePreviewUpdated?: () => void): NeuralProbeController {
+    // JSB consumes pre-trained assets even when a preserved TypeScript build omits the feature flags.
+    const modelOnly = JSB || PROBE_INFERENCE_ONLY;
     const scenePreview = !!onScenePreviewUpdated;
     let state: NeuralProbeRuntimeState = {
         phase: 'idle',
@@ -402,7 +404,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
         report: (firstBounce: boolean) => void,
     ): Promise<Float32Array[]> {
         const guide = field.geometryGuide;
-        if (PROBE_INFERENCE_ONLY || !guide) {
+        if (modelOnly || !guide) {
             const localTransport = item.model.format === localTransportFormat;
             const ranges = localTransport ? group.map(({ range }) => range) : undefined;
             const apertures = localTransport && kind === 'spot' ? group.map(({ aperture }) => aperture) : undefined;
@@ -622,7 +624,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     function updatePointShadow (field: ActiveField, lights: ProbeLight[]): void {
-        if (!USE_POINT_LIGHT_SHADOW || JSB || PROBE_INFERENCE_ONLY || !field.geometryGuide) return;
+        if (!USE_POINT_LIGHT_SHADOW || modelOnly || !field.geometryGuide) return;
         // Old serialized volumes can still drive one light. New lights own their own lifetime.
         const light = volume.geometryPointShadows
             ? lights.find((candidate): candidate is PointLight => candidate instanceof PointLight
@@ -643,7 +645,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     function updateLocalReceivers (field: ActiveField): void {
-        if (PROBE_INFERENCE_ONLY) return;
+        if (modelOnly) return;
         if (!field.localReceivers && !field.planarReceivers && !field.coarsePlanarReceivers) return;
         field.planarReceivers?.setPlanarQuality(volume.surfaceLightingQuality);
         // Local paths model static geometry. Use the combined field while movable bounce is enabled.
@@ -951,11 +953,11 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     // Resolve build switches outside async state machines so unused solver and preview code can be removed.
-    const prepareGuide = PROBE_INFERENCE_ONLY ? null : prepareGeometryGuide;
+    const prepareGuide = modelOnly ? null : prepareGeometryGuide;
     const savePreview = PREVIEW ? saveInPreview : null;
 
     function installReceivers (next: ActiveField, preparedGuide: Awaited<ReturnType<typeof prepareGeometryGuide>>): void {
-        if (PROBE_INFERENCE_ONLY || !next.data) return;
+        if (modelOnly || !next.data) return;
         if (next.geometryGuide && preparedGuide.visibility) {
             next.data.setRuntimeMovableVisibility(preparedGuide.visibility);
         }
@@ -1012,7 +1014,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     throw new Error('Neural probe models must share the same probe positions.');
                 }
                 const item: ActiveModel = { model: artifact, failed: false };
-                if (PROBE_INFERENCE_ONLY || !volume.geometryGuidedIndirect) inferenceFor(item);
+                if (modelOnly || !volume.geometryGuidedIndirect) inferenceFor(item);
                 models.set(artifact.lightKind ?? 'omni', item);
             }
             if (!scenePreview && volume.verifyInference) {
@@ -1223,7 +1225,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
     }
 
     async function start (force = false): Promise<void> {
-        if (disposed || (!ENABLE_PROBE_TRAINER && force) || (scenePreview && (force || !volume.modelFile))) return;
+        if (disposed || ((JSB || !ENABLE_PROBE_TRAINER) && force) || (scenePreview && (force || !volume.modelFile))) return;
         cancelEditorTraining();
         const id = ++generation;
         cancelDebounce?.();
@@ -1320,10 +1322,10 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             return Array.from(active.samples).filter(([, sample]) => sample.current && sample.predicted).map(([light]) => light);
         },
         start,
-        refineLightPath: ENABLE_PROBE_TRAINER ? refineLightPath : (): Promise<boolean> => Promise.resolve(false),
-        refreshEditorTraining: ENABLE_PROBE_TRAINER && scenePreview ? refreshEditorTraining : (): Promise<void> => Promise.resolve(),
+        refineLightPath: ENABLE_PROBE_TRAINER && !JSB ? refineLightPath : (): Promise<boolean> => Promise.resolve(false),
+        refreshEditorTraining: ENABLE_PROBE_TRAINER && !JSB && scenePreview ? refreshEditorTraining : (): Promise<void> => Promise.resolve(),
         cancelEditorTraining,
-        refreshSurfaceCache: PROBE_INFERENCE_ONLY ? (): Promise<boolean> => Promise.resolve(false) : refreshSurfaceCache,
+        refreshSurfaceCache: modelOnly ? (): Promise<boolean> => Promise.resolve(false) : refreshSurfaceCache,
         update (): void {
             if (disposed) return;
             const lights = sources();
@@ -1331,7 +1333,7 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             if (!preparing && lights.some((light) => !requestedKinds.has(lightKind(light)) && !active?.models.has(lightKind(light)))) {
                 start().catch(warn);
             } else if (active && !preparing && state.phase === 'ready' && state.models && state.modelSource
-                && !PROBE_INFERENCE_ONLY && requestedGuide !== volume.geometryGuidedIndirect) {
+                && !modelOnly && requestedGuide !== volume.geometryGuidedIndirect) {
                 switchGuide(state.models, state.modelSource).catch(warn);
             }
         },

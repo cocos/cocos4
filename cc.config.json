@@ -199,6 +199,7 @@
         "geometry-probes": {
             "modules": ["light-probe", "geometry-probes"],
             "dependentModules": ["light-probe"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
             "overrideConstants": {
                 "USE_RUNTIME_PROBES": true,
                 "HAS_GEOMETRY_PROBES": true
@@ -207,6 +208,7 @@
         "neural-probes": {
             "modules": ["light-probe", "neural-probes"],
             "dependentModules": ["light-probe"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
             "overrideConstants": {
                 "USE_RUNTIME_PROBES": true
             }
@@ -214,6 +216,7 @@
         "neural-probe-inference-only": {
             "modules": ["light-probe", "neural-probes"],
             "dependentModules": ["neural-probes"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
             "overrideConstants": {
                 "USE_RUNTIME_PROBES": true,
                 "STRIP_PROBE_SOLVER": true
@@ -222,6 +225,7 @@
         "neural-probe-training": {
             "modules": ["light-probe", "neural-probes"],
             "dependentModules": ["neural-probes"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
             "overrideConstants": {
                 "USE_RUNTIME_PROBES": true,
                 "ENABLE_PROBE_TRAINER": true
@@ -532,6 +536,22 @@
             "isVirtualModule": false,
             "overrides": {
                 "cocos/gi/light-probe/neural/worker-source.ts": "cocos/gi/light-probe/neural/worker-source.jsb.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && context.buildTimeConstants.JSB && context.buildTimeConstants.OPEN_HARMONY && !context.buildTimeConstants.USE_RUNTIME_PROBES && !context.buildTimeConstants.NEEDS_RUNTIME_PROBE_TYPES",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/gi/light-probe/receivers/probe-receivers.ts": "cocos/gi/light-probe/receivers/probe-receivers-empty.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && context.buildTimeConstants.JSB && context.buildTimeConstants.OPEN_HARMONY",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/render-scene/scene/runtime-probe-receiver.ts": "cocos/render-scene/scene/model-receivers.jsb.ts",
+                "cocos/rendering/shadow/point/receiver.ts": "cocos/render-scene/scene/model-receivers.jsb.ts",
+                "cocos/rendering/shadow/point/point-shadow-field.ts": "cocos/rendering/shadow/point/point-shadow-field.jsb.ts"
             }
         },
         {

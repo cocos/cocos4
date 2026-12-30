@@ -1,5 +1,6 @@
-import { ENABLE_PROBE_TRAINER } from 'internal:constants';
+import { ENABLE_PROBE_TRAINER, USE_RUNTIME_PROBES } from 'internal:constants';
 import { SphereLight } from '../../cocos/3d/lights/sphere-light-component';
+import { BufferAsset } from '../../cocos/asset/assets/buffer-asset';
 import JsonAsset from '../../cocos/asset/assets/json-asset';
 import type { LightProbesData } from '../../cocos/gi/light-probe/light-probe';
 import { NeuralProbeVolume } from '../../cocos/gi/light-probe/neural-probe-volume';
@@ -18,6 +19,7 @@ import * as worker from '../../cocos/gi/light-probe/runtime/probe-worker';
 import type { ProbeBounds, ProbeModel, ProbePoint } from '../../cocos/gi/light-probe/runtime/types';
 import { Node, Scene } from '../../cocos/scene-graph';
 import { validateModelStructure } from '../../editor/extensions/neural-probe-model/validation';
+import { mockEnv } from '../utils/mock-cc-env';
 
 const domain: ProbeBounds = { min: [-5, -5, -5], max: [5, 5, 5] };
 const placement = { ...domain, count: 8 };
@@ -150,11 +152,14 @@ test('both loaders reject shared transport cycles, missing sources, mismatched s
 });
 
 test.each([
-    { guided: false, compact: false },
-    { guided: true, compact: false },
-    { guided: false, compact: true },
-    { guided: true, compact: true },
-])('source crosses the domain continuously and reacts once per range change (guided=$guided, compact=$compact)', async ({ guided, compact }) => {
+    { guided: false, compact: false, native: false, training: false },
+    { guided: true, compact: false, native: false, training: false },
+    { guided: false, compact: true, native: false, training: false },
+    { guided: true, compact: true, native: false, training: false },
+    // Preserved TS can export NeuralProbeVolume without any of its feature flags.
+    { guided: true, compact: false, native: true, training: false },
+    { guided: true, compact: false, native: true, training: true },
+])('bound model tracks range changes and respects solver availability %j', async ({ guided, compact, native, training }) => {
     const scene = new Scene('Volume');
     const emitter = new Node('Lamp');
     const field = new Node('Probes');
@@ -174,10 +179,16 @@ test.each([
     volume.matchSceneExposure = false;
     volume.geometryGuidedIndirect = guided;
     volume.autoTrain = false;
-    volume.modelAsset = new JsonAsset();
-    volume.modelAsset.json = serializeProbeModels([localModel()]);
+    if (native && !training) {
+        const file = new BufferAsset();
+        file._nativeAsset = serializeProbeModelsBinary([localModel()]);
+        volume.modelFile = file;
+    } else {
+        volume.modelAsset = new JsonAsset();
+        volume.modelAsset.json = serializeProbeModels([localModel()]);
+    }
     if (guided) {
-        jest.spyOn(worker, 'supportsGeometryProbeWorker').mockReturnValue(true);
+        jest.spyOn(worker, 'supportsGeometryProbeWorker').mockReturnValue(!native);
         jest.spyOn(worker, 'openProbeWorker').mockReturnValue({
             onMessage: jest.fn(), onError: jest.fn(), terminate: jest.fn(), postMessage: jest.fn(),
         });
@@ -205,14 +216,19 @@ test.each([
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
     } as unknown as LightProbesData);
     const recipes = jest.spyOn(volume, 'getTrainingRecipes');
-    const flags = jest.requireMock('internal:constants');
-    const previous = flags.PROBE_INFERENCE_ONLY;
-    flags.PROBE_INFERENCE_ONLY = compact;
+    const flags = [mockEnv('PROBE_INFERENCE_ONLY', compact), mockEnv('JSB', native), mockEnv('ENABLE_PROBE_TRAINER', training)];
+    if (native) flags.push(mockEnv('USE_RUNTIME_PROBES', training));
     const controller = createNeuralProbeController(volume);
     const flush = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
     try {
         await controller.start();
-        expect(ENABLE_PROBE_TRAINER).toBe(false);
+        expect(ENABLE_PROBE_TRAINER).toBe(training);
+        if (native) {
+            expect(USE_RUNTIME_PROBES).toBe(training);
+            expect(controller.state.inference?.backend).toBe('cpu');
+            expect(volume.captureScene).not.toHaveBeenCalled();
+            expect(worker.supportsGeometryProbeWorker).not.toHaveBeenCalled();
+        }
         expect(controller.state.phase).toBe('ready');
         expect(controller.state.modelSource).toBe('asset');
         // Explicit requests must not discard a loaded asset or trigger an unsupported Worker.
@@ -220,9 +236,10 @@ test.each([
         await controller.start(true);
         expect(await controller.refineLightPath(new Map([['omni', [[0, 0, 0]]]]))).toBe(false);
         expect(controller.state.model).toBe(loaded);
+        expect(controller.state.phase).toBe('ready');
         expect(controller.state.trainingRuns).toBe(0);
         expect(recipes).not.toHaveBeenCalled();
-        if (compact) {
+        if (compact || native) {
             expect(volume.useGeometryGuide).toBe(false);
             expect(volume.geometryGuidedIndirect).toBe(guided);
             expect(controller.state.geometryGuidance).toBeUndefined();
@@ -235,7 +252,7 @@ test.each([
         emitter.setPosition(0, 5.01, 0);
         controller.update();
         // The current frame can draw the CPU result or start the guided Worker without waiting for a microtask.
-        if (guided && !compact) expect(ProbeGeometryGuideClient.prototype.evaluate).toHaveBeenCalledTimes(2);
+        if (guided && !compact && !native) expect(ProbeGeometryGuideClient.prototype.evaluate).toHaveBeenCalledTimes(2);
         else expect(values).toHaveLength(2);
         await flush();
         expect(values[1] / values[0]).toBeGreaterThan(0.95);
@@ -247,9 +264,14 @@ test.each([
         for (let i = 0; i < 10; ++i) controller.update();
         await flush();
         expect(values.length).toBe(3);
+        if (native) {
+            expect(controller.state.phase).toBe('ready');
+            expect(volume.applyPositions).toHaveBeenCalledTimes(1);
+            expect(worker.openProbeWorker).not.toHaveBeenCalled();
+        }
     } finally {
         controller.dispose();
-        flags.PROBE_INFERENCE_ONLY = previous;
+        flags.forEach((flag) => flag.restore());
         jest.restoreAllMocks();
     }
 });

@@ -494,7 +494,10 @@ test('runtime probes are opt-in for builds and include the baked probe feature u
             for (const receiver of receivers) {
                 const file = path.resolve(__dirname, '../../cocos', receiver + '.ts').replace(/\\/g, '/');
                 const stub = Object.entries(overrides).find(([name]) => name.replace(/\\/g, '/') === file);
-                if (mode === 'BUILD' && !buildTimeConstants.NATIVE && !buildTimeConstants.USE_RUNTIME_PROBES) {
+                if (mode === 'BUILD' && platform === 'OPEN_HARMONY' && receiver === receivers[0]) {
+                    assert.equal(path.basename(stub[1]), 'model-receivers.jsb.ts', context);
+                } else if (mode === 'BUILD' && (!buildTimeConstants.NATIVE || platform === 'OPEN_HARMONY')
+                    && !buildTimeConstants.USE_RUNTIME_PROBES) {
                     assert.equal(path.basename(stub[1]), path.basename(receiver) + '-empty.ts');
                 } else {
                     assert.equal(stub, undefined);

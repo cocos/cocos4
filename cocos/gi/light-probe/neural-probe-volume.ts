@@ -290,7 +290,7 @@ export class NeuralProbeVolume extends Component {
     public geometryGuidedIndirect = false;
 
     /** @engineInternal Whether the legacy geometry solver is available and requested by this volume. */
-    public get useGeometryGuide (): boolean { return !PROBE_INFERENCE_ONLY && this.geometryGuidedIndirect; }
+    public get useGeometryGuide (): boolean { return !JSB && !PROBE_INFERENCE_ONLY && this.geometryGuidedIndirect; }
 
     @serializable
     @editable
@@ -724,8 +724,9 @@ export class NeuralProbeVolume extends Component {
 
     public retrain (): Promise<void> {
         if (isEditorSceneView()) return Promise.resolve();
-        if (!ENABLE_PROBE_TRAINER) {
-            warn('[NeuralProbe] Enable neural-probe-training to retrain at runtime.');
+        if (JSB || !ENABLE_PROBE_TRAINER) {
+            warn(JSB ? '[NeuralProbe] Train the model in Creator before deploying to native.'
+                : '[NeuralProbe] Enable neural-probe-training to retrain at runtime.');
             return Promise.resolve();
         }
         director.off(Director.EVENT_AFTER_DRAW, this.startModelLoad, this);
@@ -816,7 +817,7 @@ export class NeuralProbeVolume extends Component {
     /** @engineInternal Bakes static transport in a Worker and reuses matching previously saved paths. */
     public bakeSurfaceCache (): Promise<{ cache: ArrayBuffer | null; statistics: ProbeSurfaceCacheStatistics; current(): boolean }> {
         // Guard outside the async state machine so inference-only builds can drop the entire baker.
-        if (PROBE_INFERENCE_ONLY) {
+        if (JSB || PROBE_INFERENCE_ONLY) {
             return Promise.reject(new Error('Surface Cache baking is unavailable in inference-only builds. Bake it in Creator.'));
         }
         return (async () => {
@@ -1379,12 +1380,14 @@ export class NeuralProbeVolume extends Component {
 
     private startModelLoad (): void {
         try {
-            if (!ENABLE_PROBE_TRAINER && !this.modelFile) {
-                warn('[NeuralProbe] Bind a trained model asset or enable neural-probe-training.');
+            if ((JSB || !ENABLE_PROBE_TRAINER) && !this.modelFile) {
+                warn(JSB ? '[NeuralProbe] Native neural probes require a model trained in Creator.'
+                    : '[NeuralProbe] Bind a trained model asset or enable neural-probe-training.');
                 return;
             }
-            if (PROBE_INFERENCE_ONLY && this.modelFile && this.geometryGuidedIndirect) {
-                warn('[NeuralProbe] This inference-only build cannot use geometry guidance. '
+            if ((JSB || PROBE_INFERENCE_ONLY) && this.modelFile && this.geometryGuidedIndirect) {
+                warn(JSB ? '[NeuralProbe] Native uses the bound model without a geometry Worker.'
+                    : '[NeuralProbe] This inference-only build cannot use geometry guidance. '
                     + `Using the bound model with probe occlusion ${this.modelProbeOcclusion ? 'enabled' : 'disabled'}.`);
             }
             this.getController().start().catch(warn);

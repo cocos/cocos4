@@ -3,17 +3,15 @@ import type { Buffer, Device } from '../../../gfx';
 import type { Model } from '../../../render-scene/scene/model';
 import type { Scene } from '../../../scene-graph/scene';
 import { UBONeuralPointShadow } from '../../define';
+import type { PointShadowBounds } from './field-types';
+
+export type { PointShadowBounds } from './field-types';
 
 // Keep the model-facing contract independent of the optional Web solver and its Worker.
 interface PointShadowMap {
     readonly pose: { readonly position: readonly number[] } | null;
     readonly beforeRelease: Set<() => void>;
     getBuffer(device: Device): Buffer;
-}
-
-export interface PointShadowBounds {
-    readonly min: Readonly<Vec3>;
-    readonly max: Readonly<Vec3>;
 }
 
 interface ShadowEntry {

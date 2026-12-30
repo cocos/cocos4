@@ -10,15 +10,9 @@ import type { Node } from '../../../scene-graph/node';
 import type { Scene } from '../../../scene-graph/scene';
 import { createPointShadowSolver } from './point-shadow';
 import { publishPointShadow } from './receiver';
-import type { PointShadowBounds } from './receiver';
+import type { GeometryPointShadowField, PointShadowBounds } from './field-types';
 
-/** A direct point-light shadow field prepared from static opaque meshes with Cast Shadow enabled. @experimental */
-export interface GeometryPointShadowField {
-    readonly available: boolean;
-    readonly result: { readonly position: readonly number[]; readonly milliseconds: number } | null;
-    setLight(light: PointLight | null): void;
-    dispose(): void;
-}
+export type { GeometryPointShadowField } from './field-types';
 
 const coordinates = ({ x, y, z }: Readonly<Vec3>): ProbePoint => [x, y, z];
 
