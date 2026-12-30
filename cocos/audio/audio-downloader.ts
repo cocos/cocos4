@@ -23,7 +23,7 @@
  THE SOFTWARE.
 */
 
-import { JSB } from 'internal:constants';
+import { JSB, SUDV2, WECHAT } from 'internal:constants';
 import { AudioPlayer } from 'pal/audio';
 import { AudioClip, AudioMeta } from './audio-clip';
 import downloader from '../asset/asset-manager/downloader';
@@ -50,15 +50,15 @@ export function loadAudioPlayer (
     });
 }
 
-// Reuse the native file cache on versions of the adapter that only register M4A.
+// Reuse the M4A file cache for native AAC and for mini-game Web Audio decoding.
 // An adapter with its own AAC downloader replaces this registration during startup.
-function downloadNativeAac (
+function downloadCachedAac (
     url: string,
     options: Record<string, any>,
     onComplete: (err: Error | null, file?: string) => void,
 ): void {
     const downloadFile = downloader.handlers['.m4a'];
-    if (downloadFile === loadAudioPlayer) {
+    if (downloadFile === loadAudioPlayer || (!JSB && options.audioLoadMode !== AudioClip.AudioType.WEB_AUDIO)) {
         onComplete(null, url);
     } else {
         downloadFile(url, options, onComplete);
@@ -78,15 +78,16 @@ function createAudioClip (
     onComplete(null, out);
 }
 
+const useAacFileDownloader = JSB || WECHAT || SUDV2;
 downloader.register({
     '.mp3': loadAudioPlayer,
     '.ogg': loadAudioPlayer,
     '.wav': loadAudioPlayer,
     '.m4a': loadAudioPlayer,
-    '.aac': JSB ? downloadNativeAac : loadAudioPlayer,
+    '.aac': useAacFileDownloader ? downloadCachedAac : loadAudioPlayer,
 });
 
-if (JSB) {
+if (useAacFileDownloader) {
     parser.register('.aac', loadAudioPlayer);
 }
 

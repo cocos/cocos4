@@ -206,7 +206,7 @@ export class AudioClip extends Asset {
      */
     public playOneShot (volume = 1): void {
         if (this._nativeAsset) {
-            AudioPlayer.loadOneShotAudio(this._nativeAsset.url, volume).then((oneShotAudio) => {
+            AudioPlayer.loadOneShotAudio(this._nativeAsset.url, volume, { audioLoadMode: this.loadMode }).then((oneShotAudio) => {
                 oneShotAudio.play();
             }).catch((e) => {});
         }

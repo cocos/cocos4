@@ -80,6 +80,7 @@ declare module 'pal/minigame' {
         onTouchCancel: IEventManager<TouchEvent>;
 
         // audio
+        createWebAudioContext?(): AudioContext;
         createInnerAudioContext(): InnerAudioContext;
         onAudioInterruptionBegin(callback: () => void): any;
         offAudioInterruptionBegin(callback: () => void): any;
