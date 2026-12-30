@@ -29,7 +29,7 @@ test('missing or malformed data never becomes a zero or arbitrary comment text',
         assert.match(text, /WeChat \| Main package \| 100 \| N\/A \| N\/A/);
         assert.doesNotMatch(text, /@someone|✅|⚠️/);
     }
-    assert.match(report(null, null, false), /Not measured.*MINIGAME_SIZE_CLI_URL/);
+    assert.match(report(null, null, { reason: 'partial-pin' }), /Not measured.*MINIGAME_SIZE_CLI_URL/);
 });
 
 test('read both artifacts, preserving good platforms on partial failure', t => {

@@ -2,18 +2,24 @@
 
 The Web Interface check builds the PR base commit and the PR merge commit on separate Windows runners. Both use the merge commit's `scene-2d.scene`, measurement scripts and release settings. Each platform uses a fresh project. Compare changes within each platform because platform plugins can add different startup files.
 
-## Enable the check
+## Select the Windows Node CLI
 
-Set both GitHub Actions **repository variables**. Leaving either unset skips the Windows jobs and adds a “Not measured” note to the existing size report.
+By default, one Ubuntu job reads [latest-win.json](https://download.cocos.org/CocosSDK/latest-win.json) once per workflow run. The CLI release process updates this manifest after validation. The resolver accepts only the versioned Windows x64 Node CLI ZIP on the Cocos CDN. Both Windows jobs receive the same URL and verify the same SHA-256 before extraction. A release during the comparison cannot switch one side to another CLI.
+
+To pin a specific release or work around a CDN manifest outage, set **both** GitHub Actions repository variables. A manual pin takes precedence and bypasses the manifest request. Clear **both** to resume automatic updates.
 
 | Variable | Value |
 | --- | --- |
 | `MINIGAME_SIZE_CLI_URL` | Public HTTPS URL of a versioned Windows Node CLI ZIP approved for use on public PRs. |
 | `MINIGAME_SIZE_CLI_SHA256` | The trusted SHA-256 digest of that exact ZIP, 64 hexadecimal digits. |
 
+An incomplete or invalid override, missing manifest or invalid manifest skips the Windows builds. The existing PR report still includes the original measurements and explains why mini-games were not measured.
+
 The archive must work without login and include its dependencies, the WeChat, Douyin and Taobao mini-game plugins, `dist/cli.js` and `packages/engine-compiler/dist/index.js` (CLI 0.2.0-beta.4 API). These paths can be at the archive root or inside one top-level directory. The CLI must accept `--engine-path`. Keep credentials, signed URLs and private SDKs out of this PR workflow.
 
 ## Read the report
+
+The report shows the CLI source, the version and build timestamp for standard Cocos ZIP names, and the first 12 characters of the digest to distinguish builds of the same version.
 
 Sizes are sums of file lengths in bytes before vendor compilation, compression or upload. Platform developer tools may report different sizes.
 

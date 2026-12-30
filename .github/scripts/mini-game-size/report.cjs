@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { validVersion } = require('./resolve-cli.cjs');
 
 const games = {
     'wechatgame': 'WeChat',
@@ -23,10 +24,25 @@ function valid (record) {
         && record.mainBytes <= record.totalBytes && record.engineBytes <= record.totalBytes;
 }
 
-function report (base, head, configured = true) {
+const reasons = {
+    'partial-pin': 'Set both `MINIGAME_SIZE_CLI_URL` and `MINIGAME_SIZE_CLI_SHA256` or clear both for automatic selection.',
+    'invalid-pin': 'The manual CLI URL or SHA-256 is invalid.',
+    'manifest-unavailable': 'Could not download `latest-win.json` from the Cocos CDN.',
+    'invalid-manifest': 'The Windows Node CLI release in `latest-win.json` failed validation.',
+};
+
+function report (base, head, cli = {}) {
     const lines = ['### Mini-game packages · Empty 2D (WASM)'];
-    if (!configured) {
-        return lines.concat('', 'Not measured. Configure `MINIGAME_SIZE_CLI_URL` and `MINIGAME_SIZE_CLI_SHA256` to enable all three platforms.').join('\n');
+    if (cli.reason || cli.skipped) {
+        const reason = Object.hasOwn(reasons, cli.reason) ? reasons[cli.reason] : 'The CLI selection or build job was skipped.';
+        return lines.concat('', 'Not measured. ' + reason).join('\n');
+    }
+    if (cli.source === 'manifest' || cli.source === 'manual') {
+        const source = cli.source === 'manifest' ? '`latest-win.json`' : 'manual pin';
+        const version = validVersion(cli.version) ? ' `' + cli.version + '`' : '';
+        const build = /^\d{12}$/.test(cli.build) ? ', build `' + cli.build + '`' : '';
+        const digest = /^[\da-f]{64}$/.test(cli.sha256) ? ', SHA-256 `' + cli.sha256.slice(0, 12) + '…`' : '';
+        lines.push('', 'Windows Node CLI' + version + ' (' + source + build + digest + ')');
     }
 
     lines.push('', '| Platform | Metric (bytes) | Before | After | Diff |', '|:--|:--|--:|--:|--:|');
@@ -52,7 +68,14 @@ function report (base, head, configured = true) {
 
 if (require.main === module) {
     const dir = process.argv[2];
-    console.log(report(readSizes(dir, 'base'), readSizes(dir, 'head'), process.env.MINIGAME_JOB !== 'skipped'));
+    console.log(report(readSizes(dir, 'base'), readSizes(dir, 'head'), {
+        skipped: process.env.MINIGAME_JOB === 'skipped',
+        reason: process.env.MINIGAME_CLI_REASON,
+        source: process.env.MINIGAME_CLI_SOURCE,
+        version: process.env.MINIGAME_CLI_VERSION,
+        build: process.env.MINIGAME_CLI_BUILD,
+        sha256: process.env.MINIGAME_CLI_SHA256,
+    }));
 }
 
 module.exports = { report };
