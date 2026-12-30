@@ -96,7 +96,7 @@ node scripts/pack-neural-probe-model.cjs "/path/to/project/assets/Room.json"
 验证裁剪时请检查正式构建产物。`ccbuild` 的全功能构建会选中所有模块，包含运行时训练。微信小游戏的独立 Worker 文件还需单独计入交付体积。
 
 - **Web** 的几何求解和训练需要 Worker，内容安全策略应允许 Blob Worker。WebGL 1 和 WebGL 2 使用 CPU 推理。WebGPU 下，局部传输模型仍用 CPU，全连接模型可使用计算着色器，失败时回退到 CPU。
-- **微信小游戏** 的点光源阴影、几何求解、模型遮挡和运行时训练需要打包对应版本的 Worker。组件的 `workerScriptPath` 默认是 `workers/neural-probe.js`。若工程已有 Worker 目录，按 `game.json` 的实际配置修改路径。使用 Worker 分包时先加载分包。多个组件共用微信 Worker 时，训练分片执行，优先处理主探针的一跳更新。共享求解请求排队超时后会保留上次有效光照并重试，实际 Worker 故障仍走原来的回退流程。
+- **微信小游戏** 的点光源阴影、几何求解、模型遮挡和运行时训练需要打包对应版本的 Worker。组件的 `workerScriptPath` 默认是 `workers/neural-probe.js`。若工程已有 Worker 目录，按 `game.json` 的实际配置修改路径。使用 Worker 分包时先加载分包。已启用运行时训练时，小游戏和 Runtime 上的 `retrain()` 始终执行普通重训，已配置的灯光路径仍保留给 Web 路径补训。多个组件共用微信 Worker 时，训练分片执行，优先处理主探针的一跳更新。共享求解请求排队超时后会保留上次有效光照并重试，实际 Worker 故障仍走原来的回退流程。
 - **其他小游戏和 Runtime 平台**不能沿用微信的几何 Worker 路径。优先绑定预训练模型，并在目标平台验证所用渲染后端和 Worker 能力。
 - **原生 JSB** 需要预先绑定模型并使用匹配的 TS 和原生引擎。CPU 推理结果通过 [JSB 绑定](../cocos/gi/light-probe/light-probe.jsb.ts)写入运行时 SH。此路径不提供几何 Worker 求解或训练。
 

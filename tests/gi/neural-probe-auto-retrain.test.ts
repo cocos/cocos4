@@ -15,6 +15,8 @@ import * as dynamicBounce from '../../cocos/gi/light-probe/neural/dynamic-bounce
 import * as cache from '../../cocos/gi/light-probe/neural/cache';
 import { NeuralProbeSurfaceQuality, ProbeLocalReceivers } from '../../cocos/gi/light-probe/receivers/local-receivers';
 import { captureWarns } from '../utils/log-capture';
+import { mockEnv } from '../utils/mock-cc-env';
+import * as probeWorker from '../../cocos/gi/light-probe/runtime/probe-worker';
 import { createProbeInference } from '../../cocos/gi/light-probe/neural/inference';
 import { createNeuralProbeController } from '../../cocos/gi/light-probe/neural/controller';
 import { prepareReceiverVisibility } from '../../cocos/gi/light-probe/receivers/receiver-visibility';
@@ -425,6 +427,35 @@ test('compact model assets preserve the exact inference floats and reject malfor
     }).get('omni')?.weights).toEqual(model.weights);
     asset.models[0].weights = `!${asset.models[0].weights.slice(1)}`;
     expect(() => read(asset)).toThrow('saved neural probe weights');
+});
+
+test.each(['MINIGAME', 'RUNTIME_BASED', 'WEB'])('explicit retraining with a configured light path on %s', async (platform) => {
+    const { volume, state, lightNode, snapshot, sourceKeyFor, makeModel } = await fixture();
+    Object.defineProperty(volume, 'enabledInHierarchy', { value: true });
+    Object.defineProperty(volume, '_controller', { value: state });
+    volume.trainingLightPath = [lightNode];
+    await state.start();
+    expect(state.state.modelSource).toBe('asset');
+
+    // With no new samples the Web refinement must retain the saved model without starting a second training run.
+    const artifact = makeModel(await sourceKeyFor(snapshot));
+    let reply: (message: unknown) => void;
+    const postMessage = jest.fn(() => reply({ type: 'result', artifact }));
+    jest.spyOn(probeWorker, 'openProbeWorker').mockReturnValue({
+        onMessage: (listener) => { reply = listener; }, onError: jest.fn(), terminate: jest.fn(), postMessage,
+    });
+    jest.spyOn(cache, 'readTrainingSamples').mockResolvedValue(undefined);
+    jest.spyOn(cache, 'writeModel').mockResolvedValue(undefined);
+    const flag = platform === 'WEB' ? undefined : mockEnv(platform, true);
+    try {
+        await volume.retrain();
+        expect(postMessage).toHaveBeenCalledTimes(1);
+        expect(state.state.phase).toBe('ready');
+        expect(state.state.modelSource).toBe(platform === 'WEB' ? 'asset' : 'trained');
+        expect(state.state.refinement?.[0]?.accepted).toBe(platform === 'WEB' ? false : undefined);
+    } finally {
+        flag?.restore();
+    }
 });
 
 test('light path keeps new labels and only activates a candidate that passes held-out validation', async () => {

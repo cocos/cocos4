@@ -730,7 +730,10 @@ export class NeuralProbeVolume extends Component {
             return Promise.resolve();
         }
         director.off(Director.EVENT_AFTER_DRAW, this.startModelLoad, this);
-        if (this.trainingLightPath.some((node) => !!node)) return this.refineTrainingAlongLightPath().then(() => undefined);
+        // Packaged Workers support full training but cannot refine a light path.
+        if (!MINIGAME && !RUNTIME_BASED && this.trainingLightPath.some((node) => !!node)) {
+            return this.refineTrainingAlongLightPath().then(() => undefined);
+        }
         return this.getController().start(true);
     }
 
