@@ -318,102 +318,19 @@ jobs:
           echo "-------------------------- Restore patches DONE! ---------------------------------"
           cat $EMSDK/upstream/emscripten/system/lib/embind/bind.cpp
 
-  # Never pass private SDK credentials to a pull_request build.
   mini-game-size:
     needs: prepare-comparison
     if: needs.prepare-comparison.outputs.url != '' && needs.prepare-comparison.outputs.sha256 != ''
-    runs-on: windows-2022
     permissions:
       contents: read
-    continue-on-error: true
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [base, head]
-    defaults:
-      run:
-        shell: bash
-    env:
-      NODE_OPTIONS: --max-old-space-size=6144
-    steps:
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22.17.0'
-
-      - name: Download and verify the mini-game CLI
-        env:
-          CLI_URL: ${{ needs.prepare-comparison.outputs.url }}
-          CLI_SHA256: ${{ needs.prepare-comparison.outputs.sha256 }}
-          CLI_SOURCE: ${{ needs.prepare-comparison.outputs.source }}
-        run: |
-          if ! [[ "$CLI_SHA256" =~ ^[a-fA-F0-9]{64}$ ]]; then
-            echo "::error::MINIGAME_SIZE_CLI_SHA256 must contain exactly 64 hexadecimal digits."
-            exit 1
-          fi
-          redirects=()
-          if [[ "$CLI_SOURCE" == manual ]]; then redirects=(--location --proto-redir '=https'); fi
-          curl --fail --silent --show-error --globoff --retry 2 --retry-all-errors --proto '=https' "${redirects[@]}" --output cli.zip -- "$CLI_URL"
-          printf '%s  cli.zip\n' "$CLI_SHA256" | sha256sum --check -
-          7z x -y -ocli cli.zip > /dev/null
-          if [[ -f cli/dist/cli.js ]]; then
-            echo 'CLI_ROOT=cli' >> "$GITHUB_ENV"
-          else
-            entries=(cli/*/dist/cli.js)
-            if [[ ${#entries[@]} != 1 || ! -f "${entries[0]}" ]]; then
-              echo "::error::Expected a single CLI distribution with dist/cli.js."
-              exit 1
-            fi
-            echo "CLI_ROOT=${entries[0]%/dist/cli.js}" >> "$GITHUB_ENV"
-          fi
-
-      - name: Checkout shared PR build scripts and scene
-        uses: actions/checkout@v4
-        with:
-          path: checks
-          persist-credentials: false
-          sparse-checkout: |
-            .github/scripts/mini-game-size
-            editor/assets/default_file_content/scene
-
-      - name: Checkout engine
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ matrix.target == 'base' && needs.prepare-comparison.outputs.base_sha || github.sha }}
-          path: engine
-          persist-credentials: false
-
-      - name: Resolve external version
-        working-directory: engine
-        run: echo "EXT_VERSION=$(node .github/workflows/get-native-external-version.js)" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: cocos/cocos-engine-external
-          ref: ${{ env.EXT_VERSION }}
-          path: engine/native/external
-          persist-credentials: false
-          sparse-checkout: emscripten
-
-      - name: Prepare engine for the CLI
-        working-directory: engine
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          node scripts/spread-pal.cjs
-          npm run build:debug-infos
-          npm run build:declaration
-          node scripts/spread-adapter.cjs
-
-      - name: Build and measure mini-games
-        run: |
-          export PATH="$PWD/engine/node_modules/.bin:$PATH"
-          node checks/.github/scripts/mini-game-size/build.cjs engine "$CLI_ROOT" check
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mini-game-size-${{ matrix.target }}
-          path: check/sizes.json
-          if-no-files-found: error
+    uses: ./.github/workflows/web-mini-game-size.yml
+    with:
+      platform: wechat
+      base_sha: ${{ needs.prepare-comparison.outputs.base_sha }}
+      merge_sha: ${{ github.sha }}
+      cli_url: ${{ needs.prepare-comparison.outputs.url }}
+      cli_sha256: ${{ needs.prepare-comparison.outputs.sha256 }}
+      cli_source: ${{ needs.prepare-comparison.outputs.source }}
 
   interface_check:
     # Keep the existing report when the optional builds are skipped or unavailable.

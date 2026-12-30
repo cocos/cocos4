@@ -3,12 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { validVersion } = require('./resolve-cli.cjs');
+const { selectPlatform } = require('./platforms.cjs');
 
-const games = {
-    'wechatgame': 'WeChat',
-    'bytedance-mini-game': 'Douyin',
-    'taobao-mini-game': 'Taobao',
-};
 const metrics = { mainBytes: 'Main package', engineBytes: 'Engine (cocos-js)', totalBytes: 'Total' };
 
 function readSizes (dir, target) {
@@ -29,7 +25,8 @@ const reasons = {
     'invalid-pin': 'The manual CLI URL or SHA-256 is invalid.',
 };
 
-function report (base, head, cli = {}) {
+function report (base, head, cli = {}, platformKey) {
+    const { platform, name } = selectPlatform(platformKey);
     const lines = ['### Mini-game packages · Empty 2D (WASM)'];
     if (cli.reason || cli.skipped) {
         const reason = Object.hasOwn(reasons, cli.reason) ? reasons[cli.reason] : 'The CLI selection or build job was skipped.';
@@ -44,23 +41,18 @@ function report (base, head, cli = {}) {
     }
 
     lines.push('', '| Platform | Metric (bytes) | Before | After | Diff |', '|:--|:--|--:|--:|--:|');
-    let missing = false;
-    for (const [platform, name] of Object.entries(games)) {
-        const before = valid(base?.[platform]) ? base[platform] : null;
-        const after = valid(head?.[platform]) ? head[platform] : null;
-        for (const [key, label] of Object.entries(metrics)) {
-            let diff = 'N/A';
-            if (before && after) {
-                const delta = after[key] - before[key];
-                diff = delta > 0 ? '⚠️ +' + delta : delta < 0 ? '👍 ' + delta : '✅ 0';
-            } else {
-                missing = true;
-            }
-            lines.push(`| ${name} | ${label} | ${before?.[key] ?? 'N/A'} | ${after?.[key] ?? 'N/A'} | ${diff} |`);
+    const before = valid(base?.[platform]) ? base[platform] : null;
+    const after = valid(head?.[platform]) ? head[platform] : null;
+    for (const [key, label] of Object.entries(metrics)) {
+        let diff = 'N/A';
+        if (before && after) {
+            const delta = after[key] - before[key];
+            diff = delta > 0 ? '⚠️ +' + delta : delta < 0 ? '👍 ' + delta : '✅ 0';
         }
+        lines.push(`| ${name} | ${label} | ${before?.[key] ?? 'N/A'} | ${after?.[key] ?? 'N/A'} | ${diff} |`);
     }
     lines.push('', 'Local file sizes before platform packaging. Total includes the main package and subpackages. Engine files are already counted.');
-    if (missing) lines.push('', 'N/A means the build or measurement was unavailable. See the mini-game size jobs for details.');
+    if (!before || !after) lines.push('', 'N/A means the build or measurement was unavailable. See the mini-game size jobs for details.');
     return lines.join('\n');
 }
 
@@ -73,7 +65,7 @@ if (require.main === module) {
         version: process.env.MINIGAME_CLI_VERSION,
         build: process.env.MINIGAME_CLI_BUILD,
         sha256: process.env.MINIGAME_CLI_SHA256,
-    }));
+    }, process.env.MINIGAME_PLATFORM));
 }
 
-module.exports = { report };
+module.exports = { report, readSizes };

@@ -1,6 +1,17 @@
 # Empty 2D mini-game package check
 
-The Web Interface check resolves the first parent of the tested PR merge commit once. Both the original API and size checks and the mini-game checks compare that parent with the same merge commit. The two mini-game builds run on separate Windows runners. Both use the merge commit's `scene-2d.scene`, measurement scripts and release settings. Each platform uses a fresh project. Compare changes within each platform because platform plugins can add different startup files.
+The Web Interface check resolves the first parent of the tested PR merge commit once. Both the original API and size checks and the mini-game checks compare that parent with the same merge commit. The two mini-game builds run on separate Windows runners. For PR checks, both use the merge commit's `scene-2d.scene`, measurement scripts and release settings. Each platform uses a fresh project. Compare changes within each platform because platform plugins can add different startup files.
+
+## Choose the platform
+
+The PR check builds WeChat only. The existing five rows and interface diff stay in the same report. After the command workflow lands on the default branch, a reviewer with write access can post one of these standalone comments on an open PR.
+
+| PR comment | Extra check |
+| --- | --- |
+| `@cocos-robot run douyin package size` | Douyin |
+| `@cocos-robot run taobao package size` | Taobao |
+
+A new comment compares only the requested platform. It uses scripts and a scene from the default branch, verifies the test merge against the current base and head, and runs both builds with read-only permissions. A separate job posts the numbers in a new comment if the PR still has the same base and head. It leaves the original WeChat report alone. If the test merge is unavailable, resolve the conflict or wait for GitHub to refresh it, then repeat the command.
 
 ## Select the Windows Node CLI
 
@@ -17,6 +28,12 @@ An incomplete or invalid override skips the Windows builds. The existing PR repo
 
 The archive must work without login and include its dependencies, the WeChat, Douyin and Taobao mini-game plugins, `dist/cli.js` and `packages/engine-compiler/dist/index.js` (CLI 0.2.0-beta.4 API). These paths can be at the archive root or inside one top-level directory. The CLI must accept `--engine-path`. Keep credentials, signed URLs and private SDKs out of this PR workflow.
 
+## Reuse the CLI
+
+The Windows jobs restore only `cli.zip`, keyed by the exact SHA-256. A hit still requires checksum verification. A miss or invalid ZIP falls back to the public download. On a miss, the base job saves the verified archive before extracting it. Cache errors do not block a verified download.
+
+On a change to the default pin in `v4.0.0`, a trusted push job warms the shared default archive. GitHub restricts a cache saved by a pull request to that PR. Comment builds can read the default branch cache and never save one. No engine builds or measurements are cached.
+
 ## Read the report
 
 The report shows the CLI source, the version and build timestamp for standard Cocos ZIP names, and the first 12 characters of the digest to distinguish builds of the same version.
@@ -31,11 +48,12 @@ The check excludes hidden entries, source maps, the top-level `remote/` director
 
 ## Reproduce
 
-Run `node --test .github/scripts/mini-game-size/*.test.cjs` for the fixture tests. No SDK is needed for them.
+Run `node --test .github/scripts/mini-game-size/*.test.cjs` for the fixture tests. No SDK is needed for them. The ZIP tests use Bash and sha256sum.
 
 For real builds, prepare two engine checkouts using the external dependency and engine setup steps in `web-interface-check.yml`. From a separate workspace containing the shared PR checkout in `checks/`, run the following in Bash with Node 22.17.0 and `CLI_ROOT` pointing to the unpacked CLI.
 
 ```bash
+export MINIGAME_PLATFORM=wechat  # or douyin, taobao
 for target in base head; do
   PATH="$PWD/$target/node_modules/.bin:$PATH" NODE_OPTIONS=--max-old-space-size=6144 \
     node checks/.github/scripts/mini-game-size/build.cjs "$target" "$CLI_ROOT" "artifacts/mini-game-size-$target"

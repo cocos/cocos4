@@ -6,15 +6,16 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const test = require('node:test');
-const { report } = require('./report.cjs');
+const { report, readSizes } = require('./report.cjs');
 
 const sample = { mainBytes: 100, engineBytes: 50, totalBytes: 120 };
 
-test('render all nine rows with signed deltas, including a real zero', () => {
+test('default to three WeChat rows with signed deltas, including a real zero', () => {
     const base = { wechatgame: sample, 'bytedance-mini-game': sample, 'taobao-mini-game': sample };
     const head = { ...base, wechatgame: { mainBytes: 110, engineBytes: 40, totalBytes: 120 } };
     const text = report(base, head);
-    assert.equal(text.match(/^\| (WeChat|Douyin|Taobao) \|/gm).length, 9);
+    assert.equal(text.match(/^\| WeChat \|/gm).length, 3);
+    assert.doesNotMatch(text, /Douyin|Taobao/);
     assert.match(text, /Main package \| 100 \| 110 \| ⚠️ \+10/);
     assert.match(text, /Engine \(cocos-js\) \| 50 \| 40 \| 👍 -10/);
     assert.match(text, /Total \| 120 \| 120 \| ✅ 0/);
@@ -32,17 +33,29 @@ test('missing or malformed data never becomes a zero or arbitrary comment text',
     assert.match(report(null, null, { reason: 'partial-pin' }), /Not measured.*MINIGAME_SIZE_CLI_URL/);
 });
 
-test('read both artifacts, preserving good platforms on partial failure', t => {
+test('report only the requested platform and never substitute data from another platform', t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'size-report-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-    const render = () => execFileSync(process.execPath, [path.join(__dirname, 'report.cjs'), root],
-        { encoding: 'utf8', env: { ...process.env, MINIGAME_JOB: 'success' } });
+    const render = platform => execFileSync(process.execPath, [path.join(__dirname, 'report.cjs'), root], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...process.env, MINIGAME_JOB: 'success', MINIGAME_CLI_REASON: '', MINIGAME_PLATFORM: platform },
+    });
     for (const target of ['base', 'head']) {
         const dir = path.join(root, 'mini-game-size-' + target);
         fs.mkdirSync(dir);
-        fs.writeFileSync(path.join(dir, 'sizes.json'), JSON.stringify({ 'taobao-mini-game': sample }));
+        fs.writeFileSync(path.join(dir, 'sizes.json'), JSON.stringify({
+            'taobao-mini-game': sample, 'bytedance-mini-game': { ...sample, totalBytes: 140 },
+        }));
     }
-    assert.match(render(), /Taobao \| Total \| 120 \| 120 \| ✅ 0/);
+    const douyin = render('douyin');
+    assert.equal(douyin.trim(), report(readSizes(root, 'base'), readSizes(root, 'head'), {}, 'douyin'));
+    assert.match(douyin, /Douyin \| Total \| 140 \| 140 \| ✅ 0/);
+    assert.doesNotMatch(douyin, /Taobao|WeChat|N\/A/);
+    const taobao = render('taobao');
+    assert.match(taobao, /Taobao \| Total \| 120 \| 120 \| ✅ 0/);
+    assert.doesNotMatch(taobao, /Douyin|WeChat|N\/A/);
+    assert.match(render(), /WeChat \| Total \| N\/A \| N\/A \| N\/A/);
+    assert.throws(() => render('__proto__'), /MINIGAME_PLATFORM/);
     fs.writeFileSync(path.join(root, 'mini-game-size-base/sizes.json'), '{');
-    assert.match(render(), /Taobao \| Total \| N\/A \| 120 \| N\/A/);
+    assert.match(render('taobao'), /Taobao \| Total \| N\/A \| 120 \| N\/A/);
 });

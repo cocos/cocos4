@@ -4,12 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { measure } = require('./measure.cjs');
-
-const platforms = {
-    'wechatgame': 'WECHAT',
-    'bytedance-mini-game': 'BYTEDANCE',
-    'taobao-mini-game': 'TAOBAO_MINIGAME',
-};
+const { selectPlatform } = require('./platforms.cjs');
 
 const sceneId = '9b480dee-15d7-447a-8876-d47a1ce92738';
 const scene = 'editor/assets/default_file_content/scene/scene-2d.scene';
@@ -51,12 +46,12 @@ function createProject (dir, platform) {
     return { project, config };
 }
 
-function checkBuild (dir, platform, engine) {
+function checkBuild (dir, { platform, type }, engine) {
     const config = JSON.parse(fs.readFileSync(path.join(dir, 'cocos.compile.config.json'), 'utf8'));
     const params = config.buildEngineParam;
     // A successful CLI exit is insufficient if it silently used its bundled engine.
     if (!params?.entry || fs.realpathSync.native(params.entry) !== fs.realpathSync.native(engine)
-        || params.platformType !== platforms[platform] || config.platform !== platform
+        || params.platformType !== type || config.platform !== platform
         || config.startScene !== 'db://assets/scene-2d.scene' || config.debug !== false
         || config.sourceMaps !== false || params.nativeCodeBundleMode !== 'wasm'
         || config.mainBundleCompressionType !== 'merge_dep'
@@ -74,32 +69,32 @@ async function prepareEngine (engine, cli) {
     await compileEngine(engine, true);
 }
 
-function buildPackages (engine, cli, out) {
+function buildPackage (engine, cli, out, target) {
+    const { platform } = target;
     const results = {};
     fs.mkdirSync(out, { recursive: true });
-    for (const platform of Object.keys(platforms)) {
-        console.log('Building ' + platform);
-        try {
-            const dir = fs.mkdtempSync(path.join(out, platform + '-'));
-            const { project, config } = createProject(dir, platform);
-            // Running in the engine checkout loads its Babel config and rewrites SystemJS inputs to CommonJS.
-            execFileSync(process.execPath, [
-                path.join(cli, 'dist/cli.js'), '--engine-path', engine, 'build',
-                '--project', project, '--platform', platform, '--build-config', config,
-            ], { stdio: 'inherit', cwd: project });
-            results[platform] = checkBuild(path.join(project, 'build', platform), platform, engine);
-            console.log(platform, results[platform]);
-        } catch (error) {
-            console.error(error);
-            console.log('::warning::Mini-game size unavailable for ' + platform);
-        }
+    console.log('Building ' + platform);
+    try {
+        const dir = fs.mkdtempSync(path.join(out, platform + '-'));
+        const { project, config } = createProject(dir, platform);
+        // Running in the engine checkout loads its Babel config and rewrites SystemJS inputs to CommonJS.
+        execFileSync(process.execPath, [
+            path.join(cli, 'dist/cli.js'), '--engine-path', engine, 'build',
+            '--project', project, '--platform', platform, '--build-config', config,
+        ], { stdio: 'inherit', cwd: project });
+        results[platform] = checkBuild(path.join(project, 'build', platform), target, engine);
+        console.log(platform, results[platform]);
+    } catch (error) {
+        console.error(error);
+        console.log('::warning::Mini-game size unavailable for ' + platform);
     }
     write(path.join(out, 'sizes.json'), results);
 }
 
 if (require.main === module) {
     const [engine, cli, out] = process.argv.slice(2).map(p => path.resolve(p));
-    prepareEngine(engine, cli).then(() => buildPackages(engine, cli, out)).catch(error => {
+    const target = selectPlatform(process.env.MINIGAME_PLATFORM);
+    prepareEngine(engine, cli).then(() => buildPackage(engine, cli, out, target)).catch(error => {
         console.error(error);
         process.exitCode = 1;
     });
