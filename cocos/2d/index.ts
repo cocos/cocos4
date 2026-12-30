@@ -33,6 +33,7 @@ import { cclegacy } from '../core';
 import './event';
 
 import './renderer/batcher-2d';
+import './utils/dynamic-atlas/atlas-renderer';
 
 export * from './assets';
 export * from './framework';

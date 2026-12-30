@@ -24,7 +24,7 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 import { System, macro, cclegacy } from '../../../core';
-import { Atlas, DynamicAtlasTexture } from './atlas';
+import { Atlas, ATLAS_SPACING, DynamicAtlasTexture } from './atlas';
 import { director, DirectorEvent } from '../../../game';
 import { SpriteFrame } from '../../assets';
 import { Filter } from '../../../gfx/base/define';
@@ -45,8 +45,13 @@ import { Texture2D } from '../../../asset/assets';
 export class DynamicAtlasManager extends System {
     public static instance: DynamicAtlasManager;
 
+    /**
+     * @engineInternal Called before restoring packed frames or enabling this atlas.
+     * @mangle
+     */
+    public declare _onAtlasChange?: (enabling: boolean) => void;
+
     private _atlases: Atlas[] = [];
-    private _atlasIndex = -1;
 
     private _maxAtlasCount = 5;
     private _textureSize = 2048;
@@ -74,6 +79,7 @@ export class DynamicAtlasManager extends System {
 
         if (value) {
             this.reset();
+            this._onAtlasChange?.(true);
             director.on(DirectorEvent.BEFORE_SCENE_LAUNCH, this.beforeSceneLoad, this);
         } else {
             this.reset();
@@ -150,15 +156,6 @@ export class DynamicAtlasManager extends System {
         this._maxFrameSize = value;
     }
 
-    private newAtlas (): Atlas | null {
-        let atlas = this._atlases[++this._atlasIndex];
-        if (!atlas && this._atlasIndex < this.maxAtlasCount) {
-            atlas = new Atlas(this._textureSize, this._textureSize);
-            this._atlases.push(atlas);
-        }
-        return atlas;
-    }
-
     private beforeSceneLoad (): void {
         this.reset();
     }
@@ -186,7 +183,8 @@ export class DynamicAtlasManager extends System {
         texture: DynamicAtlasTexture;
     } | null {
         if (EDITOR_NOT_IN_PREVIEW) return null;
-        if (!this._enabled || this._atlasIndex >= this._maxAtlasCount
+        const count = this._atlases.length;
+        if (!this._enabled || count > this._maxAtlasCount
             || !spriteFrame || spriteFrame.original) return null;
 
         if (!spriteFrame.packable) return null;
@@ -197,17 +195,16 @@ export class DynamicAtlasManager extends System {
             return null;
         }
 
-        let atlas: Atlas | null = this._atlases[this._atlasIndex];
-        if (!atlas) {
-            atlas = this.newAtlas();
-        }
+        // Only the last page accepts new frames. A failed allocation must not advance the page.
+        const frame = count ? this._atlases[count - 1].insertSpriteFrame(spriteFrame) : null;
+        if (frame || count >= this._maxAtlasCount) return frame;
 
-        const frame = atlas ? atlas.insertSpriteFrame(spriteFrame) : null;
-        if (!frame && this._atlasIndex < this._maxAtlasCount) {
-            atlas = this.newAtlas();
-            return atlas ? atlas.insertSpriteFrame(spriteFrame) : null;
-        }
-        return frame;
+        // A packable frame may have grown since its texture was first assigned.
+        const limit = this._textureSize - 2 * ATLAS_SPACING;
+        if (spriteFrame.texture.width > limit || spriteFrame.texture.height > limit) return null;
+        const atlas = new Atlas(this._textureSize, this._textureSize);
+        this._atlases.push(atlas);
+        return atlas.insertSpriteFrame(spriteFrame);
     }
 
     /**
@@ -220,11 +217,12 @@ export class DynamicAtlasManager extends System {
      * @method reset
     */
     public reset (): void {
+        if (!this._atlases.length) return;
+        this._onAtlasChange?.(false);
         for (let i = 0, l = this._atlases.length; i < l; i++) {
             this._atlases[i].destroy();
         }
         this._atlases.length = 0;
-        this._atlasIndex = -1;
     }
 
     /**
@@ -267,7 +265,6 @@ export class DynamicAtlasManager extends System {
                 if (this._atlases[i].isEmpty()) {
                     this._atlases[i].destroy();
                     this._atlases.splice(i, 1);
-                    this._atlasIndex--;
                 }
             }
         }

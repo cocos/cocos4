@@ -27,7 +27,7 @@ import { ccclass, requireComponent, executeInEditMode, executionOrder, help, men
 import { DEBUG, DEV, EDITOR } from 'internal:constants';
 import { Font, SpriteAtlas, TTFFont, SpriteFrame } from '../assets';
 import { EventTouch } from '../../input/types';
-import { assert, warnID, Color, Vec2, CCObjectFlags, cclegacy, js, Size } from '../../core';
+import { assert, warnID, Color, Vec2, CCObjectFlags, cclegacy, Size } from '../../core';
 import { HtmlTextParser, IHtmlTextParserResultObj, IHtmlTextParserStack } from '../utils/html-text-parser';
 import { Node } from '../../scene-graph';
 import { CacheMode, HorizontalTextAlignment, Label, VerticalTextAlignment } from './label';
@@ -52,35 +52,35 @@ const RichTextChildImageName = 'RICHTEXT_Image_CHILD';
 const _tempSize = new Vec2();
 const _tempSizeLeft = new Vec2();
 
-/**
- * 富文本池。<br/>
- */
-const labelPool = new js.Pool((seg: ISegment) => {
-    if (DEV) {
-        assert(!seg.node.parent, 'Recycling node\'s parent should be null!');
+// Keep the original LIFO capacities. We need to distinguish overflow from
+// accepted segments and inspect only the unused tail after a relayout.
+const labelPool: ISegment[] = [];
+const imagePool: ISegment[] = [];
+
+function recycleSegment (seg: ISegment, relayout = false): void {
+    const { node } = seg;
+    if (!cclegacy.isValid(node, true)) return;
+    if (DEV) assert(!node.parent, 'Cannot pool an attached RichText child');
+    const text = seg.type === RichTextChildName;
+    const pool = text ? labelPool : imagePool;
+    if (pool.length >= (text ? 20 : 10)) {
+        // Let the owner unregister its frame and free its source texture.
+        node.destroy();
+        return;
     }
-    if (!cclegacy.isValid(seg.node)) {
-        return false;
-    } else {
-        const label = seg.node.getComponent(Label);
+    if (text) {
+        const label = node.getComponent(Label);
         if (label) {
             label.outlineWidth = 0;
+            if (!relayout) label.detachTtfSpriteFrame();
         }
     }
-    return true;
-}, 20);
+    pool.push(seg);
+}
 
-const imagePool = new js.Pool((seg: ISegment) => {
-    if (DEV) {
-        assert(!seg.node.parent, 'Recycling node\'s parent should be null!');
-    }
-    return cclegacy.isValid(seg.node) as boolean;
-}, 10);
-
-//
-function createSegment (type: string): ISegment {
+function createSegment (type: string, node = new Node(type)): ISegment {
     return {
-        node: new Node(type),
+        node,
         comp: null,
         lineCount: 0,
         styleIndex: 0,
@@ -94,9 +94,9 @@ function createSegment (type: string): ISegment {
 function getSegmentByPool (type: string, content: string | SpriteFrame): ISegment | null {
     let seg;
     if (type === RichTextChildName) {
-        seg = labelPool._get();
+        seg = labelPool.pop();
     } else if (type === RichTextChildImageName) {
-        seg = imagePool._get();
+        seg = imagePool.pop();
     }
     seg = seg || createSegment(type);
     let node = seg.node as Node;
@@ -550,12 +550,9 @@ export class RichText extends Component {
     public onDestroy (): void {
         this._segments.forEach((seg) => {
             seg.node.removeFromParent();
-            if (seg.type === RichTextChildName) {
-                labelPool.put(seg);
-            } else if (seg.type === RichTextChildImageName) {
-                imagePool.put(seg);
-            }
+            recycleSegment(seg);
         });
+        for (const seg of this._labelSegmentsCache) recycleSegment(seg);
 
         this.node.off(NodeEventType.ANCHOR_CHANGED, this._updateRichTextPosition, this);
         this.node.off(NodeEventType.LAYER_CHANGED, this._applyLayer, this);
@@ -795,7 +792,7 @@ export class RichText extends Component {
         return myRect.contains(point);
     }
 
-    protected _resetState (): void {
+    protected _resetState (relayout = false): void {
         const children = this.node.children;
 
         for (let i = children.length - 1; i >= 0; i--) {
@@ -806,20 +803,13 @@ export class RichText extends Component {
                 }
                 child.parent = null;
 
-                const segment = createSegment(child.name);
-                segment.node = child;
-                if (child.name === RichTextChildName) {
-                    segment.comp = child.getComponent(Label);
-                    labelPool.put(segment);
-                } else {
-                    segment.comp = child.getComponent(Sprite);
-                    imagePool.put(segment);
-                }
+                recycleSegment(createSegment(child.name, child), relayout);
                 this._labelChildrenNum--;
             }
         }
 
         this._segments.length = 0;
+        for (const seg of this._labelSegmentsCache) recycleSegment(seg);
         this._labelSegmentsCache.length = 0;
         this._linesWidth.length = 0;
         this._lineOffsetX = 0;
@@ -1078,7 +1068,8 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
         }
 
         this._textArray = newTextArray.slice();
-        this._resetState();
+        const pooled = labelPool.length;
+        this._resetState(true);
 
         let lastEmptyLine = false;
         let label: ISegment;
@@ -1140,6 +1131,11 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
                     }
                 }
             }
+        }
+        // Reused labels have already repainted. Detach only the leftovers so
+        // shortening a paragraph cannot pin a page, even if no new text fit.
+        for (let i = pooled; i < labelPool.length; ++i) {
+            labelPool[i].node.getComponent(Label)?.detachTtfSpriteFrame();
         }
         if (!lastEmptyLine) {
             this._linesWidth.push(this._lineOffsetX);

@@ -31,6 +31,7 @@ import { ImageAsset, Texture2D } from '../../asset/assets';
 import { ccenum, cclegacy, Color, Vec2 } from '../../core';
 import { IBatcher } from '../renderer/i-batcher';
 import { FontAtlas } from '../assets/bitmap-font';
+import { dynamicAtlasManager } from '../utils/dynamic-atlas/atlas-manager';
 import { CanvasPool, ISharedLabelData, LetterRenderTexture } from '../assembler/label/font-utils';
 import { InstanceMaterialType, UIRenderer } from '../framework/ui-renderer';
 import { TextureBase } from '../../asset/assets/texture-base';
@@ -475,6 +476,9 @@ export class Label extends UIRenderer {
             this._userDefinedFont = value;
         }
 
+        if (value instanceof BitmapFont) {
+            this.detachTtfSpriteFrame();
+        }
         // this._N$file = value;
         this._font = value;
         // if (value && this._isSystemFontUsed)
@@ -504,11 +508,11 @@ export class Label extends UIRenderer {
             return;
         }
 
-        if (oldCacheMode === CacheMode.BITMAP && !(this._font instanceof BitmapFont) && this._ttfSpriteFrame) {
-            this._ttfSpriteFrame._resetDynamicAtlasFrame();
+        if (oldCacheMode === CacheMode.BITMAP) {
+            this.detachTtfSpriteFrame();
         }
         if (oldCacheMode === CacheMode.CHAR) {
-            this._ttfSpriteFrame = null;
+            // CHAR uses a separate texture. Keep the owned TTF frame and canvas together.
             this.destroyLetterTexture();
         }
 
@@ -898,11 +902,23 @@ export class Label extends UIRenderer {
         this._applyFontTexture();
     }
 
+    /**
+     * @engineInternal Return the atlas slot without discarding the reusable TTF source.
+     * @mangle
+     */
+    public detachTtfSpriteFrame (): void {
+        const frame = this._ttfSpriteFrame;
+        if (!frame || !frame.original) return;
+        // The manager needs the original texture to unregister the frame.
+        dynamicAtlasManager.deleteAtlasSpriteFrame(frame);
+        frame._resetDynamicAtlasFrame();
+    }
+
     private destroyTtfSpriteFrame (): void {
         if (!this._ttfSpriteFrame) {
             return;
         }
-        this._ttfSpriteFrame._resetDynamicAtlasFrame();
+        this.detachTtfSpriteFrame();
         const tex = this._ttfSpriteFrame.texture;
         this._ttfSpriteFrame.destroy();
         if (tex) {

@@ -128,7 +128,7 @@ export class TTFUtils {
             // use canvas in assemblerData // to do to optimize
             processing.setCanvasUsed(comp.assemblerData!.canvas, comp.assemblerData!.context);
             style.fontFamily = this._updateFontFamily(comp);
-            this._resetDynamicAtlas(comp);
+            if (comp.cacheMode === CacheMode.BITMAP) comp.detachTtfSpriteFrame();
 
             // TextProcessing
             processing.processingString(false, style, layout, outputLayoutData, comp.string);
@@ -142,9 +142,6 @@ export class TTFUtils {
                 this.generateVertexData,
             );
 
-            renderData.textureDirty = true;
-            this._calDynamicAtlas(comp, outputLayoutData);
-
             comp.actualFontSize = style.actualFontSize;
             trans.setContentSize(outputLayoutData.nodeContentSize);
 
@@ -155,9 +152,16 @@ export class TTFUtils {
             datalist[2] = vertexBuffer[2];
             datalist[3] = vertexBuffer[3];
 
-            this.updateUVs(comp);
             renderData.vertDirty = false;
+            renderData.textureDirty = true;
             comp.contentWidth = outputLayoutData.nodeContentSize.width;
+        }
+
+        if (renderData.textureDirty) {
+            // Size callbacks may reset the atlas. Pack only after layout has
+            // settled, reusing the painted source for texture-only updates.
+            this._calDynamicAtlas(comp, comp.textLayoutData);
+            this.updateUVs(comp);
         }
 
         if (comp.spriteFrame) {
@@ -202,12 +206,5 @@ export class TTFUtils {
         const frame = comp.ttfSpriteFrame!;
         dynamicAtlasManager.packToDynamicAtlas(comp, frame);
         // TODO update material and uv
-    }
-
-    _resetDynamicAtlas (comp: Label): void {
-        if (comp.cacheMode !== CacheMode.BITMAP) return;
-        const frame = comp.ttfSpriteFrame!;
-        dynamicAtlasManager.deleteAtlasSpriteFrame(frame);
-        frame._resetDynamicAtlasFrame();
     }
 }
