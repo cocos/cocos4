@@ -7,6 +7,11 @@ const path = require('node:path');
 const test = require('node:test');
 const { measure } = require('./measure.cjs');
 
+const scene = 'db://assets/scene-2d.scene';
+const sceneId = '9b480dee-15d7-447a-8876-d47a1ce92738';
+const compressedId = '9bSA3uFddEeoh21Hoc6Sc4';
+const sceneFile = 'assets/main/import/9b/' + sceneId + '.json';
+
 function build (t, platform = 'wechatgame', game = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini-size-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -16,15 +21,15 @@ function build (t, platform = 'wechatgame', game = {}) {
         fs.writeFileSync(name, content);
     }
     const settings = JSON.stringify({
-        engine: { platform }, launch: { launchScene: 'db://assets/scene-2d.scene' }, assets: { remoteBundles: [] },
+        engine: { platform }, launch: { launchScene: scene }, assets: { remoteBundles: [] },
     });
     const manifest = JSON.stringify(game);
     write('src/settings.json', settings);
     write('game.json', manifest);
     write('game.js', '中文');
-    const main = JSON.stringify({ scenes: { 'db://assets/scene-2d.scene': 0 } });
+    const main = JSON.stringify({ scenes: { [scene]: 0 }, uuids: [compressedId] });
     write('assets/main/config.json', main);
-    write('assets/main/import/scene.json', 'scene');
+    write(sceneFile, 'scene');
     write('cocos-js/cc.js', 'cc');
     const bytes = Buffer.byteLength(settings + manifest + main + '中文ccscene');
     return { dir, write, bytes, read: () => measure(dir, platform) };
@@ -101,6 +106,62 @@ test('reject empty, missing or remote scene payloads', t => {
     write('assets/main/config.json', '{}');
     assert.throws(read, /scene/);
     write('assets/main/config.json', config);
-    write('assets/main/import/scene.json', '');
+    write(sceneFile, '');
     assert.throws(read, /main bundle/);
+});
+
+test('a different import cannot replace a missing or empty launch scene pack', t => {
+    const { dir, write, read } = build(t);
+    fs.unlinkSync(path.join(dir, sceneFile));
+    write('assets/main/config.json', JSON.stringify({
+        scenes: { [scene]: 0 }, uuids: [compressedId, 'fcmR3XADNLgJ1ByKhqcC5Z'],
+        packs: { aa1234567: [0], bb7654321: [1] },
+    }));
+    write('assets/main/import/bb/bb7654321.json', 'other');
+    assert.throws(read, /main bundle/);
+    write('assets/main/import/aa/aa1234567.json', '');
+    assert.throws(read, /main bundle/);
+    write('assets/main/import/aa/aa1234567.json', 'pack');
+    assert.ok(read().mainBytes > 0);
+});
+
+test('resolve a standalone scene by its UUID, including a compressed UUID at index zero', t => {
+    const { dir, write, read } = build(t);
+    write('assets/main/import/9b/other.json', 'other');
+    fs.unlinkSync(path.join(dir, sceneFile));
+    assert.throws(read, /main bundle/);
+    write(sceneFile, 'scene');
+    assert.ok(read().mainBytes > 0);
+    write('assets/main/config.json', JSON.stringify({ scenes: { [scene]: 0 }, uuids: [sceneId] }));
+    assert.ok(read().mainBytes > 0);
+    for (const index of [1, -1, null]) {
+        write('assets/main/config.json', JSON.stringify({ scenes: { [scene]: index }, uuids: [sceneId] }));
+        assert.throws(read, /main bundle/);
+    }
+});
+
+test('use the declared pack, extension and version even when a loose scene import exists', t => {
+    const { write, read } = build(t);
+    write('assets/main/config.json', JSON.stringify({
+        scenes: { [scene]: 1 }, uuids: ['fcmR3XADNLgJ1ByKhqcC5Z', compressedId, 'aa1234567'],
+        packs: { aa1234567: [0, 1] }, extensionMap: { '.cconb': [0, 1] },
+        versions: { import: [2, 'ab123'] },
+    }));
+    write('assets/main/import/aa/aa1234567.bin', 'old');
+    write('assets/main/import/aa/aa1234567.ab123.json', 'wrong extension');
+    assert.throws(read, /main bundle/);
+    write('assets/main/import/aa/aa1234567.ab123.bin', 'pack');
+    assert.ok(read().mainBytes > 0);
+});
+
+test('prefer the scene-only pack over a shared pack as the loader does', t => {
+    const { write, read } = build(t);
+    write('assets/main/config.json', JSON.stringify({
+        scenes: { [scene]: 0 }, uuids: [compressedId, 'fcmR3XADNLgJ1ByKhqcC5Z'],
+        packs: { aa1234567: [0, 1], bb7654321: [0] }, versions: { import: ['bb7654321', '123ab'] },
+    }));
+    write('assets/main/import/aa/aa1234567.json', 'shared');
+    assert.throws(read, /main bundle/);
+    write('assets/main/import/bb/bb7654321.123ab.json', 'scene');
+    assert.ok(read().mainBytes > 0);
 });

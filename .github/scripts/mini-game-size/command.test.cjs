@@ -14,10 +14,15 @@ function fixture (body = '@cocos-robot run douyin package size', permission = 'w
         eventName: 'issue_comment', payload: { action: 'created', issue, comment },
         repo: { owner: 'cocos', repo: 'cocos4' }, serverUrl: 'https://github.com', runId: 123,
     };
-    const pr = { state: 'open', head: { sha: 'fork-head' }, base: { sha: 'main-base' }, merge_commit_sha: 'test-merge' };
+    const pr = { state: 'open', head: { sha: 'fork-head' }, base: { ref: 'release/v4', sha: 'main-base' }, merge_commit_sha: 'test-merge' };
+    const tip = { sha: pr.base.sha };
     const merge = { sha: 'test-merge', parents: [{ sha: pr.base.sha }, { sha: pr.head.sha }] };
     const comments = [];
     const github = { rest: {
+        git: { getRef: async args => {
+            assert.deepEqual(args, { ...context.repo, ref: 'heads/' + pr.base.ref });
+            return { data: { object: tip } };
+        } },
         repos: {
             getCollaboratorPermissionLevel: async ({ username }) => {
                 assert.equal(username, 'reviewer');
@@ -34,7 +39,7 @@ function fixture (body = '@cocos-robot run douyin package size', permission = 'w
         } },
         issues: { createComment: async data => comments.push(data) },
     } };
-    return { github, context, core: { notice () {} }, pr, merge, comments };
+    return { github, context, core: { notice () {} }, pr, merge, tip, comments };
 }
 
 test('allow only exact new commands on open PRs from writers', async () => {
@@ -43,7 +48,10 @@ test('allow only exact new commands on open PRs from writers', async () => {
         assert.equal(await selectCommand(fixture(body), {}), undefined);
     }
     for (const role of ['read', 'triage', 'none']) {
-        assert.equal(await selectCommand(fixture(undefined, role), {}), undefined);
+        for (const platform of ['douyin', 'taobao']) {
+            const f = fixture('@cocos-robot run ' + platform + ' package size', role);
+            assert.equal(await selectCommand(f, {}), undefined);
+        }
     }
     for (const change of [{ issue: { state: 'open' } }, { action: 'edited' }, { issue: { state: 'closed', pull_request: {} } }]) {
         const f = fixture();
@@ -63,12 +71,36 @@ test('pin the two parents of the current merge and reject conflicts or a stale m
     await assert.rejects(selectCommand(f, {}), /conflicts/);
 });
 
-test('reply with one platform and numeric values only, without modifying the main report', async t => {
+test('reject a stale test merge and skip replies after the target branch advances', async () => {
+    for (const platform of ['douyin', 'taobao']) {
+        const f = fixture('@cocos-robot run ' + platform + ' package size');
+        const selection = await selectCommand(f, {});
+        f.tip.sha = 'new-base';
+        await assert.rejects(selectCommand(f, {}), /changed/);
+        await postResult(f, selection);
+        assert.equal(f.comments.length, 0);
+    }
+});
+
+test('skip replies after closing or retargeting the PR even when the new branch points to the same commit', async () => {
+    const f = fixture();
+    const selection = await selectCommand(f, {});
+    f.pr.base.ref = 'new-target';
+    await postResult(f, selection);
+    f.pr.base.ref = 'release/v4';
+    f.pr.state = 'closed';
+    await postResult(f, selection);
+    assert.equal(f.comments.length, 0);
+});
+
+test('pin and report each platform against the live first parent when PR base metadata lags', async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'size-command-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     for (const [platform, id, label] of [['douyin', 'bytedance-mini-game', 'Douyin'], ['taobao', 'taobao-mini-game', 'Taobao']]) {
         const f = fixture(' @cocos-robot run ' + platform + ' package size\r\n', 'admin');
+        f.pr.base.sha = 'old-base';
         const request = await selectCommand(f, {});
+        assert.equal(request.base, f.merge.parents[0].sha);
         for (const side of ['base', 'head']) {
             const out = path.join(dir, 'mini-game-size-' + side);
             fs.mkdirSync(out, { recursive: true });
@@ -79,6 +111,7 @@ test('reply with one platform and numeric values only, without modifying the mai
         await postResult(f, request, dir);
         const [{ issue_number, body }] = f.comments;
         assert.equal(issue_number, 597);
+        assert.ok(body.includes('Base `main-ba`'));
         assert.equal(body.split('| ' + label + ' |').length - 1, 3);
         assert.match(body, /100 \| 101 \| ⚠️ \+1/);
         assert.doesNotMatch(body, /Interface Check Report|@unexpected|WeChat|N\/A/);

@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const test = require('node:test');
+const { report } = require('./report.cjs');
 
 function fixture (t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini size-'));
@@ -36,9 +37,12 @@ function fixture (t) {
         fs.mkdirSync(dir + '/cocos-js');
         write('game.js', 1);
         write('game.json', {});
-        fs.mkdirSync(dir + '/assets/main/import', { recursive: true });
-        write('assets/main/import/scene.json', 1);
-        write('assets/main/config.json', { scenes: { [opts.scenes[0].url]: 0 } });
+        fs.mkdirSync(dir + '/assets/main/import/aa', { recursive: true });
+        if (process.env.MOCK_FAILURE !== 'scene') write('assets/main/import/aa/aa1234567.json', 1);
+        write('assets/main/import/aa/aa7654321.json', 1);
+        write('assets/main/config.json', {
+            scenes: { [opts.scenes[0].url]: 0 }, uuids: [opts.scenes[0].uuid], packs: { aa1234567: [0] },
+        });
         write('src/settings.json', {
             engine: { platform }, launch: { launchScene: opts.scenes[0].url }, assets: { remoteBundles: [] },
         });
@@ -95,4 +99,16 @@ test('CLI failure or an unexpected engine or platform leaves measurements unavai
         assert.match(run('douyin', failure), /unavailable for bytedance-mini-game/);
         assert.deepEqual(sizes(), {});
     }
+});
+
+test('a missing launch scene produces N/A instead of a size reduction', t => {
+    const { run, sizes } = fixture(t);
+    run('wechat');
+    const before = sizes();
+    assert.ok(before.wechatgame.mainBytes > 0);
+    assert.match(run('wechat', 'scene'), /unavailable for wechatgame/);
+    assert.deepEqual(sizes(), {});
+    const rows = report(before, sizes()).split('\n').filter(line => line.startsWith('| WeChat |'));
+    assert.equal(rows.length, 3);
+    for (const row of rows) assert.ok(row.endsWith('| N/A | N/A |'));
 });

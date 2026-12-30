@@ -32,6 +32,44 @@ function subpackageRoots (game) {
     return roots;
 }
 
+// Release bundles store the first two UUID digits followed by 15 base64-encoded bytes.
+// The standalone import still uses the full UUID (cocos/core/utils/decode-uuid.ts).
+function decodeUuid (id) {
+    if (!/^[\da-f]{2}[\w+/]{20}$/i.test(id)) return id;
+    const hex = id.slice(0, 2) + Buffer.from(id.slice(2), 'base64').toString('hex');
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
+
+function hasSceneImport (files, config, scene) {
+    const index = config.scenes?.[scene];
+    if (!Number.isInteger(index) || index < 0 || !Array.isArray(config.uuids)) return false;
+    const uuid = config.uuids[index];
+    if (typeof uuid !== 'string' || !uuid) return false;
+
+    // Match Config._initPackage and PackManager.load. A declared pack takes priority
+    // over a loose file, and a single-asset pack precedes shared packs.
+    let packId;
+    let first = index;
+    for (const [pack, members] of Object.entries(config.packs ?? {})) {
+        if (!Array.isArray(members)) return false;
+        if (!members.includes(index) || (packId && members.length !== 1)) continue;
+        packId = pack;
+        first = members[0];
+    }
+
+    const id = packId ?? decodeUuid(uuid);
+    const ext = config.extensionMap?.['.cconb']?.includes(first) ? '.bin' : '.json';
+    // versions.import alternates UUID indices (or literal pack IDs) and hashes.
+    const versions = config.versions?.import ?? [];
+    let version = '';
+    for (let i = 0; i < versions.length; i += 2) {
+        const key = config.uuids[versions[i]] ?? versions[i];
+        if (key === (packId ?? uuid)) version = '.' + versions[i + 1];
+    }
+    const dir = config.importBase || 'import';
+    return files.get(`assets/main/${dir}/${id.slice(0, 2)}/${id}${version}${ext}`) > 0;
+}
+
 // Count local payload bytes before vendor compilation. The fixture embeds its engine.
 function measure (buildDir, platform) {
     const root = path.resolve(buildDir);
@@ -57,9 +95,9 @@ function measure (buildDir, platform) {
         throw new Error('Unexpected mini-game platform');
     }
     const scene = 'db://assets/scene-2d.scene';
-    if (settings.launch?.launchScene !== scene || readJSON('assets/main/config.json').scenes?.[scene] == null
+    if (settings.launch?.launchScene !== scene
         || !Array.isArray(settings.assets?.remoteBundles) || settings.assets.remoteBundles.length
-        || ![...files].some(([file, bytes]) => file.startsWith('assets/main/import/') && bytes)) {
+        || !hasSceneImport(files, readJSON('assets/main/config.json'), scene)) {
         throw new Error('Expected the local empty 2D scene and main bundle');
     }
     const game = readJSON('game.json');
