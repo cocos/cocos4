@@ -1229,6 +1229,22 @@ test('browser Worker recomputes point depth from the light pose and blocks one-s
     assert.ok(result.depth[forward] > close[forward]);
     request(12, nearWall, { initialRange: 1 });
     assert.deepEqual(result.depth, close);
+
+    // Keep a second wall behind the first one. A filtered nearest intersection must not hide a farther eligible hit.
+    const walls = roomWithDoor();
+    walls.positions = Float32Array.from([...walls.positions.slice(18), ...walls.positions.slice(18).map((v, i) => i % 3 === 2 ? v + 1 : v)]);
+    walls.twoSided = new Uint8Array(8).fill(1);
+    walls.albedos = new Float32Array(24);
+    receive({ data: { id: 13, type: 'geometry-guide-init-receiver-scene', pointShadow: true, snapshot: walls, casterLayers: [4, 3, 4, 8, 8, 0] } });
+    assert.equal(result.casterLayers, true);
+    for (const [visibility, distance] of [[3, 2], [9, 3], [4, 2], [8, 3], [15, 2]]) {
+        request(14, [2, 1, -2], { visibility });
+        assert.ok(Math.abs(result.depth[forward] * range / 65535 - distance) < 0.01);
+    }
+    request(15, [2, 1, -2], { visibility: 1 });
+    assert.equal(result.noCasters, true);
+    request(16, [2, 1, -2], { visibility: 8 });
+    assert.ok(Math.abs(result.depth[forward] * range / 65535 - 3) < 0.01);
 });
 
 test('mini-game Worker follows the active engine chunk and supports explicit build variants', async (t) => {

@@ -21,8 +21,24 @@ function supported (): boolean {
     return (api === API.WEBGL2 || api === API.WEBGPU) && supportsGeometryProbeWorker();
 }
 
-export function capturePointShadowScene (root: Node, lightDomain: ProbeBounds, cancelled: () => boolean): ReturnType<typeof captureStaticScene> {
-    return captureStaticScene(root, lightDomain, cancelled, (renderer) => renderer.shadowCastingMode === MeshRenderer.ShadowCastingMode.ON);
+export async function capturePointShadowScene (
+    root: Node,
+    lightDomain: ProbeBounds,
+    cancelled: () => boolean,
+): ReturnType<typeof captureStaticScene> {
+    // Capture before selecting a lamp. Keep contiguous runs of (exclusive triangle end, node layer, model mask).
+    const casterLayers: number[] = [];
+    const include = (renderer: MeshRenderer): boolean => renderer.shadowCastingMode === MeshRenderer.ShadowCastingMode.ON;
+    const record = (renderer: MeshRenderer, end: number): void => {
+        const layer = renderer.node.layer;
+        const flags = renderer.model?.visFlags ?? renderer.visibility;
+        const n = casterLayers.length;
+        if (n && casterLayers[n - 2] === layer && casterLayers[n - 1] === flags) casterLayers[n - 3] = end;
+        else casterLayers.push(end, layer, flags);
+    };
+    const capture = await captureStaticScene(root, lightDomain, cancelled, include, undefined, record);
+    Object.assign(capture.snapshot, { casterLayers });
+    return capture;
 }
 
 /** Shared by the light component, the manual API and legacy serialized volumes. */
@@ -60,8 +76,8 @@ export function createPointShadowField (
             const { x, y, z } = light.node.worldPosition;
             const pose = solver.wantedPose;
             if (pose && pose.id === light.uuid && pose.owner === light.shadowOwner && pose.range === light.range
-                && x === pose.position[0] && y === pose.position[1] && z === pose.position[2]) return;
-            solver.setLight({ id: light.uuid, owner: light.shadowOwner, position: [x, y, z], range: light.range });
+                && pose.visibility === light.visibility && x === pose.position[0] && y === pose.position[1] && z === pose.position[2]) return;
+            solver.setLight({ id: light.uuid, owner: light.shadowOwner, position: [x, y, z], range: light.range, visibility: light.visibility });
         },
         dispose (): void {
             if (disposed) return;

@@ -187,7 +187,7 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
         return Math.sqrt(bestSquared);
     }
 
-    function firstHitDistance(origin, direction, limit, hit, bias = surfaceBias) {
+    function firstHitDistance(origin, direction, limit, hit, bias = surfaceBias, excluded) {
         setInverseDirection(direction[0], direction[1], direction[2]);
         const epsilon = 0.5 * bias;
         let closest = limit;
@@ -201,6 +201,7 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
             if (node.right >= 0) continue;
             for (let i = node.start; i < node.end; ++i) {
                 const triangle = order[i];
+                if (excluded && excluded[triangle]) continue;
                 const distance = rayTriangleParameter(origin, direction, positions, triangle * 9, edges, triangle * 6);
                 if (distance > epsilon && distance < closest) {
                     closest = distance;

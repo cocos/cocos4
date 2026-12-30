@@ -4,20 +4,27 @@ import type { Buffer, Device } from '../../../gfx';
 import { UBONeuralPointShadow } from '../../define';
 import type { Scene } from '../../../scene-graph/scene';
 import { PointShadowClient } from './worker-client';
+import { ProbePoseTimeout } from '../../../gi/light-probe/solvers/geometry-worker-client';
 import type { ProbePoint, ProbeSceneSnapshot } from '../../../gi/light-probe/runtime/types';
 
 export interface PointShadowPose {
     id: string;
     owner?: number;
+    visibility?: number;
     position: ProbePoint;
     range: number;
 }
 
 const updateInterval = 1000 / 30;
+const depthRetryDelayMs = 250;
+
+function compatible (a: PointShadowPose, b: PointShadowPose): boolean {
+    return a.id === b.id && a.owner === b.owner && a.range === b.range && a.visibility === b.visibility;
+}
 
 function samePose (a: PointShadowPose | null, b: PointShadowPose | null): boolean {
     if (!a || !b) return a === b;
-    return a.id === b.id && a.owner === b.owner && a.range === b.range && a.position.every((value, i) => value === b.position[i]);
+    return compatible(a, b) && a.position.every((value, i) => value === b.position[i]);
 }
 
 /** Publishes a single shared depth map per field and coalesces rapid point-light motion. */
@@ -31,19 +38,22 @@ export class PointShadowSolver {
     private buffer: Buffer | null = null;
     private device: Device | null = null;
     private wanted: PointShadowPose | null = null;
-    private published: PointShadowPose | null = null;
+    // Includes empty masks, so an unmoved light with no eligible casters does not request another tile.
+    private lastSolved: PointShadowPose | null = null;
     private timer: ReturnType<typeof setTimeout> | null = null;
     private nextUpdate = 0;
     private pending = false;
     private unavailable = false;
 
     constructor (
-        private readonly trace: (position: ProbePoint, range: number, resolution: number) => Promise<Uint16Array | null>,
+        private readonly trace: (
+            position: ProbePoint, range: number, resolution: number, visibility?: number,
+        ) => Promise<Uint16Array | null | undefined>,
         private readonly onUpdated: (pose: PointShadowPose | null, milliseconds: number) => void,
         private readonly close: () => void,
     ) {}
 
-    public get pose (): PointShadowPose | null { return this.published; }
+    public get pose (): PointShadowPose | null { return this.header[3] > 0 ? this.lastSolved : null; }
     public get wantedPose (): PointShadowPose | null { return this.wanted; }
     public get available (): boolean { return !this.unavailable; }
 
@@ -65,10 +75,7 @@ export class PointShadowSolver {
     public setLight (pose: PointShadowPose | null): void {
         if (this.unavailable || samePose(pose, this.wanted)) return;
         this.wanted = pose;
-        if (this.published && (!pose || pose.id !== this.published.id || pose.owner !== this.published.owner
-            || pose.range !== this.published.range)) {
-            this.clear();
-        }
+        if (this.lastSolved && (!pose || !compatible(this.lastSolved, pose))) this.clear();
         this.schedule();
     }
 
@@ -91,14 +98,14 @@ export class PointShadowSolver {
     }
 
     private clear (): void {
-        this.published = null;
+        this.lastSolved = null;
         this.header[3] = 0;
         this.buffer?.update(this.bytes);
         this.onUpdated(null, 0);
     }
 
     private schedule (): void {
-        if (this.unavailable || this.pending || this.timer !== null || !this.wanted || samePose(this.published, this.wanted)) return;
+        if (this.unavailable || this.pending || this.timer !== null || !this.wanted || samePose(this.lastSolved, this.wanted)) return;
         const delay = this.nextUpdate - performance.now();
         if (delay <= 0) {
             this.evaluate(this.wanted).catch((reason) => warn(String(reason)));
@@ -115,16 +122,22 @@ export class PointShadowSolver {
         const start = performance.now();
         this.nextUpdate = start + updateInterval;
         try {
-            const next = await this.trace(pose.position, pose.range, UBONeuralPointShadow.RESOLUTION);
+            const next = await this.trace(pose.position, pose.range, UBONeuralPointShadow.RESOLUTION, pose.visibility);
             if (this.unavailable) return;
-            if (!next) {
+            if (next === null) {
                 this.unavailable = true;
                 this.clear();
                 this.close();
                 return;
             }
+            if (!this.wanted || !compatible(this.wanted, pose)) return;
+            if (next === undefined) {
+                // A valid mask with no casters must not take another lamp's only shadow slot.
+                this.clear();
+                this.lastSolved = pose;
+                return;
+            }
             if (next.length !== this.depth.length * 2) throw new Error('Unexpected point light depth map size.');
-            if (this.wanted?.id !== pose.id || this.wanted.owner !== pose.owner || this.wanted.range !== pose.range) return;
             this.header.set(pose.position);
             this.header[3] = pose.range;
             // Each component stays exactly representable even in mediump light arrays.
@@ -134,11 +147,16 @@ export class PointShadowSolver {
             for (let word = 0; word < this.depth.length; ++word) {
                 this.depth[word] = next[2 * word] | (next[2 * word + 1] << 16);
             }
-            this.published = pose;
+            this.lastSolved = pose;
             this.buffer?.update(this.bytes);
             this.onUpdated(pose, performance.now() - start);
         } catch (reason) {
             if (!this.unavailable) {
+                if (reason instanceof ProbePoseTimeout) {
+                    // setLight already clears incompatible maps. Retry the latest pose after the queue has had time to drain.
+                    this.nextUpdate = performance.now() + depthRetryDelayMs;
+                    return;
+                }
                 this.unavailable = true;
                 this.clear();
                 this.close();
@@ -196,7 +214,7 @@ export function createPointShadowSolver (
             held.client?.destroy();
         }
     };
-    return new PointShadowSolver(async (position, range, resolution) => {
+    return new PointShadowSolver(async (position, range, resolution, visibility) => {
         // An idle light may still hold its last valid map after a Worker failure.
         if (sharedScene && geometry?.client?.isClosed) release();
         if (!geometry) {
@@ -212,6 +230,6 @@ export function createPointShadowSolver (
         }
         const client = await geometry.ready;
         if (!geometry || !client) return null;
-        return client.evaluatePointDepth(position, range, resolution, initialRange);
+        return client.evaluatePointDepth(position, range, resolution, initialRange, visibility);
     }, onUpdated, release);
 }

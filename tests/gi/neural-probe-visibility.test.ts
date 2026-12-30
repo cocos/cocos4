@@ -256,7 +256,7 @@ test('starts point shadow tracing immediately and coalesces motion while a trace
     const updated = jest.fn();
     const shadow = new PointShadowSolver(trace, updated, jest.fn());
     try {
-        const move = (x: number): void => shadow.setLight({ id: 'moving', range: 10, position: [x, 0, 0] });
+        const move = (x: number): void => shadow.setLight({ id: 'moving', range: 10, position: [x, 0, 0], visibility: 3 });
         move(0);
         expect(trace).toHaveBeenCalledTimes(1);
         move(1);
@@ -265,7 +265,7 @@ test('starts point shadow tracing immediately and coalesces motion while a trace
         clock.mockReturnValue(50);
         finish(new Uint16Array(4096));
         await Promise.resolve();
-        expect(trace).toHaveBeenLastCalledWith([2, 0, 0], 10, 64);
+        expect(trace).toHaveBeenLastCalledWith([2, 0, 0], 10, 64, 3);
         shadow.setLight(null);
         finish(new Uint16Array(4096));
         await Promise.resolve();

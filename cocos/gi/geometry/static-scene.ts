@@ -92,6 +92,7 @@ export async function captureStaticScene (
     interrupted: () => boolean,
     include: (renderer: MeshRenderer) => boolean,
     surface?: (material: Material | null) => SurfaceMaterial | null,
+    onPiece?: (renderer: MeshRenderer, triangleEnd: number) => void,
 ): Promise<StaticSceneCapture> {
     const diagnostics: StaticSceneDiagnostics = {
         meshRenderers: 0,
@@ -231,6 +232,7 @@ export async function captureStaticScene (
             }
             ++diagnostics.sourceSubMeshes;
             diagnostics.sourceTriangles += next / 9;
+            onPiece?.(renderer, diagnostics.sourceTriangles);
             pieces.push({ positions: triangles.subarray(0, next), material });
         }
     }

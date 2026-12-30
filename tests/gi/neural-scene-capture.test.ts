@@ -246,6 +246,26 @@ test.each([[true, true], [true, false], [false, true], [false, false]])(
     },
 );
 
+test('point shadow layer ranges count only captured triangles and stay out of GI snapshots', async () => {
+    const root = new Node('Shadow layers');
+    const parts = [2, 1, 3, 1].map((n) => makeCaptureFixture(false, n));
+    try {
+        parts.forEach(({ renderer, node }, i) => {
+            root.addChild(node);
+            renderer.shadowCastingModeForInspector = i !== 1;
+            node.layer = i === 3 ? 2 : 1;
+            renderer.visibility = i === 3 ? 4 : 0;
+        });
+        const { snapshot } = await capturePointShadowScene(root, lightDomain, () => false);
+        expect(snapshot).toHaveProperty('casterLayers', [5, 1, 0, 6, 2, 4]);
+        const gi = await captureNeuralScene(root, lightDomain, () => false, { occlusionOnly: true });
+        expect(gi.snapshot).not.toHaveProperty('casterLayers');
+    } finally {
+        root.destroy();
+        parts.forEach((part) => { part.root.destroy(); part.mesh.destroy(); });
+    }
+});
+
 test('custom opaque casters require no probe metadata or albedo uniforms and exclude transparent geometry', async () => {
     const { root, mesh, renderer, node } = makeCaptureFixture(false, 1);
     try {

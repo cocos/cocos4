@@ -121,8 +121,10 @@ test('WeChat geometry clients handle ArrayBuffer replies and one Worker with ind
         a.destroy();
         expect(host.terminated).toBe(false);
         expect(host.postMessage).toHaveBeenCalledWith({ probeSession: 1, release: true });
-        await shadow.prepareReceiverScene(snapshot);
-        expect((await shadow.evaluatePointDepth([0, 0, 0], 1, 16))[0]).toBe(5);
+        await shadow.prepareReceiverScene({ ...snapshot, casterLayers: [1, 1, 0] });
+        expect((await shadow.evaluatePointDepth([0, 0, 0], 1, 16))?.[0]).toBe(5);
+        await expect(shadow.evaluatePointDepth([0, 0, 0], 1, 16, 1, 2)).rejects.toThrow('Rebuild');
+        expect((await shadow.evaluatePointDepth([0, 0, 0], 1, 16, 1, 1))?.[0]).toBe(5);
         shadow.destroy();
         expect(host.postMessage).toHaveBeenCalledWith({ probeSession: 3, release: true });
         expect((await b.evaluate([pose], 27))[0][0]).toBe(2);
@@ -262,4 +264,34 @@ test('a failed packaged host rejects live requests from all sessions and permits
     delete platform.createWorker;
     resetWorkerBackendCache();
     expect(supportsGeometryProbeWorker()).toBe(false);
+});
+
+test('a late point tile cannot terminate the shared packaged session or overwrite a second lamp', async () => {
+    jest.useFakeTimers();
+    const shadow = new PointShadowClient();
+    const host = workerFactory.mock.results[0].value as LegacyWorker;
+    try {
+        await shadow.prepareReceiverScene(snapshot);
+        host.postMessage.mockImplementationOnce(() => {}).mockImplementationOnce(() => {});
+        const expired = expect(shadow.evaluatePointDepth([1, 0, 0], 5, 16)).rejects.toThrow('timed out');
+        jest.advanceTimersByTime(4_900);
+        const second = shadow.evaluatePointDepth([2, 0, 0], 5, 16);
+        jest.advanceTimersByTime(100);
+        await expired;
+        expect(host.terminated).toBe(false);
+        const reply = (id: number): void => host.reply(1, {
+            type: 'geometry-guide-point-depth-result',
+            resolution: 16,
+            depth: new Uint16Array(256).fill(id).buffer,
+            id,
+        });
+        reply(2);
+        reply(3);
+        expect((await second)?.[0]).toBe(3);
+        expect((await shadow.evaluatePointDepth([3, 0, 0], 5, 16))?.[0]).toBe(5);
+        expect(workerFactory).toHaveBeenCalledTimes(1);
+    } finally {
+        shadow.destroy();
+        jest.useRealTimers();
+    }
 });
