@@ -19,6 +19,7 @@ export * from './exports/mask';
 export * from './exports/particle-2d';
 export * from './exports/particle';
 export * from './exports/physics-2d-framework';
+export { Physics2DEventType } from './exports/physics-2d-box2d-v3';
 export * from './exports/physics-framework';
 export * from './exports/primitive';
 export * from './exports/profiler';

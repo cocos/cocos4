@@ -1,5 +1,6 @@
 import { Vec2 } from '../../cocos/core';
 import { director, game, Game } from '../../cocos/game';
+import { waitForBox2D3 } from '../../cocos/physics-2d/box2d-v3/instantiate';
 import { waitForBox2dWasmInstantiation } from '../../cocos/physics-2d/box2d-wasm/instantiated';
 import { Node, Scene } from '../../cocos/scene-graph';
 import '../../exports/physics-2d-builtin';
@@ -19,7 +20,7 @@ function addNode (parent: Node = scene): Node {
 
 beforeAll(async () => {
     game.emit(Game.EVENT_PRE_SUBSYSTEM_INIT);
-    await waitForBox2dWasmInstantiation();
+    await Promise.all([waitForBox2dWasmInstantiation(), waitForBox2D3()]);
     PhysicsSystem2D.constructAndRegister();
 });
 
@@ -36,7 +37,7 @@ test('Builtin has no Box2D bindings and does not change same-node collider owner
     expect(collider.body).toBe(body);
 });
 
-describe.each(['box2d', 'box2d-wasm'])('%s attached collider queries', (backend) => {
+describe.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s attached collider queries', (backend) => {
     beforeEach(() => {
         scene = new Scene(backend);
         director.runSceneImmediate(scene);

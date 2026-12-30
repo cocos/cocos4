@@ -24,19 +24,20 @@
 
 import { EDITOR_NOT_IN_PREVIEW } from 'internal:constants';
 
-import { Vec2, Rect, _decorator, Eventify, tooltip, serializable, CCFloat, CCBoolean, isValid } from '../../../../core';
+import { Vec2, Rect, _decorator, tooltip, serializable, CCFloat, CCBoolean, isValid } from '../../../../core';
 import { PhysicsGroup } from '../../../../physics/framework/physics-enum';
 
 import { RigidBody2D } from '../rigid-body-2d';
-import { createShape, selector } from '../../physics-selector';
+import { createShape, createShapeKey, selector } from '../../physics-selector';
 import { ECollider2DType } from '../../physics-types';
 import { IBaseShape } from '../../../spec/i-physics-shape';
-import { Component } from '../../../../scene-graph';
+import { Box2D3ColliderBase } from '../../box2d-v3-options';
+import { HAS_BOX2D_V3 } from '../../box2d-v3-support';
 
 const { ccclass, editable, type } = _decorator;
 
 @ccclass('cc.Collider2D')
-export class Collider2D extends Eventify(Component) {
+export class Collider2D extends Box2D3ColliderBase {
     @editable
     @tooltip('i18n:physics2d.collider.editing')
     editing = false;
@@ -169,6 +170,7 @@ export class Collider2D extends Eventify(Component) {
         if (value === this._attachedRigidBody) return;
         this._validateAttachment(value);
         if (this._shape) {
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._attachedRigidBody?._removeAttachedCollider(this);
         }
         this._attachedRigidBody = value;
@@ -194,12 +196,16 @@ export class Collider2D extends Eventify(Component) {
 
     readonly TYPE: ECollider2DType = ECollider2DType.None;
 
+    /** @engineInternal */
+    protected [createShapeKey]? (): IBaseShape;
+
     /// COMPONENT LIFECYCLE ///
 
     protected onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
             this._validateAttachment(this._attachedRigidBody);
-            this._shape = createShape(this.TYPE);
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
+            this._shape = (HAS_BOX2D_V3 && this[createShapeKey]?.()) || createShape(this.TYPE);
             this._shape.initialize(this);
             this._attachedRigidBody?._addAttachedCollider(this);
 
@@ -213,6 +219,7 @@ export class Collider2D extends Eventify(Component) {
 
     protected onEnable (): void {
         if (this._shape) {
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._shape.onEnable!();
         }
     }
@@ -238,6 +245,7 @@ export class Collider2D extends Eventify(Component) {
      */
     apply (): void {
         if (this._shape && this._shape.apply) {
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._shape.apply();
         }
     }

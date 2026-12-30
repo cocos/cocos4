@@ -23,11 +23,34 @@
 */
 
 import { Enum, Vec2 } from '../../core';
+import type { ISizeLike } from '../../core';
 import { Collider2D } from './components/colliders/collider-2d';
 
 /**
- * @en Solver options for the current 2D physics backend. Omitted options retain their current values.
- * @zh 当前 2D 物理后端的求解选项。省略的选项沿用当前值。
+ * @en Contact solver parameters for Box2D v3.
+ * @zh Box2D v3 的接触求解参数。
+ */
+export interface IPhysics2DContactTuning {
+    /**
+     * @en Contact stiffness frequency in hertz.
+     * @zh 接触约束刚度频率，单位为赫兹。
+     */
+    hertz: number;
+    /**
+     * @en Dimensionless damping ratio. A value of 1 is critical damping.
+     * @zh 无量纲的接触阻尼比，1 表示临界阻尼。
+     */
+    dampingRatio: number;
+    /**
+     * @en Maximum separation speed used to resolve penetration, in meters per second.
+     * @zh 修正穿透时的最大分离速度，单位为米每秒。
+     */
+    pushSpeed: number;
+}
+
+/**
+ * @en Box2D v2 solver options. Omitted options retain their current values.
+ * @zh Box2D v2 求解选项。省略的选项沿用当前值。
  */
 export interface IPhysics2DSolverOptions {
     /**
@@ -50,6 +73,38 @@ export interface IPhysics2DSolverOptions {
      * @zh 在后端支持时复用前一步的冲量作为求解初值。
      */
     warmStarting?: boolean;
+}
+
+/**
+ * @en Box2D v3 uses solver substeps instead of the velocity and position iterations in Box2D v2.
+ * @zh Box2D v3 使用求解子步替代 Box2D v2 的速度和位置迭代。
+ */
+export interface IBox2D3SolverOptions extends Pick<IPhysics2DSolverOptions, 'continuousCollision' | 'warmStarting'> {
+    /**
+     * @en Solver substeps within a single fixed physics tick. Supported by Box2D v3.
+     * @zh 每次固定物理步内的求解子步数。Box2D v3 支持此选项。
+     */
+    solverSubStepCount?: number;
+    /**
+     * @en Minimum approach speed along the contact normal for restitution, in meters per second. Supported by Box2D v3.
+     * @zh 产生反弹所需的最小接触法线接近速度，单位为米每秒。Box2D v3 支持此选项。
+     */
+    restitutionThreshold?: number;
+    /**
+     * @en Minimum approach speed for hit events, in meters per second. Supported by Box2D v3.
+     * @zh 产生撞击事件所需的最小接近速度，单位为米每秒。Box2D v3 支持此选项。
+     */
+    hitEventThreshold?: number;
+    /**
+     * @en Maximum linear velocity in meters per second. Supported by Box2D v3.
+     * @zh 最大线速度，单位为米每秒。Box2D v3 支持此选项。
+     */
+    maximumLinearSpeed?: number;
+    /**
+     * @en Contact solver tuning for Box2D v3.
+     * @zh Box2D v3 接触求解调节参数。
+     */
+    contactTuning?: IPhysics2DContactTuning;
 }
 
 export enum ERigidBody2DType {
@@ -166,6 +221,21 @@ export const Contact2DType = {
     POST_SOLVE: 'post-solve',
 };
 
+/**
+ * @en A hit snapshot reported by Box2D v3 as `(self, other, hit)` after a physics tick.
+ * The normal points from the first collider to the second.
+ * @zh Box2D v3 在物理步结束后派发的撞击数据，回调参数为 `(self, other, hit)`。
+ * 法线从第一个碰撞体指向第二个碰撞体。
+ */
+export interface IPhysics2DHitEvent {
+    /** @en World point in scene units. @zh 以场景单位表示的世界坐标命中点。 */
+    readonly point: Readonly<Vec2>;
+    /** @en World unit normal. @zh 世界空间单位法线。 */
+    readonly normal: Readonly<Vec2>;
+    /** @en Incoming speed along the normal in meters per second. @zh 沿法线的接近速度，单位为米每秒。 */
+    readonly approachSpeed: number;
+}
+
 export interface RaycastResult2D {
     collider: Collider2D,
     fixtureIndex: number,
@@ -173,6 +243,19 @@ export interface RaycastResult2D {
     normal: Vec2,
     fraction: number
 }
+
+/**
+ * @en Geometry for a 2D sweep, centered at its starting point. Dimensions are in scene units.
+ * Box and capsule angles are counterclockwise in degrees, with an upright capsule at zero.
+ * Capsule height includes both caps. When height is no greater than the diameter, the shape is a circle.
+ * @zh 2D 扫掠的形状，中心位于起点。尺寸使用场景单位。
+ * 盒形和胶囊的角度为逆时针角度，单位为度。胶囊角度为零时竖直。
+ * 胶囊高度含两端圆弧，高度小于或等于直径时使用圆形。
+ */
+export type ShapeCastGeometry2D =
+    | { readonly type: 'circle'; readonly radius: number }
+    | { readonly type: 'box'; readonly size: ISizeLike; readonly angle?: number }
+    | { readonly type: 'capsule'; readonly radius: number; readonly height: number; readonly angle?: number };
 
 export enum EPhysics2DDrawFlags {
     None = 0,

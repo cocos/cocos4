@@ -1,0 +1,7 @@
+{
+    "constantOverrides": {
+        "MINIGAME": true,
+        "WECHAT": true,
+        "WASM_SUBPACKAGE": true
+    }
+}

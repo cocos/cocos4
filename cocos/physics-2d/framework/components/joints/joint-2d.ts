@@ -28,12 +28,13 @@ import { RigidBody2D } from '../rigid-body-2d';
 import { IJoint2D } from '../../../spec/i-physics-joint';
 import { EJoint2DType } from '../../physics-types';
 import { createJoint } from '../../physics-selector';
-import { Component } from '../../../../scene-graph';
+import { HAS_BOX2D_V3 } from '../../box2d-v3-support';
+import { Box2D3JointBase } from '../../box2d-v3-options';
 
 const { ccclass, type } = _decorator;
 
 @ccclass('cc.Joint2D')
-export class Joint2D extends Component {
+export class Joint2D extends Box2D3JointBase {
     /**
      * @en
      * The position of Joint2D in the attached rigid body's local space.
@@ -55,10 +56,10 @@ export class Joint2D extends Component {
     connectedAnchor = new Vec2();
 
     /**
-     * @en
-     * whether collision is turned on between two rigid bodies connected by a joint.
-     * @zh
-     * 关节连接的两刚体之间是否开启碰撞。
+     * @en Whether two rigid bodies connected by this joint can collide. In Box2D v3, sensors use
+     * a separate overlap query and report filtered overlaps regardless of this flag.
+     * @zh 关节连接的两个刚体是否可以碰撞。Box2D v3 的传感器使用独立的重叠查询，
+     * 会报告通过碰撞分组过滤的重叠事件，此开关对这些事件无效。
      */
     @serializable
     @tooltip('i18n:physics2d.joint.collideConnected')
@@ -102,6 +103,7 @@ export class Joint2D extends Component {
 
     protected override onLoad (): void {
         if (!EDITOR_NOT_IN_PREVIEW) {
+            if (HAS_BOX2D_V3) this._box2dV3.validate();
             this._joint = createJoint(this.TYPE);
             this._joint.initialize(this);
 

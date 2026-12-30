@@ -51,6 +51,8 @@
 #if CC_USE_BOX2D_JSB
     #include "cocos/bindings/auto/jsb_box2d_auto.h"
     #include "cocos/bindings/manual/jsb_box2d_manual.h"
+#elif CC_USE_BOX2D_V3
+    #include "cocos/bindings/manual/jsb_box2d_v3.h"
 #endif
 
 #if USE_GFX_RENDERER
@@ -189,6 +191,8 @@ bool jsb_register_all_modules() {
 #if CC_USE_BOX2D_JSB
     se->addRegisterCallback(register_all_box2d);
     se->addRegisterCallback(register_all_box2d_manual);
+#elif CC_USE_BOX2D_V3
+    se->addRegisterCallback(register_all_box2d_v3);
 #endif
 
 #if (CC_PLATFORM == CC_PLATFORM_IOS || CC_PLATFORM == CC_PLATFORM_MACOS)

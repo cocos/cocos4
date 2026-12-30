@@ -5,6 +5,7 @@ import { Node, Scene } from '../../cocos/scene-graph';
 import '../../exports/physics-2d-builtin';
 import '../../exports/physics-2d-box2d-wasm';
 import '../../exports/physics-2d-box2d';
+import { loadWasmModuleBox2DV3 } from '../../exports/physics-2d-box2d-v3';
 import {
     BoxCollider2D, CircleCollider2D, Contact2DType, ERigidBody2DType, PhysicsSystem2D, RigidBody2D, selector,
 } from '../../exports/physics-2d-framework';
@@ -68,6 +69,17 @@ test.each(['box2d', 'box2d-wasm'])('%s keeps defaults and applies each supported
     system.configureSolver({ continuousCollision: true, warmStarting: true });
     expect(world.GetContinuousPhysics()).toBe(true);
     expect(world.GetWarmStarting()).toBe(true);
+});
+
+test.each(['box2d', 'box2d-wasm', 'box2d-v3'])('%s rejects mixed v2 and v3 settings before applying any changes', async (backend) => {
+    if (backend === 'box2d-v3') await loadWasmModuleBox2DV3();
+    useBackend(backend);
+    const iterations = system.velocityIterations;
+    // A variable can carry extra keys even when a mixed object literal is rejected by TypeScript.
+    const mixed = { velocityIterations: iterations + 1, solverSubStepCount: 2 };
+    const unsupported = backend === 'box2d-v3' ? 'velocityIterations' : 'solverSubStepCount';
+    expect(() => system.configureSolver(mixed)).toThrow(`does not support "${unsupported}"`);
+    expect(system.velocityIterations).toBe(iterations);
 });
 
 test('invalid input is rejected before changing the current world', () => {

@@ -38,6 +38,7 @@ cc_set_if_undefined(USE_JOB_SYSTEM_TASKFLOW  OFF)
 cc_set_if_undefined(USE_JOB_SYSTEM_TBB       OFF)
 cc_set_if_undefined(USE_PHYSICS_PHYSX        OFF)
 cc_set_if_undefined(USE_BOX2D_JSB            OFF)
+cc_set_if_undefined(USE_BOX2D_V3             OFF)
 cc_set_if_undefined(USE_MODULES              OFF)
 cc_set_if_undefined(USE_XR                   OFF)
 cc_set_if_undefined(USE_SERVER_MODE          OFF)
@@ -187,6 +188,11 @@ if(CI_FORCE_MINIMAL_FEATURES)
     set(USE_GEOMETRY_RENDERER OFF)
     set(USE_WEBP OFF)
     set(USE_BOX2D_JSB OFF)
+    set(USE_BOX2D_V3 OFF)
+endif()
+
+if(USE_BOX2D_JSB AND USE_BOX2D_V3)
+    message(FATAL_ERROR "Select a single native Box2D backend. USE_BOX2D_JSB and USE_BOX2D_V3 are mutually exclusive.")
 endif()
 
 ################################# external source code ################################
@@ -246,6 +252,7 @@ cc_inspect_values(
     NET_MODE
     USE_REMOTE_LOG
     USE_BOX2D_JSB
+    USE_BOX2D_V3
 )
 
 if(USE_XR)
@@ -2110,6 +2117,12 @@ cocos_source_files(
               cocos/bindings/manual/Box2dCallbacks.cpp
               cocos/bindings/manual/Box2dCallbacks.h
 )
+elseif(USE_BOX2D_V3)
+    add_subdirectory("${CWD}/cocos/bindings/manual/box2d-v3" box2d-v3)
+    cocos_source_files(
+        NO_UBUILD cocos/bindings/manual/jsb_box2d_v3.cpp
+                   cocos/bindings/manual/jsb_box2d_v3.h
+    )
 endif()
 
 ##### 3d
@@ -3374,6 +3387,10 @@ endif()
 
 add_library(${ENGINE_NAME} ${COCOS_SOURCE_LIST})
 
+if(USE_BOX2D_V3)
+    target_link_libraries(${ENGINE_NAME} PRIVATE cc_box2d_v3)
+endif()
+
 if(CMAKE_GENERATOR STREQUAL "Xcode")
     add_dependencies(${ENGINE_NAME} genbindings)
 endif()
@@ -3453,6 +3470,7 @@ function(cc_apply_definations target)
         $<IF:$<BOOL:${USE_GOOGLE_BILLING}>,CC_USE_GOOGLE_BILLING=1,CC_USE_GOOGLE_BILLING=0>
         $<IF:$<BOOL:${USE_GOOGLE_PLAY_GAMES}>,CC_USE_GOOGLE_PLAY_GAMES=1,CC_USE_GOOGLE_PLAY_GAMES=0>
         $<IF:$<BOOL:${USE_BOX2D_JSB}>,CC_USE_BOX2D_JSB=1,CC_USE_BOX2D_JSB=0>
+        $<IF:$<BOOL:${USE_BOX2D_V3}>,CC_USE_BOX2D_V3=1,CC_USE_BOX2D_V3=0>
         $<IF:$<BOOL:${USE_GAMEPAD}>,CC_USE_GAMEPAD=1,CC_USE_GAMEPAD=0>
     )
 endfunction()
