@@ -90,7 +90,7 @@
     "@cocos/ccbuild": "^2.3.24",
     "@cocos/dragonbones-js": "^1.0.1",
     "@cocos/engine-pal": "^1.0.6",
-    "@cocos/engine-platforms": "^1.0.6",
+    "@cocos/engine-platforms": "^1.0.7",
     "@types/jest": "^24.9.1"
   },
   "creator": {
