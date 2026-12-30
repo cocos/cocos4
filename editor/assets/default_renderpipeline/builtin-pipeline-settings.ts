@@ -35,6 +35,7 @@ import {
 } from './builtin-pipeline-types';
 
 const { ccclass, disallowMultiple, executeInEditMode, menu, property, requireComponent, type } = _decorator;
+const lightShaftGroup = { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' };
 
 @ccclass('BuiltinPipelineSettings')
 @menu('Rendering/BuiltinPipelineSettings')
@@ -298,7 +299,7 @@ export class BuiltinPipelineSettings extends Component {
     // Light Shaft
     @property({
         tooltip: 'Screen-space bloom around bright sun regions from the main directional light. Off-screen or hidden regions cannot produce shafts. Use Builtin MSAA to preserve anti-aliasing when rendering off-screen.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
         type: CCBoolean,
     })
     set lightShaftEnable(value: boolean) {
@@ -313,7 +314,7 @@ export class BuiltinPipelineSettings extends Component {
 
     @property({
         tooltip: 'Select builtin-light-shaft-bloom.mtl or a compatible material. The effect is skipped when empty.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
         type: Material,
     })
     set lightShaftMaterial(value: Material | null) {
@@ -331,7 +332,7 @@ export class BuiltinPipelineSettings extends Component {
 
     @property({
         tooltip: 'Brightness added by the light shafts.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
         type: CCFloat,
         min: 0,
     })
@@ -347,7 +348,7 @@ export class BuiltinPipelineSettings extends Component {
 
     @property({
         tooltip: 'Minimum linear scene brightness included in the sun region.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
         type: CCFloat,
         min: 0,
     })
@@ -363,7 +364,7 @@ export class BuiltinPipelineSettings extends Component {
 
     @property({
         tooltip: 'Radius of the bright region around the main directional light, relative to screen height.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
         type: CCFloat,
         range: [0.01, 1, 0.01],
         slide: true,
@@ -380,7 +381,7 @@ export class BuiltinPipelineSettings extends Component {
 
     @property({
         tooltip: 'Radial blur length toward the main directional light.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
         type: CCFloat,
         range: [0, 1, 0.01],
         slide: true,
@@ -397,7 +398,7 @@ export class BuiltinPipelineSettings extends Component {
 
     @property({
         tooltip: 'Color multiplier for the light shafts.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
         type: Color,
     })
     set lightShaftTint(value: Color) {
@@ -413,7 +414,7 @@ export class BuiltinPipelineSettings extends Component {
     @type(LightShaftQuality)
     @property({
         tooltip: 'Two radial blurs. Low: 1/8 resolution, 2 x 4 samples. Medium: 1/4, 2 x 8. High: 1/2, 2 x 16.',
-        group: { id: 'LightShaft', name: 'Light Shaft (Post Processing)', style: 'section' },
+        group: lightShaftGroup,
     })
     set lightShaftQuality(value: LightShaftQuality) {
         this._settings.lightShaft.quality = value;

@@ -111,7 +111,8 @@ CCProgram light-shaft-blur-fs %{
   }
 
   void main () {
-    float sampleCount = clamp(floor(lightShaftParams.w), 1.0, 32.0);
+    const int MAX_SAMPLES = 16;
+    float sampleCount = clamp(floor(lightShaftParams.w), 1.0, float(MAX_SAMPLES));
     float intervals = max(sampleCount - 1.0, 1.0);
     vec2 delta = (lightShaftSource.xy - v_uv) * clamp(lightShaftParams.z, 0.0, 1.0) / intervals;
     // Keep the endpoint and its half-strength weight identical across quality levels.
@@ -121,7 +122,7 @@ CCProgram light-shaft-blur-fs %{
     float weight = 1.0;
     float totalWeight = 0.0;
     // Constant loop bound keeps the shader usable on mobile GLSL targets.
-    for (int i = 0; i < 32; ++i) {
+    for (int i = 0; i < MAX_SAMPLES; ++i) {
       if (float(i) >= sampleCount) {
         break;
       }
@@ -154,7 +155,7 @@ CCProgram light-shaft-combine-fs %{
   void main () {
     vec4 sceneColor = texture(sceneColorMap, v_uv);
     if (sceneColor.a <= 0.00001) {
-      fragColor = vec4(0.0, 0.0, 0.0, sceneColor.a);
+      fragColor = sceneColor;
       return;
     }
     #if !CC_USE_FLOAT_OUTPUT

@@ -42,7 +42,7 @@ const { ClearFlagBit, Color, Format, FormatFeatureBit, LoadOp, StoreOp, TextureT
 const { scene } = renderer;
 const { CameraUsage, CSMLevel, LightType } = scene;
 
-function forwardNeedClearColor(camera: renderer.scene.Camera): boolean {
+function forwardNeedClearColor(camera: Readonly<renderer.scene.Camera>): boolean {
     return !!(camera.clearFlag & (ClearFlagBit.COLOR | (ClearFlagBit.STENCIL << 1)));
 }
 
@@ -903,17 +903,6 @@ export class BuiltinForwardPassBuilder implements rendering.PipelinePassBuilder 
                 targets.msaaSamples = sampleCount;
             }
 
-            // A post effect can become active without a window resize (for example,
-            // the sun enters the view). Ensure the newly required MSAA attachments exist.
-            if (cameraConfigs.settings.lightShaft?.enabled) {
-                ppl.addTexture(msaaRadianceName, TextureType.TEX2D, cameraConfigs.radianceFormat,
-                    width, height, 1, 1, 1, sampleCount,
-                    rendering.ResourceFlags.COLOR_ATTACHMENT, rendering.ResourceResidency.MEMORYLESS);
-                ppl.addTexture(msaaDepthStencilName, TextureType.TEX2D, Format.DEPTH_STENCIL,
-                    width, height, 1, 1, 1, sampleCount,
-                    rendering.ResourceFlags.DEPTH_STENCIL_ATTACHMENT, rendering.ResourceResidency.MEMORYLESS);
-            }
-
             const msPass = ppl.addMultisampleRenderPass(width, height, sampleCount, 0, 'default');
             msPass.name = 'MsaaForwardPass';
 
@@ -1410,11 +1399,14 @@ function hasVisibleUI(camera: renderer.scene.Camera): boolean {
     return false;
 }
 
-export interface LightShaftPassConfigs {
-    enableLightShaft: boolean;
-}
+const lightShaftPresets = {
+    [LightShaftQuality.LOW]: { samples: 4, divisor: 8 },
+    [LightShaftQuality.MEDIUM]: { samples: 8, divisor: 4 },
+    [LightShaftQuality.HIGH]: { samples: 16, divisor: 2 },
+};
 
 export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuilder {
+    private _preset = lightShaftPresets[LightShaftQuality.MEDIUM];
     private readonly _lightPosition = new Vec4();
     private readonly _source = new Vec4();
     private readonly _params = new Vec4();
@@ -1431,17 +1423,14 @@ export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuild
     configCamera(
         camera: Readonly<renderer.scene.Camera>,
         pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: CameraConfigs & LightShaftPassConfigs): void {
-        cameraConfigs.enableLightShaft = false;
+        cameraConfigs: CameraConfigs): void {
         const settings = cameraConfigs.settings.lightShaft;
         const light = camera.scene?.mainLight;
-        const viewport = camera.viewport;
-        // Partial viewports and orthographic cameras need a different source projection.
-        // Keep their existing render path until those cases are supported.
+        // An overlay camera must keep the window color when the sun enters the view.
         if (!settings?.enabled || !settings.material || settings.material.passes.length < 3
-            || !cameraConfigs.enableFullPipeline || !light
+            || !cameraConfigs.enableFullPipeline || !light || !forwardNeedClearColor(camera)
             || camera.projectionType !== renderer.scene.CameraProjection.PERSPECTIVE
-            || viewport.x !== 0 || viewport.y !== 0 || viewport.width !== 1 || viewport.height !== 1
+            || !isFullViewport(cameraConfigs)
             || !(cameraConfigs.enableHDR ? pplConfigs.supportLightShaftHDR : pplConfigs.supportLightShaftLDR)
             || !Number.isFinite(settings.intensity) || settings.intensity <= 0
             || !Number.isFinite(settings.radius) || settings.radius <= 0
@@ -1476,14 +1465,13 @@ export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuild
         }
 
         this._source.set(x, y, radius, aspect);
-        const samples = settings.quality === LightShaftQuality.LOW ? 4
-            : settings.quality === LightShaftQuality.HIGH ? 16 : 8;
+        this._preset = lightShaftPresets[settings.quality] ?? lightShaftPresets[LightShaftQuality.MEDIUM];
         // Two short blurs reduce the visible sample bands of a single long blur.
         // Their combined reach is 1 - (1 - lengthPerPass)^2.
         const lengthPerPass = 1 - Math.sqrt(1 - clamp(settings.length, 0, 1));
         this._params.set(Math.max(settings.threshold, 0),
             settings.intensity * visibility * visibility * (3 - 2 * visibility),
-            lengthPerPass, samples);
+            lengthPerPass, this._preset.samples);
         // Inspector colors are sRGB; both the prefilter and the combine use linear RGB.
         const tint = settings.tint;
         this._tint.set((tint.r / 255) ** 2, (tint.g / 255) ** 2, (tint.b / 255) ** 2, 0);
@@ -1494,7 +1482,7 @@ export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuild
     setup(
         ppl: rendering.BasicPipeline,
         pplConfigs: Readonly<PipelineConfigs>,
-        cameraConfigs: CameraConfigs & LightShaftPassConfigs,
+        cameraConfigs: CameraConfigs,
         camera: renderer.scene.Camera,
         context: PipelineContext,
         prevRenderPass?: rendering.BasicRenderPassBuilder): rendering.BasicRenderPassBuilder | undefined {
@@ -1503,15 +1491,14 @@ export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuild
         }
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
-        const settings = cameraConfigs.settings.lightShaft;
-        const material = settings.material!;
-        const divisor = settings.quality === LightShaftQuality.LOW ? 8
-            : settings.quality === LightShaftQuality.HIGH ? 2 : 4;
-        const width = Math.max(Math.floor(cameraConfigs.width / divisor), 1);
-        const height = Math.max(Math.floor(cameraConfigs.height / divisor), 1);
-        const id = cameraConfigs.renderWindowId;
-        const sourceName = `LightShaftSource_${id}`;
-        const blurName = `LightShaftBlur_${id}`;
+        const material = cameraConfigs.settings.lightShaft.material!;
+        const { divisor } = this._preset;
+        const width = downSize(cameraConfigs.width, 1 / divisor);
+        const height = downSize(cameraConfigs.height, 1 / divisor);
+        const id = cameraConfigs.renderTargetId;
+        // Unscaled cameras can share a target ID but use different blur resolutions.
+        const sourceName = `LightShaftSource_${id}_${divisor}`;
+        const blurName = `LightShaftBlur_${id}_${divisor}`;
         // Managed targets are reused. Register here because visibility and quality
         // may change between frames without a resize event.
         ppl.addRenderTarget(sourceName, cameraConfigs.radianceFormat, width, height);
@@ -1936,9 +1923,10 @@ export class BuiltinUiPassBuilder implements rendering.PipelinePassBuilder {
         : rendering.BasicRenderPassBuilder | undefined {
         assert(!!prevRenderPass);
 
-        // Web 的 UI 需要 default 阶段。原生尺寸下色调映射直接写入窗口，
+        // Web 的 UI 需要 default 阶段。色调映射或光束合成可能直接写入窗口，
         // 仅在有可见 UI 时加载窗口颜色，避免把 UI 队列挂到后处理阶段。
-        if (pplConfigs.isWeb && cameraConfigs.enableHDR && !cameraConfigs.scaleUIWithScene && hasVisibleUI(camera)) {
+        if (pplConfigs.isWeb && (cameraConfigs.enableHDR || cameraConfigs.enableLightShaft)
+            && !cameraConfigs.scaleUIWithScene && hasVisibleUI(camera)) {
             prevRenderPass = ppl.addRenderPass(cameraConfigs.nativeWidth, cameraConfigs.nativeHeight, 'default');
             prevRenderPass.setViewport(cameraConfigs.viewport);
             prevRenderPass.addRenderTarget(cameraConfigs.colorName, LoadOp.LOAD, StoreOp.STORE);
