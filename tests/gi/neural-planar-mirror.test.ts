@@ -1,3 +1,4 @@
+import { CameraFOVAxis } from '../../cocos/render-scene/scene/camera';
 import { MeshRenderer } from '../../cocos/3d/framework/mesh-renderer';
 import { createMesh } from '../../cocos/3d/misc/create-mesh';
 import { ReflectionProbeType } from '../../cocos/3d/reflection-probe/reflection-probe-enum';
@@ -32,6 +33,9 @@ test.each([API.WEBGL2, API.WEBGPU])('planar mirror allocates on opt-in, targets 
     cameraNode.setPosition(0, 3, 5);
     const camera = cameraNode.addComponent(Camera);
     camera.camera.resize(1920, 1080);
+    camera.fovAxis = CameraFOVAxis.HORIZONTAL;
+    camera.fov = 60;
+    camera.camera.update(true);
 
     const mesh = createMesh(box());
     const makeReceiver = (name: string): MeshRenderer => {
@@ -67,10 +71,22 @@ test.each([API.WEBGL2, API.WEBGPU])('planar mirror allocates on opt-in, targets 
         expect(receiver.bakeSettings.reflectionProbe).toBe(ReflectionProbeType.PLANAR_REFLECTION);
         expect(receiver.bakeSettings.bakeToReflectionProbe).toBe(false);
         expect(manager.getUsedReflectionProbe(receiver.model!, true)?.realtimePlanarTexture).toBe(texture);
+        const reflection = manager.getUsedReflectionProbe(receiver.model!, true)!.camera;
+        const checkProjection = (): void => {
+            reflection.update(true);
+            expect(reflection.fovAxis).toBe(camera.camera.fovAxis);
+            expect(reflection.matProj.m00).toBeCloseTo(camera.camera.matProj.m00, 5);
+            expect(reflection.matProj.m05).toBeCloseTo(camera.camera.matProj.m05, 5);
+        };
+        checkProjection();
         manager.selectPlanarReflectionProbe(control.model!);
         expect(manager.getUsedReflectionProbe(control.model!, true)).toBeNull();
 
+        camera.fovAxis = CameraFOVAxis.VERTICAL;
+        camera.fov = 60;
+        camera.camera.update(true);
         mirror.prepareFrame();
+        checkProjection();
         expect(mirror.reflectionTexture).toBe(texture);
         camera.camera.resize(600, 400);
         mirror.prepareFrame();

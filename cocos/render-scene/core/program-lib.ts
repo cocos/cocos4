@@ -24,7 +24,7 @@
 
 import * as env from 'internal:constants';
 import { EffectAsset } from '../../asset/assets/effect-asset';
-import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, localDescriptorSetLayout } from '../../rendering/define';
+import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, localDescriptorSetLayout, bindingMappingInfo } from '../../rendering/define';
 import {
     HAS_RUNTIME_PROBE_LAYOUT, HAS_POINT_SHADOW_LAYOUT, isInactiveProbeBlock,
     NEURAL_SURFACE_SH_NAME, NEURAL_POINT_SHADOW_NAME, NEURAL_VOLUME_SH_NAME,
@@ -62,6 +62,8 @@ export interface ITemplateInfo {
     handleMap: Record<string, number>;
     bindings: DescriptorSetLayoutBinding[];
     samplerStartBinding: number;
+    /** @engineInternal WebGL 2 material bindings shared by templates with the same hash. */
+    materialBindings?: number[];
 }
 
 export interface IProgramInfo extends EffectAsset.IShaderInfo {
@@ -323,6 +325,35 @@ function processShaderInfo (
     }
 }
 
+// Legacy GL uses set offset + binding for both reflection and draw-time lookup.
+// Keep the fixed local IDs and skip their UBO slots when assigning material descriptors.
+function reserveLocalBlocks (device: Device, info: ITemplateInfo): void {
+    const { blocks, samplerTextures } = info.shaderInfo;
+    const base = device.bindingMappingInfo?.maxBlockCounts[SetIndex.LOCAL] ?? bindingMappingInfo.maxBlockCounts[SetIndex.LOCAL];
+    const reserved = new Set<number>();
+    for (const block of blocks) {
+        if (block.set === SetIndex.LOCAL && block.binding >= base) reserved.add(block.binding - base);
+    }
+    if (!reserved.size) return;
+    const bindings: number[] = [];
+    let offset = 0;
+    for (const descriptor of info.bindings) {
+        const logical = descriptor.binding;
+        if (descriptor.descriptorType === DescriptorType.UNIFORM_BUFFER) {
+            while (reserved.has(logical + offset)) ++offset;
+        }
+        descriptor.binding = bindings[logical] = logical + offset;
+    }
+    if (!offset) return;
+    info.materialBindings = bindings;
+    for (const block of blocks) {
+        if (block.set === SetIndex.MATERIAL) block.binding = bindings[block.binding];
+    }
+    for (const sampler of samplerTextures) {
+        if (sampler.set === SetIndex.MATERIAL) sampler.binding = bindings[sampler.binding];
+    }
+}
+
 /**
  * @en The global maintainer of all shader resources.
  * @zh 维护 shader 资源实例的全局管理器。
@@ -492,6 +523,9 @@ export class ProgramLib {
         const tmpl = this._templates[name];
         const tmplInfo = this._templateInfos[tmpl.hash];
         if (!tmplInfo.setLayouts.length) {
+            if ((HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && device.gfxAPI === API.WEBGL2) {
+                reserveLocalBlocks(device, tmplInfo);
+            }
             _dsLayoutInfo.bindings = tmplInfo.bindings;
             tmplInfo.setLayouts[SetIndex.MATERIAL] = device.createDescriptorSetLayout(_dsLayoutInfo);
             _dsLayoutInfo.bindings = localDescriptorSetLayout.bindings;

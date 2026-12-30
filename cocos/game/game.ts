@@ -39,7 +39,7 @@ import { SplashScreen } from './splash-screen';
 import { Layers, Node } from '../scene-graph';
 import { builtinResMgr } from '../asset/asset-manager/builtin-res-mgr';
 import { director, DirectorEvent } from './director';
-import { bindingMappingInfo } from '../rendering/define';
+import { getDeviceBindingMappingInfo } from '../rendering/define';
 import { ICustomJointTextureLayout } from '../3d/skeletal-animation/skeletal-animation-utils';
 import { IPhysicsConfig } from '../physics/framework/physics-config';
 import { effectSettings } from '../core/effect-settings';
@@ -783,7 +783,7 @@ export class Game extends EventTarget {
                 }
                 screen.init();
                 garbageCollectionManager.init();
-                return deviceManager.init(this.canvas, bindingMappingInfo);
+                return deviceManager.init(this.canvas, getDeviceBindingMappingInfo());
             })
             .then(() => {
                 const usesCustomPipeline = querySettings(

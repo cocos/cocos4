@@ -465,6 +465,44 @@ describe('runtime binding', () => {
         expect(field()).toBeFalsy();
     });
 
+    test('a replacement with finite per-lamp outputs but overflowing combined SH keeps the registered field', async () => {
+        const { volume, state, snapshot, sourceKeyFor, makeModel, apply, light, lightNode } = await fixture();
+        apply.mockRestore();
+        const second = new Node('second');
+        lightNode.scene!.addChild(second);
+        Object.defineProperty(second, 'scene', { value: lightNode.scene });
+        volume.lights = [light, second.addComponent(SphereLight)];
+        for (const lamp of volume.lights) {
+            Object.defineProperty(lamp, 'enabledInHierarchy', { value: true });
+            jest.spyOn(lamp as SphereLight, 'luminousFlux', 'get').mockReturnValue(100);
+        }
+        volume.matchSceneExposure = false;
+        const create = createProbeInference as jest.MockedFunction<typeof createProbeInference>;
+        create.mockImplementationOnce(createCPUProbeInference).mockImplementationOnce(createCPUProbeInference);
+        const model = makeModel(await sourceKeyFor(snapshot));
+        const bind = (dc: number): void => {
+            model.weights[model.weights.length - model.layers[3]] = dc;
+            const file = new BufferAsset();
+            file._nativeAsset = serializeProbeModelsBinary([model]);
+            volume.modelFile = file;
+        };
+        bind(0.1);
+        await state.start();
+        const field = (): LightProbesData | undefined => volume.node.scene!.globals.lightProbeInfo.findNeuralProbeField(new Vec3())?.data;
+        const original = field();
+        expect(original?.hasRuntimeCoefficients).toBe(true);
+        expect(state.getContributingLights()).toHaveLength(2);
+        // Each 100-lumen lamp contributes 2e38 to the red DC term, only the Float32 sum overflows.
+        bind(1e38);
+        state.update();
+        await settle();
+        expect(state.state.error).toMatch(/finite/);
+        expect(field()).toBe(original);
+        expect(state.getContributingLights()).toHaveLength(2);
+        volume.modelFile = null;
+        state.update();
+    });
+
     test('ignores a superseded load even before the next component tick', async () => {
         const { volume, state, snapshot, sourceKeyFor, makeModel, apply, clear } = await fixture();
         await state.start();
@@ -748,8 +786,7 @@ test('Scene View keeps old lighting until a trained replacement can be published
     await scenePreview.start();
     const asset = volume.modelAsset;
     const previous = scenePreview.state.model;
-    const oldData = apply.mock.results[0].value;
-    expect(oldData.setRuntimeCoefficients).toHaveBeenLastCalledWith(expect.any(Float32Array));
+    expect(apply.mock.calls[0][1]).toBeInstanceOf(Float32Array);
 
     const workers = mockTrainingWorkers();
     const write = jest.spyOn(cache, 'writeModel').mockResolvedValue(undefined);
@@ -1181,17 +1218,25 @@ test('a late geometry first bounce skips queued spotlight poses, then restores f
     }
 });
 
+// Match createRuntimeProbeData: the initial coefficients are applied before field registration.
+function installMockField (data: LightProbesData): NeuralProbeVolume['applyPositions'] {
+    return (_positions, initial) => {
+        if (initial !== undefined) data.setRuntimeCoefficients(initial);
+        return data;
+    };
+}
+
 test.each([true, false])('packaged geometry uses the saved layout without model inference (deferred=%s)', async (supported) => {
     const { state, volume, apply, light, lightNode } = await fixture();
     Object.defineProperty(light, 'enabledInHierarchy', { value: true });
     jest.spyOn(light, 'luminousFlux', 'get').mockReturnValue(100);
     volume.geometryGuidedIndirect = true;
     const values: number[] = [];
-    apply.mockReturnValue({
+    apply.mockImplementation(installMockField({
         setRuntimeCoefficients: (sh: Float32Array | null): void => { values.push(sh?.[0] ?? 0); },
         setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
-    } as unknown as LightProbesData);
+    } as unknown as LightProbesData));
     const workers = mockTrainingWorkers();
     const bridge = jest.requireMock('../../cocos/gi/light-probe/runtime/probe-worker');
     bridge.usesPackagedGeometryWorker = true;
@@ -1336,7 +1381,7 @@ test.each(['prepare', 'initial', 'motion', 'both'])('geometry fallback respects 
         setRuntimeCoefficients: jest.fn(), setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
     };
-    apply.mockReturnValue(data as unknown as LightProbesData);
+    apply.mockImplementation(installMockField(data as unknown as LightProbesData));
     const workers = mockTrainingWorkers();
     const warnings = captureWarns();
     const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));

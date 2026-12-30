@@ -27,6 +27,19 @@ function samePose (a: PointShadowPose | null, b: PointShadowPose | null): boolea
     return compatible(a, b) && a.position.every((value, i) => value === b.position[i]);
 }
 
+function distanceSquared (a: PointShadowPose, b: PointShadowPose): number {
+    const dx = a.position[0] - b.position[0];
+    const dy = a.position[1] - b.position[1];
+    const dz = a.position[2] - b.position[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
+// Match CCNeuralPointShadowFactor once per light, not once per receiver.
+function withinFade (captured: PointShadowPose, live: PointShadowPose): boolean {
+    const cutoff = 2 * Math.min(0.32, Math.max(0.06, captured.range / UBONeuralPointShadow.RESOLUTION));
+    return distanceSquared(captured, live) < cutoff * cutoff;
+}
+
 /** Publishes a single shared depth map per field and coalesces rapid point-light motion. */
 export class PointShadowSolver {
     /** Detach all live model bindings before the shared GPU allocation is destroyed. */
@@ -85,14 +98,7 @@ export class PointShadowSolver {
     private updateSelection (): void {
         const captured = this.pose;
         const live = this.wanted;
-        this.selectable = null;
-        if (!captured || !live) return;
-        // Match CCNeuralPointShadowFactor once per light, not once per receiver.
-        const dx = captured.position[0] - live.position[0];
-        const dy = captured.position[1] - live.position[1];
-        const dz = captured.position[2] - live.position[2];
-        const cutoff = 2 * Math.min(0.32, Math.max(0.06, captured.range / UBONeuralPointShadow.RESOLUTION));
-        if (dx * dx + dy * dy + dz * dz < cutoff * cutoff) this.selectable = live;
+        this.selectable = captured && live && withinFade(captured, live) ? live : null;
     }
 
     public dispose (): void {
@@ -161,6 +167,13 @@ export class PointShadowSolver {
                 return;
             }
             if (!this.wanted || !compatible(this.wanted, pose)) return;
+            // While moving, a nearby tile can improve the shadow. Never replace a
+            // closer solution (including a return to the original pose) or clear it on a stale miss.
+            if (!samePose(this.wanted, pose)) {
+                if (!next || !withinFade(pose, this.wanted)) return;
+                if (this.lastSolved && distanceSquared(this.lastSolved, this.wanted) <= distanceSquared(pose, this.wanted)) return;
+                if (next.every((value) => value === 0xffff)) return;
+            }
             // Eligible geometry can still be completely outside the light sphere.
             if (!next || !this.packDepth(next)) {
                 this.clear();
@@ -181,8 +194,7 @@ export class PointShadowSolver {
             if (!this.unavailable) {
                 if (reason instanceof ProbePoseTimeout) {
                     // Keep coalescing setLight calls until the queue makes progress.
-                    this.nextUpdate = performance.now() + depthRetryDelayMs;
-                    if (reason instanceof PointShadowTimeout) await reason.drained;
+                    this.nextUpdate = (reason instanceof PointShadowTimeout ? reason.expiredAt : performance.now()) + depthRetryDelayMs;
                     return;
                 }
                 this.unavailable = true;
@@ -246,7 +258,8 @@ export function createPointShadowSolver (
             held.client?.releaseDepth(requestOwner);
         }
     };
-    return new PointShadowSolver(async (position, range, resolution, visibility) => {
+    const solver: PointShadowSolver = new PointShadowSolver(async (position, range, resolution, visibility) => {
+        const pose = solver.wantedPose;
         // An idle light may still hold its last valid map after a Worker failure.
         if (sharedScene && geometry?.client?.isClosed) release();
         if (!geometry) {
@@ -262,6 +275,7 @@ export function createPointShadowSolver (
         }
         const client = await geometry.ready;
         if (!geometry || !client) return null;
-        return client.evaluatePointDepth(position, range, resolution, initialRange, visibility, requestOwner);
+        return client.evaluatePointDepth(position, range, resolution, initialRange, visibility, requestOwner, pose);
     }, onUpdated, release);
+    return solver;
 }

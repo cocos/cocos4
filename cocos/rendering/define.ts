@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
+import { JSB, NATIVE, WEBGPU, USE_RUNTIME_PROBES } from 'internal:constants';
 import {
     HAS_NEURAL_VOLUME_SH_LAYOUT, HAS_RUNTIME_PROBE_LAYOUT, HAS_POINT_SHADOW_LAYOUT,
     NEURAL_POINT_SHADOW_NAME, NEURAL_SURFACE_SH_NAME, NEURAL_VOLUME_SH_NAME, PROBE_SURFACE_GRID_SIZE,
@@ -210,6 +210,20 @@ export const bindingMappingInfo = new BindingMappingInfo(
     [0, 0, 0, 0],                                      // Subpass Input Counts
     [0, 2, 1, 3],                                      // Set Order Indices
 );
+
+/**
+ * @engineInternal
+ * Legacy GL subtracts this count from sampler IDs and adds it to the material UBO base.
+ * Only the contiguous prefix precedes the samplers. ProgramLib reserves trailing UBOs separately.
+ */
+export function getDeviceBindingMappingInfo (): BindingMappingInfo {
+    if (!NATIVE && !WEBGPU && (HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && !isEnableEffect()) {
+        const mapping = new BindingMappingInfo().copy(bindingMappingInfo);
+        mapping.maxBlockCounts[SetIndex.LOCAL] = ModelLocalBindings.SAMPLER_JOINTS;
+        return mapping;
+    }
+    return bindingMappingInfo;
+}
 
 export enum UBOGlobalEnum {
     TIME_OFFSET = 0,

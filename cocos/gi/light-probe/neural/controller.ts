@@ -1105,9 +1105,9 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
             const worldPositions = positions.map((p) => new Vec3(p[0], p[1], p[2]));
             const sourceKeys = ordered.every((artifact) => !!artifact.sourceKey)
                 ? ordered.map((artifact) => artifact.sourceKey!) : [];
+            let dynamicIndirect: Readonly<DynamicProbeBounceStats> | undefined;
             if (confirmEditorInput) {
                 const root = volume.node.scene;
-                let dynamicIndirect: Readonly<DynamicProbeBounceStats> | undefined;
                 if (volume.dynamicIndirectLighting && root) {
                     const bounce = createDynamicProbeBounce(positions);
                     bounce.update(root, lights, volume.indirectIntensity, next.lightScale, volume.matchSceneExposure);
@@ -1115,21 +1115,17 @@ export function createNeuralProbeController (volume: NeuralProbeVolume, onSceneP
                     dynamicIndirect = { ...bounce.stats };
                 }
                 if (!confirmEditorInput()) return;
-                // Install coefficients together with topology; failures before registration leave the old field active.
-                next.data = volume.applyPositions(worldPositions, calculateCoefficients(next), sourceKeys);
-                next.dirty = false;
-                change({ dynamicIndirect });
-            } else {
-                next.data = volume.applyPositions(worldPositions, undefined, sourceKeys);
-                change({ dynamicIndirect: undefined });
-                publishField(next);
             }
+            // Finite per-lamp results can overflow when tinted and summed. Validate the
+            // combined SH with the new topology before replacing the registered field.
+            next.data = volume.applyPositions(worldPositions, calculateCoefficients(next), sourceKeys);
+            next.dirty = false;
+            change({ dynamicIndirect });
             installReceivers(next, preparedGuide);
             destroyField(active);
             active = next;
-            // Asset selection may change while the initial inference is pending.
-            publishField(next);
             installed = true;
+            if (!confirmEditorInput) onScenePreviewUpdated?.();
             change({ localReceivers: undefined, planarReceivers: undefined, coarsePlanarReceivers: undefined, pointShadow: undefined });
             updateLocalReceivers(next);
             updatePointShadow(next, lights);

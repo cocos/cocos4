@@ -210,11 +210,15 @@ test.each([
         }));
     }
     const values: number[] = [];
-    jest.spyOn(volume, 'applyPositions').mockReturnValue({
+    const data = {
         setRuntimeCoefficients: (sh: Float32Array | null): void => { values.push(sh?.[0] ?? 0); },
         setRuntimeMovableVisibility: jest.fn(), setRuntimeLocalReceivers: jest.fn(),
         setRuntimePlanarReceivers: jest.fn(), setRuntimeCoarsePlaneReceivers: jest.fn(),
-    } as unknown as LightProbesData);
+    } as unknown as LightProbesData;
+    jest.spyOn(volume, 'applyPositions').mockImplementation((_positions, initial) => {
+        if (initial !== undefined) data.setRuntimeCoefficients(initial);
+        return data;
+    });
     const recipes = jest.spyOn(volume, 'getTrainingRecipes');
     const flags = [mockEnv('PROBE_INFERENCE_ONLY', compact), mockEnv('JSB', native), mockEnv('ENABLE_PROBE_TRAINER', training)];
     if (native) flags.push(mockEnv('USE_RUNTIME_PROBES', training));

@@ -1,9 +1,9 @@
 import { buildOcclusionProxy, surfaceBiasForDiagonal } from '../../../gi/geometry/triangle-proxy.mjs';
-import { bakePointDepthFromProxy } from '../../../gi/visibility/probe-visibility-bake.mjs';
+import { bakePointDepthSteps } from '../../../gi/visibility/probe-visibility-bake.mjs';
 import { decodeSnapshot, installProbeTransport } from '../../../gi/light-probe/neural/worker-occlusion.mjs';
 
 // All lamps query the same tree. Allocate at most one scratch byte per triangle,
-// only when a lamp sees some but not all layers. Queries run synchronously in this Worker.
+// only when a lamp sees some but not all layers. Only the head of the FIFO may use this scratch space.
 function excludedCasters(scene, visibility) {
     const runs = scene.layers;
     if (!runs?.length || visibility === undefined) return undefined;
@@ -28,26 +28,75 @@ function excludedCasters(scene, visibility) {
     return scene.excluded;
 }
 
-// The browser creates a dedicated shadow Worker. In packaged games intercept only
-// the shadow session and forward all other messages to the selected probe Worker.
+function* trace(scene, request) {
+    const { position, range, resolution, initialRange } = request;
+    // Keep the original per-light ray bias even if another lamp populated the shared BVH.
+    const bias = initialRange > 0 ? surfaceBiasForDiagonal(Math.hypot(initialRange, initialRange, initialRange) * 2) : undefined;
+    const excluded = excludedCasters(scene, request.visibility);
+    if (excluded === null) return null;
+    return yield* bakePointDepthSteps(scene.proxy, position, range, resolution, bias, excluded);
+}
+
+// Keep per-light replies in FIFO order. Only packaged sessions share their
+// Worker with probe updates, so dedicated Workers can finish without host ticks.
 export function installPointShadowTransport(receive, extension) {
     const scenes = new Map();
+    const jobs = [];
+    let waiting = false;
+    function run(postMessage, timed) {
+        waiting = false;
+        const deadline = Date.now() + 5;
+        while (jobs.length) {
+            const job = jobs[0];
+            // Old engines expect exactly one reply and may not handle host permits.
+            const { id, resolution, packaged, cooperative } = job.request;
+            try {
+                const step = job.steps.next();
+                if (step.done) {
+                    const depth = step.value;
+                    const result = { type: 'geometry-guide-point-depth-result', id, resolution };
+                    if (!depth) job.send({ ...result, noCasters: true });
+                    else job.send({ ...result, depth: packaged ? depth.buffer : depth }, [depth.buffer]);
+                    jobs.shift();
+                } else if (cooperative && Date.now() - job.progress >= 250) {
+                    job.progress = Date.now();
+                    job.send({ type: 'geometry-guide-progress', id });
+                }
+            } catch (error) {
+                jobs.shift();
+                job.send({ type: 'geometry-guide-error', id, message: String(error.message ?? error) });
+            }
+            if (cooperative && job.session && jobs.length && Date.now() >= deadline) {
+                waiting = true;
+                if (timed) setTimeout(() => run(postMessage, timed), 0);
+                else postMessage({ probeGeometrySlice: true });
+                return;
+            }
+        }
+    }
+
     installProbeTransport((data, postMessage, timed) => {
         const { probeSession, payload, release } = data ?? {};
         const scoped = Number.isSafeInteger(probeSession) && probeSession > 0;
         const session = scoped ? probeSession : 0;
         const request = scoped ? payload : data;
-        if (scoped && release && scenes.delete(session)) return;
         const init = request?.type === 'geometry-guide-init-receiver-scene' && request.pointShadow;
+        if ((init || (scoped && release)) && scenes.delete(session)) {
+            for (let i = jobs.length - 1; i >= 0; --i) {
+                if (jobs[i].session === session) jobs.splice(i, 1);
+            }
+            if (release) return;
+        }
         if (!init && request?.type !== 'geometry-guide-point-depth') {
             receive?.(data, postMessage, timed, extension);
+            // Without timers, the host may coalesce our permit with a probe permit.
+            if (data?.probeGeometrySlice && waiting && !timed) run(postMessage, timed);
             return;
         }
         const { id, packaged } = request;
         const send = (result, transfer) => postMessage(scoped ? { probeSession, payload: result } : result, transfer);
         try {
             if (init) {
-                scenes.delete(session);
                 const proxy = buildOcclusionProxy(decodeSnapshot(request.snapshot, packaged));
                 scenes.set(session, { proxy, layers: request.casterLayers });
                 send({ type: 'geometry-guide-receivers-ready', id, casterLayers: true, statistics: { probeCount: 0 } });
@@ -55,16 +104,8 @@ export function installPointShadowTransport(receive, extension) {
             }
             const scene = scenes.get(session);
             if (!scene) throw new Error('Point depth requires an initialized shadow scene.');
-            const { position, range, resolution, initialRange } = request;
-            // Keep the original per-light ray bias even if another lamp populated the shared BVH.
-            const bias = initialRange > 0 ? surfaceBiasForDiagonal(Math.hypot(initialRange, initialRange, initialRange) * 2) : undefined;
-            const excluded = excludedCasters(scene, request.visibility);
-            if (excluded === null) {
-                send({ type: 'geometry-guide-point-depth-result', id, resolution, noCasters: true });
-                return;
-            }
-            const depth = bakePointDepthFromProxy(scene.proxy, position, range, resolution, bias, excluded);
-            send({ type: 'geometry-guide-point-depth-result', id, resolution, depth: packaged ? depth.buffer : depth }, [depth.buffer]);
+            jobs.push({ session, request, send, steps: trace(scene, request), progress: Date.now() });
+            if (!waiting) run(postMessage, timed);
         } catch (error) {
             send({ type: 'geometry-guide-error', id, message: error instanceof Error ? error.message : String(error) });
         }

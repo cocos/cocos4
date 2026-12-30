@@ -2,13 +2,51 @@
 
 const { promises: fs } = require('fs');
 const { extname, isAbsolute, join } = require('path');
-const { validateModelStructure } = require('./validation');
+const { matchesVolume, validateModelStructure } = require('./validation');
 
 const fileLimit = 16 * 1024 * 1024;
 const sceneLimit = 64;
 const volumeLimit = 64;
 const defaultTimeout = 1000;
 const digestPattern = /^[a-f0-9]{64}$/;
+
+// The build process cannot import cc or rely on the current (possibly unsaved) Scene View.
+// Follow Node.updateWorldTransform's parent-first SRT order. Only the resulting translation
+// offsets the two axis-aligned bounds in NeuralProbeVolume.
+function savedVolumeTarget(records, node, volume) {
+    if (!node || volume.__prefab || (!node._lpos && !volume.minPosition && !volume.maxPosition)) return null;
+    const chain = [];
+    for (let current = node; ; current = records[current._parent.__id__]) {
+        // A prefab instance can override any ancestor transform at expansion time.
+        if (!current || current._prefab || chain.length >= 256 || chain.includes(current)
+            || (current.__type__ !== 'cc.Node' && current.__type__ !== 'cc.Scene')) return null;
+        chain.push(current);
+        if (!current._parent) break;
+    }
+
+    let origin = [0, 0, 0];
+    let axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    const rotateScale = (a, b, c) => axes[0].map((v, i) => a * v + b * axes[1][i] + c * axes[2][i]);
+    for (const current of chain.reverse()) {
+        const p = current._lpos ?? { x: 0, y: 0, z: 0 };
+        origin = rotateScale(p.x, p.y, p.z).map((v, i) => v + origin[i]);
+        if (current === node) break;
+        if (current._components?.some(ref => records[ref?.__id__]?.__type__ === 'cc.UISkew')) return null;
+        const { x, y, z, w } = current._lrot ?? { x: 0, y: 0, z: 0, w: 1 };
+        const s = current._lscale ?? { x: 1, y: 1, z: 1 };
+        axes = [
+            rotateScale((1 - 2 * (y * y + z * z)) * s.x, 2 * (x * y + w * z) * s.x, 2 * (x * z - w * y) * s.x),
+            rotateScale(2 * (x * y - w * z) * s.y, (1 - 2 * (x * x + z * z)) * s.y, 2 * (y * z + w * x) * s.y),
+            rotateScale(2 * (x * z + w * y) * s.z, 2 * (y * z - w * x) * s.z, (1 - 2 * (x * x + y * y)) * s.z),
+        ];
+    }
+    const offset = (v, fallback) => [v?.x ?? fallback, v?.y ?? fallback, v?.z ?? fallback].map((n, i) => origin[i] + n);
+    const bounds = { min: offset(volume.minPosition, -5), max: offset(volume.maxPosition, 5) };
+    const lightDomain = volume.useProbeBoundsForLight === false
+        ? { min: offset(volume.minLightPosition, -5), max: offset(volume.maxLightPosition, 5) } : bounds;
+    if (![...bounds.min, ...bounds.max, ...lightDomain.min, ...lightDomain.max].every(Number.isFinite)) return null;
+    return { bounds, lightDomain, probeCount: volume.probeCount ?? 24, maximumBounces: volume.maximumBounces };
+}
 
 async function readAsset(file, signal, binary = false) {
     if (typeof file !== 'string' || !isAbsolute(file)) {
@@ -133,6 +171,13 @@ async function runNeuralProbeBuildPreflight(context = {}) {
                     } else if (model.models.some((entry) => (entry.training.bounces ?? 3) !== (volume.maximumBounces ?? 3))) {
                         warn('bounce-count-mismatch', 'The saved model and volume have different bounce counts. Retrain and save the model.', details);
                     } else {
+                        const target = savedVolumeTarget(records, node, volume);
+                        if (!target) {
+                            report.unverifiedBounds = (report.unverifiedBounds ?? 0) + 1;
+                        } else if (!matchesVolume(model, target)) {
+                            warn('volume-bounds-mismatch', 'The saved probe positions or light domain do not match the volume in world space. Retrain and save the model.', details);
+                            continue;
+                        }
                         const fingerprint = await inspectFingerprint(context.getAuthoritativeSourceKeys, { scene, volume, modelUuid }, model);
                         if (fingerprint === 'stale') {
                             warn('stale-model', 'The model fingerprint differs from the verified saved scene.', details);

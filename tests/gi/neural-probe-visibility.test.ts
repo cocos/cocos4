@@ -271,9 +271,17 @@ test('starts point shadow tracing immediately and coalesces motion while a trace
         finish(new Uint16Array(4096));
         await Promise.resolve();
         expect(trace).toHaveBeenLastCalledWith([2, 0, 0], 10, 64, 3);
+        // The first result was already outside the shader fade distance.
+        expect(updated).not.toHaveBeenCalled();
+        finish(new Uint16Array(4096));
+        await Promise.resolve();
+        expect(shadow.pose?.position).toEqual([2, 0, 0]);
+        clock.mockReturnValue(100);
+        move(3);
         shadow.setLight(null);
         finish(new Uint16Array(4096));
         await Promise.resolve();
+        expect(updated).toHaveBeenCalledTimes(2);
         expect(updated).toHaveBeenLastCalledWith(null, 0);
     } finally {
         shadow.dispose();

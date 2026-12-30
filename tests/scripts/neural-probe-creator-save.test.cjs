@@ -641,6 +641,56 @@ test('build preflight checks binary and JSON modelFile bindings and continues af
     ]);
 });
 
+test('preflight checks world-space positions and light domains without guessing prefab overrides', async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-bounds-'));
+    t.after(() => fs.rm(root, { force: true, recursive: true }));
+    const scene = { file: path.join(root, 'bounds.scene') };
+    const file = path.join(root, 'model.json');
+    const xyz = (x, y = x, z = x) => ({ x, y, z });
+    const records = [
+        { __type__: 'cc.Scene' },
+        { __type__: 'cc.Node', _parent: { __id__: 0 }, _lpos: xyz(10, 0, -12),
+            _lscale: xyz(2, 3, 4), _lrot: { x: 0, y: 0, z: 1, w: 0 } },
+        // The parent rotates the scaled local translation back to world origin.
+        // The volume's own scale and rotation must not alter its axis-aligned bounds.
+        { __type__: 'cc.Node', _parent: { __id__: 1 }, _lpos: xyz(5, 0, 3),
+            _lscale: xyz(7), _lrot: { x: 1, y: 0, z: 0, w: 0 } },
+        { __type__: 'cc.Node', _lpos: xyz(3, 0, 0) },
+        { __type__: 'cc.Node', _lpos: xyz(10), _prefab: { __id__: 5 } },
+        { __type__: 'cc.PrefabInfo', instance: { __id__: 99 } },
+        { __type__: 'cc.Node', _parent: { __id__: 4 }, _lpos: xyz(10) },
+        { __type__: 'cc.Node', _parent: { __id__: 7 }, _lpos: xyz(10) },
+    ];
+    const volume = (id, node, overrides) => ({
+        __type__: 'cc.NeuralProbeVolume', _id: id, node: { __id__: node }, probeCount: positions.length,
+        modelFile: { __uuid__: 'model' }, minPosition: xyz(-1), maxPosition: xyz(1), ...overrides,
+    });
+    const custom = { useProbeBoundsForLight: false, minLightPosition: xyz(-1), maxLightPosition: xyz(1) };
+    records.push(
+        volume('parented', 2),
+        volume('translated', 3),
+        volume('custom', 2, { ...custom, minPosition: xyz(-2), maxPosition: xyz(2) }),
+        volume('probe-outside', 2, { ...custom, maxPosition: xyz(0.75) }),
+        volume('lamp-domain', 2, { ...custom, maxLightPosition: xyz(2) }),
+        volume('prefab-ancestor', 6),
+        volume('broken-parent-cycle', 7),
+        volume('translated-match', 3, { minPosition: xyz(-4, -1, -1), maxPosition: xyz(-2, 1, 1) }),
+    );
+    await fs.writeFile(scene.file, JSON.stringify(records));
+    await fs.writeFile(file, JSON.stringify(modelAsset(1)));
+    const report = await runNeuralProbeBuildPreflight({
+        enginePath: path.resolve(__dirname, '../..'),
+        getScenes: async () => [scene],
+        resolveModelAsset: async () => ({ file }),
+    });
+    assert.equal(report.checkedVolumes, 8);
+    assert.equal(report.unverifiedBounds, 2);
+    assert.deepEqual(report.warnings.map(({ componentUuid, code }) => [componentUuid, code]), [
+        ['translated', 'volume-bounds-mismatch'], ['probe-outside', 'volume-bounds-mismatch'],
+        ['lamp-domain', 'volume-bounds-mismatch'],
+    ]);
+});
+
 test('build preflight checks saved model references and distinguishes authoritative fingerprints', async (t) => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'neural-probe-preflight-'));
     t.after(() => fs.rm(root, { force: true, recursive: true }));

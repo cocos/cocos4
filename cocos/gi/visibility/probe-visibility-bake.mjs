@@ -28,8 +28,8 @@ function getOctahedralDirections(resolution) {
     return directions;
 }
 
-function fillDepthTile(proxy, position, maxDistance, directions, depths, offset, bias, excluded) {
-    for (let i = 0; i < directions.length; ++i) {
+function fillDepthTile(proxy, position, maxDistance, directions, depths, offset, bias, excluded, start = 0, end = directions.length) {
+    for (let i = start; i < end; ++i) {
         // Occluders remain opaque from either side even when their material reflects only on the front.
         const distance = proxy.firstHitDistance(position, directions[i], maxDistance, undefined, bias, excluded);
         depths[offset + i] = distance === maxDistance ? 65535 : Math.floor(distance * 65535 / maxDistance);
@@ -37,15 +37,27 @@ function fillDepthTile(proxy, position, maxDistance, directions, depths, offset,
 }
 
 /** Recompute a single light-space depth tile without recapturing static geometry. */
-export function bakePointDepthFromProxy(proxy, position, range, resolution, bias, excluded) {
+export function* bakePointDepthSteps(proxy, position, range, resolution, bias, excluded) {
     if (!Array.isArray(position) || position.length !== 3 || !position.every(Number.isFinite)
         || !(Number.isFinite(range) && range > 0) || !pointDepthResolutions.has(resolution)) {
         throw new RangeError('Point depth requires a finite world position, positive range and a resolution of 32, 48 or 64.');
     }
     const directions = getOctahedralDirections(resolution);
     const depth = new Uint16Array(directions.length);
-    fillDepthTile(proxy, position, range, directions, depth, 0, bias, excluded);
+    // Every supported resolution is a multiple of eight. Bound the work
+    // between deadline checks even for very deep or overlapping geometry.
+    for (let i = 0; i < directions.length; i += 8) {
+        fillDepthTile(proxy, position, range, directions, depth, 0, bias, excluded, i, i + 8);
+        if (i + 8 < directions.length) yield;
+    }
     return depth;
+}
+
+export function bakePointDepthFromProxy(...args) {
+    const steps = bakePointDepthSteps(...args);
+    let step;
+    do { step = steps.next(); } while (!step.done);
+    return step.value;
 }
 
 /** Bake the first static surface hit in each direction from each fixed probe. */

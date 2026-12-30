@@ -38,7 +38,7 @@ exports.onBeforeBuild = async function onBeforeBuild(options) {
             console.warn(`${prefix} ${report.warnings.length - warningLimit} additional preflight warnings omitted.`);
         }
         if (report.checkedVolumes > 0) {
-            console.info(`${prefix} Checked ${report.checkedVolumes} saved volumes. Source fingerprints not verified: ${report.unverifiedFingerprints}.`);
+            console.info(`${prefix} Checked ${report.checkedVolumes} saved volumes. Source fingerprints not verified: ${report.unverifiedFingerprints}. Bounds not verified: ${report.unverifiedBounds ?? 0}.`);
         }
     } catch (error) {
         console.warn(`${prefix} preflight-unavailable ${error?.message ?? String(error)}`);

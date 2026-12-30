@@ -1304,30 +1304,57 @@ test('mini-game Worker follows the active engine chunk and supports explicit bui
         if (!command) assert.doesNotMatch(code, /geometry-guide-prepare-occlusion/);
         if (command !== 'train-volume') assert.doesNotMatch(code, /train-volume/);
         if (!command || command === 'geometry-guide-prepare-occlusion') assert.doesNotMatch(code, /geometry-guide-evaluate/);
-        let receive, reply;
+        let receive;
+        let clock = 0;
+        const replies = [];
+        const ticks = [];
+        const timed = command === 'train-volume';
         vm.runInNewContext(code, {
             ArrayBuffer,
+            // Force a yield even on this tiny scene. Exercise both Worker timer modes.
+            Date: { now: () => ++clock },
+            setTimeout: timed ? (cb) => ticks.push(cb) : undefined,
             worker: {
                 onMessage(listener) { receive = listener; },
-                postMessage(message) { reply = structuredClone(message); },
+                postMessage(message) {
+                    if (message.probeGeometrySlice) ticks.push(() => receive(message));
+                    else replies.push(structuredClone(message));
+                },
             },
         });
         function send(probeSession, payload) {
-            reply = undefined;
             receive({ probeSession, payload: { id: 1, packaged: true, ...payload } });
+            const reply = replies.shift();
             assert.equal(reply.probeSession, probeSession);
             return reply.payload;
         }
         const init = { type: 'geometry-guide-init-receiver-scene', pointShadow: true, snapshot: packed };
-        const depth = { type: 'geometry-guide-point-depth', position, range: 6, resolution: 64 };
+        const depth = { type: 'geometry-guide-point-depth', position, range: 6, resolution: 64, packaged: true };
         assert.equal(send(1, init).type, 'geometry-guide-receivers-ready');
         assert.equal(send(2, depth).type, 'geometry-guide-error');
+        // An older engine does not understand progress messages or shadow permits.
+        assert.deepEqual(new Uint16Array(send(1, depth).depth), expected);
+        assert.equal(ticks.length, 0);
+        depth.cooperative = true;
+        receive({ probeSession: 1, payload: { ...depth, id: 2 } });
+        receive({ probeSession: 1, payload: { ...depth, id: 3 } });
+        assert.equal(ticks.length, 1);
+        assert.equal(replies.length, 0);
         if (command) {
             const other = { type: 'geometry-guide-prepare-occlusion', snapshot: packed, positions: [position], receiverDistance: 6 };
             assert.equal(send(2, other).type, 'geometry-guide-occlusion-ready');
         }
-        assert.deepEqual(new Uint16Array(send(1, depth).depth), expected);
+        while (ticks.length && clock < 10000) ticks.shift()();
+        const results = replies.filter(r => r.payload.type === 'geometry-guide-point-depth-result');
+        assert.deepEqual(results.map(r => r.payload.id), [2, 3]);
+        assert.ok(replies.some(r => r.payload.type === 'geometry-guide-progress'));
+        for (const result of results) assert.deepEqual(new Uint16Array(result.payload.depth), expected);
+        replies.length = 0;
+        receive({ probeSession: 1, payload: { ...depth, id: 4 } });
         receive({ probeSession: 1, release: true });
+        ticks.shift()();
+        assert.equal(replies.length, 0);
+        assert.equal(ticks.length, 0);
         assert.equal(send(1, depth).type, 'geometry-guide-error');
     }
 });
@@ -1343,12 +1370,34 @@ test('mini-game Worker lookup follows a changed directory and leaves unrelated f
     await fs.mkdir(path.join(build, 'cocos-js'));
     await fs.writeFile(path.join(build, 'cocos-js/cc.js'), "send('geometry-guide-point-depth')");
     await fs.writeFile(manifest, JSON.stringify({ workers: './custom/nested/' }));
-    run();
+    run('--with-training');
     const old = await fs.readFile(lookup, 'utf8');
     assert.equal(JSON.parse(old).path, 'custom/nested/neural-probe.js');
+    const previous = path.join(build, JSON.parse(old).path);
+    const training = await fs.readFile(previous, 'utf8');
+    assert.match(training, /train-volume/);
+    const sibling = path.join(build, 'custom/nested/game-worker.js');
+    await fs.writeFile(sibling, 'game');
     await fs.writeFile(manifest, '{}');
+    assert.throws(() => run('--check'), /stale neural probe Worker/);
+    assert.equal(await fs.readFile(previous, 'utf8'), training);
     run();
+    run('--check');
+    await assert.rejects(fs.access(previous), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(sibling, 'utf8'), 'game');
     assert.equal(JSON.parse(await fs.readFile(lookup, 'utf8')).path, 'workers/neural-probe.js');
+    // Keep an edited file even when it still carries the generator header.
+    await fs.writeFile(previous, training + '// custom');
+    await fs.writeFile(lookup, old);
+    run();
+    assert.equal(await fs.readFile(previous, 'utf8'), training + '// custom');
+    // Migrate packages that predate the digest field.
+    const legacy = JSON.parse(old);
+    delete legacy.sha256;
+    await fs.writeFile(previous, training);
+    await fs.writeFile(lookup, JSON.stringify(legacy));
+    run();
+    await assert.rejects(fs.access(previous), { code: 'ENOENT' });
     await fs.writeFile(lookup, old);
     assert.throws(() => run('--check'), /stale neural probe Worker/);
     assert.equal(await fs.readFile(lookup, 'utf8'), old);

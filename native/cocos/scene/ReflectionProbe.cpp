@@ -100,6 +100,7 @@ void ReflectionProbe::syncCameraParams(const Camera* camera) {
     _camera->setOrthoHeight(camera->getOrthoHeight());
     _camera->setNearClip(camera->getNearClip());
     _camera->setFarClip(camera->getFarClip());
+    _camera->setFovAxis(camera->getFovAxis());
     _camera->setFov(camera->getFov());
     _camera->setClearFlag(camera->getClearFlag());
     _camera->setClearColor(camera->getClearColor());
@@ -232,6 +233,7 @@ void ReflectionProbe::resetCameraParams() {
     _camera->setOrthoHeight(10.F);
     _camera->setNearClip(1.F);
     _camera->setFarClip(1000.F);
+    _camera->setFovAxis(CameraFOVAxis::VERTICAL);
     _camera->setFov(static_cast<float>(mathutils::toRadian(90.F)));
     _camera->setPriority(0);
     if (!_bakedCubeTextures.empty()) {
