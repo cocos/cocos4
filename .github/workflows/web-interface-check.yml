@@ -297,8 +297,8 @@ jobs:
       - name: Select Windows Node CLI
         id: select
         env:
-          CLI_URL: 'https://download.cocos.org/CocosSDK/cocos-cli-win-261229134751-0.2.0-beta.5.zip'
-          CLI_SHA256: '285c15edd020f89ee6e3fdedb60c100467ee698c5a6bddf0860b243f8d2d9728'
+          CLI_URL: ${{ vars.MINIGAME_SIZE_CLI_URL }}
+          CLI_SHA256: ${{ vars.MINIGAME_SIZE_CLI_SHA256 }}
         run: node .github/scripts/mini-game-size/resolve-cli.cjs
 
   # Never pass private SDK credentials to a pull_request build.
