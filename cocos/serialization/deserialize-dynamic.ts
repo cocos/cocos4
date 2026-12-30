@@ -25,6 +25,7 @@
 
 import { EDITOR, NODEJS, TEST, DEV, DEBUG, JSB, PREVIEW, SUPPORT_JIT } from 'internal:constants';
 import { cclegacy, js, misc, CCClass, ENUM_TAG, BITMASK_TAG, sys, error, assertIsTrue, CustomSerializable, DeserializationContext, deserializeTag, SerializationInput, errorID } from '../core';
+import { getSerializationMetadata } from '../core/data/serialization-metadata';
 import { MissingScript } from '../misc/missing-script';
 import { Details } from './deserialize';
 import { Platform } from '../../pal/system-info/enum-type';
@@ -672,6 +673,15 @@ class _Deserializer {
             }
 
             js.value(klass, '__deserialize__', deserialize, true);
+        }
+        // The builder uses Details.uuidList before serializing the exported scene.
+        // Check the current request here, outside the per-class deserializer cache.
+        if ((EDITOR || NODEJS || TEST) && this.ignoreEditorOnly) {
+            const strip = getSerializationMetadata(klass)?.stripForExport;
+            if (strip) {
+                serialized = { ...serialized };
+                strip(serialized);
+            }
         }
         deserialize(this, obj, serialized, klass);
     }
