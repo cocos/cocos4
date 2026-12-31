@@ -19,6 +19,9 @@ jobs:
       with:
         node-version: '18.x'
 
+    - name: Test mini-game package size checks
+      run: node --test .github/scripts/mini-game-size/*.test.cjs
+
     - name: Setup emsdk
       uses: mymindstorm/setup-emsdk@v14
       with:

@@ -85,7 +85,7 @@ jobs:
 
       - name: Resolve external version
         working-directory: engine
-        run: echo "EXT_VERSION=$(node .github/workflows/get-native-external-version.js)" >> "$GITHUB_ENV"
+        run: bash ../checks/.github/scripts/mini-game-size/resolve-external.sh
 
       - uses: actions/checkout@v4
         with:

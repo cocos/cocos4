@@ -48,9 +48,9 @@ The check excludes hidden entries, source maps, the top-level `remote/` director
 
 ## Reproduce
 
-Run `node --test .github/scripts/mini-game-size/*.test.cjs` for the fixture tests. No SDK is needed for them. The ZIP tests use Bash and sha256sum.
+The Web npm test workflow runs `node --test .github/scripts/mini-game-size/*.test.cjs` after Node setup. Run the same command locally with Bash and `sha256sum` to cover the external version and CLI cache tests. No SDK or npm install is needed.
 
-For real builds, prepare two engine checkouts using the external dependency and engine setup steps in `web-interface-check.yml`. From a separate workspace containing the shared PR checkout in `checks/`, run the following in Bash with Node 22.17.0 and `CLI_ROOT` pointing to the unpacked CLI.
+For real builds, prepare two engine checkouts using the external dependency and engine setup steps in `web-mini-game-size.yml`. From a separate workspace containing the shared PR checkout in `checks/`, run the following in Bash with Node 22.17.0 and `CLI_ROOT` pointing to the unpacked CLI.
 
 ```bash
 export MINIGAME_PLATFORM=wechat  # or douyin, taobao

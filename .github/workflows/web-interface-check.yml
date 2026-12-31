@@ -145,8 +145,10 @@ jobs:
           echo "--------------------------------- Apply patches DONE! ---------------------------------"
           cat $EMSDK/upstream/emscripten/system/lib/embind/bind.cpp
 
-      - run: |
-          echo "EXT_VERSION=$(node .github/workflows/get-native-external-version.js)" >> $GITHUB_ENV
+      - name: Resolve external version
+        env:
+          CHECKS_DIR: ${{ matrix.config.target == 'base' && 'engine-HEAD' || '.' }}
+        run: bash "$CHECKS_DIR/.github/scripts/mini-game-size/resolve-external.sh"
 
       - uses: actions/checkout@v4
         name: Download external
