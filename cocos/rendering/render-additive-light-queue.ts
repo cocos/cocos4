@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { JSB, USE_POINT_LIGHT_SHADOW } from 'internal:constants';
 import { BatchingSchemes, Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { PipelineStateManager } from './pipeline-state-manager';
@@ -558,9 +559,9 @@ export class RenderAdditiveLightQueue {
                 }
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_COLOR_OFFSET);
 
-                // cc_lightBoundingSizeVS, artistic soft edge and angle attenuation strength
+                // cc_lightBoundingSizeVS, artistic soft edge, probe flag and angle attenuation strength
                 _vec4Array[0] = (light as SpotLight).artisticSoftEdge;
-                _vec4Array[1] = 0;
+                _vec4Array[1] = (light as SpotLight).usesProbeLighting ? 1 : 0;
                 _vec4Array[2] = 0;
                 _vec4Array[3] = (light as SpotLight).angleAttenuationStrength;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET);
@@ -568,6 +569,11 @@ export class RenderAdditiveLightQueue {
             case LightType.POINT:
                 // UBOForwardLight
                 this._lightBufferData[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 0] = (light as PointLight).artisticSoftEdge;
+                if (USE_POINT_LIGHT_SHADOW && !JSB) {
+                    const owner = (light as PointLight).shadowOwner ?? 0;
+                    this._lightBufferData[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 1] = owner & 1023;
+                    this._lightBufferData[offset + UBOForwardLightEnum.LIGHT_BOUNDING_SIZE_VS_OFFSET + 2] = owner >>> 10;
+                }
                 Vec3.toArray(_vec4Array, (light as PointLight).position);
                 _vec4Array[3] = LightType.POINT;
                 this._lightBufferData.set(_vec4Array, offset + UBOForwardLightEnum.LIGHT_POS_OFFSET);

@@ -23,7 +23,7 @@
 */
 
 import { createWorkerBackend } from 'pal/worker';
-import type { IWorker, IPlatformWorkerBackend, IWorkerCapabilities } from 'pal/worker';
+import type { IWorker, IPlatformWorkerBackend, IWorkerCapabilities } from './worker-types';
 import { getError } from '../core/platform/debug';
 
 export type { IWorker };
@@ -359,6 +359,16 @@ function createWorkerFromPath (path: string): IWorker {
         throw new TypeError(getError(16515));
     }
     return getWorkerBackend().createScriptWorker(path);
+}
+
+/** @internal Web-only entry for pre-bundled scripts with their own message protocol. */
+export function createWebWorkerFromSource (source: string): IWorker {
+    const url = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
+    try {
+        return createWorkerFromPath(url);
+    } finally {
+        URL.revokeObjectURL(url);
+    }
 }
 
 /**

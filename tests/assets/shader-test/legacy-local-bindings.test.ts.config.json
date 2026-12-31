@@ -1,0 +1,13 @@
+{
+  "constantOverrides": {
+    "USE_RUNTIME_PROBES": true,
+    "USE_POINT_LIGHT_SHADOW": true,
+    "PREVIEW": false,
+    "JSB": false,
+    "WEBGPU": false,
+    "NATIVE": false,
+    "MINIGAME": true,
+    "WECHAT": true,
+    "CULL_MESHOPT": true
+  }
+}

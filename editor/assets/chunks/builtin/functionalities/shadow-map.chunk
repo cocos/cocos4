@@ -167,6 +167,24 @@ float CCGetLinearDepth(vec3 worldPos) {
 
 
   //////////////////////////////////////////////////////////Spot Light Shadow
+  #if CC_USE_PROBE_SPOT_LIGHTING
+  // The perspective depth bias alone cannot account for neighbouring PCF
+  // samples on a grazing plane. Limit normal displacement to the configured
+  // normal bias and to the light-space footprint of the active filter.
+  highp vec4 CCProbeSpotShadowPosition(highp vec4 clip, highp vec3 N, highp float NoL, highp float normalBias) {
+    #if CC_SHADOWMAP_USE_LINEAR_DEPTH
+      // Linear depth is reconstructed from the original world position.
+      return clip;
+    #else
+    highp float filterWidth = 1.0 + 0.5 * cc_shadowWHPBInfo.z;
+    highp float texel = 2.0 * abs(clip.w * cc_shadowProjInfo.z) / max(cc_shadowWHPBInfo.x, 1.0);
+    highp float offset = min(max(normalBias, 0.0), filterWidth * texel);
+    offset *= sqrt(max(0.0, 1.0 - NoL * NoL));
+    return clip + cc_matLightViewProj * vec4(N * offset, 0.0);
+    #endif
+  }
+  #endif
+
   float CCGetSpotLightShadowFactorHard (vec4 shadowPosWithDepthBias, vec3 worldPos) {
 	  vec3 shadowNDCPos;
 	  if (!GetShadowNDCPos(shadowNDCPos, shadowPosWithDepthBias)) {

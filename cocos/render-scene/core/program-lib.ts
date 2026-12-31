@@ -24,7 +24,11 @@
 
 import * as env from 'internal:constants';
 import { EffectAsset } from '../../asset/assets/effect-asset';
-import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, localDescriptorSetLayout } from '../../rendering/define';
+import { SetIndex, IDescriptorSetLayoutInfo, globalDescriptorSetLayout, localDescriptorSetLayout, bindingMappingInfo } from '../../rendering/define';
+import {
+    HAS_RUNTIME_PROBE_LAYOUT, HAS_POINT_SHADOW_LAYOUT, isInactiveProbeBlock,
+    NEURAL_SURFACE_SH_NAME, NEURAL_POINT_SHADOW_NAME, NEURAL_VOLUME_SH_NAME,
+} from '../../gi/light-probe/receivers/settings';
 import { PipelineRuntime } from '../../rendering/custom/pipeline';
 import { MacroRecord } from './pass-utils';
 import {
@@ -40,6 +44,10 @@ import { debug, cclegacy, errorID, warnID } from '../../core';
 
 const _dsLayoutInfo = new DescriptorSetLayoutInfo();
 
+function isAdvancedNeuralProbeBlock (block: UniformBlock): boolean {
+    return block.name === NEURAL_SURFACE_SH_NAME || block.name === NEURAL_POINT_SHADOW_NAME || block.name === NEURAL_VOLUME_SH_NAME;
+}
+
 export interface IDefineRecord extends EffectAsset.IDefineInfo {
     _map: (value: any) => number;
     _offset: number;
@@ -54,6 +62,8 @@ export interface ITemplateInfo {
     handleMap: Record<string, number>;
     bindings: DescriptorSetLayoutBinding[];
     samplerStartBinding: number;
+    /** @engineInternal WebGL 2 material bindings shared by templates with the same hash. */
+    materialBindings?: number[];
 }
 
 export interface IProgramInfo extends EffectAsset.IShaderInfo {
@@ -74,6 +84,7 @@ function insertBuiltinBindings (
     const tempBlocks: UniformBlock[] = [];
     for (let i = 0; i < target.blocks.length; i++) {
         const b = target.blocks[i];
+        if (isInactiveProbeBlock(b.name)) continue;
         const info = source.layouts[b.name] as UniformBlock | undefined;
         const binding = info && source.bindings.find((bd): boolean => bd.binding === info.binding);
         if (!info || !binding || !(binding.descriptorType & DESCRIPTOR_BUFFER_TYPE)) {
@@ -314,6 +325,35 @@ function processShaderInfo (
     }
 }
 
+// Legacy GL uses set offset + binding for both reflection and draw-time lookup.
+// Keep the fixed local IDs and skip their UBO slots when assigning material descriptors.
+function reserveLocalBlocks (device: Device, info: ITemplateInfo): void {
+    const { blocks, samplerTextures } = info.shaderInfo;
+    const base = device.bindingMappingInfo?.maxBlockCounts[SetIndex.LOCAL] ?? bindingMappingInfo.maxBlockCounts[SetIndex.LOCAL];
+    const reserved = new Set<number>();
+    for (const block of blocks) {
+        if (block.set === SetIndex.LOCAL && block.binding >= base) reserved.add(block.binding - base);
+    }
+    if (!reserved.size) return;
+    const bindings: number[] = [];
+    let offset = 0;
+    for (const descriptor of info.bindings) {
+        const logical = descriptor.binding;
+        if (descriptor.descriptorType === DescriptorType.UNIFORM_BUFFER) {
+            while (reserved.has(logical + offset)) ++offset;
+        }
+        descriptor.binding = bindings[logical] = logical + offset;
+    }
+    if (!offset) return;
+    info.materialBindings = bindings;
+    for (const block of blocks) {
+        if (block.set === SetIndex.MATERIAL) block.binding = bindings[block.binding];
+    }
+    for (const sampler of samplerTextures) {
+        if (sampler.set === SetIndex.MATERIAL) sampler.binding = bindings[sampler.binding];
+    }
+}
+
 /**
  * @en The global maintainer of all shader resources.
  * @zh 维护 shader 资源实例的全局管理器。
@@ -483,6 +523,9 @@ export class ProgramLib {
         const tmpl = this._templates[name];
         const tmplInfo = this._templateInfos[tmpl.hash];
         if (!tmplInfo.setLayouts.length) {
+            if ((HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && device.gfxAPI === API.WEBGL2) {
+                reserveLocalBlocks(device, tmplInfo);
+            }
             _dsLayoutInfo.bindings = tmplInfo.bindings;
             tmplInfo.setLayouts[SetIndex.MATERIAL] = device.createDescriptorSetLayout(_dsLayoutInfo);
             _dsLayoutInfo.bindings = localDescriptorSetLayout.bindings;
@@ -578,11 +621,16 @@ export class ProgramLib {
         tmplInfo.shaderInfo.name = getShaderInstanceName(name, macroArray);
 
         let shaderInfo = tmplInfo.shaderInfo;
-        if (env.WEBGPU) {
-            // keep 'tmplInfo.shaderInfo' originally
-            shaderInfo = new ShaderInfo();
-            shaderInfo.copy(tmplInfo.shaderInfo);
-            processShaderInfo(tmpl, macroArray, shaderInfo);
+        const filterProbeBlocks = (HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT)
+            && device.gfxAPI === API.WEBGL && shaderInfo.blocks.some(isAdvancedNeuralProbeBlock);
+        if (env.WEBGPU || filterProbeBlocks) {
+            // Keep the shared template metadata for the backends that use these blocks.
+            shaderInfo = new ShaderInfo().copy(shaderInfo);
+            if (filterProbeBlocks) {
+                // The WebGL 1 shaders cannot use the uint-vector depth and visibility blocks.
+                shaderInfo.blocks = shaderInfo.blocks.filter((block) => !isAdvancedNeuralProbeBlock(block));
+            }
+            if (env.WEBGPU) processShaderInfo(tmpl, macroArray, shaderInfo);
         }
 
         return this._cache[key] = device.createShader(shaderInfo);

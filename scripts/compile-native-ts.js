@@ -102,6 +102,7 @@ async function compileTsEngine () {
             './@types/lib.dom',
             './@types/webGL.extras',
             './@types/webGL2.extras',
+            './@types/webGPU',
 
             // pal
             './@types/pal/system-info',
@@ -112,6 +113,7 @@ async function compileTsEngine () {
             './@types/pal/env',
             './@types/pal/pacer',
             './@types/pal/wasm',
+            './@types/pal/worker',
         ].map((typePath) => normalizePath(ps.join(buildOutput, typePath))),
         skipLibCheck: true,
         rootDir: buildOutput,

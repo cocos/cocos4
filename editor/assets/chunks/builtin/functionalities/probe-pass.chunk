@@ -1,0 +1,9 @@
+// Static contracts for the fragment entry point. Leave both unset for custom
+// passes that can read indirect light or use the center SH overload directly.
+// Define before including any shading chunks to avoid extra material variants.
+#ifndef CC_PROBE_DIRECT_ONLY
+  #define CC_PROBE_DIRECT_ONLY 0
+#endif
+#ifndef CC_PROBE_SURFACE_ONLY
+  #define CC_PROBE_SURFACE_ONLY 0
+#endif

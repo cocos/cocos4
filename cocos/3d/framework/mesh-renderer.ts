@@ -22,7 +22,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
-import { JSB } from 'internal:constants';
+import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
 import { displayOrder, group, range } from 'cc.decorator';
 import { Texture2D, TextureCube } from '../../asset/assets';
 import { Material } from '../../asset/assets/material';
@@ -31,6 +31,7 @@ import { Vec4, Enum, cclegacy, CCBoolean, CCFloat, assertIsTrue, _decorator, CCI
 import { scene } from '../../render-scene';
 import { MorphModel } from '../models/morph-model';
 import { Root } from '../../root';
+import { getClassByName } from '../../core/utils/js-typed';
 import { MobilityMode, TransformBit } from '../../scene-graph/node-enum';
 import { ModelRenderer } from '../../misc/model-renderer';
 import { MorphRenderingInstance } from '../assets/morph-rendering';
@@ -45,6 +46,7 @@ import { isEnableEffect } from '../../rendering/define';
 import type { Model } from '../../render-scene/scene';
 import type { ReflectionProbeManager } from '../reflection-probe';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
+import { isNeuralProbeReceiverMaterial } from '../../gi/light-probe/receivers/material';
 
 const { ccclass, help, executeInEditMode, executionOrder, menu, visible, type,
     formerlySerializedAs, serializable, editable, disallowAnimation } = _decorator;
@@ -1011,6 +1013,7 @@ export class MeshRenderer extends ModelRenderer {
 
     protected _updateModelParams (): void {
         if (!this._mesh || !this._model) { return; }
+        if (USE_RUNTIME_PROBES || JSB) this._updateNeuralProbeReceiver();
         this.node.hasChangedFlags |= TransformBit.POSITION;
         this._model.transform.hasChangedFlags |= TransformBit.POSITION;
         this._model.isDynamicBatching = this._isBatchingEnabled();
@@ -1092,6 +1095,7 @@ export class MeshRenderer extends ModelRenderer {
      */
     public override _onRebuildPSO (idx: number, material: Material): void {
         if (!this._model || !this._model.inited) { return; }
+        if (USE_RUNTIME_PROBES || JSB) this._updateNeuralProbeReceiver();
         this._model.isDynamicBatching = this._isBatchingEnabled();
         this._model.setSubModelMaterial(idx, material);
         this._onUpdateLightingmap();
@@ -1200,6 +1204,18 @@ export class MeshRenderer extends ModelRenderer {
         } else {
             this._model.useLightProbe = false;
         }
+    }
+
+    private _updateNeuralProbeReceiver (): void {
+        if (!this._model || !cclegacy.internal.LightProbesData) return;
+        // A preserved TS build can include a volume without setting the feature constant.
+        // Loading only the baked LightProbesData class must not opt native models in.
+        if (!USE_RUNTIME_PROBES && !(JSB && (getClassByName('cc.NeuralProbeVolume') || getClassByName('cc.GeometryProbeVolume')))) return;
+        const primitives = this._mesh?.struct.primitives;
+        // All sub-models share one SH block. Preserve existing behavior for mixed material families.
+        this._model.allowNeuralProbe = !!primitives?.length && primitives.every(
+            (_, index) => isNeuralProbeReceiverMaterial(this.getRenderMaterial(index)),
+        );
     }
 
     protected _isBatchingEnabled (): boolean {

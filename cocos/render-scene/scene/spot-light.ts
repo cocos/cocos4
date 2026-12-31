@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
 import { Mat4, Quat, Vec3, geometry, cclegacy } from '../../core';
 import type { Frustum } from '../../core/geometry';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
@@ -44,6 +45,9 @@ export class SpotLight extends Light {
 
     get artisticSoftEdge (): number { return this._artisticSoftEdge; }
     set artisticSoftEdge (value: number) { this._artisticSoftEdge = value; }
+
+    /** @engineInternal Opt-in direct attenuation, independent of probe membership and SH readiness. */
+    public usesProbeLighting = false;
 
     protected _dir: Vec3 = new Vec3(1.0, -1.0, -1.0);
 
@@ -266,6 +270,7 @@ export class SpotLight extends Light {
 
     public initialize (): void {
         super.initialize();
+        if (USE_RUNTIME_PROBES && !JSB) this.usesProbeLighting = false;
         this._artisticSoftEdge = 1;
 
         const size = 0.15;

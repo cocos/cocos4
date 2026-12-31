@@ -420,6 +420,10 @@ CCProgram standard-fs %{
   #include <macro-remapping>
   #include <surfaces/effect-macros/common-macros>
 
+  // The standard base pass samples either surface or center SH. Additive lights never sample either.
+  #define CC_PROBE_DIRECT_ONLY CC_FORWARD_ADD
+  #define CC_PROBE_SURFACE_ONLY 1
+
   // 2. common include with corresponding shader stage, include before surface functions
   #include <surfaces/includes/common-fs>
 
@@ -440,6 +444,7 @@ CCProgram standard-fs %{
 
 CCProgram shadow-caster-fs %{
   precision highp float;
+  #define CC_PROBE_DIRECT_ONLY 1
   #include <macro-remapping>
   #include <surfaces/effect-macros/render-to-shadowmap>
   #include <surfaces/includes/common-fs>
@@ -450,6 +455,7 @@ CCProgram shadow-caster-fs %{
 
 CCProgram planar-shadow-fs %{
   precision highp float;
+  #define CC_PROBE_DIRECT_ONLY 1
   #include <macro-remapping>
   #include <surfaces/effect-macros/render-planar-shadow>
   #include <surfaces/includes/common-fs>

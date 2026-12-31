@@ -23,6 +23,7 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include <algorithm>
 #include <boost/algorithm/string.hpp>
 #include <boost/container/pmr/global_resource.hpp>
 #include <boost/container/pmr/memory_resource.hpp>
@@ -889,6 +890,17 @@ void overwriteShaderSourceBinding(
                 name = decl.substr(nameBeg, nameEnd - nameBeg);
             }
             CC_ENSURES(!name.empty());
+
+            // Shared effects still contain macro-guarded Web UBOs before GLSL
+            // preprocessing. Never remap one to binding 0 on a native layout.
+            if (source[end] == '{' && std::string_view{keyword} == " uniform " &&
+                (name == "CCNeuralPointShadow" || name == "CCNeuralSurfaceSH" || name == "CCNeuralVolumeSH") &&
+                std::none_of(shaderInfo.blocks.begin(), shaderInfo.blocks.end(), [name](const auto &block) {
+                    return block.name == name;
+                })) {
+                pos = source.find(keyword, end);
+                continue;
+            }
 
             // layout
             std::ptrdiff_t offset = 0;

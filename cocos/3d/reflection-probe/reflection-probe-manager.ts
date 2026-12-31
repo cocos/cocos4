@@ -23,6 +23,7 @@
  THE SOFTWARE.
 */
 
+import { USE_RUNTIME_PROBES } from 'internal:constants';
 import { MeshRenderer } from '../framework/mesh-renderer';
 import { ReflectionProbeType } from './reflection-probe-enum';
 import { ImageAsset, Texture2D } from '../../asset/assets';
@@ -40,6 +41,8 @@ const REFLECTION_PROBE_DEFAULT_MASK = Layers.makeMaskExclude([Layers.BitMask.UI_
 export class ReflectionProbeManager {
     public static probeManager: ReflectionProbeManager;
     private _probes: ReflectionProbe[] = [];
+    /** Planar probes that are registered for a single explicit mesh. */
+    private readonly _explicitPlanarReceivers = USE_RUNTIME_PROBES ? new Map<ReflectionProbe, MeshRenderer>() : null!;
     /**
      * @en
      * All models in the scene that use cube type reflection probe.
@@ -141,7 +144,8 @@ export class ReflectionProbeManager {
      * @engineInternal
      * @mangle
      */
-    public register (probe: ReflectionProbe): void {
+    public register (probe: ReflectionProbe, planarReceiver?: MeshRenderer): void {
+        if (USE_RUNTIME_PROBES && planarReceiver) this._explicitPlanarReceivers.set(probe, planarReceiver);
         const index = this._probes.indexOf(probe);
         if (index === -1) {
             this._probes.push(probe);
@@ -154,6 +158,7 @@ export class ReflectionProbeManager {
      * @mangle
      */
     public unregister (probe: ReflectionProbe): void {
+        if (USE_RUNTIME_PROBES) this._explicitPlanarReceivers.delete(probe);
         for (let i = 0; i < this._probes.length; i++) {
             if (this._probes[i] === probe) {
                 const del = this._probes.splice(i, 1);
@@ -223,6 +228,7 @@ export class ReflectionProbeManager {
      */
     public clearAll (): void {
         this._probes = [];
+        if (USE_RUNTIME_PROBES) this._explicitPlanarReceivers.clear();
     }
 
     /**
@@ -292,6 +298,13 @@ export class ReflectionProbeManager {
         for (let i = 0; i < this._probes.length; i++) {
             const probe = this._probes[i];
             if (probe.probeType !== ProbeType.PLANAR) continue;
+            const receiver = USE_RUNTIME_PROBES ? this._explicitPlanarReceivers.get(probe) : undefined;
+            if (receiver) {
+                if (receiver.model !== model) continue;
+                this._usePlanarModels.set(model, probe);
+                this._updatePlanarMapOfModel(model, probe.realtimePlanarTexture?.getGFXTexture() ?? null, probe);
+                return;
+            }
             if (model.node.layer & REFLECTION_PROBE_DEFAULT_MASK) {
                 model.updateWorldBound();
                 if (geometry.intersect.aabbWithAABB(model.worldBounds, probe.boundingBox!)) {
@@ -307,7 +320,8 @@ export class ReflectionProbeManager {
         }
 
         for (let i = 0; i < this._probes.length; i++) {
-            if (this._probes[i].probeType === ProbeType.PLANAR) {
+            if (this._probes[i].probeType === ProbeType.PLANAR
+                && (!USE_RUNTIME_PROBES || !this._explicitPlanarReceivers.has(this._probes[i]))) {
                 if (!this._probes[i].realtimePlanarTexture) {
                     this.updatePlanarMap(this._probes[i], null);
                 } else {

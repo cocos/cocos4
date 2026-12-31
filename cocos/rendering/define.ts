@@ -22,6 +22,11 @@
  THE SOFTWARE.
 */
 
+import { JSB, NATIVE, WEBGPU, USE_RUNTIME_PROBES } from 'internal:constants';
+import {
+    HAS_NEURAL_VOLUME_SH_LAYOUT, HAS_RUNTIME_PROBE_LAYOUT, HAS_POINT_SHADOW_LAYOUT,
+    NEURAL_POINT_SHADOW_NAME, NEURAL_SURFACE_SH_NAME, NEURAL_VOLUME_SH_NAME, PROBE_SURFACE_GRID_SIZE,
+} from '../gi/light-probe/receivers/settings';
 import { Pass } from '../render-scene/core/pass';
 import { Model } from '../render-scene/scene/model';
 import { SubModel } from '../render-scene/scene/submodel';
@@ -155,11 +160,17 @@ export enum ModelLocalBindings {
     SAMPLER_REFLECTION_PROBE_DATA_MAP,
     // SAMPLER_REFLECTION_PROBE_BLEND_CUBE, // Disable for WebGPU
 
+    // Keep existing local bindings identical to the native layouts. These optional buffers are Web-only.
+    UBO_NEURAL_SURFACE_SH,
+    UBO_NEURAL_POINT_SHADOW,
+    UBO_NEURAL_VOLUME_SH,
     COUNT,
 }
-const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS;
-const LOCAL_SAMPLER_COUNT = ModelLocalBindings.COUNT - LOCAL_UBO_COUNT;
-const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - LOCAL_UBO_COUNT - LOCAL_SAMPLER_COUNT;
+export { HAS_NEURAL_VOLUME_SH_LAYOUT };
+const LOCAL_UBO_COUNT = ModelLocalBindings.SAMPLER_JOINTS + Number(HAS_RUNTIME_PROBE_LAYOUT)
+    + Number(HAS_POINT_SHADOW_LAYOUT) + Number(HAS_NEURAL_VOLUME_SH_LAYOUT);
+const LOCAL_SAMPLER_COUNT = ModelLocalBindings.UBO_NEURAL_SURFACE_SH - ModelLocalBindings.SAMPLER_JOINTS;
+const LOCAL_STORAGE_IMAGE_COUNT = ModelLocalBindings.COUNT - ModelLocalBindings.UBO_NEURAL_VOLUME_SH - 1;
 
 export enum SetIndex {
     GLOBAL,
@@ -167,6 +178,27 @@ export enum SetIndex {
     LOCAL,
     COUNT
 }
+// Keep each built-in binding and the shader layout that describes it in sync.
+// Alternate blocks sharing a binding register only their layout below.
+function registerBlock (target: IDescriptorSetLayoutInfo, block: { LAYOUT: UniformBlock; DESCRIPTOR: DescriptorSetLayoutBinding }): void {
+    target.layouts[block.LAYOUT.name] = block.LAYOUT;
+    target.bindings[block.DESCRIPTOR.binding] = block.DESCRIPTOR;
+}
+
+function registerSampler (
+    set: SetIndex.GLOBAL | SetIndex.LOCAL,
+    binding: number,
+    name: string,
+    stage: ShaderStageFlagBit,
+    dimension: ViewDimension = ViewDimension.UNKNOWN,
+): void {
+    const target = set === SetIndex.GLOBAL ? globalDescriptorSetLayout : localDescriptorSetLayout;
+    const type = dimension === ViewDimension.TEXCUBE ? Type.SAMPLER_CUBE : Type.SAMPLER2D;
+    target.layouts[name] = new UniformSamplerTexture(set, binding, name, type, 1);
+    const descriptor = new DescriptorSetLayoutBinding(binding, DescriptorType.SAMPLER_TEXTURE, 1, stage, MemoryAccessBit.READ_ONLY, dimension);
+    target.bindings[binding] = descriptor;
+}
+
 // parameters passed to GFX Device
 export const bindingMappingInfo = new BindingMappingInfo(
     [GLOBAL_UBO_COUNT, 0, LOCAL_UBO_COUNT, 0],         // Uniform Buffer Counts
@@ -178,6 +210,20 @@ export const bindingMappingInfo = new BindingMappingInfo(
     [0, 0, 0, 0],                                      // Subpass Input Counts
     [0, 2, 1, 3],                                      // Set Order Indices
 );
+
+/**
+ * @engineInternal
+ * Legacy GL subtracts this count from sampler IDs and adds it to the material UBO base.
+ * Only the contiguous prefix precedes the samplers. ProgramLib reserves trailing UBOs separately.
+ */
+export function getDeviceBindingMappingInfo (): BindingMappingInfo {
+    if (!NATIVE && !WEBGPU && (HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && !isEnableEffect()) {
+        const mapping = new BindingMappingInfo().copy(bindingMappingInfo);
+        mapping.maxBlockCounts[SetIndex.LOCAL] = ModelLocalBindings.SAMPLER_JOINTS;
+        return mapping;
+    }
+    return bindingMappingInfo;
+}
 
 export enum UBOGlobalEnum {
     TIME_OFFSET = 0,
@@ -218,8 +264,7 @@ export class UBOGlobal {
         new Uniform('cc_debug_view_mode', Type.FLOAT4, 1),
     ], 1);
 }
-globalDescriptorSetLayout.layouts[UBOGlobal.NAME] = UBOGlobal.LAYOUT;
-globalDescriptorSetLayout.bindings[UBOGlobal.BINDING] = UBOGlobal.DESCRIPTOR;
+registerBlock(globalDescriptorSetLayout, UBOGlobal);
 
 export enum UBOCameraEnum {
     MAT_VIEW_OFFSET = 0,
@@ -297,8 +342,7 @@ export class UBOCamera {
         new Uniform('cc_viewPort', Type.FLOAT4, 1),
     ], 1);
 }
-globalDescriptorSetLayout.layouts[UBOCamera.NAME] = UBOCamera.LAYOUT;
-globalDescriptorSetLayout.bindings[UBOCamera.BINDING] = UBOCamera.DESCRIPTOR;
+registerBlock(globalDescriptorSetLayout, UBOCamera);
 
 export enum UBOShadowEnum {
     MAT_LIGHT_VIEW_OFFSET = 0,
@@ -349,8 +393,7 @@ export class UBOShadow {
         new Uniform('cc_planarNDInfo', Type.FLOAT4, 1),
     ], 1);
 }
-globalDescriptorSetLayout.layouts[UBOShadow.NAME] = UBOShadow.LAYOUT;
-globalDescriptorSetLayout.bindings[UBOShadow.BINDING] = UBOShadow.DESCRIPTOR;
+registerBlock(globalDescriptorSetLayout, UBOShadow);
 
 export enum UBOCSMEnum {
     CSM_LEVEL_COUNT = 4,
@@ -397,8 +440,7 @@ export class UBOCSM {
         new Uniform('cc_csmSplitsInfo', Type.FLOAT4, 1),
     ], 1);
 }
-globalDescriptorSetLayout.layouts[UBOCSM.NAME] = UBOCSM.LAYOUT;
-globalDescriptorSetLayout.bindings[UBOCSM.BINDING] = UBOCSM.DESCRIPTOR;
+registerBlock(globalDescriptorSetLayout, UBOCSM);
 
 /* eslint-disable max-len */
 
@@ -408,24 +450,15 @@ globalDescriptorSetLayout.bindings[UBOCSM.BINDING] = UBOCSM.DESCRIPTOR;
  */
 const UNIFORM_SHADOWMAP_NAME = 'cc_shadowMap';
 export const UNIFORM_SHADOWMAP_BINDING = PipelineGlobalBindings.SAMPLER_SHADOWMAP;
-const UNIFORM_SHADOWMAP_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_SHADOWMAP_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT);
-const UNIFORM_SHADOWMAP_LAYOUT = new UniformSamplerTexture(SetIndex.GLOBAL, UNIFORM_SHADOWMAP_BINDING, UNIFORM_SHADOWMAP_NAME, Type.SAMPLER2D, 1);
-globalDescriptorSetLayout.layouts[UNIFORM_SHADOWMAP_NAME] = UNIFORM_SHADOWMAP_LAYOUT;
-globalDescriptorSetLayout.bindings[UNIFORM_SHADOWMAP_BINDING] = UNIFORM_SHADOWMAP_DESCRIPTOR;
+registerSampler(SetIndex.GLOBAL, UNIFORM_SHADOWMAP_BINDING, UNIFORM_SHADOWMAP_NAME, ShaderStageFlagBit.FRAGMENT);
 
 const UNIFORM_ENVIRONMENT_NAME = 'cc_environment';
 export const UNIFORM_ENVIRONMENT_BINDING = PipelineGlobalBindings.SAMPLER_ENVIRONMENT;
-const UNIFORM_ENVIRONMENT_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_ENVIRONMENT_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT);
-const UNIFORM_ENVIRONMENT_LAYOUT = new UniformSamplerTexture(SetIndex.GLOBAL, UNIFORM_ENVIRONMENT_BINDING, UNIFORM_ENVIRONMENT_NAME, Type.SAMPLER_CUBE, 1);
-globalDescriptorSetLayout.layouts[UNIFORM_ENVIRONMENT_NAME] = UNIFORM_ENVIRONMENT_LAYOUT;
-globalDescriptorSetLayout.bindings[UNIFORM_ENVIRONMENT_BINDING] = UNIFORM_ENVIRONMENT_DESCRIPTOR;
+registerSampler(SetIndex.GLOBAL, UNIFORM_ENVIRONMENT_BINDING, UNIFORM_ENVIRONMENT_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEXCUBE);
 
 const UNIFORM_DIFFUSEMAP_NAME = 'cc_diffuseMap';
 export const UNIFORM_DIFFUSEMAP_BINDING = PipelineGlobalBindings.SAMPLER_DIFFUSEMAP;
-const UNIFORM_DIFFUSEMAP_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_DIFFUSEMAP_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT);
-const UNIFORM_DIFFUSEMAP_LAYOUT = new UniformSamplerTexture(SetIndex.GLOBAL, UNIFORM_DIFFUSEMAP_BINDING, UNIFORM_DIFFUSEMAP_NAME, Type.SAMPLER_CUBE, 1);
-globalDescriptorSetLayout.layouts[UNIFORM_DIFFUSEMAP_NAME] = UNIFORM_DIFFUSEMAP_LAYOUT;
-globalDescriptorSetLayout.bindings[UNIFORM_DIFFUSEMAP_BINDING] = UNIFORM_DIFFUSEMAP_DESCRIPTOR;
+registerSampler(SetIndex.GLOBAL, UNIFORM_DIFFUSEMAP_BINDING, UNIFORM_DIFFUSEMAP_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEXCUBE);
 
 /**
  * @en The sampler for spot light shadow map
@@ -433,10 +466,7 @@ globalDescriptorSetLayout.bindings[UNIFORM_DIFFUSEMAP_BINDING] = UNIFORM_DIFFUSE
  */
 const UNIFORM_SPOT_SHADOW_MAP_TEXTURE_NAME = 'cc_spotShadowMap';
 export const UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING = PipelineGlobalBindings.SAMPLER_SPOT_SHADOW_MAP;
-const UNIFORM_SPOT_SHADOW_MAP_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, DescriptorType.SAMPLER_TEXTURE, 1, ShaderStageFlagBit.FRAGMENT);
-const UNIFORM_SPOT_SHADOW_MAP_TEXTURE_LAYOUT = new UniformSamplerTexture(SetIndex.GLOBAL, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_NAME, Type.SAMPLER2D, 1);
-globalDescriptorSetLayout.layouts[UNIFORM_SPOT_SHADOW_MAP_TEXTURE_NAME] = UNIFORM_SPOT_SHADOW_MAP_TEXTURE_LAYOUT;
-globalDescriptorSetLayout.bindings[UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING] = UNIFORM_SPOT_SHADOW_MAP_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.GLOBAL, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_BINDING, UNIFORM_SPOT_SHADOW_MAP_TEXTURE_NAME, ShaderStageFlagBit.FRAGMENT);
 
 export enum UBOLocalEnum {
     MAT_WORLD_OFFSET = 0,
@@ -489,8 +519,8 @@ export class UBOLocal {
         new Uniform('cc_reflectionProbeBlendData2', Type.FLOAT4, 1),
     ], 1);
 }
-localDescriptorSetLayout.layouts[UBOLocal.NAME] = UBOLocal.LAYOUT;
-localDescriptorSetLayout.bindings[UBOLocalEnum.BINDING] = UBOLocal.DESCRIPTOR;
+// Alternative uniform blocks share UBO_LOCAL, so its descriptor must allow every stage that can read CCLocal.
+registerBlock(localDescriptorSetLayout, UBOLocal);
 
 /**
  * @en The world bound uniform buffer object
@@ -518,7 +548,6 @@ export class UBOWorldBound {
     ], 1);
 }
 localDescriptorSetLayout.layouts[UBOWorldBound.NAME] = UBOWorldBound.LAYOUT;
-localDescriptorSetLayout.bindings[UBOWorldBound.BINDING] = UBOWorldBound.DESCRIPTOR;
 
 export const INST_MAT_WORLD = 'a_matWorld0';
 export const INST_SH = 'a_sh_linear_const_r';
@@ -544,7 +573,6 @@ export class UBOLocalBatched {
     ], 1);
 }
 localDescriptorSetLayout.layouts[UBOLocalBatched.NAME] = UBOLocalBatched.LAYOUT;
-localDescriptorSetLayout.bindings[UBOLocalBatched.BINDING] = UBOLocalBatched.DESCRIPTOR;
 
 export enum UBOForwardLightEnum {
     LIGHTS_PER_PASS = 1,
@@ -590,8 +618,7 @@ export class UBOForwardLight {
         new Uniform('cc_lightBoundingSizeVS', Type.FLOAT4, UBOForwardLightEnum.LIGHTS_PER_PASS),
     ], 1);
 }
-localDescriptorSetLayout.layouts[UBOForwardLight.NAME] = UBOForwardLight.LAYOUT;
-localDescriptorSetLayout.bindings[UBOForwardLight.BINDING] = UBOForwardLight.DESCRIPTOR;
+registerBlock(localDescriptorSetLayout, UBOForwardLight);
 
 export class UBODeferredLight {
     public static readonly LIGHTS_PER_PASS = 10;
@@ -622,8 +649,7 @@ export class UBOSkinningTexture {
         new Uniform('cc_jointTextureInfo', Type.FLOAT4, 1),
     ], 1);
 }
-localDescriptorSetLayout.layouts[UBOSkinningTexture.NAME] = UBOSkinningTexture.LAYOUT;
-localDescriptorSetLayout.bindings[UBOSkinningTexture.BINDING] = UBOSkinningTexture.DESCRIPTOR;
+registerBlock(localDescriptorSetLayout, UBOSkinningTexture);
 
 export class UBOSkinningAnimation {
     public static readonly JOINTS_ANIM_INFO_OFFSET = 0;
@@ -644,8 +670,7 @@ export class UBOSkinningAnimation {
         new Uniform('cc_jointAnimInfo', Type.FLOAT4, 1),
     ], 1);
 }
-localDescriptorSetLayout.layouts[UBOSkinningAnimation.NAME] = UBOSkinningAnimation.LAYOUT;
-localDescriptorSetLayout.bindings[UBOSkinningAnimation.BINDING] = UBOSkinningAnimation.DESCRIPTOR;
+registerBlock(localDescriptorSetLayout, UBOSkinningAnimation);
 
 export const INST_JOINT_ANIM_INFO = 'a_jointAnimInfo';
 export class UBOSkinning {
@@ -687,8 +712,7 @@ export class UBOSkinning {
 */
 export function localDescriptorSetLayout_ResizeMaxJoints (maxCount: number): void {
     UBOSkinning.initLayout(maxCount);
-    localDescriptorSetLayout.layouts[UBOSkinning.NAME] = UBOSkinning.LAYOUT;
-    localDescriptorSetLayout.bindings[UBOSkinning.BINDING] = UBOSkinning.DESCRIPTOR;
+    registerBlock(localDescriptorSetLayout, UBOSkinning);
 }
 
 export enum UBOMorphEnum {
@@ -729,8 +753,7 @@ export class UBOMorph {
         new Uniform('cc_displacementTextureInfo', Type.FLOAT4, 1),
     ], 1);
 }
-localDescriptorSetLayout.layouts[UBOMorph.NAME] = UBOMorph.LAYOUT;
-localDescriptorSetLayout.bindings[UBOMorph.BINDING] = UBOMorph.DESCRIPTOR;
+registerBlock(localDescriptorSetLayout, UBOMorph);
 
 // UI local uniform UBO
 export class UBOUILocal { // pre one vec4
@@ -749,8 +772,7 @@ export class UBOUILocal { // pre one vec4
         new Uniform('cc_local_data', Type.FLOAT4, 1),
     ], 1);
 }
-localDescriptorSetLayout.layouts[UBOUILocal.NAME] = UBOUILocal.LAYOUT;
-localDescriptorSetLayout.bindings[UBOUILocal.BINDING] = UBOUILocal.DESCRIPTOR;
+registerBlock(localDescriptorSetLayout, UBOUILocal);
 
 export enum UBOSHEnum {
     SH_LINEAR_CONST_R_OFFSET = 0,
@@ -800,8 +822,105 @@ export class UBOSH {
         new Uniform('cc_sh_quadratic_a', Type.FLOAT4, 1),
     ], 1);
 }
-localDescriptorSetLayout.layouts[UBOSH.NAME] = UBOSH.LAYOUT;
-localDescriptorSetLayout.bindings[UBOSHEnum.BINDING] = UBOSH.DESCRIPTOR;
+registerBlock(localDescriptorSetLayout, UBOSH);
+
+// The pipeline namespace is always exported, even for empty 2D projects.
+// Gate the classes themselves so their static offsets are also removed.
+/** Optional diffuse and specular SH samples on a static plane or box. */
+export const UBONeuralSurfaceSH = USE_RUNTIME_PROBES || JSB ? class UBONeuralSurfaceSH {
+    public static readonly GRID_SIZE = PROBE_SURFACE_GRID_SIZE;
+    public static readonly GRID_POINTS = UBONeuralSurfaceSH.GRID_SIZE ** 2;
+    public static readonly COEFFICIENT_VECTORS = UBOSHEnum.COUNT / 4;
+    public static readonly GRID_VECTORS = UBONeuralSurfaceSH.GRID_POINTS * UBONeuralSurfaceSH.COEFFICIENT_VECTORS;
+    /** The shared variant reuses the start of the receiver SH array for per-site mask slots. */
+    public static readonly SHARED_MASK_SLOTS_OFFSET = 8;
+    public static readonly MAX_BLOCKERS = 32;
+    public static readonly BLOCKER_COUNT_OFFSET = 8 + UBONeuralSurfaceSH.GRID_VECTORS * 4;
+    public static readonly BLOCKERS_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 4;
+    public static readonly MASK_ROWS = 32;
+    public static readonly MAX_PROBES = 48;
+    public static readonly MASK_PROBE_COUNT_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 1;
+    public static readonly MASK_RESOLUTION_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 3;
+    public static readonly PLANAR_DIFFUSE_OFFSET = UBONeuralSurfaceSH.BLOCKERS_OFFSET + UBONeuralSurfaceSH.MAX_BLOCKERS * 4;
+    public static readonly PROBE_INDICES_OFFSET = UBONeuralSurfaceSH.PLANAR_DIFFUSE_OFFSET + UBONeuralSurfaceSH.GRID_POINTS * 4;
+    public static readonly PROBE_WEIGHTS_OFFSET = UBONeuralSurfaceSH.PROBE_INDICES_OFFSET + UBONeuralSurfaceSH.GRID_POINTS * 4;
+    public static readonly PROBE_SH_OFFSET = UBONeuralSurfaceSH.PROBE_WEIGHTS_OFFSET + UBONeuralSurfaceSH.GRID_POINTS * 4;
+    public static readonly PROBE_MASK_OFFSET = UBONeuralSurfaceSH.PROBE_SH_OFFSET + UBONeuralSurfaceSH.MAX_PROBES * UBOSHEnum.COUNT;
+    public static readonly BOX_MODE_OFFSET = UBONeuralSurfaceSH.BLOCKER_COUNT_OFFSET + 2;
+    public static readonly BOX_PROJECTION_OFFSET = UBONeuralSurfaceSH.PROBE_MASK_OFFSET
+        + UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.MASK_ROWS;
+    public static readonly COUNT = UBONeuralSurfaceSH.BOX_PROJECTION_OFFSET + 4;
+    public static readonly SIZE = UBONeuralSurfaceSH.COUNT * 4;
+    public static readonly NAME = NEURAL_SURFACE_SH_NAME;
+    public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_SURFACE_SH;
+    public static readonly DESCRIPTOR = HAS_RUNTIME_PROBE_LAYOUT ? new DescriptorSetLayoutBinding(
+        UBONeuralSurfaceSH.BINDING,
+        DescriptorType.UNIFORM_BUFFER,
+        1,
+        ShaderStageFlagBit.FRAGMENT,
+        MemoryAccessBit.READ_ONLY,
+        ViewDimension.BUFFER,
+    ) : null!;
+    public static readonly LAYOUT = HAS_RUNTIME_PROBE_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralSurfaceSH.BINDING, UBONeuralSurfaceSH.NAME, [
+        new Uniform('cc_neural_surface_u', Type.FLOAT4, 1),
+        new Uniform('cc_neural_surface_v', Type.FLOAT4, 1),
+        new Uniform('cc_neural_surface_sh', Type.FLOAT4, UBONeuralSurfaceSH.GRID_VECTORS),
+        new Uniform('cc_neural_surface_info', Type.FLOAT4, 1),
+        new Uniform('cc_neural_surface_blockers', Type.FLOAT4, UBONeuralSurfaceSH.MAX_BLOCKERS),
+        new Uniform('cc_neural_surface_diffuse', Type.FLOAT4, UBONeuralSurfaceSH.GRID_POINTS),
+        new Uniform('cc_neural_surface_probe_indices', Type.FLOAT4, UBONeuralSurfaceSH.GRID_POINTS),
+        new Uniform('cc_neural_surface_probe_weights', Type.FLOAT4, UBONeuralSurfaceSH.GRID_POINTS),
+        new Uniform('cc_neural_surface_probe_sh', Type.FLOAT4, UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.COEFFICIENT_VECTORS),
+        new Uniform('cc_neural_surface_probe_masks', Type.UINT4, UBONeuralSurfaceSH.MAX_PROBES * UBONeuralSurfaceSH.MASK_ROWS / 4),
+        new Uniform('cc_neural_surface_box_w', Type.FLOAT4, 1),
+    ], 1) : null!;
+} : null!;
+
+/** A point light's static-geometry depth field, with two radial depths per word. */
+export const UBONeuralPointShadow = HAS_POINT_SHADOW_LAYOUT ? class UBONeuralPointShadow {
+    public static readonly RESOLUTION = 64;
+    public static readonly DEPTH_VECTORS = UBONeuralPointShadow.RESOLUTION ** 2 / 8;
+    public static readonly DEPTH_OFFSET = 4;
+    public static readonly OWNER_OFFSET = UBONeuralPointShadow.DEPTH_OFFSET + UBONeuralPointShadow.DEPTH_VECTORS * 4;
+    public static readonly COUNT = UBONeuralPointShadow.OWNER_OFFSET + 4;
+    public static readonly SIZE = UBONeuralPointShadow.COUNT * 4;
+    public static readonly NAME = NEURAL_POINT_SHADOW_NAME;
+    public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_POINT_SHADOW;
+    public static readonly DESCRIPTOR = HAS_POINT_SHADOW_LAYOUT ? new DescriptorSetLayoutBinding(
+        UBONeuralPointShadow.BINDING,
+        DescriptorType.UNIFORM_BUFFER,
+        1,
+        ShaderStageFlagBit.FRAGMENT,
+        MemoryAccessBit.READ_ONLY,
+        ViewDimension.BUFFER,
+    ) : null!;
+    public static readonly LAYOUT = HAS_POINT_SHADOW_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralPointShadow.BINDING, UBONeuralPointShadow.NAME, [
+        new Uniform('cc_neural_point_shadow_position_range', Type.FLOAT4, 1),
+        new Uniform('cc_neural_point_shadow_depth', Type.UINT4, UBONeuralPointShadow.DEPTH_VECTORS),
+        new Uniform('cc_neural_point_shadow_owner', Type.FLOAT4, 1),
+    ], 1) : null!;
+} : null!;
+
+/** A single table of packed SH coefficients shared by the receivers of one runtime field. */
+export const UBONeuralVolumeSH = USE_RUNTIME_PROBES || JSB ? class UBONeuralVolumeSH {
+    public static readonly MAX_PROBES = 128;
+    public static readonly VECTORS = UBONeuralVolumeSH.MAX_PROBES * UBONeuralSurfaceSH.COEFFICIENT_VECTORS;
+    public static readonly COUNT = UBONeuralVolumeSH.MAX_PROBES * UBOSHEnum.COUNT;
+    public static readonly SIZE = UBONeuralVolumeSH.COUNT * Float32Array.BYTES_PER_ELEMENT;
+    public static readonly NAME = NEURAL_VOLUME_SH_NAME;
+    public static readonly BINDING = ModelLocalBindings.UBO_NEURAL_VOLUME_SH;
+    public static readonly DESCRIPTOR = HAS_RUNTIME_PROBE_LAYOUT ? new DescriptorSetLayoutBinding(
+        UBONeuralVolumeSH.BINDING,
+        DescriptorType.UNIFORM_BUFFER,
+        1,
+        ShaderStageFlagBit.FRAGMENT,
+        MemoryAccessBit.READ_ONLY,
+        ViewDimension.BUFFER,
+    ) : null!;
+    public static readonly LAYOUT = HAS_RUNTIME_PROBE_LAYOUT ? new UniformBlock(SetIndex.LOCAL, UBONeuralVolumeSH.BINDING, UBONeuralVolumeSH.NAME, [
+        new Uniform('cc_neural_volume_probe_sh', Type.FLOAT4, UBONeuralVolumeSH.VECTORS),
+    ], 1) : null!;
+} : null!;
 
 /**
  * @en The sampler for joint texture
@@ -809,17 +928,7 @@ localDescriptorSetLayout.bindings[UBOSHEnum.BINDING] = UBOSH.DESCRIPTOR;
  */
 const UNIFORM_JOINT_TEXTURE_NAME = 'cc_jointTexture';
 export const UNIFORM_JOINT_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_JOINTS;
-const UNIFORM_JOINT_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_JOINT_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.VERTEX,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_JOINT_TEXTURE_LAYOUT = new UniformSamplerTexture(SetIndex.LOCAL, UNIFORM_JOINT_TEXTURE_BINDING, UNIFORM_JOINT_TEXTURE_NAME, Type.SAMPLER2D, 1);
-localDescriptorSetLayout.layouts[UNIFORM_JOINT_TEXTURE_NAME] = UNIFORM_JOINT_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_JOINT_TEXTURE_BINDING] = UNIFORM_JOINT_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_JOINT_TEXTURE_BINDING, UNIFORM_JOINT_TEXTURE_NAME, ShaderStageFlagBit.VERTEX, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for real-time joint texture
@@ -827,17 +936,7 @@ localDescriptorSetLayout.bindings[UNIFORM_JOINT_TEXTURE_BINDING] = UNIFORM_JOINT
  */
 const UNIFORM_REALTIME_JOINT_TEXTURE_NAME = 'cc_realtimeJoint';
 export const UNIFORM_REALTIME_JOINT_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_JOINTS;
-const UNIFORM_REALTIME_JOINT_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_REALTIME_JOINT_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.VERTEX,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_REALTIME_JOINT_TEXTURE_LAYOUT = new UniformSamplerTexture(SetIndex.LOCAL, UNIFORM_REALTIME_JOINT_TEXTURE_BINDING, UNIFORM_REALTIME_JOINT_TEXTURE_NAME, Type.SAMPLER2D, 1);
-localDescriptorSetLayout.layouts[UNIFORM_REALTIME_JOINT_TEXTURE_NAME] = UNIFORM_REALTIME_JOINT_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_REALTIME_JOINT_TEXTURE_BINDING] = UNIFORM_REALTIME_JOINT_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_REALTIME_JOINT_TEXTURE_BINDING, UNIFORM_REALTIME_JOINT_TEXTURE_NAME, ShaderStageFlagBit.VERTEX, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for morph texture of position
@@ -845,17 +944,7 @@ localDescriptorSetLayout.bindings[UNIFORM_REALTIME_JOINT_TEXTURE_BINDING] = UNIF
  */
 const UNIFORM_POSITION_MORPH_TEXTURE_NAME = 'cc_PositionDisplacements';
 export const UNIFORM_POSITION_MORPH_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_MORPH_POSITION;
-const UNIFORM_POSITION_MORPH_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_POSITION_MORPH_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.VERTEX,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_POSITION_MORPH_TEXTURE_LAYOUT = new UniformSamplerTexture(SetIndex.LOCAL, UNIFORM_POSITION_MORPH_TEXTURE_BINDING, UNIFORM_POSITION_MORPH_TEXTURE_NAME, Type.SAMPLER2D, 1);
-localDescriptorSetLayout.layouts[UNIFORM_POSITION_MORPH_TEXTURE_NAME] = UNIFORM_POSITION_MORPH_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_POSITION_MORPH_TEXTURE_BINDING] = UNIFORM_POSITION_MORPH_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_POSITION_MORPH_TEXTURE_BINDING, UNIFORM_POSITION_MORPH_TEXTURE_NAME, ShaderStageFlagBit.VERTEX, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for morph texture of normal
@@ -863,23 +952,7 @@ localDescriptorSetLayout.bindings[UNIFORM_POSITION_MORPH_TEXTURE_BINDING] = UNIF
  */
 const UNIFORM_NORMAL_MORPH_TEXTURE_NAME = 'cc_NormalDisplacements';
 export const UNIFORM_NORMAL_MORPH_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_MORPH_NORMAL;
-const UNIFORM_NORMAL_MORPH_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_NORMAL_MORPH_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.VERTEX,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_NORMAL_MORPH_TEXTURE_LAYOUT = new UniformSamplerTexture(
-    SetIndex.LOCAL,
-    UNIFORM_NORMAL_MORPH_TEXTURE_BINDING,
-    UNIFORM_NORMAL_MORPH_TEXTURE_NAME,
-    Type.SAMPLER2D,
-    1,
-);
-localDescriptorSetLayout.layouts[UNIFORM_NORMAL_MORPH_TEXTURE_NAME] = UNIFORM_NORMAL_MORPH_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_NORMAL_MORPH_TEXTURE_BINDING] = UNIFORM_NORMAL_MORPH_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_NORMAL_MORPH_TEXTURE_BINDING, UNIFORM_NORMAL_MORPH_TEXTURE_NAME, ShaderStageFlagBit.VERTEX, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for morph texture of tangent
@@ -887,23 +960,7 @@ localDescriptorSetLayout.bindings[UNIFORM_NORMAL_MORPH_TEXTURE_BINDING] = UNIFOR
  */
 const UNIFORM_TANGENT_MORPH_TEXTURE_NAME = 'cc_TangentDisplacements';
 export const UNIFORM_TANGENT_MORPH_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_MORPH_TANGENT;
-const UNIFORM_TANGENT_MORPH_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_TANGENT_MORPH_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.VERTEX,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_TANGENT_MORPH_TEXTURE_LAYOUT = new UniformSamplerTexture(
-    SetIndex.LOCAL,
-    UNIFORM_TANGENT_MORPH_TEXTURE_BINDING,
-    UNIFORM_TANGENT_MORPH_TEXTURE_NAME,
-    Type.SAMPLER2D,
-    1,
-);
-localDescriptorSetLayout.layouts[UNIFORM_TANGENT_MORPH_TEXTURE_NAME] = UNIFORM_TANGENT_MORPH_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_TANGENT_MORPH_TEXTURE_BINDING] = UNIFORM_TANGENT_MORPH_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_TANGENT_MORPH_TEXTURE_BINDING, UNIFORM_TANGENT_MORPH_TEXTURE_NAME, ShaderStageFlagBit.VERTEX, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for light map texture
@@ -911,23 +968,7 @@ localDescriptorSetLayout.bindings[UNIFORM_TANGENT_MORPH_TEXTURE_BINDING] = UNIFO
  */
 const UNIFORM_LIGHTMAP_TEXTURE_NAME = 'cc_lightingMap';
 export const UNIFORM_LIGHTMAP_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_LIGHTMAP;
-const UNIFORM_LIGHTMAP_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_LIGHTMAP_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.FRAGMENT,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_LIGHTMAP_TEXTURE_LAYOUT = new UniformSamplerTexture(
-    SetIndex.LOCAL,
-    UNIFORM_LIGHTMAP_TEXTURE_BINDING,
-    UNIFORM_LIGHTMAP_TEXTURE_NAME,
-    Type.SAMPLER2D,
-    1,
-);
-localDescriptorSetLayout.layouts[UNIFORM_LIGHTMAP_TEXTURE_NAME] = UNIFORM_LIGHTMAP_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_LIGHTMAP_TEXTURE_BINDING] = UNIFORM_LIGHTMAP_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_LIGHTMAP_TEXTURE_BINDING, UNIFORM_LIGHTMAP_TEXTURE_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for UI sprites.
@@ -935,17 +976,7 @@ localDescriptorSetLayout.bindings[UNIFORM_LIGHTMAP_TEXTURE_BINDING] = UNIFORM_LI
  */
 const UNIFORM_SPRITE_TEXTURE_NAME = 'cc_spriteTexture';
 export const UNIFORM_SPRITE_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_SPRITE;
-const UNIFORM_SPRITE_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_SPRITE_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.FRAGMENT,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_SPRITE_TEXTURE_LAYOUT = new UniformSamplerTexture(SetIndex.LOCAL, UNIFORM_SPRITE_TEXTURE_BINDING, UNIFORM_SPRITE_TEXTURE_NAME, Type.SAMPLER2D, 1);
-localDescriptorSetLayout.layouts[UNIFORM_SPRITE_TEXTURE_NAME] = UNIFORM_SPRITE_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_SPRITE_TEXTURE_BINDING] = UNIFORM_SPRITE_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_SPRITE_TEXTURE_BINDING, UNIFORM_SPRITE_TEXTURE_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for reflection probe cubemap
@@ -953,23 +984,7 @@ localDescriptorSetLayout.bindings[UNIFORM_SPRITE_TEXTURE_BINDING] = UNIFORM_SPRI
  */
 const UNIFORM_REFLECTION_PROBE_CUBEMAP_NAME = 'cc_reflectionProbeCubemap';
 export const UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING = ModelLocalBindings.SAMPLER_REFLECTION_PROBE_CUBE;
-const UNIFORM_REFLECTION_PROBE_CUBEMAP_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.FRAGMENT,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEXCUBE,
-);
-const UNIFORM_REFLECTION_PROBE_CUBEMAP_LAYOUT = new UniformSamplerTexture(
-    SetIndex.LOCAL,
-    UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING,
-    UNIFORM_REFLECTION_PROBE_CUBEMAP_NAME,
-    Type.SAMPLER_CUBE,
-    1,
-);
-localDescriptorSetLayout.layouts[UNIFORM_REFLECTION_PROBE_CUBEMAP_NAME] = UNIFORM_REFLECTION_PROBE_CUBEMAP_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING] = UNIFORM_REFLECTION_PROBE_CUBEMAP_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING, UNIFORM_REFLECTION_PROBE_CUBEMAP_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEXCUBE);
 
 /**
  * @en The sampler for reflection probe planar reflection
@@ -977,23 +992,7 @@ localDescriptorSetLayout.bindings[UNIFORM_REFLECTION_PROBE_CUBEMAP_BINDING] = UN
  */
 const UNIFORM_REFLECTION_PROBE_TEXTURE_NAME = 'cc_reflectionProbePlanarMap';
 export const UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING = ModelLocalBindings.SAMPLER_REFLECTION_PROBE_PLANAR;
-const UNIFORM_REFLECTION_PROBE_TEXTURE_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.FRAGMENT,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_REFLECTION_PROBE_TEXTURE_LAYOUT = new UniformSamplerTexture(
-    SetIndex.LOCAL,
-    UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING,
-    UNIFORM_REFLECTION_PROBE_TEXTURE_NAME,
-    Type.SAMPLER2D,
-    1,
-);
-localDescriptorSetLayout.layouts[UNIFORM_REFLECTION_PROBE_TEXTURE_NAME] = UNIFORM_REFLECTION_PROBE_TEXTURE_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING] = UNIFORM_REFLECTION_PROBE_TEXTURE_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING, UNIFORM_REFLECTION_PROBE_TEXTURE_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEX2D);
 
 /**
  * @en The sampler for reflection probe data map
@@ -1001,23 +1000,17 @@ localDescriptorSetLayout.bindings[UNIFORM_REFLECTION_PROBE_TEXTURE_BINDING] = UN
  */
 const UNIFORM_REFLECTION_PROBE_DATA_MAP_NAME = 'cc_reflectionProbeDataMap';
 export const UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING = ModelLocalBindings.SAMPLER_REFLECTION_PROBE_DATA_MAP;
-const UNIFORM_REFLECTION_PROBE_DATA_MAP_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.FRAGMENT,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEX2D,
-);
-const UNIFORM_REFLECTION_PROBE_DATA_MAP_LAYOUT = new UniformSamplerTexture(
-    SetIndex.LOCAL,
-    UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING,
-    UNIFORM_REFLECTION_PROBE_DATA_MAP_NAME,
-    Type.SAMPLER2D,
-    1,
-);
-localDescriptorSetLayout.layouts[UNIFORM_REFLECTION_PROBE_DATA_MAP_NAME] = UNIFORM_REFLECTION_PROBE_DATA_MAP_LAYOUT;
-localDescriptorSetLayout.bindings[UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING] = UNIFORM_REFLECTION_PROBE_DATA_MAP_DESCRIPTOR;
+registerSampler(SetIndex.LOCAL, UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING, UNIFORM_REFLECTION_PROBE_DATA_MAP_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEX2D);
+
+// Optional shader bindings have fixed IDs (16, 17, 18). The descriptor list itself
+// must stay dense when a project selects shadows or shared probes independently.
+function appendLocalBlock (block: { LAYOUT: UniformBlock; DESCRIPTOR: DescriptorSetLayoutBinding }): void {
+    localDescriptorSetLayout.layouts[block.LAYOUT.name] = block.LAYOUT;
+    localDescriptorSetLayout.bindings.push(block.DESCRIPTOR);
+}
+if (HAS_RUNTIME_PROBE_LAYOUT) appendLocalBlock(UBONeuralSurfaceSH);
+if (HAS_POINT_SHADOW_LAYOUT) appendLocalBlock(UBONeuralPointShadow);
+if (HAS_NEURAL_VOLUME_SH_LAYOUT) appendLocalBlock(UBONeuralVolumeSH);
 
 /**
  * @en The sampler for reflection probe cubemap for blend.
@@ -1025,28 +1018,12 @@ localDescriptorSetLayout.bindings[UNIFORM_REFLECTION_PROBE_DATA_MAP_BINDING] = U
  */
 const UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_NAME = 'cc_reflectionProbeBlendCubemap';
 export const UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING = ModelLocalBindings.SAMPLER_REFLECTION_PROBE_DATA_MAP + 1; // SAMPLER_REFLECTION_PROBE_BLEND_CUBE
-const UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_DESCRIPTOR = new DescriptorSetLayoutBinding(
-    UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING,
-    DescriptorType.SAMPLER_TEXTURE,
-    1,
-    ShaderStageFlagBit.FRAGMENT,
-    MemoryAccessBit.READ_ONLY,
-    ViewDimension.TEXCUBE,
-);
-const UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_LAYOUT = new UniformSamplerTexture(
-    SetIndex.LOCAL,
-    UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING,
-    UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_NAME,
-    Type.SAMPLER_CUBE,
-    1,
-);
 /**
  * @engineInternal
  */
 export const ENABLE_PROBE_BLEND = false;
 if (ENABLE_PROBE_BLEND) {
-    localDescriptorSetLayout.layouts[UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_NAME] = UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_LAYOUT;
-    localDescriptorSetLayout.bindings[UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING] = UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_DESCRIPTOR;
+    registerSampler(SetIndex.LOCAL, UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_BINDING, UNIFORM_REFLECTION_PROBE_BLEND_CUBEMAP_NAME, ShaderStageFlagBit.FRAGMENT, ViewDimension.TEXCUBE);
 }
 
 export const CAMERA_DEFAULT_MASK = Layers.makeMaskExclude([Layers.BitMask.UI_2D, Layers.BitMask.GIZMOS, Layers.BitMask.EDITOR,

@@ -6,7 +6,7 @@
  * `'web'` backend of the script-mode fallback chain, protocol boundary checks and worker errors.
  */
 import { WorkerPool } from '../../cocos/misc/worker-pool';
-import { createWorker, getWorkerConcurrencyLimit } from '../../cocos/misc/worker';
+import { createWebWorkerFromSource, createWorker, getWorkerConcurrencyLimit } from '../../cocos/misc/worker';
 
 type ReplyMode = 'ok' | 'malformed' | 'error' | 'silent';
 
@@ -147,4 +147,29 @@ describe('createWorker(path) on the Web backend', () => {
     test('rejects an empty path', () => {
         expect(() => createWorker('')).toThrow(TypeError);
     });
+});
+
+test('bundled Web scripts use the PAL and revoke the URL even if startup fails', () => {
+    const create = URL.createObjectURL;
+    const revoke = URL.revokeObjectURL;
+    const worker = globalThis.Worker;
+    try {
+        URL.createObjectURL = jest.fn(() => 'blob:test');
+        URL.revokeObjectURL = jest.fn();
+        const session = createWebWorkerFromSource('self.onmessage = () => {};');
+        const received = jest.fn();
+        session.onMessage(received);
+        expect(FakeWebWorker.instances[0].url).toBe('blob:test');
+        FakeWebWorker.instances[0].onmessage!({ data: 42 });
+        expect(received).toHaveBeenCalledWith(42);
+        session.terminate();
+        expect(FakeWebWorker.instances[0].terminated).toBe(true);
+        globalThis.Worker = jest.fn(() => { throw new Error('test failure'); }) as any;
+        expect(() => createWebWorkerFromSource('')).toThrow('test failure');
+        expect(URL.revokeObjectURL).toHaveBeenCalledTimes(2);
+    } finally {
+        globalThis.Worker = worker;
+        URL.createObjectURL = create;
+        URL.revokeObjectURL = revoke;
+    }
 });

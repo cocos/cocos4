@@ -23,6 +23,8 @@ export * from './exports/physics-framework';
 export * from './exports/primitive';
 export * from './exports/profiler';
 export * from './exports/rich-text';
+export * from './exports/geometry-probes';
+export * from './exports/neural-probes';
 export * from './exports/skeletal-animation';
 export * from './exports/sorting';
 export * from './exports/sorting-2d';

@@ -22,7 +22,10 @@
         "gfx-webgpu": {
             "modules": [
                 "gfx-webgpu"
-            ]
+            ],
+            "overrideConstants": {
+                "HAS_WEBGPU_PROBE_INFERENCE": true
+            }
         },
         "3d": {
             "modules": ["3d"],
@@ -213,6 +216,48 @@
         },
         "light-probe": { 
             "modules": [ "light-probe" ] 
+        },
+        "point-light-shadow": {
+            "modules": ["point-light-shadow"],
+            "dependentModules": ["3d"],
+            "overrideConstants": {
+                "USE_POINT_LIGHT_SHADOW": true
+            }
+        },
+        "geometry-probes": {
+            "modules": ["light-probe", "geometry-probes"],
+            "dependentModules": ["light-probe"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
+            "overrideConstants": {
+                "USE_RUNTIME_PROBES": true,
+                "HAS_GEOMETRY_PROBES": true
+            }
+        },
+        "neural-probes": {
+            "modules": ["light-probe", "neural-probes"],
+            "dependentModules": ["light-probe"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
+            "overrideConstants": {
+                "USE_RUNTIME_PROBES": true
+            }
+        },
+        "neural-probe-inference-only": {
+            "modules": ["light-probe", "neural-probes"],
+            "dependentModules": ["neural-probes"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
+            "overrideConstants": {
+                "USE_RUNTIME_PROBES": true,
+                "STRIP_PROBE_SOLVER": true
+            }
+        },
+        "neural-probe-training": {
+            "modules": ["light-probe", "neural-probes"],
+            "dependentModules": ["neural-probes"],
+            "intrinsicFlags": { "NEEDS_RUNTIME_PROBE_TYPES": true },
+            "overrideConstants": {
+                "USE_RUNTIME_PROBES": true,
+                "ENABLE_PROBE_TRAINER": true
+            }
         },
         "terrain": {
             "modules": ["terrain"],
@@ -539,6 +584,53 @@
             "isVirtualModule": false,
             "overrides": {
                 "cocos/physics/physx/physx.asmjs.ts": "cocos/physics/physx/physx.null.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && context.buildTimeConstants.JSB",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/gi/light-probe/neural/worker-source.ts": "cocos/gi/light-probe/neural/worker-source.jsb.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && context.buildTimeConstants.JSB && context.buildTimeConstants.OPEN_HARMONY && !context.buildTimeConstants.USE_RUNTIME_PROBES && !context.buildTimeConstants.NEEDS_RUNTIME_PROBE_TYPES",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/gi/light-probe/receivers/probe-receivers.ts": "cocos/gi/light-probe/receivers/probe-receivers-empty.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && context.buildTimeConstants.JSB && context.buildTimeConstants.OPEN_HARMONY",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/render-scene/scene/runtime-probe-receiver.ts": "cocos/render-scene/scene/model-receivers.jsb.ts",
+                "cocos/rendering/shadow/point/receiver.ts": "cocos/render-scene/scene/model-receivers.jsb.ts",
+                "cocos/rendering/shadow/point/point-shadow-field.ts": "cocos/rendering/shadow/point/point-shadow-field.jsb.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.PROBE_INFERENCE_ONLY && !context.buildTimeConstants.OPEN_HARMONY",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/gi/light-probe/solvers/geometry-guide-client.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
+                "cocos/gi/light-probe/receivers/local-receivers.ts": "cocos/gi/light-probe/solvers/inference-only.ts",
+                "cocos/gi/light-probe/runtime/probe-bounce-stage.ts": "cocos/gi/light-probe/solvers/inference-only.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && !context.buildTimeConstants.OPEN_HARMONY && (!context.buildTimeConstants.USE_POINT_LIGHT_SHADOW || context.buildTimeConstants.NATIVE)",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/rendering/shadow/point/point-shadow-field.ts": "cocos/rendering/shadow/point/disabled.ts"
+            }
+        },
+        {
+            "test": "context.buildTimeConstants.BUILD && !context.buildTimeConstants.NATIVE && !context.buildTimeConstants.USE_RUNTIME_PROBES",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/gi/light-probe/receivers/probe-receivers.ts": "cocos/gi/light-probe/receivers/probe-receivers-empty.ts",
+                "cocos/render-scene/scene/runtime-probe-receiver.ts": "cocos/render-scene/scene/runtime-probe-receiver-empty.ts"
             }
         },
         {
@@ -946,6 +1038,48 @@
             "comment": "An internal constant to indicate whether we're using xr module.",
             "type": "boolean",
             "value": false,
+            "internal": true
+        },
+        "ENABLE_PROBE_TRAINER": {
+            "comment": "Include the neural probe trainer in the editor, previews and builds that opt into runtime training.",
+            "type": "boolean",
+            "value": "!$BUILD",
+            "internal": true
+        },
+        "HAS_WEBGPU_PROBE_INFERENCE": {
+            "comment": "Include the neural probe compute kernel when a WebGPU backend is available.",
+            "type": "boolean",
+            "value": "!$BUILD || $WEBGPU",
+            "internal": true
+        },
+        "HAS_GEOMETRY_PROBES": {
+            "comment": "The geometry probe component requires the full geometry solver.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
+        "STRIP_PROBE_SOLVER": {
+            "comment": "Opt in to a model-only build with receiver occlusion.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
+        "PROBE_INFERENCE_ONLY": {
+            "comment": "Only strip the legacy geometry solver when no selected feature needs it.",
+            "type": "boolean",
+            "value": "$BUILD && $STRIP_PROBE_SOLVER && !$HAS_GEOMETRY_PROBES && !$ENABLE_PROBE_TRAINER",
+            "internal": true
+        },
+        "USE_POINT_LIGHT_SHADOW": {
+            "comment": "Include direct point light shadows independently of runtime light probes.",
+            "type": "boolean",
+            "value": "!$BUILD",
+            "internal": true
+        },
+        "USE_RUNTIME_PROBES": {
+            "comment": "Include runtime light probes in the editor, in previews and in builds that enable geometry-probes or neural-probes.",
+            "type": "boolean",
+            "value": "!$BUILD",
             "internal": true
         },
         "USE_PARTICLE_BATCH": {

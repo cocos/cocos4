@@ -40,6 +40,7 @@ import {
     getOffsetFromHandle, getTypeFromHandle, type2reader, type2writer, getCountFromHandle, type2validator,
 } from './pass-utils';
 import { RenderPassStage, RenderPriority, SetIndex } from '../../rendering/define';
+import { HAS_RUNTIME_PROBE_LAYOUT, HAS_POINT_SHADOW_LAYOUT } from '../../gi/light-probe/receivers/settings';
 import { InstancedBuffer } from '../../rendering/instanced-buffer';
 import { ProgramLibrary } from '../../rendering/custom/private';
 
@@ -193,6 +194,8 @@ export class Pass {
     protected _rootBuffer: Buffer | null = null;
     protected _buffers: Buffer[] = [];
     protected _descriptorSet: DescriptorSet = null!;
+    // Keep Effect handles and block arrays logical. Only translate at the descriptor boundary.
+    protected declare _materialBindings?: number[];
     protected _pipelineLayout: PipelineLayout = null!;
     // internal data
     protected _passIndex = 0;
@@ -340,6 +343,7 @@ export class Pass {
      * @param value Target texture
      */
     public bindTexture (binding: number, value: Texture, index?: number): void {
+        if ((HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && this._materialBindings) binding = this._materialBindings[binding];
         this._descriptorSet.bindTexture(binding, value, index || 0);
     }
 
@@ -350,6 +354,7 @@ export class Pass {
      * @param value Target sampler
      */
     public bindSampler (binding: number, value: Sampler, index?: number): void {
+        if ((HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && this._materialBindings) binding = this._materialBindings[binding];
         this._descriptorSet.bindSampler(binding, value, index || 0);
     }
 
@@ -464,8 +469,8 @@ export class Pass {
         const samplerInfo = info && info.samplerHash !== undefined
             ? Sampler.unpackFromHash(info.samplerHash) : textureBase && textureBase.getSamplerInfo();
         const sampler = this._device.getSampler(samplerInfo);
-        this._descriptorSet.bindSampler(binding, sampler, index || 0);
-        this._descriptorSet.bindTexture(binding, texture, index || 0);
+        this.bindSampler(binding, sampler, index);
+        this.bindTexture(binding, texture, index);
     }
 
     /**
@@ -704,6 +709,7 @@ export class Pass {
             const tmplInfo = programLib.getTemplateInfo(info.program);
             blockSizes = tmplInfo.blockSizes;
             handleMap = tmplInfo.handleMap;
+            if (HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) this._materialBindings = tmplInfo.materialBindings;
         }
 
         // build uniform blocks
@@ -761,7 +767,9 @@ export class Pass {
                 size / Float32Array.BYTES_PER_ELEMENT,
             );
             this._blocksInt[binding] = new Int32Array(this._blocks[binding].buffer, this._blocks[binding].byteOffset, this._blocks[binding].length);
-            this._descriptorSet.bindBuffer(binding, bufferView);
+            const slot = (HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && this._materialBindings
+                ? this._materialBindings[binding] : binding;
+            this._descriptorSet.bindBuffer(slot, bufferView);
         }
     }
 

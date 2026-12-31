@@ -441,6 +441,7 @@ export class ReflectionProbe {
         targetCamera.orthoHeight = camera.orthoHeight;
         targetCamera.nearClip = camera.nearClip;
         targetCamera.farClip = camera.farClip;
+        targetCamera.fovAxis = camera.fovAxis;
         targetCamera.fov = camera.fov;
         targetCamera.clearFlag = camera.clearFlag;
         targetCamera.clearColor = camera.clearColor;
@@ -491,6 +492,7 @@ export class ReflectionProbe {
         this.camera.orthoHeight = 10;
         this.camera.nearClip = 1;
         this.camera.farClip = 1000;
+        this.camera.fovAxis = CameraFOVAxis.VERTICAL;
         this.camera.fov = toRadian(90);
         this.camera.priority = 0;
         this.camera.resize(this.resolution, this.resolution);

@@ -1,0 +1,7 @@
+{
+  "constantOverrides": {
+    "USE_RUNTIME_PROBES": false,
+    "USE_POINT_LIGHT_SHADOW": false,
+    "CULL_MESHOPT": true
+  }
+}

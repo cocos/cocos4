@@ -26,6 +26,7 @@ import { EffectAsset } from '../../asset/assets/effect-asset';
 import { MaterialInstance } from './material-instance';
 import { BatchingSchemes, Pass, PassOverrides } from './pass';
 import { overrideMacros, MacroRecord } from './pass-utils';
+import { HAS_RUNTIME_PROBE_LAYOUT, HAS_POINT_SHADOW_LAYOUT } from '../../gi/light-probe/receivers/settings';
 
 /**
  * @en A pass instance defines an variant version of the [[renderer.Pass]]
@@ -61,7 +62,8 @@ export class PassInstance extends Pass {
         this._shaderInfo.samplerTextures.forEach((u) => {
             for (let j = 0; j < u.count; j++) {
                 const parentDescriptorSet = parentInstance._descriptorSet;
-                const binding = u.binding;
+                const binding = (HAS_RUNTIME_PROBE_LAYOUT || HAS_POINT_SHADOW_LAYOUT) && this._materialBindings
+                    ? this._materialBindings[u.binding] : u.binding;
                 const sampler = parentDescriptorSet.getSampler(binding, j);
                 const texture = parentDescriptorSet.getTexture(binding, j);
                 thisDescriptorSet.bindSampler(binding, sampler, j);

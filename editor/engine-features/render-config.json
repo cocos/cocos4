@@ -420,6 +420,46 @@
                 "3d"
             ]
         },
+        "point-light-shadow": {
+            "default": false,
+            "label": "i18n:ENGINE.features.pointLightShadow.label",
+            "description": "i18n:ENGINE.features.pointLightShadow.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["3d"]
+        },
+        "geometry-probes": {
+            "default": false,
+            "label": "i18n:ENGINE.features.geometryProbes.label",
+            "description": "i18n:ENGINE.features.geometryProbes.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["light-probe"]
+        },
+        "neural-probes": {
+            "default": false,
+            "label": "i18n:ENGINE.features.neuralProbes.label",
+            "description": "i18n:ENGINE.features.neuralProbes.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["light-probe"]
+        },
+        "neural-probe-inference-only": {
+            "default": false,
+            "label": "i18n:ENGINE.features.neuralProbeInferenceOnly.label",
+            "description": "i18n:ENGINE.features.neuralProbeInferenceOnly.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["neural-probes"]
+        },
+        "neural-probe-training": {
+            "default": false,
+            "label": "i18n:ENGINE.features.neuralProbeTraining.label",
+            "description": "i18n:ENGINE.features.neuralProbeTraining.description",
+            "enginePlugin": false,
+            "category": "3d",
+            "dependencies": ["neural-probes"]
+        },
         "tiled-map": {
             "default": true,
             "label": "i18n:ENGINE.features.tiled_map.label",

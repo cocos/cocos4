@@ -22,13 +22,17 @@
  THE SOFTWARE.
 */
 
-import { ccclass, help, executeInEditMode, menu, tooltip, type, displayOrder,
+import { USE_POINT_LIGHT_SHADOW, JSB } from 'internal:constants';
+import { ccclass, help, executeInEditMode, menu, tooltip, type, displayOrder, displayName,
     serializable, formerlySerializedAs, editable, slide, rangeMin, range } from 'cc.decorator';
 import { scene } from '../../render-scene';
 import { Camera, LightType } from '../../render-scene/scene';
 import { Light, PhotometricTerm } from './light-component';
 import { CCFloat, CCInteger } from '../../core';
 import { getPipelineSceneData } from '../../rendering/pipeline-scene-data-utils';
+
+// Assign once per pooled render light. Zero identifies an unbound light.
+let nextShadowOwner = 0;
 
 /**
  * @en The point light component, multiple point lights can be added to one scene.
@@ -157,6 +161,45 @@ export class PointLight extends Light {
         if (this._light) { (this._light as scene.PointLight).range = val; }
     }
 
+    /** @engineInternal Installed only by the optional rendering feature. */
+    public static declare trackShadow?: (light: PointLight) => (() => void) | undefined;
+
+    @serializable
+    private _shadowEnabled = false;
+    /** @engineInternal Shared with the render light, including manual and legacy shadow fields. */
+    public declare shadowOwner?: number;
+    private declare _stopShadow?: () => void;
+
+    /**
+     * @en Cast direct shadows from static geometry. Requires the Point Light Shadows feature on WebGL 2 or WebGPU.
+     * @zh 开启静态几何的点光源直射阴影。需要点光源阴影模块和 WebGL 2 或 WebGPU。
+     */
+    @editable
+    @displayName('i18n:ENGINE.components.pointLightShadow.label')
+    @tooltip('i18n:ENGINE.components.pointLightShadow.tip')
+    get shadowEnabled (): boolean { return this._shadowEnabled; }
+    set shadowEnabled (value) {
+        if (this._shadowEnabled === value) return;
+        this._shadowEnabled = value;
+        if (USE_POINT_LIGHT_SHADOW && !JSB && this.enabledInHierarchy) {
+            this._stopShadow?.();
+            this._stopShadow = value ? PointLight.trackShadow?.(this) : undefined;
+        }
+    }
+
+    public onEnable (): void {
+        super.onEnable();
+        if (USE_POINT_LIGHT_SHADOW && !JSB && this._shadowEnabled && !this._stopShadow) this._stopShadow = PointLight.trackShadow?.(this);
+    }
+
+    public onDisable (): void {
+        if (USE_POINT_LIGHT_SHADOW && !JSB) {
+            this._stopShadow?.();
+            this._stopShadow = undefined;
+        }
+        super.onDisable();
+    }
+
     constructor () {
         super();
         this._lightType = scene.PointLight;
@@ -169,6 +212,11 @@ export class PointLight extends Light {
         this.range = this._range;
 
         if (this._light) {
+            if (USE_POINT_LIGHT_SHADOW && !JSB) {
+                const light = this._light as scene.PointLight;
+                if (!light.shadowOwner && nextShadowOwner < 0xfffff) light.shadowOwner = ++nextShadowOwner;
+                this.shadowOwner = light.shadowOwner;
+            }
             (this._light as scene.PointLight).luminanceHDR = this._luminanceHDR;
             (this._light as scene.PointLight).luminanceLDR = this._luminanceLDR;
         }

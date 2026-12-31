@@ -1,0 +1,8 @@
+{
+  "constantOverrides": {
+    "JSB": false,
+    "MINIGAME": true,
+    "WECHAT": true,
+    "CULL_MESHOPT": true
+  }
+}

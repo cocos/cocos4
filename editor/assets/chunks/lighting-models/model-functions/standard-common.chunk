@@ -1,3 +1,4 @@
+#include <builtin/functionalities/probe-pass>
 #include <common/lighting/brdf>
 #include <common/lighting/functions>
 
@@ -122,7 +123,7 @@ vec3 SampleEnvironmentSpecular(samplerCube tex, in LightingIntermediateData ligh
 }
 
 
-vec3 CalculateEnvironmentDiffuse(in LightingIntermediateData lightingData, float lightIntensity)
+vec3 CCStandardAmbientDiffuse(in LightingIntermediateData lightingData, float lightIntensity)
 {
   // Hemisphere Lighting
   float fAmb = max(EPSILON, 0.5 - lightingData.N.y * 0.5);
@@ -144,15 +145,23 @@ vec3 CalculateEnvironmentDiffuse(in LightingIntermediateData lightingData, float
 
   ambDiff.rgb *= lightIntensity;
 
+  return ambDiff.rgb;
+}
+
+vec3 CalculateEnvironmentDiffuse(in LightingIntermediateData lightingData, float lightIntensity)
+{
+  vec3 ambDiff = CCStandardAmbientDiffuse(lightingData, lightIntensity);
   // Probe
-  #if CC_USE_LIGHT_PROBE
-    ambDiff.rgb += SHEvaluate(lightingData.N);
+  #if CC_USE_LIGHT_PROBE && !CC_PROBE_DIRECT_ONLY
+    highp vec3 probeWorldPosition;
+    HIGHP_VALUE_FROM_STRUCT_DEFINED(probeWorldPosition, lightingData.worldPosition);
+    ambDiff.rgb += SHEvaluate(lightingData.N, probeWorldPosition);
   #endif
 
   return ambDiff.rgb;
 }
 
-vec3 CalculateEnvironmentSpecular(in LightingIntermediateData lightingData, float lightIntensity)
+vec3 CCStandardAmbientSpecular(in LightingIntermediateData lightingData, float lightIntensity)
 {
   vec3 envSpec = vec3(0.0);
 
@@ -236,5 +245,22 @@ vec3 CalculateEnvironmentSpecular(in LightingIntermediateData lightingData, floa
     lightIntensity = FSInput_reflectionProbeId < 0.0 ? lightIntensity : 1.0;
   #endif
 
-  return envSpec * lightIntensity;
+  envSpec *= lightIntensity;
+  return envSpec;
+}
+
+vec3 CalculateEnvironmentSpecular(in LightingIntermediateData lightingData, float lightIntensity)
+{
+  vec3 envSpec = CCStandardAmbientSpecular(lightingData, lightIntensity);
+  #if CC_USE_LIGHT_PROBE && !CC_PROBE_DIRECT_ONLY && !USE_INSTANCING
+    vec3 reflection = normalize(reflect(-lightingData.V, lightingData.N));
+    highp vec3 probeWorldPosition;
+    HIGHP_VALUE_FROM_STRUCT_DEFINED(probeWorldPosition, lightingData.worldPosition);
+    vec3 probeSpecular = SHNeuralProbeRadiance(reflection, lightingData.specularParam, probeWorldPosition);
+    #if CC_USE_HDR
+      probeSpecular *= cc_exposure.w * cc_exposure.x;
+    #endif
+    envSpec += probeSpecular;
+  #endif
+  return envSpec;
 }

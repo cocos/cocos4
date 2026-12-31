@@ -52,4 +52,4 @@ export type {
     IWorkerBackend,
     IWorkerDiagnosis,
     IWorkerCapabilities,
-} from 'pal/worker';
+} from '../cocos/misc/worker-types';

@@ -21,7 +21,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
-import { _decorator } from '../../core';
+import { _decorator, cclegacy } from '../../core';
 import { patch_cc_LightProbesData } from '../../native-binding/decorators';
 import { Tetrahedron, Vertex } from './delaunay';
 import type { LightProbes as JsbLightProbes, LightProbesData as JsbLightProbesData } from './light-probe';
@@ -35,5 +35,15 @@ _decorator.ccclass('cc.LightProbes')(LightProbes);
 export const LightProbesData: typeof JsbLightProbesData = jsb.LightProbesData;
 export type LightProbesData = JsbLightProbesData;
 
+const lightProbesDataProto = LightProbesData.prototype as LightProbesData & {
+    _setRuntimeCoefficients(data: Float32Array | null): boolean;
+};
+lightProbesDataProto.setRuntimeCoefficients = function setRuntimeCoefficients (data: Float32Array | null): void {
+    if (!this._setRuntimeCoefficients(data)) {
+        throw new RangeError('Expected nine finite RGB coefficients for each light probe.');
+    }
+};
+
+cclegacy.internal.LightProbesData = LightProbesData;
 patch_cc_LightProbesData({LightProbesData, Vertex, Tetrahedron});
 

@@ -292,6 +292,7 @@ module.exports = link(mixin({
         postprocess: 'If camera post process is not specified, will use the global post process.',
     },
     lights: {
+        useCalibratedAttenuation: 'Calibrate direct falloff using the cone angle and light size. Off by default. This does not affect indirect lighting.',
         artistic_edge_attenuation: 'Artistic edge softness, 0 means the calculation is entirely done using physical methods (Surface Shader only)',
         color: 'Color of the light',
         use_color_temperature: 'Whether to enable light color temperature',
@@ -1109,6 +1110,26 @@ module.exports = link(mixin({
         light_probe: {
             label: "Light Probe",
             description: "Light Probe support.",
+        },
+        pointLightShadow: {
+            label: "Point Light Shadows",
+            description: "Cast direct shadows from static meshes with Cast Shadow enabled. Requires WebGL 2 or WebGPU and the Point Light Shadows build feature.",
+        },
+        geometryProbes: {
+            label: "Geometry Light Probes",
+            description: "Compute indirect lighting from scene geometry.",
+        },
+        neuralProbeInferenceOnly: {
+            label: "Compact Neural Probe Build",
+            description: "Use trained models with occlusion and cache loading. Omit legacy geometry guidance and runtime surface cache baking. Geometry probes or runtime training keep the full solver.",
+        },
+        neuralProbeTraining: {
+            label: "Neural Probe Runtime Training",
+            description: "Train or refine models on Web or supported mini games. Leave off when using pre-trained assets.",
+        },
+        neuralProbes: {
+            label: "Neural Light Probes",
+            description: "Run trained probe models and enable planar mirrors.",
         },
         audio: {
             label: "Audio",

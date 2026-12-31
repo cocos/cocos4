@@ -282,6 +282,7 @@ module.exports = link(mixin({
         postprocess: '如果后效没有被指定，将使用全局后效。',
     },
     lights: {
+        useCalibratedAttenuation: '根据光锥角和灯的尺寸校准这盏聚光灯的直射衰减。默认沿用原有衰减，不影响探针间接光。',
         artistic_edge_attenuation: '艺术化边缘柔和度，0表示完全使用物理方式计算（仅限Surface Shader）',
         color: '光源颜色',
         use_color_temperature: '是否启用光源色温',
@@ -1087,6 +1088,26 @@ module.exports = link(mixin({
         light_probe: {
             label: "光照探针",
             description: "光照探针功能支持。",
+        },
+        pointLightShadow: {
+            label: "点光源阴影",
+            description: "对开启投射阴影的静态网格计算点光源直射阴影。支持 WebGL 2 和 WebGPU，构建时需开启「点光源阴影」模块。",
+        },
+        geometryProbes: {
+            label: "几何光照探针",
+            description: "根据场景几何求解间接光。",
+        },
+        neuralProbeInferenceOnly: {
+            label: "神经探针精简构建",
+            description: "使用已训练模型，保留遮挡和缓存读取，移除旧版几何引导与运行时表面缓存烘焙。启用几何探针或运行时训练时自动保留完整功能。",
+        },
+        neuralProbeTraining: {
+            label: "神经探针运行时训练",
+            description: "在 Web 或支持的小游戏中训练或重训模型。已绑定预训练模型的项目无需勾选。",
+        },
+        neuralProbes: {
+            label: "神经光照探针",
+            description: "运行神经探针模型，支持平面镜。",
         },
         audio: {
             label: "音频",

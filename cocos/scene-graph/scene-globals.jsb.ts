@@ -36,6 +36,7 @@ import type {
     OctreeInfo as JsbOctreeInfo,
     SceneGlobals as JsbSceneGlobals,
     LightProbeInfo as JsbLightProbeInfo,
+    NeuralProbeField,
     SkinInfo as JsbSkinInfo,
     PostSettingsInfo as JsbPostSettingsInfo,
 } from './scene-globals';
@@ -172,7 +173,46 @@ legacyCC.OctreeInfo = OctreeInfo;
 
 export const LightProbeInfo: typeof JsbLightProbeInfo = jsb.LightProbeInfo;
 export type LightProbeInfo = JsbLightProbeInfo;
+export type { NeuralProbeField };
 //legacyCC.LightProbeInfo = LightProbeInfo;
+
+const neuralProbeFields = new WeakMap<LightProbeInfo, Map<object, NeuralProbeField>>();
+const lightProbeInfoProto = LightProbeInfo.prototype as LightProbeInfo & {
+    _findNeuralProbeData(center: Readonly<Vec3>): NeuralProbeField['data'] | null;
+    setNeuralProbeFieldNative(id: string, data: NeuralProbeField['data'], min: Readonly<Vec3>, max: Readonly<Vec3>, priority: number): boolean;
+    clearNeuralProbeFieldNative(id: string): void;
+};
+lightProbeInfoProto.findNeuralProbeField = function findNeuralProbeField (center: Readonly<Vec3>): NeuralProbeField | null {
+    const fields = neuralProbeFields.get(this);
+    if (!fields) return null;
+    const data = this._findNeuralProbeData(center);
+    if (!data) return null;
+    for (const field of fields.values()) {
+        if (field.data === data) return field;
+    }
+    return null;
+};
+lightProbeInfoProto.setNeuralProbeField = function setNeuralProbeField (field: NeuralProbeField): void {
+    if (!this.setNeuralProbeFieldNative(field.id, field.data, field.min, field.max, field.priority)) {
+        throw new Error('Invalid runtime neural probe field.');
+    }
+    let fields = neuralProbeFields.get(this);
+    if (!fields) {
+        fields = new Map();
+        neuralProbeFields.set(this, fields);
+    }
+    const previous = fields.get(field.owner);
+    if (previous && previous.id !== field.id) this.clearNeuralProbeFieldNative(previous.id);
+    fields.set(field.owner, field);
+};
+lightProbeInfoProto.clearNeuralProbeField = function clearNeuralProbeField (owner: object): void {
+    const fields = neuralProbeFields.get(this);
+    if (!fields) return;
+    const field = fields.get(owner);
+    if (!field) return;
+    this.clearNeuralProbeFieldNative(field.id);
+    fields.delete(owner);
+};
 
 export const SceneGlobals: typeof JsbSceneGlobals = jsb.SceneGlobals;
 export type SceneGlobals = JsbSceneGlobals;

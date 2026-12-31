@@ -1,0 +1,11 @@
+{
+  "constantOverrides": {
+    "USE_RUNTIME_PROBES": false,
+    "USE_POINT_LIGHT_SHADOW": false,
+    "PREVIEW": false,
+    "JSB": false,
+    "MINIGAME": true,
+    "WECHAT": true,
+    "CULL_MESHOPT": true
+  }
+}
