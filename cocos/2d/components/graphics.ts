@@ -42,6 +42,7 @@ import { RenderEntity, RenderEntityType } from '../renderer/render-entity';
 import type { GraphicsAssembler } from '../assembler/graphics/webgl/graphics-assembler';
 import type { MeshRenderData } from '../renderer/render-data';
 import type { InputAssembler } from '../../gfx';
+import { IAssembler } from '../renderer/base';
 
 const attributes = vfmtPosColor.concat([
     new Attribute('a_dist', Format.R32F),
@@ -703,14 +704,14 @@ export class Graphics extends UIRenderer {
                 this._ensureCapacity(renderData, ia);
             }
             if (vertexCount && (verticesChanged || opacity !== this._uploadedOpacity)) {
-                ia.vertexBuffers[0].update(this._getUploadVertices(renderData, vertexCount, opacity));
+                ia.vertexBuffers[0].update(this._getUploadVertices(renderData, vertexCount, opacity) as unknown as ArrayBuffer);
             }
             if (verticesChanged) {
                 ia.vertexCount = vertexCount;
                 renderData.lastFilledVertex = vertexCount;
             }
             if (indicesChanged) {
-                if (indexCount) ia.indexBuffer!.update(renderData.iData.subarray(0, indexCount));
+                if (indexCount) ia.indexBuffer!.update(renderData.iData.subarray(0, indexCount) as unknown as ArrayBuffer);
                 ia.indexCount = indexCount;
                 renderData.lastFilledIndex = indexCount;
             }
@@ -766,8 +767,12 @@ export class Graphics extends UIRenderer {
         render.commitModel(this, this.model, this.getMaterialInstance(0));
     }
 
+    getAssembler (): IAssembler {
+        return Graphics.Assembler.getAssembler(this);
+    }
+
     protected _flushAssembler (): void {
-        const assembler = Graphics.Assembler.getAssembler(this);
+        const assembler = this.getAssembler();
 
         if (this._assembler !== assembler) {
             this._assembler = assembler;

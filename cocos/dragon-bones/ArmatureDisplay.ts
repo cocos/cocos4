@@ -44,6 +44,7 @@ import { Node } from '../scene-graph';
 import { builtinResMgr } from '../asset/asset-manager';
 import { setPropertyEnumType } from '../core/internal-index';
 import type { RenderData } from '../2d/renderer/render-data';
+import { IAssembler } from '../2d/renderer/base';
 
 enum DefaultArmaturesEnum {
     default = -1,
@@ -1470,8 +1471,13 @@ export class ArmatureDisplay extends UIRenderer {
         return this._armature;
     }
 
+    getAssembler (): IAssembler {
+        return ArmatureDisplay.Assembler.getAssembler(this);
+    }
+
     protected _flushAssembler (): void {
-        const assembler = ArmatureDisplay.Assembler.getAssembler(this);
+        const assembler = this.getAssembler();
+
         if (this._assembler !== assembler) {
             this._assembler = assembler;
         }

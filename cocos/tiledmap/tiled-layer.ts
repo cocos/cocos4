@@ -48,6 +48,7 @@ import { Texture2D } from '../asset/assets';
 import { director } from '../game';
 import { Camera } from '../render-scene/scene';
 import { View } from '../ui/view';
+import { IAssembler } from '../2d/renderer/base';
 
 const _mat4_temp = new Mat4();
 const _vec2_temp = new Vec2();
@@ -486,7 +487,7 @@ export class TiledLayer extends UIRenderer {
         this._markForUpdateRenderData();
     }
 
-    protected _resize(): void {
+    protected _resize (): void {
         this._markForUpdateRenderData();
     }
 
@@ -1484,8 +1485,13 @@ export class TiledLayer extends UIRenderer {
         super.destroyRenderData();
     }
 
+    getAssembler (): IAssembler {
+        return TiledLayer.Assembler.getAssembler(this);
+    }
+
     protected _flushAssembler (): void {
-        const assembler = TiledLayer.Assembler.getAssembler(this);
+        const assembler = this.getAssembler();
+
         if (this._assembler !== assembler) {
             this._assembler = assembler;
             this._assembler.createData!(this);
