@@ -24,7 +24,10 @@
 */
 
 import { EDITOR, NODEJS, TEST, DEV, DEBUG, JSB, PREVIEW, SUPPORT_JIT } from 'internal:constants';
-import { cclegacy, js, misc, CCClass, ENUM_TAG, BITMASK_TAG, sys, error, assertIsTrue, CustomSerializable, DeserializationContext, deserializeTag, SerializationInput, errorID } from '../core';
+import {
+    cclegacy, js, misc, CCClass, ENUM_TAG, BITMASK_TAG, sys, error, assertIsTrue,
+    CustomSerializable, DeserializationContext, deserializeTag, SerializationInput, errorID,
+} from '../core';
 import { getSerializationMetadata } from '../core/data/serialization-metadata';
 import { MissingScript } from '../misc/missing-script';
 import { Details } from './deserialize';
@@ -243,7 +246,11 @@ function compileDeserializeNative (_self: _Deserializer, klass: CCClassConstruct
                 const valueTypeCtor: SerializableClassConstructor | false = advancedPropsValueType[i];
                 if (valueTypeCtor) {
                     if (fastMode || prop) {
-                        s._deserializeFastDefinedObject(o[propName] as Record<PropertyKey, unknown>, prop as SerializedGeneralTypedObject, valueTypeCtor);
+                        s._deserializeFastDefinedObject(
+                            o[propName] as Record<PropertyKey, unknown>,
+                            prop as SerializedGeneralTypedObject,
+                            valueTypeCtor,
+                        );
                     } else {
                         o[propName] = null;
                     }
@@ -365,7 +372,7 @@ class DeserializerPool extends js.Pool<_Deserializer> {
 
 // TODO: this is should be a HACK, we've changed the method signature
 // issue: https://github.com/cocos/cocos-engine/issues/14642
-(DeserializerPool.prototype as any).get = function (
+(DeserializerPool.prototype as any).get = function getDeserializer (
     this: DeserializerPool,
     details: Details,
     classFinder: ClassFinder,
@@ -412,7 +419,13 @@ class _Deserializer {
         }
     }
 
-    public reset (result: Details, classFinder: ClassFinder, reportMissingClass: ReportMissingClass, customEnv: unknown, ignoreEditorOnly: unknown): void {
+    public reset (
+        result: Details,
+        classFinder: ClassFinder,
+        reportMissingClass: ReportMissingClass,
+        customEnv: unknown,
+        ignoreEditorOnly: unknown,
+    ): void {
         this.result = result;
         this.customEnv = customEnv;
         this._classFinder = classFinder;
@@ -497,11 +510,15 @@ class _Deserializer {
         }
     }
 
-    private _deserializeTypedArrayView (value: SerializedTypedArray): Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array | Float32Array | Float64Array {
+    private _deserializeTypedArrayView (
+        value: SerializedTypedArray,
+    ): Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array | Float32Array | Float64Array {
         return globalThis[value.ctor].from(value.array);
     }
 
-    private _deserializeTypedArrayViewRef (value: SerializedTypedArrayRef): Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array | Float32Array | Float64Array {
+    private _deserializeTypedArrayViewRef (
+        value: SerializedTypedArrayRef,
+    ): Uint8Array | Int8Array | Uint16Array | Int16Array | Uint32Array | Int32Array | Float32Array | Float64Array {
         const { offset, length, ctor: constructorName } = value;
         const obj = new globalThis[constructorName](
             this._mainBinChunk.buffer,
@@ -640,7 +657,11 @@ class _Deserializer {
         object[deserializeTag]!(serializationInput, this._context);
     }
 
-    private _deserializeFireClass (obj: Record<PropertyKey, unknown>, serialized: SerializedGeneralTypedObject, klass: CCClassConstructor<unknown>): void {
+    private _deserializeFireClass (
+        obj: Record<PropertyKey, unknown>,
+        serialized: SerializedGeneralTypedObject,
+        klass: CCClassConstructor<unknown>,
+    ): void {
         let deserialize: CompiledDeserializeFn;
         // eslint-disable-next-line no-prototype-builtins
         if (klass.hasOwnProperty('__deserialize__')) {
@@ -659,7 +680,7 @@ class _Deserializer {
                     }
 
                     const rawDeserialize: CompiledDeserializeFn = deserialize;
-                    deserialize = function (
+                    deserialize = function deserializeMissingScript (
                         deserializer: _Deserializer,
                         object: Record<string, unknown>,
                         deserialized: Record<string, unknown>,
@@ -672,7 +693,7 @@ class _Deserializer {
                     };
                 }
             } catch (e) {
-                errorID(16344, `${e}`);
+                errorID(16344, String(e));
             }
 
             js.value(klass, '__deserialize__', deserialize, true);
