@@ -81,3 +81,25 @@ test('preorder skips missed subtrees without changing the saved child links', as
     saved.links[3] = 2;
     assert.equal(buildStaticTriangleBVH(positions, 0, saved).restored, false);
 });
+
+test('nearest depth preserves near and far slabs in all octants and on parallel edges', async () => {
+    const { buildStaticTriangleBVH } = await import(geometry + 'static-triangle-bvh.mjs');
+    const vertices = [];
+    for (const z of [-5, -4, -3, -2, -1, 1, 2, 3, 4, 5]) {
+        vertices.push(-2, -2, z, 2, -2, z, 0, 2, z);
+    }
+    const tree = buildStaticTriangleBVH(Float32Array.from(vertices));
+    const excluded = new Uint8Array(10);
+    excluded[4] = excluded[5] = 1;
+    for (const x of [-0.25, 0, 0.25]) for (const y of [-0.25, -0, 0.25]) for (const z of [-1, 1]) {
+        const ray = [x, y, z];
+        const hit = {};
+        assert.equal(tree.firstHitDistance([0, 0, 0], ray, 10, hit), 1);
+        assert.equal(hit.triangle, z > 0 ? 5 : 4);
+        assert.equal(tree.firstHitDistance([0, 0, 0], ray, 10, hit, 0, excluded), 2);
+        assert.equal(hit.triangle, z > 0 ? 6 : 3);
+        assert.equal(tree.firstHitDistance([0, 0, 0], ray, 0.5), 0.5);
+    }
+    assert.equal(tree.firstHitDistance([-2, -2, 0], [-0, 0, 1], 10), 1);
+    assert.equal(tree.firstHitDistance([-3, -2, 0], [0, 0, 1], 10), 10);
+});

@@ -1245,6 +1245,24 @@ test('browser Worker recomputes point depth from the light pose and blocks one-s
     assert.equal(result.noCasters, true);
     request(16, [2, 1, -2], { visibility: 8 });
     assert.ok(Math.abs(result.depth[forward] * range / 65535 - 3) < 0.01);
+
+    // Repeated faces may share depth only inside one visibility run. A later
+    // caster keeps its original index even after earlier faces were skipped.
+    const expected = result.depth;
+    const repeated = new Float32Array(12 * 9);
+    for (let i = 0; i < 8; ++i) repeated.set(walls.positions.subarray(0, 9), i * 9);
+    repeated.set(walls.positions.subarray(36), 72);
+    const copies = { ...walls, positions: repeated, albedos: new Float32Array(36), twoSided: new Uint8Array(12) };
+    receive({ data: { id: 17, type: 'geometry-guide-init-receiver-scene', pointShadow: true,
+        snapshot: copies, casterLayers: [4, 1, 0, 8, 2, 0, 12, 4, 0] } });
+    request(18, [2, 1, -2], { visibility: 1 });
+    const firstLayer = result.depth;
+    assert.ok(firstLayer.some(d => d < 65535));
+    request(19, [2, 1, -2], { visibility: 2 });
+    assert.deepEqual(result.depth, firstLayer);
+    request(20, [2, 1, -2], { visibility: 4 });
+    assert.deepEqual(result.depth, expected);
+
 });
 
 test('mini-game Worker follows the active engine chunk and supports explicit build variants', async (t) => {

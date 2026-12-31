@@ -37,7 +37,7 @@ function prepareTriangles(snapshot, options) {
     const dimensions = lightDomain.max.map((value, axis) => value - lightDomain.min[axis]);
     const diagonal = Math.hypot(...dimensions);
     const surfaceBias = surfaceBiasForDiagonal(diagonal);
-    const bvh = buildStaticTriangleBVH(positions, surfaceBias, surfaceCache?.hierarchy);
+    const bvh = buildStaticTriangleBVH(positions, surfaceBias, surfaceCache?.hierarchy, options.includeTriangle);
     const { order, validCount, edges, normals, bounds: worldBounds,
         occluded, surfaceDistance, firstHitDistance, triangleDistance, packNodes } = bvh;
     if (surfaceCache) {

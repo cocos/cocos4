@@ -35,8 +35,12 @@ function distanceSquared (a: PointShadowPose, b: PointShadowPose): number {
 }
 
 // Match CCNeuralPointShadowFactor once per light, not once per receiver.
+function fadeStart (range: number): number {
+    return Math.min(0.32, Math.max(0.06, range / UBONeuralPointShadow.RESOLUTION));
+}
+
 function withinFade (captured: PointShadowPose, live: PointShadowPose): boolean {
-    const cutoff = 2 * Math.min(0.32, Math.max(0.06, captured.range / UBONeuralPointShadow.RESOLUTION));
+    const cutoff = 2 * fadeStart(captured.range);
     return distanceSquared(captured, live) < cutoff * cutoff;
 }
 
@@ -56,6 +60,7 @@ export class PointShadowSolver {
     private lastSolved: PointShadowPose | null = null;
     private timer: ReturnType<typeof setTimeout> | null = null;
     private nextUpdate = 0;
+    private fastTile = false;
     private pending = false;
     private unavailable = false;
 
@@ -92,6 +97,15 @@ export class PointShadowSolver {
         this.wanted = pose;
         if (this.lastSolved && (!pose || !compatible(this.lastSolved, pose))) this.clear();
         this.updateSelection();
+        // Submit a fresh moving pose before the previous map starts fading. Only
+        // spend the extra update on cheap tiles, at most once per 60 Hz frame.
+        if (this.fastTile && this.selectable && this.lastSolved
+            && distanceSquared(this.lastSolved, this.selectable) >= (fadeStart(this.selectable.range) / 3) ** 2) {
+            if (this.timer !== null) clearTimeout(this.timer);
+            this.timer = null;
+            this.nextUpdate -= updateInterval / 2;
+            this.fastTile = false;
+        }
         this.schedule();
     }
 
@@ -155,6 +169,7 @@ export class PointShadowSolver {
 
     private async evaluate (pose: PointShadowPose): Promise<void> {
         this.pending = true;
+        this.fastTile = false;
         const start = performance.now();
         this.nextUpdate = start + updateInterval;
         try {
@@ -189,7 +204,9 @@ export class PointShadowSolver {
             this.lastSolved = pose;
             this.updateSelection();
             this.buffer?.update(this.bytes);
-            this.onUpdated(pose, performance.now() - start);
+            const elapsed = performance.now() - start;
+            this.fastTile = elapsed < updateInterval / 4;
+            this.onUpdated(pose, elapsed);
         } catch (reason) {
             if (!this.unavailable) {
                 if (reason instanceof ProbePoseTimeout) {

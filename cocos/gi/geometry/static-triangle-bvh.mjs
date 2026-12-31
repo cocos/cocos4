@@ -7,7 +7,7 @@ const leafSize = 8;
  * and must remain immutable. The packed tree is optional and checked against the
  * source bounds before use. Queries reuse per-tree scratch arrays.
  */
-export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
+export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy, includeTriangle) {
     const triangleCount = positions?.length / 9;
     if (!(positions instanceof Float32Array) || triangleCount < 1 || !Number.isInteger(triangleCount)
         || !Number.isFinite(surfaceBias) || surfaceBias < 0) {
@@ -21,6 +21,8 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
     const centroids = new Float32Array(triangleCount * 3);
     let validCount = 0;
     for (let triangle = 0; triangle < triangleCount; ++triangle) {
+        // Filter only the index list. Layer masks still address original triangles.
+        if (includeTriangle && !includeTriangle(triangle)) continue;
         const offset = triangle * 9;
         const normalOffset = triangle * 3;
         const edgeOffset = triangle * 6;
@@ -191,9 +193,19 @@ export function buildStaticTriangleBVH(positions, surfaceBias = 0, hierarchy) {
         setInverseDirection(direction[0], direction[1], direction[2]);
         const epsilon = 0.5 * bias;
         let closest = limit;
+        const ox = origin[0], oy = origin[1], oz = origin[2];
+        const rx = inverseDirection[0], ry = inverseDirection[1], rz = inverseDirection[2];
+        // Choose near and far slab endpoints once per ray, not once per node.
+        // Keep the general test for parallel axes (including signed zero).
+        const parallel = !rx || !ry || !rz || !Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz);
+        const x = rx < 0 ? 3 : 0, y = ry < 0 ? 4 : 1, z = rz < 0 ? 5 : 2;
         for (let index = 0; index < nodes.length;) {
-            const node = nodes[index];
-            if (!intersectsRayBounds(origin, inverseDirection, node.bounds, 0, epsilon, closest)) {
+            const node = nodes[index], b = node.bounds;
+            const missed = parallel
+                ? !intersectsRayBounds(origin, inverseDirection, b, 0, epsilon, closest)
+                : Math.max(epsilon, (b[x] - ox) * rx, (b[y] - oy) * ry, (b[z] - oz) * rz)
+                    > Math.min(closest, (b[3 - x] - ox) * rx, (b[5 - y] - oy) * ry, (b[7 - z] - oz) * rz);
+            if (missed) {
                 index = node.skip;
                 continue;
             }

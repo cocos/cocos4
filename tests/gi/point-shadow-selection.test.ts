@@ -55,6 +55,47 @@ describe('point shadow selection for a single model', () => {
         expect(findPointShadow(scene, model)).toBe(light.solver);
     });
 
+    test('only fast moving tiles can advance the deadline once, without increasing the in-flight count', async () => {
+        jest.useFakeTimers();
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+        const pose = (x: number) => ({ id: 'moving', position: [x, 0, 0] as [number, number, number], range: 12 });
+        const trace = jest.fn(async (_position: [number, number, number]) => new Uint16Array(64 * 64));
+        const solver = new PointShadowSolver(trace, jest.fn(), jest.fn());
+        try {
+            solver.setLight(pose(0));
+            clock.mockReturnValue(4);
+            await Promise.resolve();
+            clock.mockReturnValue(10);
+            solver.setLight(pose(0.01));
+            expect(trace).toHaveBeenCalledTimes(1);
+            // A new pose can replace a pending timer but cannot bypass the 60 Hz limit.
+            solver.setLight(pose(0.08));
+            solver.setLight(pose(0.09));
+            expect(trace).toHaveBeenCalledTimes(1);
+            clock.mockReturnValue(17);
+            jest.advanceTimersByTime(7);
+            expect(trace).toHaveBeenCalledTimes(2);
+            expect(trace.mock.calls[1][0]).toEqual([0.09, 0, 0]);
+            solver.setLight(pose(0.18));
+            expect(trace).toHaveBeenCalledTimes(2);
+            clock.mockReturnValue(30);
+            await Promise.resolve();
+            // The slower result returns the solver to 30 Hz, with just the most recent pose queued.
+            clock.mockReturnValue(35);
+            solver.setLight(pose(0.2));
+            jest.advanceTimersByTime(6);
+            expect(trace).toHaveBeenCalledTimes(2);
+            clock.mockReturnValue(51);
+            jest.advanceTimersByTime(16);
+            expect(trace).toHaveBeenCalledTimes(3);
+            expect(trace.mock.calls[2][0]).toEqual([0.2, 0, 0]);
+        } finally {
+            solver.dispose();
+            clock.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
     test('all misses leave the slot free, while one valid hit and a partially faded map still count', async () => {
         const far = publish([2, 0, 0], 8);
         const tile = new Uint16Array(64 * 64).fill(0xffff);

@@ -2,6 +2,25 @@ import { buildOcclusionProxy, surfaceBiasForDiagonal } from '../../../gi/geometr
 import { bakePointDepthSteps } from '../../../gi/visibility/probe-visibility-bake.mjs';
 import { decodeSnapshot, installProbeTransport } from '../../../gi/light-probe/neural/worker-occlusion.mjs';
 
+// Adjacent identical faces cannot change opaque depth, but coincident bounds defeat
+// BVH pruning. Compare once at capture without a hash table or a second vertex buffer.
+// Never merge across a visibility run, even when the vertex data matches exactly.
+function distinctCasters(positions, layers) {
+    let run = 0;
+    return (triangle) => {
+        if (layers && triangle === layers[run]) {
+            run += 3;
+            return true;
+        }
+        if (!triangle) return true;
+        const end = triangle * 9;
+        for (let i = end - 9; i < end; ++i) {
+            if (positions[i] !== positions[i + 9]) return true;
+        }
+        return false;
+    };
+}
+
 // All lamps query the same tree. Allocate at most one scratch byte per triangle,
 // only when a lamp sees some but not all layers. Only the head of the FIFO may use this scratch space.
 function excludedCasters(scene, visibility) {
@@ -50,6 +69,7 @@ export function installPointShadowTransport(receive, extension) {
             const job = jobs[0];
             // Old engines expect exactly one reply and may not handle host permits.
             const { id, resolution, packaged, cooperative } = job.request;
+            let now;
             try {
                 const step = job.steps.next();
                 if (step.done) {
@@ -58,15 +78,18 @@ export function installPointShadowTransport(receive, extension) {
                     if (!depth) job.send({ ...result, noCasters: true });
                     else job.send({ ...result, depth: packaged ? depth.buffer : depth }, [depth.buffer]);
                     jobs.shift();
-                } else if (cooperative && Date.now() - job.progress >= 250) {
-                    job.progress = Date.now();
-                    job.send({ type: 'geometry-guide-progress', id });
+                } else if (cooperative) {
+                    now = Date.now();
+                    if (now - job.progress >= 250) {
+                        job.progress = now;
+                        job.send({ type: 'geometry-guide-progress', id });
+                    }
                 }
             } catch (error) {
                 jobs.shift();
                 job.send({ type: 'geometry-guide-error', id, message: String(error.message ?? error) });
             }
-            if (cooperative && job.session && jobs.length && Date.now() >= deadline) {
+            if (cooperative && job.session && jobs.length && (now ?? Date.now()) >= deadline) {
                 waiting = true;
                 if (timed) setTimeout(() => run(postMessage, timed), 0);
                 else postMessage({ probeGeometrySlice: true });
@@ -97,7 +120,10 @@ export function installPointShadowTransport(receive, extension) {
         const send = (result, transfer) => postMessage(scoped ? { probeSession, payload: result } : result, transfer);
         try {
             if (init) {
-                const proxy = buildOcclusionProxy(decodeSnapshot(request.snapshot, packaged));
+                const snapshot = decodeSnapshot(request.snapshot, packaged);
+                const proxy = buildOcclusionProxy(snapshot, {
+                    includeTriangle: distinctCasters(snapshot.positions, request.casterLayers),
+                });
                 scenes.set(session, { proxy, layers: request.casterLayers });
                 send({ type: 'geometry-guide-receivers-ready', id, casterLayers: true, statistics: { probeCount: 0 } });
                 return;
