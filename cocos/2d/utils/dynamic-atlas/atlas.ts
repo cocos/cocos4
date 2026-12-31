@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { USE_RTL_LABEL } from 'internal:constants';
 import { PixelFormat } from '../../../asset/assets/asset-enum';
 import { ImageAsset } from '../../../asset/assets/image-asset';
 import { Texture2D } from '../../../asset/assets/texture-2d';
@@ -108,7 +109,8 @@ export class Atlas {
             const thisTexture = this._texture;
             const image = texture.image!;
 
-            if (cclegacy.internal.dynamicAtlasManager.textureBleeding) {
+            // A padded source already contains every texel sampled by the quad.
+            if (cclegacy.internal.dynamicAtlasManager.textureBleeding && !(USE_RTL_LABEL && spriteFrame._hasAtlasBorder)) {
                 // Smaller frame is more likely to be affected by linear filter
                 if (width <= 8 || height <= 8) {
                     drawTextureAt(thisTexture, image, this._x - 1, this._y - 1);

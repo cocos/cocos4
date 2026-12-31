@@ -51,6 +51,13 @@ public class CanvasRenderingContext2DImpl {
     private static final int TEXT_BASELINE_BOTTOM = 2;
     private static final int TEXT_BASELINE_ALPHABETIC = 3;
 
+    private static final int TEXT_DIRECTION_INHERIT = 0;
+    private static final int TEXT_DIRECTION_LTR = 1;
+    private static final int TEXT_DIRECTION_RTL = 2;
+
+    private static final String LEFT_TO_RIGHT_MARK = "\u200E";
+    private static final String RIGHT_TO_LEFT_MARK = "\u200F";
+
     private static WeakReference<Context> sContext;
     private TextPaint mTextPaint;
     private Paint mLinePaint;
@@ -59,6 +66,7 @@ public class CanvasRenderingContext2DImpl {
     private Bitmap mBitmap;
     private int mTextAlign = TEXT_ALIGN_LEFT;
     private int mTextBaseline = TEXT_BASELINE_BOTTOM;
+    private int mTextDirection = TEXT_DIRECTION_INHERIT;
     private int mFillStyleR = 0;
     private int mFillStyleG = 0;
     private int mFillStyleB = 0;
@@ -386,10 +394,27 @@ public class CanvasRenderingContext2DImpl {
 
     private void scaleX(TextPaint textPaint, String text, float maxWidth) {
         if(maxWidth < Float.MIN_VALUE) return;
-        float measureWidth = this.measureText(text);
+        float measureWidth = textPaint.measureText(text);
         if((measureWidth - maxWidth) < Float.MIN_VALUE) return;
         float scaleX = maxWidth/measureWidth;
         textPaint.setTextScaleX(scaleX);
+    }
+
+    // Canvas.drawText takes its base direction from the first strong character.
+    // The mark can change shaping, so measure and draw the same marked string.
+    private String directionalText(String text) {
+        if (mTextDirection == TEXT_DIRECTION_RTL) {
+            return RIGHT_TO_LEFT_MARK + text;
+        }
+        return mTextDirection == TEXT_DIRECTION_LTR ? LEFT_TO_RIGHT_MARK + text : text;
+    }
+
+    private void drawText(String text, float x, float y, float maxWidth) {
+        if (text.isEmpty()) return;
+        text = directionalText(text);
+        scaleX(mTextPaint, text, maxWidth);
+        Point pt = convertDrawPoint(new Point(x, y), text);
+        mCanvas.drawText(text, pt.x, pt.y, mTextPaint);
     }
 
     private void fillText(String text, float x, float y, float maxWidth) {
@@ -398,9 +423,7 @@ public class CanvasRenderingContext2DImpl {
         configShadow(mTextPaint);
         mTextPaint.setARGB(mFillStyleA, mFillStyleR, mFillStyleG, mFillStyleB);
         mTextPaint.setStyle(Paint.Style.FILL);
-        scaleX(mTextPaint, text, maxWidth);
-        Point pt = convertDrawPoint(new Point(x, y), text);
-        mCanvas.drawText(text, pt.x, pt.y, mTextPaint);
+        drawText(text, x, y, maxWidth);
     }
 
     private void strokeText(String text, float x, float y, float maxWidth) {
@@ -410,9 +433,7 @@ public class CanvasRenderingContext2DImpl {
         mTextPaint.setARGB(mStrokeStyleA, mStrokeStyleR, mStrokeStyleG, mStrokeStyleB);
         mTextPaint.setStyle(Paint.Style.STROKE);
         mTextPaint.setStrokeWidth(mLineWidth);
-        scaleX(mTextPaint, text, maxWidth);
-        Point pt = convertDrawPoint(new Point(x, y), text);
-        mCanvas.drawText(text, pt.x, pt.y, mTextPaint);
+        drawText(text, x, y, maxWidth);
     }
 
     private void configShadow(Paint paint) {
@@ -429,10 +450,9 @@ public class CanvasRenderingContext2DImpl {
     }
 
     private float measureText(String text) {
+        if (text.isEmpty()) return 0;
         createTextPaintIfNeeded();
-        float ret = mTextPaint.measureText(text);
-        // Log.d(TAG, "measureText: " + text + ", return: " + ret);
-        return ret;
+        return mTextPaint.measureText(directionalText(text));
     }
 
     private void updateFont(String fontName, float fontSize, boolean bold, boolean italic, boolean oblique, boolean smallCaps) {
@@ -449,6 +469,10 @@ public class CanvasRenderingContext2DImpl {
     private void setTextAlign(int align) {
         // Log.d(TAG, "setTextAlign: " + align);
         mTextAlign = align;
+    }
+
+    private void setTextDirection(int direction) {
+        mTextDirection = direction;
     }
 
     private void setTextBaseline(int baseline) {
@@ -492,9 +516,8 @@ public class CanvasRenderingContext2DImpl {
         // The parameter 'point' is located at left-bottom position.
         // Need to adjust 'point' according 'text align' & 'text base line'.
         Point ret = new Point(point);
-        createTextPaintIfNeeded();
         Paint.FontMetrics fm = mTextPaint.getFontMetrics();
-        float width = measureText(text);
+        float width = mTextPaint.measureText(text);
 
         if (mTextAlign == TEXT_ALIGN_CENTER)
         {
