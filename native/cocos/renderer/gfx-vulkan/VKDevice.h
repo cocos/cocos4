@@ -138,12 +138,14 @@ protected:
 
     void copyBuffersToTexture(const uint8_t *const *buffers, Texture *dst, const BufferTextureCopy *regions, uint32_t count) override;
     void copyTextureToBuffers(Texture *src, uint8_t *const *buffers, const BufferTextureCopy *region, uint32_t count) override;
+    void doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) override;
     void getQueryPoolResults(QueryPool *queryPool) override;
 
     void initFormatFeature();
     void initDeviceFeature();
     void initExtensionCapability();
 
+    ccstd::vector<std::function<bool(bool)>> _pendingReads;
     std::unique_ptr<CCVKGPUDevice> _gpuDevice;
     std::unique_ptr<CCVKGPUContext> _gpuContext;
 

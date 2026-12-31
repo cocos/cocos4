@@ -117,6 +117,7 @@ export enum Feature {
     RASTERIZATION_ORDER_NOCOHERENT,
 
     MULTI_SAMPLE_RESOLVE_DEPTH_STENCIL,   // resolve depth stencil
+    DRAW_INDEXED_INDIRECT,
     COUNT,
 }
 

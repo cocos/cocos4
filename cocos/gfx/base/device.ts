@@ -367,6 +367,15 @@ export abstract class Device {
     public abstract copyTextureToBuffers (texture: Readonly<Texture>, buffers: ArrayBufferView[], regions: Readonly<BufferTextureCopy[]>): void;
 
     /**
+     * Read an independent copy of a TRANSFER_SRC buffer or view asynchronously.
+     * The byte offset is relative to the buffer or view. Both offset and size must be multiples of 4.
+     * Omitting size reads to the end. Unsupported requests reject the promise.
+     */
+    public readBuffer (buffer: Buffer, offset = 0, size = buffer.size - offset): Promise<ArrayBuffer> {
+        return Promise.reject(new Error('Asynchronous buffer readback is not supported by this backend.'));
+    }
+
+    /**
      * @en Copy texture images to texture.
      * @zh 拷贝图像到纹理。
      * @param texImages The texture to be copied.

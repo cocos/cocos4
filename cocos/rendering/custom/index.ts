@@ -30,6 +30,9 @@ import { LayoutGraphData, loadLayoutGraphData } from './layout-graph';
 import { BinaryInputArchive } from './binary-archive';
 import { WebProgramLibrary } from './web-program-library';
 import { Device } from '../../gfx';
+import type { MacroRecord } from '../../render-scene/core/pass-utils';
+import { getWebComputeProgram } from './compute-program';
+import type { ComputeProgram } from './compute-program';
 import { initializeLayoutGraphData, terminateLayoutGraphData, getCustomPassID, getCustomPhaseID, getCustomSubpassID } from './layout-graph-utils';
 import { ProgramLibrary } from './private';
 import { forceResizeAllWindows } from './framework';
@@ -48,6 +51,13 @@ export * from './framework';
 
 export const enableEffectImport = true;
 export const programLib: ProgramLibrary = new WebProgramLibrary(defaultLayoutGraph);
+
+/** @engineInternal Resolve a compute variant without requiring a material pass. */
+export function getComputeProgram (device: Device, phaseID: number, name: string, defines: MacroRecord): ComputeProgram | null {
+    if (!Number.isSafeInteger(phaseID) || phaseID < 0 || phaseID >= INVALID_ID) return null;
+
+    return getWebComputeProgram(programLib, device, phaseID, name, defines);
+}
 
 export function createCustomPipeline (): BasicPipeline {
     const layoutGraph = defaultLayoutGraph;

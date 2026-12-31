@@ -22,8 +22,10 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include <atomic>
 #include <boost/align/align_up.hpp>
 #include <cstring>
+#include <utility>
 #include "application/ApplicationManager.h"
 #include "base/Log.h"
 #include "base/threading/MessageQueue.h"
@@ -48,6 +50,10 @@
 
 namespace cc {
 namespace gfx {
+
+namespace {
+std::atomic_uint pendingReads{0};
+} // namespace
 
 DeviceAgent *DeviceAgent::instance = nullptr;
 
@@ -387,6 +393,24 @@ void DeviceAgent::copyTextureToBuffers(Texture *srcTexture, uint8_t *const *buff
     _mainMessageQueue->kickAndWait();
 }
 
+void DeviceAgent::doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) {
+    ++pendingReads;
+    ENQUEUE_MESSAGE_5(
+        _mainMessageQueue, DeviceReadBuffer,
+        actor, getActor(),
+        buffer, static_cast<BufferAgent *>(src)->getActor(),
+        offset, offset,
+        size, size,
+        callback, callback,
+        {
+            actor->doReadBuffer(buffer, offset, size, [done = std::move(callback)](bool success, ccstd::vector<uint8_t> data) {
+                --pendingReads;
+                done(success, std::move(data));
+            });
+        });
+    _mainMessageQueue->kick();
+}
+
 void DeviceAgent::flushCommands(CommandBuffer *const *cmdBuffs, uint32_t count) {
     if (!_multithreaded) return; // all command buffers are immediately executed
 
@@ -453,6 +477,10 @@ void DeviceAgent::frameSync() {
         {
             actor->frameSync();
         });
+    // A frame without cameras has no present() to wake the device thread.
+    if (pendingReads.load(std::memory_order_relaxed) != 0) {
+        _mainMessageQueue->kick();
+    }
 }
 
 SampleCount DeviceAgent::getMaxSampleCount(Format format, TextureUsage usage, TextureFlags flags) const {

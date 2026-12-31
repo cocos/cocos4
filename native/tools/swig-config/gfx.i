@@ -84,6 +84,7 @@ namespace cc { namespace gfx {
 
 %ignore Device::copyBuffersToTexture;
 %ignore Device::copyTextureToBuffers;
+%ignore Device::readBuffer;
 %ignore Device::createBuffer;
 %ignore Device::createTexture;
 %ignore Device::getInstance;

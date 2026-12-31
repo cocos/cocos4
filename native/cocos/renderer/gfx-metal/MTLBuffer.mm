@@ -79,6 +79,8 @@ void CCMTLBuffer::doInit(const BufferInfo &info) {
         } else {
             _drawInfos.resize(_count);
         }
+    } else if (hasFlag(_usage, BufferUsageBit::TRANSFER_SRC)) {
+        createMTLBuffer(_size, _memUsage);
     }
     CCMTLDevice::getInstance()->getMemoryStatus().bufferSize += _size;
     CC_PROFILE_MEMORY_INC(Buffer, _size);
@@ -176,7 +178,9 @@ void CCMTLBuffer::doDestroy() {
 void CCMTLBuffer::doResize(uint32_t size, uint32_t count) {
     if (hasFlag(_usage, BufferUsageBit::VERTEX) ||
         hasFlag(_usage, BufferUsageBit::INDEX) ||
-        hasFlag(_usage, BufferUsageBit::UNIFORM)) {
+        hasFlag(_usage, BufferUsageBit::UNIFORM) ||
+        hasFlag(_usage, BufferUsageBit::STORAGE) ||
+        (hasFlag(_usage, BufferUsageBit::TRANSFER_SRC) && !hasFlag(_usage, BufferUsageBit::INDIRECT))) {
         createMTLBuffer(size, _memUsage);
     }
 
@@ -187,7 +191,7 @@ void CCMTLBuffer::doResize(uint32_t size, uint32_t count) {
 
     _size = size;
     _count = count;
-    if (hasFlag(_usage, BufferUsageBit::INDIRECT)) {
+    if (hasFlag(_usage, BufferUsageBit::INDIRECT) && !isStorageIndirect(_usage)) {
         if (_isIndirectDrawSupported) {
             createMTLBuffer(size, _memUsage);
             _primitiveIndirectArguments.resize(_count);
@@ -207,7 +211,7 @@ void CCMTLBuffer::update(const void *buffer, uint32_t size) {
 
     _isDrawIndirectByIndex = false;
 
-    if (hasFlag(_usage, BufferUsageBit::INDIRECT)) {
+    if (hasFlag(_usage, BufferUsageBit::INDIRECT) && !isStorageIndirect(_usage)) {
         uint32_t drawInfoCount = size / _stride;
         const auto *drawInfo = static_cast<const DrawInfo *>(buffer);
         if (drawInfoCount > 0) {

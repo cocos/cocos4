@@ -115,6 +115,7 @@ protected:
     Swapchain *createSwapchain() override;
     void copyBuffersToTexture(const uint8_t *const *buffers, Texture *dst, const BufferTextureCopy *regions, uint32_t count) override;
     void copyTextureToBuffers(Texture *src, uint8_t *const *buffers, const BufferTextureCopy *region, uint32_t count) override;
+    void doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) override;
     void getQueryPoolResults(QueryPool *queryPool) override;
     SampleCount getMaxSampleCount(Format format, TextureUsage usage, TextureFlags flags) const override;
 

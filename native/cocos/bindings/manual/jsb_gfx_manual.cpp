@@ -23,14 +23,18 @@
 ****************************************************************************/
 
 #include "jsb_gfx_manual.h"
+#include "application/ApplicationManager.h"
 #include "bindings/auto/jsb_gfx_auto.h"
 #include "bindings/jswrapper/SeApi.h"
 #include "bindings/manual/jsb_conversions.h"
 #include "bindings/manual/jsb_global.h"
 #include "core/data/JSBNativeDataHolder.h"
+#include "engine/BaseEngine.h"
 
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
+#include <utility>
 
 bool js_gfx_Device_copyBuffersToTexture(se::State &s) { // NOLINT(readability-identifier-naming)
     auto *cobj = static_cast<cc::gfx::Device *>(s.nativeThisObject());
@@ -323,6 +327,7 @@ static bool js_gfx_GFXBuffer_update(se::State &s) { // NOLINT(readability-identi
     SE_PRECONDITION2(cobj, false, "Invalid Native Object");
     const auto &args = s.args();
     size_t argc = args.size();
+    SE_PRECONDITION2((argc == 1 || argc == 2) && args[0].isObject(), false, "Expected buffer data and optional byte length");
     CC_UNUSED bool ok = true;
 
     uint8_t *arg0 = nullptr;
@@ -338,22 +343,52 @@ static bool js_gfx_GFXBuffer_update(se::State &s) { // NOLINT(readability-identi
         ok = false;
     }
 
-    if (argc == 1) {
-        SE_PRECONDITION2(ok, false, "Error processing arguments");
-        cobj->update(arg0, static_cast<uint32_t>(dataLength));
-        return true;
-    }
+    auto size = static_cast<uint32_t>(dataLength);
     if (argc == 2) {
-        unsigned int arg1 = 0;
-        ok &= sevalue_to_native(args[1], &arg1);
-        SE_PRECONDITION2(ok, false, "Error processing arguments");
-        cobj->update(arg0, arg1);
-        return true;
+        ok &= sevalue_to_native(args[1], &size);
     }
-    SE_REPORT_ERROR("wrong number of arguments: %d, was expecting %d", (int)argc, 3);
-    return false;
+    SE_PRECONDITION2(ok && size <= dataLength, false, "Invalid buffer upload size");
+    cobj->update(arg0, size);
+    return true;
 }
 SE_BIND_FUNC(js_gfx_GFXBuffer_update)
+
+namespace {
+// Only the script thread owns JS values. Late GPU completions cannot enter a restarted VM.
+std::unordered_map<uint64_t, se::Value> readBufferCallbacks;
+uint64_t nextReadBufferId{0};
+
+bool jsReadBuffer(se::State &s) {
+    auto *device = static_cast<cc::gfx::Device *>(s.nativeThisObject());
+    const auto &args = s.args();
+    cc::gfx::Buffer *buffer = nullptr;
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    SE_PRECONDITION2(device && args.size() == 4 && args[3].isObject() && args[3].toObject()->isFunction() &&
+                         seval_to_native_ptr(args[0], &buffer) && buffer &&
+                         sevalue_to_native(args[1], &offset, s.thisObject()) && sevalue_to_native(args[2], &size, s.thisObject()),
+                     false, "Expected a buffer, byte offset, size and callback");
+
+    const uint64_t id = ++nextReadBufferId;
+    readBufferCallbacks[id].setObject(args[3].toObject(), true);
+    std::weak_ptr<cc::Scheduler> scheduler = CC_CURRENT_ENGINE()->getScheduler();
+    device->readBuffer(buffer, offset, size, [id, scheduler](bool success, ccstd::vector<uint8_t> data) {
+        if (auto thread = scheduler.lock()) {
+            thread->performFunctionInCocosThread([id, success, data = std::move(data)]() {
+                auto it = readBufferCallbacks.find(id);
+                if (it == readBufferCallbacks.end()) return;
+                se::AutoHandleScope scope;
+                se::Value callback = std::move(it->second);
+                readBufferCallbacks.erase(it);
+                se::HandleObject result(success ? se::Object::createArrayBufferObject(data.data(), data.size()) : nullptr);
+                callback.toObject()->call({result.isEmpty() ? se::Value::Null : se::Value(result)}, nullptr);
+            });
+        }
+    });
+    return true;
+}
+SE_BIND_FUNC(jsReadBuffer)
+} // namespace
 
 static bool js_gfx_CommandBuffer_execute(se::State &s) { // NOLINT(readability-identifier-naming)
     auto *cobj = static_cast<cc::gfx::CommandBuffer *>(s.nativeThisObject());
@@ -490,12 +525,16 @@ SE_BIND_PROP_GET(js_gfx_get_deviceInstance)
 bool register_all_gfx_manual(se::Object *obj) {
     __jsb_cc_gfx_Device_proto->defineFunction("copyBuffersToTexture", _SE(js_gfx_Device_copyBuffersToTexture));
     __jsb_cc_gfx_Device_proto->defineFunction("copyTextureToBuffers", _SE(js_gfx_Device_copyTextureToBuffers));
+    __jsb_cc_gfx_Device_proto->defineFunction("readBuffer", _SE(jsReadBuffer));
+    se::ScriptEngine::getInstance()->addBeforeCleanupHook([]() { readBufferCallbacks.clear(); });
     __jsb_cc_gfx_Device_proto->defineFunction("copyTexImagesToTexture", _SE(js_gfx_Device_copyTexImagesToTexture));
 
     __jsb_cc_gfx_Device_proto->defineFunction("createBuffer", _SE(js_gfx_Device_createBuffer));
     __jsb_cc_gfx_Device_proto->defineFunction("createTexture", _SE(js_gfx_Device_createTexture));
 
     __jsb_cc_gfx_Buffer_proto->defineFunction("update", _SE(js_gfx_GFXBuffer_update));
+    // The platform adapter wraps update() to pack legacy DrawInfo arrays. Keep byte uploads accessible.
+    __jsb_cc_gfx_Buffer_proto->defineFunction("_updateRaw", _SE(js_gfx_GFXBuffer_update));
 
     __jsb_cc_gfx_CommandBuffer_proto->defineFunction("execute", _SE(js_gfx_CommandBuffer_execute));
     __jsb_cc_gfx_CommandBuffer_proto->defineFunction("updateBuffer", _SE(js_gfx_CommandBuffer_updateBuffer));

@@ -63,6 +63,10 @@ void InputAssemblerValidator::doInit(const InputAssemblerInfo &info) {
     if (info.indirectBuffer) {
         CC_ASSERT(static_cast<BufferValidator *>(info.indirectBuffer)->isInited());
         CC_ASSERT(hasFlag(info.indirectBuffer->getUsage(), BufferUsageBit::INDIRECT));
+        if (isStorageIndirect(info.indirectBuffer->getUsage())) {
+            const uint32_t wordCount = info.indexBuffer ? 5U : 4U;
+            CC_ASSERT(info.indirectBuffer->getSize() >= wordCount * sizeof(uint32_t));
+        }
     }
 
     /////////// execute ///////////

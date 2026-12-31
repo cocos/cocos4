@@ -180,6 +180,7 @@ enum class Feature : uint32_t {
     RASTERIZATION_ORDER_NOCOHERENT,
 
     MULTI_SAMPLE_RESOLVE_DEPTH_STENCIL, // resolve depth stencil
+    DRAW_INDEXED_INDIRECT,
     COUNT,
 };
 CC_ENUM_CONVERSION_OPERATOR(Feature);
@@ -430,6 +431,11 @@ enum class BufferUsageBit : uint32_t {
 };
 using BufferUsage = BufferUsageBit;
 CC_ENUM_BITWISE_OPERATORS(BufferUsageBit);
+
+// Storage-backed indirect buffers use native command bytes instead of DrawInfo lists.
+constexpr bool isStorageIndirect(BufferUsage usage) {
+    return hasAllFlags(usage, BufferUsageBit::STORAGE | BufferUsageBit::INDIRECT);
+}
 
 enum class BufferFlagBit : uint32_t {
     NONE = 0,

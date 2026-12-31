@@ -151,6 +151,10 @@ void CCMTLCommandBuffer::end() {
 
     _commandBufferBegan = false;
 
+    if (_computeEncoder.isInitialized()) {
+        _computeEncoder.endEncoding();
+    }
+
     if (_gpuCommandBufferObj->isSecondary) {
         // Secondary command buffer should end encoding here
         _renderEncoder.endEncoding();
@@ -340,6 +344,9 @@ void CCMTLCommandBuffer::endMarker() {
 }
 
 void CCMTLCommandBuffer::afterCommit() {
+    // Only rendered frames have a matching semaphore signal in onPresentCompleted.
+    const bool computeOnly = _firstRenderPass && _gpuCommandBufferObj->pipelineState &&
+                             _gpuCommandBufferObj->pipelineState->getBindPoint() == PipelineBindPoint::COMPUTE;
     _gpuCommandBufferObj->renderPass = nullptr;
     _gpuCommandBufferObj->fbo = nullptr;
     _gpuCommandBufferObj->inputAssembler = nullptr;
@@ -348,7 +355,7 @@ void CCMTLCommandBuffer::afterCommit() {
         [_gpuCommandBufferObj->mtlCommandBuffer release];
         _gpuCommandBufferObj->mtlCommandBuffer = nil;
     }
-    _inFlightSem->wait();
+    if (!computeOnly) _inFlightSem->wait();
 }
 
 void CCMTLCommandBuffer::updateDepthStencilState(uint32_t index, MTLRenderPassDescriptor *descriptor) {
@@ -595,9 +602,19 @@ void CCMTLCommandBuffer::draw(const DrawInfo &info) {
     auto mtlEncoder = _renderEncoder.getMTLEncoder();
 
     if (indirectBuffer) {
+        const bool storage = isStorageIndirect(indirectBuffer->getUsage());
+        const bool indexed = storage ? indexBuffer != nullptr : indirectBuffer->isDrawIndirectByIndex();
+        if (storage) {
+            const auto commandSize = indexed ? sizeof(MTLDrawIndexedPrimitivesIndirectArguments) : sizeof(MTLDrawPrimitivesIndirectArguments);
+            if (!_indirectDrawSuppotred || !indirectBuffer->mtlBuffer() || indirectBuffer->getSize() < commandSize ||
+                indirectBuffer->currentOffset() % sizeof(uint32_t) != 0) {
+                CC_LOG_ERROR("Invalid or unsupported indirect draw.");
+                return;
+            }
+        }
         if (_indirectDrawSuppotred) {
             ++_numDrawCalls;
-            if (indirectBuffer->isDrawIndirectByIndex()) {
+            if (indexed) {
                 [mtlEncoder drawIndexedPrimitives:_mtlPrimitiveType
                                         indexType:indexBuffer->getIndexType()
                                       indexBuffer:indexBuffer->mtlBuffer()
@@ -619,7 +636,7 @@ void CCMTLCommandBuffer::draw(const DrawInfo &info) {
             for (uint32_t i = 0; i < drawInfoCount; ++i) {
                 const auto &drawInfo = drawInfos[i];
                 offset += drawInfo.firstIndex * stride;
-                if (indirectBuffer->isDrawIndirectByIndex()) {
+                if (indexed) {
                     if (drawInfo.indexCount > 0) {
                         if (drawInfo.instanceCount == 0) {
                             // indexbuffer offset: [backbuffer(triplebuffer maybe) offset] + [offset in this drawcall]
@@ -862,11 +879,13 @@ void CCMTLCommandBuffer::execute(CommandBuffer *const *commandBuffs, uint32_t co
 void CCMTLCommandBuffer::bindDescriptorSets() {
     CCMTLInputAssembler *inputAssembler = _gpuCommandBufferObj->inputAssembler;
     CCMTLGPUPipelineState *pipelineStateObj = _gpuCommandBufferObj->pipelineState->getGPUPipelineState();
-    const auto &vertexBuffers = inputAssembler->getVertexBuffers();
-    for (const auto &bindingInfo : pipelineStateObj->vertexBufferBindingInfo) {
-        auto index = std::get<0>(bindingInfo);
-        auto stream = std::get<1>(bindingInfo);
-        static_cast<CCMTLBuffer *>(vertexBuffers[stream])->encodeBuffer(_renderEncoder, 0, index, ShaderStageFlagBit::VERTEX);
+    if (!pipelineStateObj->vertexBufferBindingInfo.empty()) {
+        const auto &vertexBuffers = inputAssembler->getVertexBuffers();
+        for (const auto &bindingInfo : pipelineStateObj->vertexBufferBindingInfo) {
+            auto index = std::get<0>(bindingInfo);
+            auto stream = std::get<1>(bindingInfo);
+            static_cast<CCMTLBuffer *>(vertexBuffers[stream])->encodeBuffer(_renderEncoder, 0, index, ShaderStageFlagBit::VERTEX);
+        }
     }
 
     const auto &dynamicOffsetIndices = pipelineStateObj->gpuPipelineLayout->dynamicOffsetIndices;

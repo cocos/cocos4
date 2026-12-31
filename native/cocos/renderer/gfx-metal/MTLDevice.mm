@@ -24,6 +24,8 @@
 ****************************************************************************/
 
 #import "MTLDevice.h"
+#import <Metal/MTLBlitCommandEncoder.h>
+#include <algorithm>
 #import "MTLBuffer.h"
 #import "MTLCommandBuffer.h"
 #import "MTLConfig.h"
@@ -98,10 +100,17 @@ bool CCMTLDevice::doInit(const DeviceInfo &info) {
     _caps.maxColorRenderTargets = mu::getMaxColorRenderTarget(gpuFamily);
     _caps.uboOffsetAlignment = mu::getMinBufferOffsetAlignment(gpuFamily);
     _caps.maxComputeWorkGroupInvocations = mu::getMaxThreadsPerGroup(gpuFamily);
+    const MTLSize maxThreads = mtlDevice.maxThreadsPerThreadgroup;
+    _caps.maxComputeWorkGroupSize = {static_cast<uint32_t>(maxThreads.width), static_cast<uint32_t>(maxThreads.height),
+                                     static_cast<uint32_t>(maxThreads.depth)};
     _caps.maxFragmentUniformVectors = 256;
     _caps.maxVertexUniformVectors = 256;
     _caps.maxUniformBufferBindings = mu::getMaxUniformBufferBindings(gpuFamily);
     _maxBufferBindingIndex = mu::getMaxEntriesInBufferArgumentTable(gpuFamily);
+    _caps.maxShaderStorageBufferBindings = _maxBufferBindingIndex;
+    if (@available(iOS 12.0, macOS 10.14, *)) {
+        _caps.maxShaderStorageBlockSize = static_cast<uint32_t>(std::min<NSUInteger>(mtlDevice.maxBufferLength, UINT32_MAX));
+    }
     _icbSuppored = mu::isIndirectCommandBufferSupported(MTLFeatureSet(_mtlFeatureSet));
     _isSamplerDescriptorCompareFunctionSupported = mu::isSamplerDescriptorCompareFunctionSupported(gpuFamily);
 
@@ -134,6 +143,7 @@ bool CCMTLDevice::doInit(const DeviceInfo &info) {
     _features[toNumber(Feature::BLEND_MINMAX)] = true;
     _features[toNumber(Feature::ELEMENT_INDEX_UINT)] = true;
     _features[toNumber(Feature::COMPUTE_SHADER)] = true;
+    _features[toNumber(Feature::DRAW_INDEXED_INDIRECT)] = _indirectDrawSupported;
     _features[toNumber(Feature::INPUT_ATTACHMENT_BENEFIT)] = true;
     _features[toNumber(Feature::SUBPASS_COLOR_INPUT)] = true;
     _features[toNumber(Feature::SUBPASS_DEPTH_STENCIL_INPUT)] = false;
@@ -336,6 +346,43 @@ void CCMTLDevice::copyBuffersToTexture(const uint8_t *const *buffers, Texture *t
 void CCMTLDevice::copyTextureToBuffers(Texture *src, uint8_t *const *buffers, const BufferTextureCopy *region, uint32_t count) {
     CC_PROFILE(CCMTLDeviceCopyTextureToBuffers);
     static_cast<CCMTLCommandBuffer *>(_cmdBuff)->copyTextureToBuffers(src, buffers, region, count);
+}
+
+void CCMTLDevice::doReadBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) {
+    auto *buffer = static_cast<CCMTLBuffer *>(src);
+    id<MTLBuffer> source = buffer->mtlBuffer();
+    const NSUInteger sourceOffset = static_cast<NSUInteger>(buffer->currentOffset()) + offset;
+    if (!source || sourceOffset > source.length || size > source.length - sourceOffset) {
+        callback(false, {});
+        return;
+    }
+
+    auto *queue = static_cast<CCMTLQueue *>(_queue);
+    auto device = static_cast<id<MTLDevice>>(_mtlDevice);
+    id<MTLBuffer> staging = [device newBufferWithLength:size options:MTLResourceStorageModeShared];
+    id<MTLCommandBuffer> cmd = [queue->gpuQueueObj()->mtlCommandQueue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cmd blitCommandEncoder];
+    if (!staging || !blit) {
+        [blit endEncoding];
+        [staging release];
+        callback(false, {});
+        return;
+    }
+
+    [blit copyFromBuffer:source sourceOffset:sourceOffset toBuffer:staging destinationOffset:0 size:size];
+    [blit endEncoding];
+    // The completion block must own the callback after doReadBuffer returns.
+    auto done = callback;
+    [cmd addCompletedHandler:^(id<MTLCommandBuffer> completed) {
+        if (completed.status != MTLCommandBufferStatusCompleted) {
+            done(false, {});
+            return;
+        }
+        const auto *bytes = static_cast<const uint8_t *>(staging.contents);
+        done(true, ccstd::vector<uint8_t>(bytes, bytes + size));
+    }];
+    [cmd commit];
+    [staging release];
 }
 
 void CCMTLDevice::getQueryPoolResults(QueryPool *queryPool) {

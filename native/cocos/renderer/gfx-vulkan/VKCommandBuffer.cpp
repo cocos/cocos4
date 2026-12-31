@@ -491,40 +491,29 @@ void CCVKCommandBuffer::draw(const DrawInfo &info) {
     const auto *gpuIndirectBuffer = _curGPUInputAssembler->gpuIndirectBuffer.get();
 
     if (gpuIndirectBuffer) {
-        uint32_t drawInfoCount = gpuIndirectBuffer->range / gpuIndirectBuffer->gpuBuffer->stride;
+        const auto *buffer = gpuIndirectBuffer->gpuBuffer.get();
+        const bool storage = isStorageIndirect(buffer->usage);
+        const bool indexed = storage ? _curGPUInputAssembler->gpuIndexBuffer.get() != nullptr : buffer->isDrawIndirectByIndex;
         CCVKGPUDevice *gpuDevice = CCVKDevice::getInstance()->gpuDevice();
-        VkDeviceSize offset = gpuIndirectBuffer->getStartOffset(gpuDevice->curBackBufferIndex);
-        if (gpuDevice->useMultiDrawIndirect) {
-            if (gpuIndirectBuffer->gpuBuffer->isDrawIndirectByIndex) {
-                vkCmdDrawIndexedIndirect(_gpuCommandBuffer->vkCommandBuffer,
-                                         gpuIndirectBuffer->gpuBuffer->vkBuffer,
-                                         offset,
-                                         drawInfoCount,
-                                         sizeof(VkDrawIndexedIndirectCommand));
+        const VkDeviceSize offset = gpuIndirectBuffer->getStartOffset(gpuDevice->curBackBufferIndex);
+        const uint32_t stride = indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
+        if (storage && (offset % sizeof(uint32_t) != 0 || gpuIndirectBuffer->range < stride)) {
+            CC_LOG_ERROR("Invalid indirect draw buffer range or alignment.");
+            return;
+        }
+
+        // A storage buffer view supplies one command, regardless of its capacity.
+        const uint32_t drawInfoCount = storage ? 1U : gpuIndirectBuffer->range / buffer->stride;
+        if (storage) {
+            ++_numDrawCalls;
+        }
+        const uint32_t batchSize = gpuDevice->useMultiDrawIndirect ? drawInfoCount : 1U;
+        for (VkDeviceSize first = 0; first < drawInfoCount; first += batchSize) {
+            const VkDeviceSize commandOffset = offset + first * stride;
+            if (indexed) {
+                vkCmdDrawIndexedIndirect(_gpuCommandBuffer->vkCommandBuffer, buffer->vkBuffer, commandOffset, batchSize, stride);
             } else {
-                vkCmdDrawIndirect(_gpuCommandBuffer->vkCommandBuffer,
-                                  gpuIndirectBuffer->gpuBuffer->vkBuffer,
-                                  offset,
-                                  drawInfoCount,
-                                  sizeof(VkDrawIndirectCommand));
-            }
-        } else {
-            if (gpuIndirectBuffer->gpuBuffer->isDrawIndirectByIndex) {
-                for (VkDeviceSize j = 0U; j < drawInfoCount; ++j) {
-                    vkCmdDrawIndexedIndirect(_gpuCommandBuffer->vkCommandBuffer,
-                                             gpuIndirectBuffer->gpuBuffer->vkBuffer,
-                                             offset + j * sizeof(VkDrawIndexedIndirectCommand),
-                                             1,
-                                             sizeof(VkDrawIndexedIndirectCommand));
-                }
-            } else {
-                for (VkDeviceSize j = 0U; j < drawInfoCount; ++j) {
-                    vkCmdDrawIndirect(_gpuCommandBuffer->vkCommandBuffer,
-                                      gpuIndirectBuffer->gpuBuffer->vkBuffer,
-                                      offset + j * sizeof(VkDrawIndirectCommand),
-                                      1,
-                                      sizeof(VkDrawIndirectCommand));
-                }
+                vkCmdDrawIndirect(_gpuCommandBuffer->vkCommandBuffer, buffer->vkBuffer, commandOffset, batchSize, stride);
             }
         }
     } else {

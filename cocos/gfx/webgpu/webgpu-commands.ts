@@ -23,13 +23,14 @@
 */
 
 import { CachedArray } from '../../core/memop/cached-array';
-import { BufferSource, DrawInfo, IndirectBuffer, Texture } from '..';
+import { BufferSource, DrawInfo, Texture } from '..';
 import {
     BufferUsageBit,
     ColorMask,
     Filter,
     Format,
     FormatInfos,
+    IndirectBuffer,
     ShaderStageFlagBit,
     TextureType,
     TextureUsageBit,
@@ -633,28 +634,20 @@ export function WebGPUCmdFuncUpdateBuffer (
     offset: number,
     size: number,
 ): void {
-    if (gpuBuffer.usage & BufferUsageBit.INDIRECT) {
+    if ((gpuBuffer.usage & BufferUsageBit.INDIRECT) && buffer instanceof IndirectBuffer) {
         gpuBuffer.indirects.length = offset;
-        Array.prototype.push.apply(gpuBuffer.indirects, (buffer as IndirectBuffer).drawInfos);
+        Array.prototype.push.apply(gpuBuffer.indirects, buffer.drawInfos);
     } else {
-        const nativeDevice: GPUDevice = device.nativeDevice!;
-        let buff = buffer as ArrayBuffer;
-        let rawBuffer: ArrayBuffer;
-
-        // arraybuffer size not equal to buff.bytelength, so new another array
-        buff = buff.slice(0, size);
-
-        if ('buffer' in buff) {
-            // es-lint as any
-            rawBuffer = (buff as any).buffer;
-        } else {
-            rawBuffer = buff;
+        // GPU-produced argument buffers use raw bytes, not the legacy CPU DrawInfo list.
+        if (gpuBuffer.usage & BufferUsageBit.INDIRECT) {
+            gpuBuffer.indirects.length = 0;
         }
+        if (size === 0) return;
 
-        if (rawBuffer.byteLength !== size) {
-            rawBuffer = rawBuffer.slice(0, size);
-        }
-        // Buffer.gpubuffer may not able to be mapped directly, so staging buffer here.
+        const bytes = ArrayBuffer.isView(buffer)
+            ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+            : new Uint8Array(buffer as ArrayBuffer);
+        const nativeDevice = device.nativeDevice!;
         const stagingBuffer = nativeDevice.createBuffer({
             label: `staging buffer ${size}`,
             size,
@@ -662,7 +655,7 @@ export function WebGPUCmdFuncUpdateBuffer (
             mappedAtCreation: true,
         });
         const mappedRange = stagingBuffer.getMappedRange();
-        new Uint8Array(mappedRange).set(new Uint8Array(rawBuffer));
+        new Uint8Array(mappedRange).set(bytes.subarray(0, size));
         stagingBuffer.unmap();
         const commandEncoder = nativeDevice.createCommandEncoder();
         commandEncoder.copyBufferToBuffer(stagingBuffer, 0, gpuBuffer.gpuBuffer as GPUBuffer, offset, size);

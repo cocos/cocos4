@@ -23,6 +23,7 @@
 ****************************************************************************/
 
 #include "GFXDevice.h"
+#include <utility>
 #include "GFXObject.h"
 #include "base/memory/Memory.h"
 #include "platform/BasePlatform.h"
@@ -95,6 +96,21 @@ void Device::destroy() {
     doDestroy();
 
     CC_SAFE_DELETE(_onAcquire);
+}
+
+void Device::readBuffer(Buffer *src, uint32_t offset, uint32_t size, const ReadBufferCallback &callback) {
+    if (!src || src->getSize() == 0 || !hasFlag(src->getUsage(), BufferUsageBit::TRANSFER_SRC) ||
+        src->_offset % 4 != 0 || offset % 4 != 0 || size % 4 != 0 ||
+        offset > src->getSize() || size > src->getSize() - offset) {
+        callback(false, {});
+        return;
+    }
+    if (size == 0) {
+        callback(true, {});
+        return;
+    }
+
+    doReadBuffer(src, offset, size, callback);
 }
 
 Sampler *Device::getSampler(const SamplerInfo &info) {

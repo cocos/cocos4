@@ -48,7 +48,7 @@ void GLES3Buffer::doInit(const BufferInfo & /*info*/) {
     _gpuBuffer->stride = _stride;
     _gpuBuffer->count = _count;
 
-    if (hasFlag(_usage, BufferUsageBit::INDIRECT)) {
+    if (hasFlag(_usage, BufferUsageBit::INDIRECT) && !isStorageIndirect(_usage)) {
         _gpuBuffer->indirects.resize(_count);
     }
 
@@ -68,7 +68,9 @@ void GLES3Buffer::doInit(const BufferViewInfo &info) {
     _gpuBuffer->glTarget = buffer->_gpuBuffer->glTarget;
     _gpuBuffer->glBuffer = buffer->_gpuBuffer->glBuffer;
     _gpuBuffer->glOffset = info.offset;
-    _gpuBuffer->buffer = buffer->_gpuBuffer->buffer;
+    if (info.offset <= buffer->getSize() && info.range <= buffer->getSize() - info.offset) {
+        _gpuBuffer->buffer = buffer->_gpuBuffer->buffer;
+    }
     _gpuBuffer->indirects = buffer->_gpuBuffer->indirects;
 }
 

@@ -95,7 +95,9 @@ void CCVKQueue::submit(CommandBuffer *const *cmdBuffs, uint32_t count) {
     VkFence vkFence = device->gpuFencePool()->alloc();
     VK_CHECK(vkQueueSubmit(_gpuQueue->vkQueue, 1, &submitInfo, vkFence));
 
-    _gpuQueue->lastSignaledSemaphores.assign(1, signal);
+    if (signal != VK_NULL_HANDLE) {
+        _gpuQueue->lastSignaledSemaphores.assign(1, signal);
+    }
 }
 
 } // namespace gfx

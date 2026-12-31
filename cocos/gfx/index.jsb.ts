@@ -61,6 +61,33 @@ export type CommandBuffer = JsbCommandBuffer;
 export const Device: typeof JsbDevice = gfx.Device;
 export type Device = JsbDevice;
 
+type NativeReadBuffer = (buffer: JsbBuffer, offset: number, size: number, callback: (data: ArrayBuffer | null) => void) => void;
+
+// Leave the method absent on older native libraries so feature detection still works.
+const nativeReadBuffer: NativeReadBuffer = gfx.Device.prototype.readBuffer;
+if (typeof nativeReadBuffer === 'function') {
+    Device.prototype.readBuffer = function readBuffer (buffer: JsbBuffer, offset = 0, size?: number): Promise<ArrayBuffer> {
+        return new Promise((resolve, reject) => {
+            const capacity = buffer?.size;
+            const length = size ?? capacity - offset;
+            if (!buffer || !(buffer.usage & defines.BufferUsageBit.TRANSFER_SRC)
+                || !Number.isSafeInteger(capacity) || capacity <= 0 || capacity > 0xFFFFFFFF
+                || !Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0
+                || offset % 4 !== 0 || length % 4 !== 0 || offset + length > capacity) {
+                throw new RangeError('Buffer readback requires a live TRANSFER_SRC buffer and an aligned byte range.');
+            }
+
+            nativeReadBuffer.call(this, buffer, offset, length, (data) => {
+                if (data === null) {
+                    reject(new Error('Native buffer readback failed.'));
+                } else {
+                    resolve(data);
+                }
+            });
+        });
+    };
+}
+
 export const Swapchain: typeof JsbSwapchain = gfx.Swapchain;
 export type Swapchain = JsbSwapchain;
 
