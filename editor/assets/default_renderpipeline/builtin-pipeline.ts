@@ -32,6 +32,7 @@ import { DEBUG, EDITOR } from 'cc/env';
 
 import {
     BloomType,
+    LightShaftQuality,
     makePipelineSettings,
     PipelineSettings,
 } from './builtin-pipeline-types';
@@ -41,7 +42,7 @@ const { ClearFlagBit, Color, Format, FormatFeatureBit, LoadOp, StoreOp, TextureT
 const { scene } = renderer;
 const { CameraUsage, CSMLevel, LightType } = scene;
 
-function forwardNeedClearColor(camera: renderer.scene.Camera): boolean {
+function forwardNeedClearColor(camera: Readonly<renderer.scene.Camera>): boolean {
     return !!(camera.clearFlag & (ClearFlagBit.COLOR | (ClearFlagBit.STENCIL << 1)));
 }
 
@@ -88,6 +89,9 @@ export class PipelineConfigs {
     shadowMapSize = new Vec2(1, 1);
     usePlanarShadow = false;
     screenSpaceSignY = 1;
+    clipSpaceSignY = 1;
+    supportLightShaftLDR = false;
+    supportLightShaftHDR = false;
     supportDepthSample = false;
     mobileMaxSpotLightShadowMaps = 1;
 
@@ -119,6 +123,10 @@ function setupPipelineConfigs(
     configs.usePlanarShadow = shadowInfo.enabled && shadowInfo.type === renderer.scene.ShadowType.Planar;
     // Device
     configs.screenSpaceSignY = ppl.device.capabilities.screenSpaceSignY;
+    configs.clipSpaceSignY = device.capabilities.clipSpaceSignY;
+    const lightShaftFeatures = sampleFeature | FormatFeatureBit.RENDER_TARGET;
+    configs.supportLightShaftLDR = (device.getFormatFeatures(Format.RGBA8) & lightShaftFeatures) === lightShaftFeatures;
+    configs.supportLightShaftHDR = (device.getFormatFeatures(Format.RGBA16F) & lightShaftFeatures) === lightShaftFeatures;
     configs.supportDepthSample = (ppl.device.getFormatFeatures(Format.DEPTH_STENCIL) & sampleFeature) === sampleFeature;
     // Constants
     const screenSpaceSignY = device.capabilities.screenSpaceSignY;
@@ -162,6 +170,7 @@ export class CameraConfigs {
     enableFullPipeline = false;
     enableProfiler = false;
     remainingPasses = 0;
+    enableLightShaft = false;
     // Shading Scale
     enableShadingScale = false;
     shadingScale = 1.0;
@@ -1390,6 +1399,151 @@ function hasVisibleUI(camera: renderer.scene.Camera): boolean {
     return false;
 }
 
+const lightShaftPresets = {
+    [LightShaftQuality.LOW]: { samples: 4, divisor: 8 },
+    [LightShaftQuality.MEDIUM]: { samples: 8, divisor: 4 },
+    [LightShaftQuality.HIGH]: { samples: 16, divisor: 2 },
+};
+
+export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuilder {
+    private _preset = lightShaftPresets[LightShaftQuality.MEDIUM];
+    private readonly _lightPosition = new Vec4();
+    private readonly _source = new Vec4();
+    private readonly _params = new Vec4();
+    private readonly _tint = new Vec4();
+    private readonly _texelSize = new Vec4();
+
+    getConfigOrder(): number {
+        // Forward must know that its resolved color will be sampled by this effect.
+        return 0;
+    }
+    getRenderOrder(): number {
+        return 250;
+    }
+    configCamera(
+        camera: Readonly<renderer.scene.Camera>,
+        pplConfigs: Readonly<PipelineConfigs>,
+        cameraConfigs: CameraConfigs): void {
+        const settings = cameraConfigs.settings.lightShaft;
+        const light = camera.scene?.mainLight;
+        // An overlay camera must keep the window color when the sun enters the view.
+        if (!settings?.enabled || !settings.material || settings.material.passes.length < 3
+            || !cameraConfigs.enableFullPipeline || !light || !forwardNeedClearColor(camera)
+            || camera.projectionType !== renderer.scene.CameraProjection.PERSPECTIVE
+            || !isFullViewport(cameraConfigs)
+            || !(cameraConfigs.enableHDR ? pplConfigs.supportLightShaftHDR : pplConfigs.supportLightShaftLDR)
+            || !Number.isFinite(settings.intensity) || settings.intensity <= 0
+            || !Number.isFinite(settings.radius) || settings.radius <= 0
+            || !Number.isFinite(settings.length) || settings.length <= 0
+            || !Number.isFinite(settings.threshold)) {
+            return;
+        }
+
+        // A directional light points away from the sun. w=0 projects its direction
+        // at infinity, so translating the camera cannot move the light source.
+        const direction = light.direction;
+        this._lightPosition.set(-direction.x, -direction.y, -direction.z, 0);
+        Vec4.transformMat4(this._lightPosition, this._lightPosition, camera.matView);
+        if (this._lightPosition.z >= -0.001) {
+            return;
+        }
+        Vec4.transformMat4(this._lightPosition, this._lightPosition, camera.matProj);
+        const w = this._lightPosition.w;
+        if (w <= 0.001) {
+            return;
+        }
+        const x = this._lightPosition.x / w * 0.5 + 0.5;
+        // Match the full-screen quad's texture coordinates, including Vulkan's NDC flip.
+        const y = this._lightPosition.y / w * 0.5 * pplConfigs.screenSpaceSignY * pplConfigs.clipSpaceSignY + 0.5;
+        const aspect = cameraConfigs.width / cameraConfigs.height;
+        const radius = clamp(settings.radius, 0.001, 2);
+        const outsideX = Math.max(-x, x - 1, 0) * aspect;
+        const outsideY = Math.max(-y, y - 1, 0);
+        const visibility = clamp(1 - Math.sqrt(outsideX * outsideX + outsideY * outsideY) / radius, 0, 1);
+        if (!Number.isFinite(visibility) || visibility <= 0) {
+            return;
+        }
+
+        this._source.set(x, y, radius, aspect);
+        this._preset = lightShaftPresets[settings.quality] ?? lightShaftPresets[LightShaftQuality.MEDIUM];
+        // Two short blurs reduce the visible sample bands of a single long blur.
+        // Their combined reach is 1 - (1 - lengthPerPass)^2.
+        const lengthPerPass = 1 - Math.sqrt(1 - clamp(settings.length, 0, 1));
+        this._params.set(Math.max(settings.threshold, 0),
+            settings.intensity * visibility * visibility * (3 - 2 * visibility),
+            lengthPerPass, this._preset.samples);
+        // Inspector colors are sRGB; both the prefilter and the combine use linear RGB.
+        const tint = settings.tint;
+        this._tint.set((tint.r / 255) ** 2, (tint.g / 255) ** 2, (tint.b / 255) ** 2, 0);
+        cameraConfigs.enableLightShaft = true;
+        ++cameraConfigs.remainingPasses;
+    }
+    setup(
+        ppl: rendering.BasicPipeline,
+        pplConfigs: Readonly<PipelineConfigs>,
+        cameraConfigs: CameraConfigs,
+        camera: renderer.scene.Camera,
+        context: PipelineContext,
+        prevRenderPass?: rendering.BasicRenderPassBuilder): rendering.BasicRenderPassBuilder | undefined {
+        if (!cameraConfigs.enableLightShaft) {
+            return prevRenderPass;
+        }
+        --cameraConfigs.remainingPasses;
+        assert(cameraConfigs.remainingPasses >= 0);
+        const material = cameraConfigs.settings.lightShaft.material!;
+        // Opaque materials can write zero alpha. Only mask it when the camera
+        // actually leaves a transparent background behind the scene.
+        const skybox = (camera.clearFlag & scene.SKYBOX_FLAG) ? ppl.pipelineSceneData.skybox : null;
+        const transparentClear = camera.clearColor.w === 0 && !(skybox?.enabled && skybox.model);
+        this._texelSize.set(1 / cameraConfigs.width, 1 / cameraConfigs.height, transparentClear ? 1 : 0, 0);
+        const { divisor } = this._preset;
+        const width = downSize(cameraConfigs.width, 1 / divisor);
+        const height = downSize(cameraConfigs.height, 1 / divisor);
+        const id = cameraConfigs.renderTargetId;
+        // Unscaled cameras can share a target ID but use different blur resolutions.
+        const sourceName = `LightShaftSource_${id}_${divisor}`;
+        const blurName = `LightShaftBlur_${id}_${divisor}`;
+        // Managed targets are reused. Register here because visibility and quality
+        // may change between frames without a resize event.
+        ppl.addRenderTarget(sourceName, cameraConfigs.radianceFormat, width, height);
+        ppl.addRenderTarget(blurName, cameraConfigs.radianceFormat, width, height);
+
+        const prefilter = ppl.addRenderPass(width, height, 'cc-light-shaft-prefilter');
+        prefilter.addRenderTarget(sourceName, LoadOp.CLEAR, StoreOp.STORE, sClearColorTransparentBlack);
+        prefilter.addTexture(context.colorName, 'sceneColorMap');
+        this._setConstants(prefilter);
+        prefilter.addQueue(rendering.QueueHint.OPAQUE).addFullscreenQuad(material, 0);
+
+        for (let i = 0; i < 2; ++i) {
+            const blur = ppl.addRenderPass(width, height, 'cc-light-shaft-blur');
+            blur.addRenderTarget(i === 0 ? blurName : sourceName,
+                LoadOp.CLEAR, StoreOp.STORE, sClearColorTransparentBlack);
+            blur.addTexture(i === 0 ? sourceName : blurName, 'lightShaftMap');
+            this._setConstants(blur);
+            blur.addQueue(rendering.QueueHint.OPAQUE).addFullscreenQuad(material, 1);
+        }
+
+        const lastPass = cameraConfigs.remainingPasses === 0;
+        const output = lastPass ? cameraConfigs.colorName : getPingPongRenderTarget(context.colorName,
+            cameraConfigs.enableShadingScale ? 'ScaledRadiance' : 'Radiance', id);
+        const combine = ppl.addRenderPass(lastPass ? cameraConfigs.nativeWidth : cameraConfigs.width,
+            lastPass ? cameraConfigs.nativeHeight : cameraConfigs.height, 'cc-light-shaft-combine');
+        combine.addRenderTarget(output, LoadOp.CLEAR, StoreOp.STORE, sClearColorTransparentBlack);
+        combine.addTexture(context.colorName, 'sceneColorMap');
+        combine.addTexture(sourceName, 'lightShaftMap');
+        this._setConstants(combine);
+        combine.addQueue(rendering.QueueHint.OPAQUE).addFullscreenQuad(material, 2);
+        context.colorName = output;
+        return combine;
+    }
+    private _setConstants(pass: rendering.BasicRenderPassBuilder): void {
+        pass.setVec4('lightShaftSource', this._source);
+        pass.setVec4('lightShaftParams', this._params);
+        pass.setVec4('lightShaftTint', this._tint);
+        pass.setVec4('lightShaftTexelSize', this._texelSize);
+    }
+}
+
 export interface ToneMappingPassConfigs {
     enableToneMapping: boolean;
     enableColorGrading: boolean;
@@ -1773,9 +1927,10 @@ export class BuiltinUiPassBuilder implements rendering.PipelinePassBuilder {
         : rendering.BasicRenderPassBuilder | undefined {
         assert(!!prevRenderPass);
 
-        // Web 的 UI 需要 default 阶段。原生尺寸下色调映射直接写入窗口，
+        // Web 的 UI 需要 default 阶段。色调映射或光束合成可能直接写入窗口，
         // 仅在有可见 UI 时加载窗口颜色，避免把 UI 队列挂到后处理阶段。
-        if (pplConfigs.isWeb && cameraConfigs.enableHDR && !cameraConfigs.scaleUIWithScene && hasVisibleUI(camera)) {
+        if (pplConfigs.isWeb && (cameraConfigs.enableHDR || cameraConfigs.enableLightShaft)
+            && !cameraConfigs.scaleUIWithScene && hasVisibleUI(camera)) {
             prevRenderPass = ppl.addRenderPass(cameraConfigs.nativeWidth, cameraConfigs.nativeHeight, 'default');
             prevRenderPass.setViewport(cameraConfigs.viewport);
             prevRenderPass.addRenderTarget(cameraConfigs.colorName, LoadOp.LOAD, StoreOp.STORE);
@@ -1807,6 +1962,7 @@ if (rendering) {
         private readonly _pipelineEvent: PipelineEventProcessor = cclegacy.director.root.pipelineEvent as PipelineEventProcessor;
         private readonly _forwardPass = new BuiltinForwardPassBuilder();
         private readonly _bloomPass = new BuiltinBloomPassBuilder();
+        private readonly _lightShaftPass = new BuiltinLightShaftPassBuilder();
         private readonly _toneMappingPass = new BuiltinToneMappingPassBuilder();
         private readonly _fxaaPass = new BuiltinFXAAPassBuilder();
         private readonly _fsrPass = new BuiltinFsrPassBuilder();
@@ -1866,6 +2022,10 @@ if (rendering) {
                 passBuilders.push(this._bloomPass);
             }
 
+            if (settings.lightShaft?.enabled) {
+                passBuilders.push(this._lightShaftPass);
+            }
+
             passBuilders.push(this._toneMappingPass);
 
             if (settings.fxaa.enabled) {
@@ -1905,6 +2065,7 @@ if (rendering) {
                 || (!!camera.pipelineSettings && cameraScale !== 1.0 && clearsColor);
             cameraConfigs.enableProfiler = ppl.profiler && isGameView;
             cameraConfigs.remainingPasses = 0;
+            cameraConfigs.enableLightShaft = false;
 
             // 运行时缩放优先于相机设置，但不能单独让 UI 相机切换管线。
             const runtimeScale = ppl.shadingScale;
