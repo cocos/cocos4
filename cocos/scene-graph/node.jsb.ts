@@ -39,6 +39,7 @@ import * as js from '../core/utils/js';
 import { patch_cc_Node } from '../native-binding/decorators';
 import type { Node as JsbNode } from './node';
 import { DispatcherEventType, NodeEventProcessor } from './node-event-processor';
+import { RT_CONTENT, rtNodeHook } from '../2d/world-ui/rt-node-hook';
 
 const reserveContentsForAllSyncablePrefabTag = Symbol('ReserveContentsForAllSyncablePrefab');
 
@@ -462,11 +463,14 @@ nodeProto._onChildRemoved = function (child) {
         return;
     }
     this._children.splice(removeAt, 1);
+    // Native setParent has already assigned the new parent. Drop the old membership first.
+    rtNodeHook?.reparent(child as Node, null);
     this.emit(NodeEventType.CHILD_REMOVED, child);
 };
 
 nodeProto._onChildAdded = function (child) {
     this._children.push(child);
+    rtNodeHook?.reparent(child as Node, this as Node);
     this.emit(NodeEventType.CHILD_ADDED, child);
 };
 
@@ -1086,11 +1090,13 @@ Object.defineProperty(nodeProto, 'layer', {
         return this._sharedUint32Arr[1]; // Uint32, 1: layer
     },
     set(v) {
+        const changed = this._sharedUint32Arr[1] !== v;
         this._sharedUint32Arr[1] = v; // Uint32, 1: layer
         if (this._uiProps && this._uiProps.uiComp) {
             this._uiProps.uiComp.setNodeDirty();
             this._uiProps.uiComp._markForUpdateRenderData();
         }
+        if (changed && rtNodeHook && (this._eventMask & RT_CONTENT)) rtNodeHook.layer?.(this as Node);
         this.emit(NodeEventType.LAYER_CHANGED, v);
     },
 });
@@ -1180,6 +1186,12 @@ Object.defineProperty(nodeProto, '_active', {
 const NODE_VISIBLE_IN_HIERARCHY_MASK = 0x10;
 const NODE_VISIBLE_MASK = 0x20;
 const NODE_VISIBILITY_DIRTY_MASK = 0x40;
+
+if (RT_CONTENT) {
+    nodeProto._onRTVisibilityChanged = function _onRTVisibilityChanged (this: Node): void {
+        rtNodeHook?.visibility?.(this);
+    };
+}
 
 nodeProto._onSubtreeHidden = function _onSubtreeHidden(this: Node): void {
     NodeEventProcessor.callbacksInvoker.emit(DispatcherEventType.SUBTREE_HIDDEN, this);
@@ -1537,6 +1549,7 @@ nodeProto._onSiblingIndexChanged = function (index) {
         } else {
             siblings.push(this);
         }
+        rtNodeHook?.reorder(this as Node);
         this._eventProcessor.onUpdatingSiblingIndex();
     }
 };

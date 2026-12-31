@@ -36,6 +36,7 @@ import { RenderData } from '../renderer/render-data';
 import { IBatcher } from '../renderer/i-batcher';
 import { Node } from '../../scene-graph';
 import { TransformBit } from '../../scene-graph/node-enum';
+import { invalidateRT } from '../world-ui/rt-dirty';
 import { UITransform } from './ui-transform';
 import { Stage } from '../renderer/stencil-manager';
 import { NodeEventType } from '../../scene-graph/node-event';
@@ -284,6 +285,7 @@ export class UIRenderer extends Renderer {
     }
 
     set priority (val: number) {
+        if (invalidateRT && this._priority !== val) invalidateRT(this.node);
         this._priority = val;
         if (JSB) {
             this._renderEntity.setPriority(val);
@@ -553,6 +555,7 @@ export class UIRenderer extends Renderer {
     }
 
     protected _updateColor (): void {
+        invalidateRT?.(this.node);
         this._colorDirty();
         this.setEntityColor(this._color);
         const assembler = this._assembler;
@@ -633,6 +636,7 @@ export class UIRenderer extends Renderer {
             targetPass._updatePassHash();
             this._dstBlendFactorCache = this._dstBlendFactor;
             this._srcBlendFactorCache = this._srcBlendFactor;
+            invalidateRT?.(this.node);
         }
     }
 
@@ -661,6 +665,7 @@ export class UIRenderer extends Renderer {
             this._markForUpdateRenderData();
             this._renderData.passDirty = true;
         }
+        invalidateRT?.(this.node);
         super._onMaterialModified(idx, material);
     }
 

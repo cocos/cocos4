@@ -35,4 +35,5 @@ export * from './exports/ui';
 export * from './exports/vendor-google';
 export * from './exports/video';
 export * from './exports/webview';
+export * from './exports/world-ui';
 export * from './exports/xr';

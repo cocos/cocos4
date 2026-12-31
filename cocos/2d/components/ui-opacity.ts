@@ -26,6 +26,7 @@ import { ccclass, disallowMultiple, editable, executeInEditMode, executionOrder,
 import { EDITOR_NOT_IN_PREVIEW, JSB } from 'internal:constants';
 import { Component } from '../../scene-graph/component';
 import { clamp } from '../../core';
+import { invalidateRT } from '../world-ui/rt-dirty';
 
 /**
  * @en
@@ -88,5 +89,6 @@ export class UIOpacity extends Component {
 
     private _syncLocalOpacity (localOpacity: number): void {
         this.node._uiProps.localOpacity = localOpacity;
+        invalidateRT?.(this.node);
     }
 }

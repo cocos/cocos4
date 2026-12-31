@@ -830,6 +830,16 @@ bool register_all_scene_manual(se::Object *obj) // NOLINT(readability-identifier
         obj->setProperty("ns", nsVal);
     }
 
+#if CC_USE_WORLD_UI_RT
+    cc::detail::onRTVisibilityChanged = [](cc::Node *emitter) {
+        DEFINE_JS_OBJECT_IN_EVENT_CALLBACK(emitter)
+        if (jsObject) {
+            se::AutoHandleScope hs;
+            se::ScriptEngine::getInstance()->callFunction(jsObject, "_onRTVisibilityChanged", 0, nullptr);
+        }
+    };
+#endif
+
     __jsb_cc_Root_proto->defineFunction("_registerListeners", _SE(js_root_registerListeners));
 
     __jsb_cc_scene_Camera_proto->defineFunction("screenPointToRay", _SE(js_scene_Camera_screenPointToRay));

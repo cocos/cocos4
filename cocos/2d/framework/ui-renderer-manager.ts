@@ -26,6 +26,7 @@ import { DEBUG, JSB } from 'internal:constants';
 import { assert, js } from '../../core';
 import type { UIMesh, UIMeshRenderer } from '../components';
 import type { UIRenderer } from './ui-renderer';
+import { invalidateRT } from '../world-ui/rt-dirty';
 
 type Renderer = UIRenderer | UIMeshRenderer;
 
@@ -53,6 +54,7 @@ export class UIRendererManager {
             this._allRenderers[this._allRenderers.length - 1]._internalId = id;
             js.array.fastRemoveAt(this._allRenderers, id);
             uiRenderer._internalId = -1;
+            invalidateRT?.(uiRenderer.node);
             if (uiRenderer._dirtyVersion === this._dirtyVersion) {
                 if (this._updating) {
                     // Swapping in the last renderer here could move pending work
@@ -84,6 +86,7 @@ export class UIRendererManager {
                 if (DEBUG) {
                     assert(renderer._internalId !== -1);
                 }
+                invalidateRT?.(renderer.node);
                 renderer.updateRenderer();
             }
         } finally {

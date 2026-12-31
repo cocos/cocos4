@@ -23,6 +23,9 @@
 ****************************************************************************/
 
 #include <algorithm>
+#if CC_USE_WORLD_UI_DIRECT
+#include "2d/renderer/Batcher2d.h"
+#endif
 #include "NativePipelineTypes.h"
 #include "cocos/renderer/pipeline/Define.h"
 #include "cocos/renderer/pipeline/InstancedBuffer.h"
@@ -124,18 +127,34 @@ void RenderDrawQueue::sortOpaqueOrCutout() {
 }
 
 void RenderDrawQueue::sortTransparent() {
+#if CC_USE_WORLD_UI
+    std::stable_sort(instances.begin(), instances.end(), [](const DrawInstance &lhs, const DrawInstance &rhs) {
+        return std::forward_as_tuple(lhs.priority, lhs.hash, -lhs.depth, lhs.shaderID) <
+               std::forward_as_tuple(rhs.priority, rhs.hash, -rhs.depth, rhs.shaderID);
+    });
+#else
     std::sort(instances.begin(), instances.end(), [](const DrawInstance &lhs, const DrawInstance &rhs) {
         return std::forward_as_tuple(lhs.priority, lhs.hash, -lhs.depth, lhs.shaderID) <
                std::forward_as_tuple(rhs.priority, rhs.hash, -rhs.depth, rhs.shaderID);
     });
+#endif
 }
 
-void RenderDrawQueue::recordCommandBuffer(
+namespace {
+
+void recordDrawQueue(
+    const ccstd::pmr::vector<DrawInstance> &instances,
     gfx::RenderPass *renderPass, uint32_t subpassIndex,
     gfx::CommandBuffer *cmdBuff,
-    uint32_t lightByteOffset) const {
+    uint32_t lightByteOffset,
+    bool allowWorldCanvas) {
     for (const auto &instance : instances) {
         const auto *subModel = instance.subModel;
+#if CC_USE_WORLD_UI_DIRECT
+        if (allowWorldCanvas && Batcher2d::recordCanvas(subModel, renderPass, cmdBuff, subpassIndex)) continue;
+#else
+        (void)allowWorldCanvas;
+#endif
 
         const auto passIdx = instance.passIndex;
         auto *inputAssembler = subModel->getInputAssembler();
@@ -154,6 +173,15 @@ void RenderDrawQueue::recordCommandBuffer(
         cmdBuff->bindInputAssembler(inputAssembler);
         cmdBuff->draw(inputAssembler);
     }
+}
+
+} // namespace
+
+void RenderDrawQueue::recordCommandBuffer(
+    gfx::RenderPass *renderPass, uint32_t subpassIndex,
+    gfx::CommandBuffer *cmdBuff,
+    uint32_t lightByteOffset) const {
+    recordDrawQueue(instances, renderPass, subpassIndex, cmdBuff, lightByteOffset, false);
 }
 
 bool RenderInstancingQueue::empty() const noexcept {
@@ -275,8 +303,7 @@ void NativeRenderQueue::recordCommands(
             renderPass, subpassIndex, cmdBuffer, lightByteOffset);
     }
     if (any(sceneFlags & SceneFlags::BLEND)) {
-        transparentQueue.recordCommandBuffer(
-            renderPass, subpassIndex, cmdBuffer, lightByteOffset);
+        recordDrawQueue(transparentQueue.instances, renderPass, subpassIndex, cmdBuffer, lightByteOffset, true);
         transparentInstancingQueue.recordCommandBuffer(
             renderPass, subpassIndex, cmdBuffer, lightByteOffset);
     }

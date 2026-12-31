@@ -32,6 +32,7 @@ import { ccclass, editable, serializable } from 'cc.decorator';
 import { errorID, js } from '../../core';
 import { Mat4 } from '../../core/math';
 import { UIRenderer } from '../framework/ui-renderer';
+import { invalidateRT } from '../world-ui/rt-dirty';
 import { uiRendererManager } from '../framework/ui-renderer-manager';
 import { RenderData } from '../renderer/render-data';
 import { RenderDrawInfo, RenderDrawInfoType } from '../renderer/render-draw-info';
@@ -153,6 +154,7 @@ export class UIMesh extends UIRenderer {
         }
         this._meshData = data;
         this._vertexDirty = true;
+        invalidateRT?.(this.node);
     }
 
     private _validateMeshData (data: UIMeshData): boolean {
@@ -215,6 +217,7 @@ export class UIMesh extends UIRenderer {
         this._enableBatch = value;
         this._syncTransformMode();
         this.updateMaterial();
+        invalidateRT?.(this.node);
     }
 
     /**
@@ -228,6 +231,7 @@ export class UIMesh extends UIRenderer {
         this.updateMaterial();
         this._vertexDirty = true;
         this.onPremultipliedAlphaChanged();
+        invalidateRT?.(this.node);
     }
 
     /**

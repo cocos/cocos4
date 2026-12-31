@@ -52,8 +52,15 @@ const mat4ToArray = Mat4.toArray;
 const vec4ToArray = Vec4.toArray;
 const colorToArray = Color.toArray;
 
+// Lighting and camera blocks can also describe an orthographic offscreen view.
+type CameraUniformView = Pick<Camera, 'scene' | 'exposure' | 'position' | 'matView' | 'matProj' | 'matProjInv'
+| 'matViewProj' | 'matViewProjInv' | 'surfaceTransform' | 'cameraUsage' | 'nearClip' | 'farClip' | 'viewport' | 'getClipSpaceMinz'> & {
+    node: Pick<Camera['node'], 'worldMatrix'>;
+    window: Pick<RenderWindow, 'width' | 'height'>;
+};
+
 export class PipelineUBO {
-    public static updateGlobalUBOView (window: RenderWindow, bufferView: Float32Array): void {
+    public static updateGlobalUBOView (window: Pick<RenderWindow, 'width' | 'height'>, bufferView: Float32Array): void {
         const director = cclegacy.director;
         const root = director.root as Root;
         const fv = bufferView;
@@ -103,7 +110,7 @@ export class PipelineUBO {
     public static updateCameraUBOView (
         pipeline: PipelineRuntime,
         bufferView: Float32Array,
-        camera: Camera,
+        camera: CameraUniformView,
     ): void {
         const scene = camera.scene ? camera.scene : cclegacy.director.getScene().renderScene;
         const mainLight = scene.mainLight as DirectionalLight;
