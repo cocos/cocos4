@@ -21,8 +21,8 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
-import { ANDROID, JSB } from 'internal:constants';
-import { Texture2D } from '../../../asset/assets';
+import { ANDROID, JSB, USE_RTL_LABEL } from 'internal:constants';
+import { ImageAsset, Texture2D } from '../../../asset/assets';
 import { WrapMode } from '../../../asset/assets/asset-enum';
 import { cclegacy, Color, Rect, Vec2 } from '../../../core';
 import { logID, warnID } from '../../../core/platform';
@@ -46,6 +46,8 @@ import {
 } from '../../utils/text-utils';
 import type { Batcher2D } from '../../renderer/batcher-2d';
 import { buildFontDesc, CssFontFamily } from '../../utils/font-family';
+import { wrapTTF } from './rtl/layout';
+import { createRTLMeasure, resetDirection, selectDirection } from './rtl/text';
 
 const Alignment = [
     'left', // macro.TextAlignment.LEFT
@@ -216,8 +218,10 @@ export class TextProcessing {
         case Overflow.NONE: {
             let canvasSizeX = 0;
             let canvasSizeY = 0;
+            const measure = USE_RTL_LABEL && style.rtl ? createRTLMeasure(this._context) : null;
             for (let i = 0; i < paragraphedStrings.length; ++i) {
-                const paraLength = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
+                const paraLength = USE_RTL_LABEL && measure
+                    ? measure(paragraphedStrings[i]) : safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
                 canvasSizeX = canvasSizeX > paraLength ? canvasSizeX : paraLength;
             }
             canvasSizeY = (_splitStrings.length + BASELINE_RATIO) * this._getLineHeight(layout.lineHeight, style.actualFontSize, style.fontSize);
@@ -281,7 +285,11 @@ export class TextProcessing {
         if (!this._context) return;
         let _fontDesc = this._getFontDesc(style.actualFontSize, style.fontFamily, style.isBold, style.isItalic);
         this._context.font = _fontDesc;
-        const paragraphLength = this._calculateParagraphLength(paragraphedStrings, this._context, _fontDesc);
+        const measure = USE_RTL_LABEL && style.rtl ? createRTLMeasure(this._context) : null;
+        // Wrapped RTL trials measure each line at the candidate size below.
+        const paragraphLength = USE_RTL_LABEL && measure
+            ? (layout.wrapping ? [] : paragraphedStrings.map(measure))
+            : this._calculateParagraphLength(paragraphedStrings, this._context, _fontDesc);
 
         let i = 0;
         let totalHeight = 0;
@@ -319,6 +327,10 @@ export class TextProcessing {
 
                 totalHeight = 0;
                 for (i = 0; i < paragraphedStrings.length; ++i) {
+                    if (USE_RTL_LABEL && measure) {
+                        totalHeight += wrapTTF(paragraphedStrings[i], canvasWidthNoMargin, measure) * lineHeight;
+                        continue;
+                    }
                     const allWidth = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
                     textFragment = fragmentText(
                         paragraphedStrings[i],
@@ -370,7 +382,12 @@ export class TextProcessing {
         const canvasWidthNoMargin = outputLayoutData.nodeContentSize.width * this._fontScale;
         const _fontDesc = this._getFontDesc(style.actualFontSize, style.fontFamily, style.isBold, style.isItalic);
         this._context.font = _fontDesc;
+        const measure = USE_RTL_LABEL && style.rtl ? createRTLMeasure(this._context) : null;
         for (let i = 0; i < paragraphedStrings.length; ++i) {
+            if (USE_RTL_LABEL && measure) {
+                wrapTTF(paragraphedStrings[i], canvasWidthNoMargin, measure, _splitStrings);
+                continue;
+            }
             const allWidth = safeMeasureText(this._context, paragraphedStrings[i], _fontDesc);
             const textFragment = fragmentText(
                 paragraphedStrings[i],
@@ -514,6 +531,11 @@ export class TextProcessing {
         const drawTextPosX = tempPos.x;
         let drawTextPosY = 0;
         // draw shadow and underline
+        if (USE_RTL_LABEL && style.rtl) {
+            const lines = outputLayoutData.parsedString;
+            const format = selectDirection(context, true);
+            for (let i = 0; i < lines.length; i++) lines[i] = format(lines[i]);
+        }
         this._drawTextEffect(tempPos, lineHeight, style, layout, outputLayoutData);
         const { parsedString } = outputLayoutData;
         // draw text and outline
@@ -539,10 +561,15 @@ export class TextProcessing {
             context.shadowColor = 'transparent';
         }
 
+        if (USE_RTL_LABEL && style.rtl) resetDirection(context);
         this._uploadTexture(outputRenderData);
     }
 
-    private _uploadTexture (outputRenderData: TextOutputRenderData): void {
+    /**
+     * @engineInternal
+     * @mangle
+     */
+    public _uploadTexture (outputRenderData: TextOutputRenderData): void {
         const canvas = this._canvas;
         if (outputRenderData.texture && canvas) {
             let tex: Texture2D;
@@ -555,6 +582,12 @@ export class TextProcessing {
             const uploadAgain = canvas.width !== 0 && canvas.height !== 0;
 
             if (uploadAgain) {
+                if (USE_RTL_LABEL && !tex.image && outputRenderData.texture instanceof SpriteFrame) {
+                    tex.image = new ImageAsset(canvas);
+                    tex.setWrapMode(WrapMode.CLAMP_TO_EDGE, WrapMode.CLAMP_TO_EDGE);
+                    outputRenderData.texture.rect = new Rect(0, 0, canvas.width, canvas.height);
+                    return;
+                }
                 const oldGfxTexture = tex.getGFXTexture();
                 const oldGfxSampler = tex.getGFXSampler();
 
@@ -626,7 +659,9 @@ export class TextProcessing {
 
             // draw underline
             if (style.isUnderline) {
-                const _drawUnderlineWidth = measureText(parsedString[i]);
+                // The paint pass has already selected the direction and formatted the line.
+                const _drawUnderlineWidth = USE_RTL_LABEL && style.rtl
+                    ? context.measureText(parsedString[i]).width : measureText(parsedString[i]);
                 const _drawUnderlinePos = new Vec2();
                 if (layout.horizontalAlign === HorizontalTextAlignment.RIGHT as number) {
                     _drawUnderlinePos.x = startPosition.x - _drawUnderlineWidth;

@@ -26,7 +26,8 @@ import {
     editable, serializable, rangeMin, tooltip, formerlySerializedAs, displayName,
 } from 'cc.decorator';
 
-import { JSB, USE_RUNTIME_PROBES } from 'internal:constants';
+import { EDITOR, JSB, NODEJS, TEST, USE_RUNTIME_PROBES } from 'internal:constants';
+import { getOrCreateSerializationMetadata } from '../core/data/serialization-metadata';
 import { TextureCube } from '../asset/assets/texture-cube';
 import { CCFloat, CCInteger } from '../core/data/utils/attribute';
 import { Color, Quat, Vec3, Vec2, Vec4, v3 } from '../core/math';
@@ -621,6 +622,26 @@ export class SkyboxInfo {
     }
 }
 legacyCC.SkyboxInfo = SkyboxInfo;
+
+if (EDITOR || NODEJS || TEST) {
+    getOrCreateSerializationMetadata(SkyboxInfo).stripForExport = (fields): void => {
+        // Use the scene's serialized mode. The live pipeline may belong to another scene.
+        if (fields._useHDR === false) {
+            delete fields._envmap;
+            delete fields._envmapHDR;
+            delete fields._diffuseMapHDR;
+            delete fields._reflectionHDR;
+        } else {
+            // HDR is the default. formerlySerializedAs reads the legacy key during import.
+            if (fields._envmap === undefined) {
+                fields._envmap = fields._envmapHDR;
+            }
+            delete fields._envmapLDR;
+            delete fields._diffuseMapLDR;
+            delete fields._reflectionLDR;
+        }
+    };
+}
 
 /**
  * @zh 全局雾相关配置

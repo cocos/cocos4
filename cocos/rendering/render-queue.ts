@@ -25,6 +25,8 @@
 import { USE_PARTICLE_BATCH } from 'internal:constants';
 import { RecyclePool, CachedArray } from '../core';
 import { batchParticleDraws } from './particle-instance-stream';
+import { USE_WORLD_UI } from '../2d/world-ui/feature';
+import { recordCanvas } from '../2d/world-ui/queue-hook';
 import { getPassPool, IRenderObject, IRenderPass, IRenderQueueDesc, SetIndex } from './define';
 import { PipelineStateManager } from './pipeline-state-manager';
 import { RenderPass, Device, CommandBuffer } from '../gfx';
@@ -118,8 +120,10 @@ export class RenderQueue {
     }
 
     public recordCommandBuffer (device: Device, renderPass: RenderPass, cmdBuff: CommandBuffer): void {
+        const canvasRecorder = USE_WORLD_UI && recordCanvas !== null && this._passDesc.isTransparent ? recordCanvas : null;
         for (let i = 0; i < this.queue.length; ++i) {
             const { subModel, passIdx } = this.queue.array[i];
+            if (canvasRecorder?.(subModel, device, renderPass, cmdBuff)) continue;
             const batch = USE_PARTICLE_BATCH ? batchParticleDraws(device, this.queue.array, i, this.queue.length) : null;
             if (batch) i = batch.last;
             const inputAssembler = batch?.ia ?? subModel.inputAssembler;

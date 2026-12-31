@@ -27,6 +27,7 @@ import { ccclass, help, executionOrder, menu, tooltip, displayOrder, type, range
 import { BUILD, JSB, EDITOR } from 'internal:constants';
 import { SpriteAtlas } from '../assets/sprite-atlas';
 import { SpriteFrame, SpriteFrameEvent } from '../assets/sprite-frame';
+import { invalidateRT } from '../world-ui/rt-dirty';
 import { builtinResMgr } from '../../asset/asset-manager/builtin-res-mgr';
 import { Vec2, cclegacy, ccenum, clamp, warnID } from '../../core';
 import { IBatcher } from '../renderer/i-batcher';
@@ -685,6 +686,7 @@ export class Sprite extends UIRenderer {
     private _updateUVs (): void {
         if (this._assembler) {
             this._assembler.updateUVs!(this);
+            invalidateRT?.(this.node);
         }
     }
 

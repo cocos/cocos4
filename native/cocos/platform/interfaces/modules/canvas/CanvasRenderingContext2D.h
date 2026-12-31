@@ -73,6 +73,8 @@ public:
     void setFont(const ccstd::string &font) override;
     void setTextAlign(const ccstd::string &textAlign) override;
     void setTextBaseline(const ccstd::string &textBaseline) override;
+    void setTextDirection(const ccstd::string &textDirection) override;
+    const ccstd::string &getTextDirection() const override;
     void setFillStyle(const ccstd::string &fillStyle) override;
     void setStrokeStyle(const ccstd::string &strokeStyle) override;
     void setGlobalCompositeOperation(const ccstd::string &globalCompositeOperation) override;
@@ -108,6 +110,9 @@ public:
     ccstd::string _font = "10px sans-serif";
     ccstd::string _textAlign = "start";
     ccstd::string _textBaseline = "alphabetic";
+    ccstd::string _textDirection = "inherit";
+    // the direction the platform lays a text out in, which is not always the one that was set
+    ccstd::string _textDirectionEffective = "inherit";
 
     // Fill and stroke styles
     ccstd::string _fillStyle = "#000";

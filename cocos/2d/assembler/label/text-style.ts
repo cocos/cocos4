@@ -28,6 +28,8 @@ import { SpriteFrame } from '../../assets/sprite-frame';
 import { CssFontFamily, DEFAULT_FONT_FAMILY } from '../../utils/font-family';
 
 export class TextStyle {
+    /** @engineInternal Direction for fixed-size and styled TTF lines. */
+    public declare rtl?: boolean;
     // ---------------ttf extra part-----------------
     // bold // style
     public isBold = false; // ttf

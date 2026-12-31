@@ -24,10 +24,10 @@
 */
 
 import { ccclass, requireComponent, executeInEditMode, executionOrder, help, menu, multiline, type, displayOrder, serializable, editable } from 'cc.decorator';
-import { DEBUG, DEV, EDITOR } from 'internal:constants';
+import { DEBUG, DEV, EDITOR, USE_RTL_RICH_TEXT } from 'internal:constants';
 import { Font, SpriteAtlas, TTFFont, SpriteFrame } from '../assets';
 import { EventTouch } from '../../input/types';
-import { assert, warnID, Color, Vec2, CCObjectFlags, cclegacy, js, Size } from '../../core';
+import { assert, warnID, Color, Vec2, CCObjectFlags, cclegacy, Size } from '../../core';
 import { HtmlTextParser, IHtmlTextParserResultObj, IHtmlTextParserStack } from '../utils/html-text-parser';
 import { Node } from '../../scene-graph';
 import { CacheMode, HorizontalTextAlignment, Label, VerticalTextAlignment } from './label';
@@ -35,6 +35,8 @@ import { Sprite } from './sprite';
 import { UITransform } from '../framework';
 import { Component } from '../../scene-graph/component';
 import { NodeEventType } from '../../scene-graph/node-event';
+import { USE_WORLD_UI } from '../world-ui/feature';
+import { worldSurfaceOf } from '../world-ui/surface';
 import {
     BASELINE_RATIO,
     fragmentText,
@@ -45,6 +47,11 @@ import {
     getSymbolAt,
 } from '../utils/text-utils';
 
+import { withRTL } from './rtl/property';
+import { discardClonedLabels, prepareRTLLabel, releaseRTLLabel, richLinkAt, updateRTLLabel } from './rtl/rich-text';
+import type { RTLParagraphLabel } from '../assembler/label/rtl/bitmap';
+import { setEmptySize } from '../assembler/label/rtl/layout';
+
 const _htmlTextParser = new HtmlTextParser();
 const RichTextChildName = 'RICHTEXT_CHILD';
 const RichTextChildImageName = 'RICHTEXT_Image_CHILD';
@@ -52,35 +59,35 @@ const RichTextChildImageName = 'RICHTEXT_Image_CHILD';
 const _tempSize = new Vec2();
 const _tempSizeLeft = new Vec2();
 
-/**
- * 富文本池。<br/>
- */
-const labelPool = new js.Pool((seg: ISegment) => {
-    if (DEV) {
-        assert(!seg.node.parent, 'Recycling node\'s parent should be null!');
+// Keep the original LIFO capacities. We need to distinguish overflow from
+// accepted segments and inspect only the unused tail after a relayout.
+const labelPool: ISegment[] = [];
+const imagePool: ISegment[] = [];
+
+function recycleSegment (seg: ISegment, relayout = false): void {
+    const { node } = seg;
+    if (!cclegacy.isValid(node, true)) return;
+    if (DEV) assert(!node.parent, 'Cannot pool an attached RichText child');
+    const text = seg.type === RichTextChildName;
+    const pool = text ? labelPool : imagePool;
+    if (pool.length >= (text ? 20 : 10)) {
+        // Let the owner unregister its frame and free its source texture.
+        node.destroy();
+        return;
     }
-    if (!cclegacy.isValid(seg.node)) {
-        return false;
-    } else {
-        const label = seg.node.getComponent(Label);
+    if (text) {
+        const label = node.getComponent(Label);
         if (label) {
             label.outlineWidth = 0;
+            if (!relayout) label.detachTtfSpriteFrame();
         }
     }
-    return true;
-}, 20);
+    pool.push(seg);
+}
 
-const imagePool = new js.Pool((seg: ISegment) => {
-    if (DEV) {
-        assert(!seg.node.parent, 'Recycling node\'s parent should be null!');
-    }
-    return cclegacy.isValid(seg.node) as boolean;
-}, 10);
-
-//
-function createSegment (type: string): ISegment {
+function createSegment (type: string, node = new Node(type)): ISegment {
     return {
-        node: new Node(type),
+        node,
         comp: null,
         lineCount: 0,
         styleIndex: 0,
@@ -94,9 +101,9 @@ function createSegment (type: string): ISegment {
 function getSegmentByPool (type: string, content: string | SpriteFrame): ISegment | null {
     let seg;
     if (type === RichTextChildName) {
-        seg = labelPool._get();
+        seg = labelPool.pop();
     } else if (type === RichTextChildImageName) {
-        seg = imagePool._get();
+        seg = imagePool.pop();
     }
     seg = seg || createSegment(type);
     let node = seg.node as Node;
@@ -141,6 +148,15 @@ interface ISegment {
     type: string,
 }
 
+const registerRichText = USE_RTL_RICH_TEXT ? withRTL((rich: RichText) => {
+    if (rich.rtl && rich.cacheMode !== CacheMode.BITMAP) rich.cacheMode = CacheMode.BITMAP;
+    else {
+        // Keep this subclass hook protected in the public declarations.
+        // eslint-disable-next-line dot-notation
+        rich['_updateRichTextStatus']();
+    }
+}) : ccclass;
+
 /**
  * @en
  * The RichText Component.
@@ -148,13 +164,22 @@ interface ISegment {
  * @zh
  * 富文本组件。
  */
-@ccclass('cc.RichText')
+@registerRichText('cc.RichText')
 @requireComponent(UITransform)
 @help('i18n:cc.RichText')
 @executionOrder(110)
 @menu('2D/RichText')
 @executeInEditMode
 export class RichText extends Component {
+    /**
+     * @en Use RTL bitmap layout for color, underline, line break and on tags.
+     * Requires the rtl-rich-text feature. Disabling RTL leaves BITMAP selected.
+     * @zh 使用从右到左的位图排版，支持颜色、下划线、换行和点击事件。需启用 rtl-rich-text 模块。
+     */
+    public declare rtl: boolean;
+
+    private declare _rtlLabel?: RTLParagraphLabel;
+
     /**
      * @en
      * Content string of RichText.
@@ -350,6 +375,7 @@ export class RichText extends Component {
         return this._cacheMode;
     }
     set cacheMode (value: CacheMode) {
+        if (USE_RTL_RICH_TEXT && this.rtl) value = CacheMode.BITMAP;
         if (this._cacheMode === value) {
             return;
         }
@@ -511,6 +537,7 @@ export class RichText extends Component {
     }
 
     public onLoad (): void {
+        if (USE_RTL_RICH_TEXT && this.node.children.length) discardClonedLabels(this.node);
         this.node.on(NodeEventType.LAYER_CHANGED, this._applyLayer, this);
         this.node.on(NodeEventType.ANCHOR_CHANGED, this._updateRichTextPosition, this);
     }
@@ -525,6 +552,10 @@ export class RichText extends Component {
     }
 
     public onDisable (): void {
+        if (USE_RTL_RICH_TEXT && this._rtlLabel) {
+            releaseRTLLabel(this._rtlLabel);
+            this._rtlLabel = undefined;
+        }
         if (this.handleTouchEvent) {
             this._removeEventListeners();
         }
@@ -550,12 +581,9 @@ export class RichText extends Component {
     public onDestroy (): void {
         this._segments.forEach((seg) => {
             seg.node.removeFromParent();
-            if (seg.type === RichTextChildName) {
-                labelPool.put(seg);
-            } else if (seg.type === RichTextChildImageName) {
-                imagePool.put(seg);
-            }
+            recycleSegment(seg);
         });
+        for (const seg of this._labelSegmentsCache) recycleSegment(seg);
 
         this.node.off(NodeEventType.ANCHOR_CHANGED, this._updateRichTextPosition, this);
         this.node.off(NodeEventType.LAYER_CHANGED, this._applyLayer, this);
@@ -769,11 +797,26 @@ export class RichText extends Component {
 
     protected _onTouchEnded (event: EventTouch): void {
         const components = this.node.getComponents(Component);
+        if (USE_RTL_RICH_TEXT && this.rtl) {
+            const link = this._rtlLabel && richLinkAt(this._rtlLabel, event.touch!.getUILocation());
+            if (link) {
+                for (const component of components) {
+                    const handler = component[link.click];
+                    if (component.enabledInHierarchy && typeof handler === 'function') handler.call(component, event, link.param);
+                }
+                event.propagationStopped = true;
+            }
+            return;
+        }
+        // A projected text run cannot be tested against a screen-space UI point.
+        const screenPoint = USE_WORLD_UI && worldSurfaceOf(this.node) ? event.getLocation() : null;
 
         this._segments.forEach((seg) => {
             const clickHandler = seg.clickHandler;
             const clickParam = seg.clickParam;
-            if (clickHandler && this._containsTouchLocation(seg, event.touch!.getUILocation())) {
+            if (clickHandler && (screenPoint
+                ? seg.node._getUITransformComp()?.hitTest(screenPoint, event.windowId)
+                : this._containsTouchLocation(seg, event.touch!.getUILocation()))) {
                 components.forEach((component) => {
                     const func = component[clickHandler];
                     if (component.enabledInHierarchy && func) {
@@ -795,7 +838,7 @@ export class RichText extends Component {
         return myRect.contains(point);
     }
 
-    protected _resetState (): void {
+    protected _resetState (relayout = false): void {
         const children = this.node.children;
 
         for (let i = children.length - 1; i >= 0; i--) {
@@ -806,20 +849,13 @@ export class RichText extends Component {
                 }
                 child.parent = null;
 
-                const segment = createSegment(child.name);
-                segment.node = child;
-                if (child.name === RichTextChildName) {
-                    segment.comp = child.getComponent(Label);
-                    labelPool.put(segment);
-                } else {
-                    segment.comp = child.getComponent(Sprite);
-                    imagePool.put(segment);
-                }
+                recycleSegment(createSegment(child.name, child), relayout);
                 this._labelChildrenNum--;
             }
         }
 
         this._segments.length = 0;
+        for (const seg of this._labelSegmentsCache) recycleSegment(seg);
         this._labelSegmentsCache.length = 0;
         this._linesWidth.length = 0;
         this._lineOffsetX = 0;
@@ -1051,6 +1087,10 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     protected _updateTextDefaultColor (): void {
+        if (USE_RTL_RICH_TEXT && this.rtl) {
+            this._updateRichTextStatus();
+            return;
+        }
         for (let i = 0; i < this._segments.length; ++i) {
             const segment = this._segments[i];
             const label = segment.node.getComponent(Label);
@@ -1070,6 +1110,28 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
             return;
         }
 
+        if (USE_RTL_RICH_TEXT) {
+            if (this._rtlLabel && (!this.rtl || !this._string)) {
+                releaseRTLLabel(this._rtlLabel);
+                this._rtlLabel = undefined;
+            }
+            if (this.rtl) {
+                if (!this._rtlLabel) {
+                    this._resetState();
+                    this._textArray = [];
+                    this._cacheMode = CacheMode.BITMAP;
+                    if (!this._string) {
+                        const width = this._maxWidth > 0 ? this._maxWidth : undefined;
+                        setEmptySize(this.node._getUITransformComp()!, this._fontSize, this._lineHeight, width);
+                        return;
+                    }
+                }
+                // Publish the renderer and its inputs before a font or size change can reenter layout.
+                this._rtlLabel = prepareRTLLabel(this, this._rtlLabel);
+                updateRTLLabel(this, this._rtlLabel);
+                return;
+            }
+        }
         const newTextArray = _htmlTextParser.parse(this._string);
         if (!this._needsUpdateTextLayout(newTextArray)) {
             this._textArray = newTextArray.slice();
@@ -1078,7 +1140,8 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
         }
 
         this._textArray = newTextArray.slice();
-        this._resetState();
+        const pooled = labelPool.length;
+        this._resetState(true);
 
         let lastEmptyLine = false;
         let label: ISegment;
@@ -1141,6 +1204,11 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
                 }
             }
         }
+        // Reused labels have already repainted. Detach only the leftovers so
+        // shortening a paragraph cannot pin a page, even if no new text fit.
+        for (let i = pooled; i < labelPool.length; ++i) {
+            labelPool[i].node.getComponent(Label)?.detachTtfSpriteFrame();
+        }
         if (!lastEmptyLine) {
             this._linesWidth.push(this._lineOffsetX);
         }
@@ -1177,6 +1245,10 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     protected _updateRichTextPosition (): void {
+        if (USE_RTL_RICH_TEXT && this._rtlLabel) {
+            this._rtlLabel.node._getUITransformComp()!.setAnchorPoint(this.node._getUITransformComp()!.anchorPoint);
+            return;
+        }
         let nextTokenX = 0;
         let nextLineIndex = 1;
         const totalLineCount = this._lineCount;
@@ -1332,6 +1404,7 @@ this._measureText(styleIndex) as unknown as (s: string) => number,
     }
 
     protected _applyLayer (): void {
+        if (USE_RTL_RICH_TEXT && this._rtlLabel) this._rtlLabel.node.layer = this.node.layer;
         this._segments.forEach((seg) => {
             seg.node.layer = this.node.layer;
         });

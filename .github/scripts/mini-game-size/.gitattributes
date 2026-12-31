@@ -1,0 +1,2 @@
+verify-cli.sh text eol=lf
+resolve-external.sh text eol=lf

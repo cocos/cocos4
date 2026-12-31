@@ -64,6 +64,21 @@
             "modules": ["rich-text"],
             "dependentModules": ["2d"]
         },
+        "rtl-label": {
+            "modules": ["2d"],
+            "dependentModules": ["2d"],
+            "overrideConstants": {
+                "USE_RTL_LABEL": true
+            }
+        },
+        "rtl-rich-text": {
+            "modules": ["2d", "rich-text"],
+            "dependentModules": ["2d", "rich-text", "rtl-label"],
+            "overrideConstants": {
+                "USE_RTL_LABEL": true,
+                "USE_RTL_RICH_TEXT": true
+            }
+        },
         "mask": {
             "modules": ["mask"],
             "dependentModules": ["2d"]
@@ -78,6 +93,19 @@
                 "USE_UI_SKEW": true
             },
             "dependentModules": ["2d"]
+        },
+        "world-ui-rt": {
+            "modules": ["world-ui"],
+            "dependentAssets": ["82bf51d9-df05-4bda-bfe9-71e8b8e3a271"],
+            "intrinsicFlags": { "USE_WORLD_UI": true, "USE_WORLD_UI_RT": true },
+            "overrideConstants": { "USE_WORLD_UI": true, "USE_WORLD_UI_RT": true },
+            "dependentModules": ["world-ui"]
+        },
+        "world-ui": {
+            "modules": ["world-ui"],
+            "intrinsicFlags": { "USE_WORLD_UI": true },
+            "overrideConstants": { "USE_WORLD_UI": true },
+            "dependentModules": ["ui", "3d"]
         },
         "ui": {
             "modules": ["ui", "2d"]
@@ -374,6 +402,33 @@
         }
     },
     "moduleOverrides": [{
+            "test": "!context.buildTimeConstants.USE_WORLD_UI_RT",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/rt-dirty.ts": "cocos/2d/world-ui/rt-dirty-empty.ts",
+                "cocos/2d/world-ui/rt-node-hook.ts": "cocos/2d/world-ui/rt-dirty-empty.ts"
+            }
+        }, {
+            "test": "context.buildTimeConstants.USE_WORLD_UI_RT",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/backend.ts": "cocos/2d/world-ui/texture-surface.ts",
+                "cocos/2d/world-ui/queue-hook.ts": "cocos/2d/world-ui/queue-hook-empty.ts"
+            }
+        }, {
+            "test": "context.mode !== 'BUILD' && context.buildTimeConstants.USE_WORLD_UI",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/feature.ts": "cocos/2d/world-ui/feature-preview.ts"
+            }
+        }, {
+            "test": "!context.buildTimeConstants.USE_WORLD_UI",
+            "isVirtualModule": false,
+            "overrides": {
+                "cocos/2d/world-ui/canvas-root.ts": "cocos/2d/world-ui/canvas-root-empty.ts",
+                "cocos/2d/world-ui/queue-hook.ts": "cocos/2d/world-ui/queue-hook-empty.ts"
+            }
+        }, {
             "test": "true",
             "isVirtualModule": true,
             "overrides": {
@@ -961,6 +1016,18 @@
             "value": false,
             "internal": true
         },
+        "USE_RTL_LABEL": {
+            "comment": "Use RTL bitmap layout in Label.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
+        "USE_RTL_RICH_TEXT": {
+            "comment": "Enable RTL rich text spans, painting and hit testing.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
         "USE_UI_SKEW": {
             "comment": "An internal constant to indicate whether we're using ui-skew module.",
             "type": "boolean",
@@ -1019,6 +1086,18 @@
             "comment": "Include draw batching for instanced 3D particle emitters.",
             "type": "boolean",
             "value": "!$BUILD",
+            "internal": true
+        },
+        "USE_WORLD_UI_RT": {
+            "comment": "Use the render-texture backend for world-space Canvas.",
+            "type": "boolean",
+            "value": false,
+            "internal": true
+        },
+        "USE_WORLD_UI": {
+            "comment": "Include world-space Canvas rendering and picking.",
+            "type": "boolean",
+            "value": false,
             "internal": true
         },
         "USE_SORTING_2D": {

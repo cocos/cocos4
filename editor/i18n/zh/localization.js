@@ -360,6 +360,8 @@ module.exports = link(mixin({
         click_events: '按钮点击事件的列表。先将数量改为1或更多，就可以为每个点击事件设置接受者和处理方法',
     },
     canvas: {
+        space: '屏幕空间按屏幕布局。世界空间将整个 Canvas 作为一个场景面板。世界空间 Canvas 不支持与其他 Canvas 嵌套。多个面板可挂在同一个普通节点下。',
+        space_disabled: '项目未启用世界空间 UI。请启用该功能，或将此 Canvas 切回 SCREEN。',
         camera: '2D 渲染相机',
         align: '自动为 camera 计算参数',
         design_resolution:
@@ -918,6 +920,10 @@ module.exports = link(mixin({
                 label: '2D',
                 description: '2D',
             },
+            world_ui: {
+                label: '世界空间 UI',
+                description: '纯屏幕 UI 项目可保持两项关闭。',
+            },
             '3d': {
                 label: '3D',
                 description: '3D',
@@ -999,6 +1005,14 @@ module.exports = link(mixin({
             label: "基础 2D 功能",
             description: "常用于一般 2D 应用的工具与组件。",
         },
+        world_ui: {
+            label: "启用世界空间 UI",
+            description: "在 3D 场景中显示 Canvas 并处理输入。默认使用直接提交（Direct）。",
+        },
+        world_ui_rt: {
+            label: "使用渲染纹理（RT）",
+            description: "勾选后自动启用世界空间 UI。每个世界空间 Canvas 先绘制到纹理，再合成到场景中。",
+        },
         sorting_2d: {
             label: "2D 渲染排序",
             description: "根据 Sorting2D 组件中的配置对 UIRenderer 进行排序。",
@@ -1006,6 +1020,14 @@ module.exports = link(mixin({
         rich_text: {
             label: "富文本",
             description: "富文本支持。",
+        },
+        rtl_label: {
+            label: "RTL Label",
+            description: "为 Label 启用从右到左的位图排版，支持系统字体和 TTF。",
+        },
+        rtl_rich_text: {
+            label: "RTL RichText",
+            description: "为 RichText 启用从右到左的位图排版，包含 Label 的 RTL 功能。",
         },
         mask: {
             label: "遮罩",

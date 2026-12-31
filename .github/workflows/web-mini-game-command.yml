@@ -1,0 +1,100 @@
+name: Mini-game package commands
+
+on:
+  issue_comment:
+    types: [created]
+  # PR caches are scoped to one merge ref. Warm the shared ZIP when the default pin changes.
+  push:
+    branches: [v4.0.0]
+    paths: ['.github/scripts/mini-game-size/resolve-cli.cjs']
+
+permissions:
+  contents: read
+
+jobs:
+  warm-cli:
+    if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts/mini-game-size
+          persist-credentials: false
+      - name: Select pinned Windows CLI
+        id: cli
+        run: node .github/scripts/mini-game-size/resolve-cli.cjs
+      - uses: ./.github/scripts/mini-game-size
+        with:
+          url: ${{ steps.cli.outputs.url }}
+          sha256: ${{ steps.cli.outputs.sha256 }}
+          source: ${{ steps.cli.outputs.source }}
+          save: 'true'
+
+  select:
+    if: >-
+      github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+      (contains(github.event.comment.body, '@cocos-robot run douyin package size') ||
+       contains(github.event.comment.body, '@cocos-robot run taobao package size'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      request: ${{ steps.command.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts/mini-game-size
+          persist-credentials: false
+      - uses: actions/github-script@v7
+        id: command
+        env:
+          CLI_URL: ${{ vars.MINIGAME_SIZE_CLI_URL }}
+          CLI_SHA256: ${{ vars.MINIGAME_SIZE_CLI_SHA256 }}
+        with:
+          script: |
+            const { selectCommand } = require('./.github/scripts/mini-game-size/command.cjs');
+            return (await selectCommand({ github, context, core })) || null;
+
+  measure:
+    needs: select
+    if: needs.select.outputs.request && fromJSON(needs.select.outputs.request).cli.url
+    uses: ./.github/workflows/web-mini-game-size.yml
+    with:
+      platform: ${{ fromJSON(needs.select.outputs.request).platform }}
+      base_sha: ${{ fromJSON(needs.select.outputs.request).base }}
+      merge_sha: ${{ fromJSON(needs.select.outputs.request).merge }}
+      cli_url: ${{ fromJSON(needs.select.outputs.request).cli.url }}
+      cli_sha256: ${{ fromJSON(needs.select.outputs.request).cli.sha256 }}
+      cli_source: ${{ fromJSON(needs.select.outputs.request).cli.source }}
+
+  report:
+    needs: [select, measure]
+    if: >-
+      !cancelled() && needs.select.result == 'success' && needs.select.outputs.request &&
+      fromJSON(needs.select.outputs.request).platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts/mini-game-size
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        if: needs.measure.result != 'skipped'
+        continue-on-error: true
+        with:
+          pattern: mini-game-size-*
+          path: artifacts
+      - uses: actions/github-script@v7
+        env:
+          REQUEST: ${{ needs.select.outputs.request }}
+        with:
+          script: |
+            const { postResult } = require('./.github/scripts/mini-game-size/command.cjs');
+            await postResult({ github, context, core }, JSON.parse(process.env.REQUEST));

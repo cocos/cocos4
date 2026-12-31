@@ -47,6 +47,8 @@ export function getOrCreateSerializationMetadata (constructor: Function): Serial
  */
 export interface SerializationMetadata {
     uniquelyReferenced?: boolean;
+    /** Strip fields from a shallow copy before collecting asset references for export. */
+    stripForExport?: (fields: Record<string, unknown>) => void;
 }
 
 interface MayBeInjected {

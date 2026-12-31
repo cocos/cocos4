@@ -1,0 +1,116 @@
+name: Build mini-game packages
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        required: true
+        type: string
+      base_sha:
+        required: true
+        type: string
+      merge_sha:
+        required: true
+        type: string
+      cli_url:
+        required: true
+        type: string
+      cli_sha256:
+        required: true
+        type: string
+      cli_source:
+        required: true
+        type: string
+
+jobs:
+  measure:
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    continue-on-error: true
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [base, head]
+    defaults:
+      run:
+        shell: bash
+    env:
+      MINIGAME_PLATFORM: ${{ inputs.platform }}
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.17.0'
+
+      # issue_comment uses trusted scripts and scene from the default branch. Only the engine varies.
+      - name: Checkout shared PR build scripts and scene
+        uses: actions/checkout@v4
+        with:
+          path: checks
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/mini-game-size
+            editor/assets/default_file_content/scene
+
+      - name: Get verified Windows CLI
+        uses: ./checks/.github/scripts/mini-game-size
+        with:
+          url: ${{ inputs.cli_url }}
+          sha256: ${{ inputs.cli_sha256 }}
+          source: ${{ inputs.cli_source }}
+          save: ${{ github.event_name == 'pull_request' && matrix.target == 'base' }}
+
+      - name: Extract Windows CLI
+        run: |
+          7z x -y -ocli cli.zip > /dev/null
+          if [[ -f cli/dist/cli.js ]]; then
+            echo 'CLI_ROOT=cli' >> "$GITHUB_ENV"
+          else
+            entries=(cli/*/dist/cli.js)
+            if [[ ${#entries[@]} != 1 || ! -f "${entries[0]}" ]]; then
+              echo "::error::Expected a single CLI distribution with dist/cli.js."
+              exit 1
+            fi
+            echo "CLI_ROOT=${entries[0]%/dist/cli.js}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Checkout engine
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.target == 'base' && inputs.base_sha || inputs.merge_sha }}
+          path: engine
+          persist-credentials: false
+
+      - name: Resolve external version
+        working-directory: engine
+        run: bash ../checks/.github/scripts/mini-game-size/resolve-external.sh
+
+      - uses: actions/checkout@v4
+        with:
+          repository: cocos/cocos-engine-external
+          ref: ${{ env.EXT_VERSION }}
+          path: engine/native/external
+          persist-credentials: false
+          sparse-checkout: emscripten
+
+      - name: Prepare engine for the CLI
+        working-directory: engine
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node scripts/spread-pal.cjs
+          npm run build:debug-infos
+          npm run build:declaration
+          node scripts/spread-adapter.cjs
+
+      - name: Build and measure ${{ inputs.platform }}
+        run: |
+          export PATH="$PWD/engine/node_modules/.bin:$PATH"
+          node checks/.github/scripts/mini-game-size/build.cjs engine "$CLI_ROOT" check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mini-game-size-${{ matrix.target }}
+          path: check/sizes.json
+          if-no-files-found: error

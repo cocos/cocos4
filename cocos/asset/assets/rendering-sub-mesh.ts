@@ -203,7 +203,7 @@ export class RenderingSubMesh {
             return EMPTY_GEOMETRIC_INFO;
         }
         const { mesh } = this; const index = this.subMeshIdx;
-        const pAttri = this.attributes.find((element) => element.name === (AttributeName.ATTR_POSITION as string));
+        const pAttri = this.attributes.find((element) => element.name === AttributeName.ATTR_POSITION);
 
         if (!pAttri) {
             return EMPTY_GEOMETRIC_INFO;
@@ -389,7 +389,7 @@ export class RenderingSubMesh {
             jointFormat = Format.UNKNOWN;
             for (let j = 0; j < bundle.attributes.length; j++) {
                 const attr = bundle.attributes[j];
-                if (attr.name === (AttributeName.ATTR_JOINTS as string)) {
+                if (attr.name === AttributeName.ATTR_JOINTS) {
                     jointFormat = attr.format;
                     break;
                 }

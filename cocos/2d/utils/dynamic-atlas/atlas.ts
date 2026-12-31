@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { USE_RTL_LABEL } from 'internal:constants';
 import { PixelFormat } from '../../../asset/assets/asset-enum';
 import { ImageAsset } from '../../../asset/assets/image-asset';
 import { Texture2D } from '../../../asset/assets/texture-2d';
@@ -29,7 +30,7 @@ import { BufferTextureCopy } from '../../../gfx';
 import { cclegacy, js, warnID } from '../../../core';
 import { SpriteFrame } from '../../assets/sprite-frame';
 
-const space = 2;
+export const ATLAS_SPACING = 2;
 
 function drawTextureAt (texture: DynamicAtlasTexture, image: ImageAsset, x: number, y: number): void {
     texture.drawTextureAt(image, x, y);
@@ -58,9 +59,9 @@ export class Atlas {
         this._width = width;
         this._height = height;
 
-        this._x = space;
-        this._y = space;
-        this._nextY = space;
+        this._x = ATLAS_SPACING;
+        this._y = ATLAS_SPACING;
+        this._nextY = ATLAS_SPACING;
     }
 
     /**
@@ -93,23 +94,23 @@ export class Atlas {
             const width = texture.width;
             const height = texture.height;
 
-            if ((this._x + width + space) > this._width) {
-                this._x = space;
-                this._y = this._nextY;
+            // Test the whole source, including both margins, before moving the cursor.
+            // A failed wrap must leave the current row available for smaller frames.
+            const wrap = this._x + width + ATLAS_SPACING > this._width;
+            const y = wrap ? this._nextY : this._y;
+            const bottom = y + height + ATLAS_SPACING;
+            if (width + 2 * ATLAS_SPACING > this._width || bottom > this._height) return null;
+            if (wrap) {
+                this._x = ATLAS_SPACING;
+                this._y = y;
             }
-
-            if ((this._y + height + space) > this._nextY) {
-                this._nextY = this._y + height + space;
-            }
-
-            if (this._nextY > this._height) {
-                return null;
-            }
+            if (bottom > this._nextY) this._nextY = bottom;
 
             const thisTexture = this._texture;
             const image = texture.image!;
 
-            if (cclegacy.internal.dynamicAtlasManager.textureBleeding) {
+            // A padded source already contains every texel sampled by the quad.
+            if (cclegacy.internal.dynamicAtlasManager.textureBleeding && !(USE_RTL_LABEL && spriteFrame._hasAtlasBorder)) {
                 // Smaller frame is more likely to be affected by linear filter
                 if (width <= 8 || height <= 8) {
                     drawTextureAt(thisTexture, image, this._x - 1, this._y - 1);
@@ -137,7 +138,7 @@ export class Atlas {
             sx += this._x;
             sy += this._y;
 
-            this._x += width + space;
+            this._x += width + ATLAS_SPACING;
         }
 
         const frame = {
@@ -195,9 +196,9 @@ export class Atlas {
      * @method reset
     */
     public reset (): void {
-        this._x = space;
-        this._y = space;
-        this._nextY = space;
+        this._x = ATLAS_SPACING;
+        this._y = ATLAS_SPACING;
+        this._nextY = ATLAS_SPACING;
 
         const frames = this._innerSpriteFrames;
         for (let i = 0, l = frames.length; i < l; i++) {

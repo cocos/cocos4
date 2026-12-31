@@ -21,6 +21,7 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
+import { USE_RTL_LABEL } from 'internal:constants';
 import { CacheMode, Label } from '../../components';
 import type { ISharedLabelData } from './font-utils';
 import type { UITransform } from '../../framework/ui-transform';
@@ -32,6 +33,8 @@ import type { TextLayout } from './text-layout';
 import { view } from '../../../ui/view';
 import { approx } from '../../../core';
 import { CssFontFamily, getCanvasFontFamily } from '../../utils/font-family';
+
+import { clearRTL, paintRTL } from './rtl/bitmap';
 
 const Overflow = Label.Overflow;
 
@@ -102,7 +105,7 @@ export class TTFUtils {
 
     getAssemblerData (): ISharedLabelData {
         const sharedLabelData = Label._canvasPool.get();
-        sharedLabelData.canvas.width = sharedLabelData.canvas.height = 1;
+        if (!USE_RTL_LABEL) sharedLabelData.canvas.width = sharedLabelData.canvas.height = 1;
         return sharedLabelData;
     }
 
@@ -116,19 +119,37 @@ export class TTFUtils {
         const renderData = comp.renderData;
         if (!renderData) { return; }
 
-        if (renderData.vertDirty) {
+        // Fixed bounds and font effects use the existing TTF metrics, fitting
+        // and effect passes. Only unstyled, auto-height text needs the RTL layout.
+        const rtl = USE_RTL_LABEL && renderData.vertDirty && comp.rtl;
+        const autoHeight = rtl && (comp.overflow === Overflow.NONE || comp.overflow === Overflow.RESIZE_HEIGHT);
+        if (rtl && (!comp.string || (autoHeight && !comp.isBold && !comp.isItalic
+            && !comp.isUnderline && !comp.enableOutline && !comp.enableShadow))) {
+            if (comp.string) paintRTL(comp, this._updateFontFamily(comp), view.getScaleX(), TextProcessing.instance);
+            else clearRTL(comp, autoHeight);
+            this.updateVertexData(comp);
+            renderData.vertDirty = false;
+            renderData.textureDirty = true;
+        } else if (renderData.vertDirty) {
             const trans = comp.node._getUITransformComp()!;
             const processing = TextProcessing.instance;
             const style = comp.textStyle;
             const layout = comp.textLayout;
             const outputLayoutData = comp.textLayoutData;
             const outputRenderData = comp.textRenderData;
+            if (USE_RTL_LABEL) {
+                style.rtl = comp.rtl;
+                if (style.rtl) {
+                    comp.ttfSpriteFrame!._hasAtlasBorder = false;
+                    comp.ttfSpriteFrame!.packable = true;
+                }
+            }
             style.fontScale = view.getScaleX();
             this.updateProcessingData(style, layout, outputLayoutData, outputRenderData, comp, trans);
             // use canvas in assemblerData // to do to optimize
             processing.setCanvasUsed(comp.assemblerData!.canvas, comp.assemblerData!.context);
             style.fontFamily = this._updateFontFamily(comp);
-            this._resetDynamicAtlas(comp);
+            if (comp.cacheMode === CacheMode.BITMAP) comp.detachTtfSpriteFrame();
 
             // TextProcessing
             processing.processingString(false, style, layout, outputLayoutData, comp.string);
@@ -142,9 +163,6 @@ export class TTFUtils {
                 this.generateVertexData,
             );
 
-            renderData.textureDirty = true;
-            this._calDynamicAtlas(comp, outputLayoutData);
-
             comp.actualFontSize = style.actualFontSize;
             trans.setContentSize(outputLayoutData.nodeContentSize);
 
@@ -155,9 +173,16 @@ export class TTFUtils {
             datalist[2] = vertexBuffer[2];
             datalist[3] = vertexBuffer[3];
 
-            this.updateUVs(comp);
             renderData.vertDirty = false;
+            renderData.textureDirty = true;
             comp.contentWidth = outputLayoutData.nodeContentSize.width;
+        }
+
+        if (renderData.textureDirty) {
+            // Size callbacks may reset the atlas. Pack only after layout has
+            // settled, reusing the painted source for texture-only updates.
+            this._calDynamicAtlas(comp, comp.textLayoutData);
+            this.updateUVs(comp);
         }
 
         if (comp.spriteFrame) {
@@ -202,12 +227,5 @@ export class TTFUtils {
         const frame = comp.ttfSpriteFrame!;
         dynamicAtlasManager.packToDynamicAtlas(comp, frame);
         // TODO update material and uv
-    }
-
-    _resetDynamicAtlas (comp: Label): void {
-        if (comp.cacheMode !== CacheMode.BITMAP) return;
-        const frame = comp.ttfSpriteFrame!;
-        dynamicAtlasManager.deleteAtlasSpriteFrame(frame);
-        frame._resetDynamicAtlasFrame();
     }
 }

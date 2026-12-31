@@ -11,9 +11,57 @@ env:
   PR_NUMBER: ${{ github.event.pull_request.number }}
 
 jobs:
+  prepare-comparison:
+    if: >-
+      !contains(github.event.pull_request.body, '[X] does not change any runtime related code or build configuration')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      base_sha: ${{ steps.refs.outputs.base_sha }}
+      url: ${{ steps.select.outputs.url }}
+      sha256: ${{ steps.select.outputs.sha256 }}
+      source: ${{ steps.select.outputs.source }}
+      version: ${{ steps.select.outputs.version }}
+      build: ${{ steps.select.outputs.build }}
+      reason: ${{ steps.select.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          sparse-checkout: .github/scripts/mini-game-size
+          persist-credentials: false
+      # The event's base SHA can be older than the base used to create the tested merge.
+      - name: Resolve the base of the tested merge
+        id: refs
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          base=$(git rev-parse --verify "${GITHUB_SHA}^1")
+          head=$(git rev-parse --verify "${GITHUB_SHA}^2")
+          if [[ "$head" != "$PR_HEAD" ]]; then
+            echo "::error::The tested merge does not match the PR head."
+            exit 1
+          fi
+          echo "Comparing $base with $GITHUB_SHA"
+          echo "base_sha=$base" >> "$GITHUB_OUTPUT"
+
+      # Resolve the optional CLI once for both Windows builds.
+      - uses: actions/setup-node@v4
+        continue-on-error: true
+        with:
+          node-version: '22.17.0'
+      - name: Select Windows Node CLI
+        id: select
+        continue-on-error: true
+        env:
+          CLI_URL: ${{ vars.MINIGAME_SIZE_CLI_URL }}
+          CLI_SHA256: ${{ vars.MINIGAME_SIZE_CLI_SHA256 }}
+        run: node .github/scripts/mini-game-size/resolve-cli.cjs
+
   dts-and-size:
-    if:
-      (! contains(github.event.pull_request.body, '[X] does not change any runtime related code or build configuration'))
+    needs: prepare-comparison
     runs-on: ubuntu-latest
     outputs:
       SPINE_WASM_UP_TO_DATE_BASE: ${{ steps.check-wasm-up-to-date-base.outputs.SPINE_WASM_UP_TO_DATE_BASE }}
@@ -56,7 +104,7 @@ jobs:
         if: ${{ matrix.config.target == 'base' }}
         with:
           repository: ${{ github.event.pull_request.base.repo.full_name }}
-          ref: ${{ github.base_ref }}
+          ref: ${{ needs.prepare-comparison.outputs.base_sha }}
 
       - uses: actions/checkout@v4
         name: Checkout Head Ref for using the latest .github/workflows for base
@@ -97,8 +145,10 @@ jobs:
           echo "--------------------------------- Apply patches DONE! ---------------------------------"
           cat $EMSDK/upstream/emscripten/system/lib/embind/bind.cpp
 
-      - run: |
-          echo "EXT_VERSION=$(node .github/workflows/get-native-external-version.js)" >> $GITHUB_ENV
+      - name: Resolve external version
+        env:
+          CHECKS_DIR: ${{ matrix.config.target == 'base' && 'engine-HEAD' || '.' }}
+        run: bash "$CHECKS_DIR/.github/scripts/mini-game-size/resolve-external.sh"
 
       - uses: actions/checkout@v4
         name: Download external
@@ -270,11 +320,25 @@ jobs:
           echo "-------------------------- Restore patches DONE! ---------------------------------"
           cat $EMSDK/upstream/emscripten/system/lib/embind/bind.cpp
 
+  mini-game-size:
+    needs: prepare-comparison
+    if: needs.prepare-comparison.outputs.url != '' && needs.prepare-comparison.outputs.sha256 != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/web-mini-game-size.yml
+    with:
+      platform: wechat
+      base_sha: ${{ needs.prepare-comparison.outputs.base_sha }}
+      merge_sha: ${{ github.sha }}
+      cli_url: ${{ needs.prepare-comparison.outputs.url }}
+      cli_sha256: ${{ needs.prepare-comparison.outputs.sha256 }}
+      cli_source: ${{ needs.prepare-comparison.outputs.source }}
+
   interface_check:
-    if:
-      (! contains(github.event.pull_request.body, '[X] does not change any runtime related code or build configuration'))
+    # Keep the existing report when the optional builds are skipped or unavailable.
+    if: ${{ !cancelled() && needs.dts-and-size.result == 'success' }}
     runs-on: ubuntu-latest
-    needs: dts-and-size
+    needs: [dts-and-size, prepare-comparison, mini-game-size]
 
     steps:
       - uses: actions/setup-node@v4
@@ -295,6 +359,14 @@ jobs:
           name: package-for-compare-head
           path: artifacts/package-for-compare-head
 
+      - name: Download mini-game measurements
+        if: needs.mini-game-size.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mini-game-size-*
+          path: artifacts
+
       - uses: LouisBrunner/diff-action@v2.0.0
         with:
           old: ./artifacts/package-for-compare-base/cc.d.ts
@@ -313,6 +385,13 @@ jobs:
           cat ./interface-diff.txt
 
       - name: Check Package Size
+        env:
+          MINIGAME_JOB: ${{ needs.mini-game-size.result }}
+          MINIGAME_CLI_SOURCE: ${{ needs.prepare-comparison.outputs.source }}
+          MINIGAME_CLI_VERSION: ${{ needs.prepare-comparison.outputs.version }}
+          MINIGAME_CLI_BUILD: ${{ needs.prepare-comparison.outputs.build }}
+          MINIGAME_CLI_SHA256: ${{ needs.prepare-comparison.outputs.sha256 }}
+          MINIGAME_CLI_REASON: ${{ needs.prepare-comparison.outputs.reason }}
         run: |
           PACKAGE_SIZE_INFO="## Code Size Check Report
           | Wechat (WASM) | Before | After | Diff |
@@ -383,6 +462,11 @@ jobs:
 
           # Use printf to avoid \n missing
           printf "%s\n" "$PACKAGE_SIZE_INFO" > ${DIFF_FILE_PATH}
+          echo >> ${DIFF_FILE_PATH}
+          if ! node .github/scripts/mini-game-size/report.cjs artifacts >> ${DIFF_FILE_PATH}; then
+            echo "Mini-game package report unavailable." >> ${DIFF_FILE_PATH}
+          fi
+          echo >> ${DIFF_FILE_PATH}
           printf "%s\n" "$ORIGINAL_DIFF_CONTENT" >> ${DIFF_FILE_PATH}
 
           echo "Diff after merge: "

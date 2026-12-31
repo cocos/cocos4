@@ -56,6 +56,11 @@ ui-tab {
 
 exports.ready = function() {
     this.elements = {
+        cacheMode: {
+            update(element, dump) {
+                setHidden(!!dump.rtl?.value && !isMultipleInvalid(dump.rtl), element);
+            },
+        },
         fontFamily: {
             update(element, dump) {
                 setHidden(isMultipleInvalid(dump.useSystemFont) || !dump.useSystemFont.value, element);

@@ -1,0 +1,71 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { validVersion } = require('./resolve-cli.cjs');
+const { selectPlatform } = require('./platforms.cjs');
+
+const metrics = { mainBytes: 'Main package', engineBytes: 'Engine (cocos-js)', totalBytes: 'Total' };
+
+function readSizes (dir, target) {
+    try {
+        return JSON.parse(fs.readFileSync(path.join(dir, 'mini-game-size-' + target, 'sizes.json'), 'utf8'));
+    } catch {
+        return null;
+    }
+}
+
+function valid (record) {
+    return Object.keys(metrics).every(k => Number.isSafeInteger(record?.[k]) && record[k] > 0)
+        && record.mainBytes <= record.totalBytes && record.engineBytes <= record.totalBytes;
+}
+
+const reasons = {
+    'partial-pin': 'Set both `MINIGAME_SIZE_CLI_URL` and `MINIGAME_SIZE_CLI_SHA256` or clear both to use the default CLI.',
+    'invalid-pin': 'The manual CLI URL or SHA-256 is invalid.',
+};
+
+function report (base, head, cli = {}, platformKey) {
+    const { platform, name } = selectPlatform(platformKey);
+    const lines = ['### Mini-game packages · Empty 2D (WASM)'];
+    if (cli.reason || cli.skipped) {
+        const reason = Object.hasOwn(reasons, cli.reason) ? reasons[cli.reason] : 'The CLI selection or build job was skipped.';
+        return lines.concat('', 'Not measured. ' + reason).join('\n');
+    }
+    if (cli.source === 'default' || cli.source === 'manual') {
+        const source = cli.source === 'default' ? 'repository default' : 'manual pin';
+        const version = validVersion(cli.version) ? ' `' + cli.version + '`' : '';
+        const build = /^\d{12}$/.test(cli.build) ? ', build `' + cli.build + '`' : '';
+        const digest = /^[\da-f]{64}$/.test(cli.sha256) ? ', SHA-256 `' + cli.sha256.slice(0, 12) + '…`' : '';
+        lines.push('', 'Windows Node CLI' + version + ' (' + source + build + digest + ')');
+    }
+
+    lines.push('', '| Platform | Metric (bytes) | Before | After | Diff |', '|:--|:--|--:|--:|--:|');
+    const before = valid(base?.[platform]) ? base[platform] : null;
+    const after = valid(head?.[platform]) ? head[platform] : null;
+    for (const [key, label] of Object.entries(metrics)) {
+        let diff = 'N/A';
+        if (before && after) {
+            const delta = after[key] - before[key];
+            diff = delta > 0 ? '⚠️ +' + delta : delta < 0 ? '👍 ' + delta : '✅ 0';
+        }
+        lines.push(`| ${name} | ${label} | ${before?.[key] ?? 'N/A'} | ${after?.[key] ?? 'N/A'} | ${diff} |`);
+    }
+    lines.push('', 'Local file sizes before platform packaging. Total includes the main package and subpackages. Engine files are already counted.');
+    if (!before || !after) lines.push('', 'N/A means the build or measurement was unavailable. See the mini-game size jobs for details.');
+    return lines.join('\n');
+}
+
+if (require.main === module) {
+    const dir = process.argv[2];
+    console.log(report(readSizes(dir, 'base'), readSizes(dir, 'head'), {
+        skipped: process.env.MINIGAME_JOB === 'skipped',
+        reason: process.env.MINIGAME_CLI_REASON,
+        source: process.env.MINIGAME_CLI_SOURCE,
+        version: process.env.MINIGAME_CLI_VERSION,
+        build: process.env.MINIGAME_CLI_BUILD,
+        sha256: process.env.MINIGAME_CLI_SHA256,
+    }, process.env.MINIGAME_PLATFORM));
+}
+
+module.exports = { report, readSizes };

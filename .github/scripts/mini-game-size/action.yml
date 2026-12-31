@@ -1,0 +1,41 @@
+name: Get verified Windows CLI
+description: Restore or download one public CLI ZIP and verify its SHA-256 before use.
+inputs:
+  url:
+    required: true
+    description: Public Windows Node CLI ZIP
+  sha256:
+    required: true
+    description: Expected ZIP SHA-256
+  source:
+    required: true
+    description: Default release or manual override
+  save:
+    required: true
+    description: Allow one job to populate a missing cache
+runs:
+  using: composite
+  steps:
+    - name: Restore Windows CLI ZIP
+      id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: cli.zip
+        key: mini-game-cli-win-x64-v1-${{ inputs.sha256 }}
+    - name: Verify Windows CLI ZIP or download it
+      shell: bash
+      env:
+        CLI_URL: ${{ inputs.url }}
+        CLI_SHA256: ${{ inputs.sha256 }}
+        CLI_SOURCE: ${{ inputs.source }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: bash "$GITHUB_ACTION_PATH/verify-cli.sh"
+    # Save the verified archive before extracting or running any code from the engine.
+    - name: Save Windows CLI ZIP
+      if: inputs.save == 'true' && steps.restore.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: cli.zip
+        key: mini-game-cli-win-x64-v1-${{ inputs.sha256 }}

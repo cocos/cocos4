@@ -624,6 +624,9 @@ export class SpriteFrame extends Asset {
 
     protected _packable = true;
 
+    /** @engineInternal The source includes a one-pixel inset for bilinear filtering. */
+    public declare _hasAtlasBorder?: boolean;
+
     protected _pixelsToUnit = 100;
 
     protected _pivot = v2(0.5, 0.5); // center

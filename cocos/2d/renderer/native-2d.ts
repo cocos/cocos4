@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import type { RenderScene } from '../../render-scene/core/render-scene';
 import { Material } from '../../asset/assets';
 import { Attribute, Sampler, Texture } from '../../gfx';
 import { Node } from '../../scene-graph';
@@ -111,6 +112,7 @@ export declare class NativeBatcher2d {
     setSorting2DCount(count: number);
     reset();
     syncRootNodesToNative(nodes: Node[]);
+    setRootRenderScene(node: Node, scene: RenderScene | null): void;
     releaseDescriptorSetCache(texture: Texture, sampler: Sampler);
 }
 

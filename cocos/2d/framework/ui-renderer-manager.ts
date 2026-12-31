@@ -25,22 +25,27 @@
 import { DEBUG, JSB } from 'internal:constants';
 import { assert, js } from '../../core';
 import type { UIMesh, UIMeshRenderer } from '../components';
-import { UIRenderer } from './ui-renderer';
+import type { UIRenderer } from './ui-renderer';
+import { invalidateRT } from '../world-ui/rt-dirty';
+
+type Renderer = UIRenderer | UIMeshRenderer;
 
 /** @mangle */
 export class UIRendererManager {
     public readonly nativeMeshes: UIMesh[] = [];
-    private _allRenderers: (UIRenderer | UIMeshRenderer)[] = [];
-    private _dirtyRenderers: (UIRenderer | UIMeshRenderer)[] = [];
+    public readonly _allRenderers: Renderer[] = [];
+    private _dirtyRenderers: (Renderer | null)[] = [];
     private _dirtyVersion = 0;
-    public addRenderer (uiRenderer: UIRenderer | UIMeshRenderer): void {
+    private _updating = false;
+
+    public addRenderer (uiRenderer: Renderer): void {
         if (uiRenderer._internalId === -1) {
             uiRenderer._internalId = this._allRenderers.length;
             this._allRenderers.push(uiRenderer);
         }
     }
 
-    public removeRenderer (uiRenderer: UIRenderer | UIMeshRenderer): void {
+    public removeRenderer (uiRenderer: Renderer): void {
         if (uiRenderer._internalId !== -1) {
             if (DEBUG) {
                 assert(this._allRenderers[uiRenderer._internalId] === uiRenderer);
@@ -49,14 +54,22 @@ export class UIRendererManager {
             this._allRenderers[this._allRenderers.length - 1]._internalId = id;
             js.array.fastRemoveAt(this._allRenderers, id);
             uiRenderer._internalId = -1;
+            invalidateRT?.(uiRenderer.node);
             if (uiRenderer._dirtyVersion === this._dirtyVersion) {
-                js.array.fastRemove(this._dirtyRenderers, uiRenderer);
+                if (this._updating) {
+                    // Swapping in the last renderer here could move pending work
+                    // behind the loop cursor. Leave the slot empty until the pass ends.
+                    const index = this._dirtyRenderers.indexOf(uiRenderer);
+                    if (index !== -1) this._dirtyRenderers[index] = null;
+                } else {
+                    js.array.fastRemove(this._dirtyRenderers, uiRenderer);
+                }
                 uiRenderer._dirtyVersion = -1;
             }
         }
     }
 
-    public markDirtyRenderer (uiRenderer: UIRenderer | UIMeshRenderer): void {
+    public markDirtyRenderer (uiRenderer: Renderer): void {
         if (uiRenderer._dirtyVersion !== this._dirtyVersion && uiRenderer._internalId !== -1) {
             this._dirtyRenderers.push(uiRenderer);
             uiRenderer._dirtyVersion = this._dirtyVersion;
@@ -65,12 +78,21 @@ export class UIRendererManager {
 
     public updateAllDirtyRenderers (): void {
         const dirtyRenderers = this._dirtyRenderers;
-        for (let i = 0; i < this._dirtyRenderers.length; i++) {
-            if (DEBUG) {
-                assert(dirtyRenderers[i]._internalId !== -1);
+        this._updating = true;
+        try {
+            for (let i = 0; i < dirtyRenderers.length; i++) {
+                const renderer = dirtyRenderers[i];
+                if (!renderer) continue;
+                if (DEBUG) {
+                    assert(renderer._internalId !== -1);
+                }
+                invalidateRT?.(renderer.node);
+                renderer.updateRenderer();
             }
-            dirtyRenderers[i].updateRenderer();
+        } finally {
+            this._updating = false;
         }
+
         this._dirtyRenderers.length = 0;
         this._dirtyVersion++;
 

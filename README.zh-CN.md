@@ -1,7 +1,9 @@
 <p align="center">
     <a href="https://www.cocos.com/">
-        <img src="./ui.png"
-             alt="Cocos Creator Logo">
+        <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="./logo/cocos4-lockup-dark.png">
+            <img src="./logo/cocos4-lockup.png" alt="COCOS 4" width="652">
+        </picture>
     </a>
 </p>
 <p align="center">

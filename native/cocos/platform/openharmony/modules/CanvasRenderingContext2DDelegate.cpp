@@ -73,13 +73,28 @@ private:
 };
 
 CanvasRenderingContext2DDelegate::CanvasRenderingContext2DDelegate() {
-    _typographyStyle = OH_Drawing_CreateTypographyStyle();
-    OH_Drawing_SetTypographyTextDirection(_typographyStyle, TEXT_DIRECTION_LTR);
-    OH_Drawing_SetTypographyTextAlign(_typographyStyle, TEXT_ALIGN_LEFT);
-
     _fontCollection = OH_Drawing_CreateFontCollection();
-    _typographyCreate = OH_Drawing_CreateTypographyHandler(_typographyStyle, _fontCollection);
+    recreateTypographyHandler();
     _textStyle = OH_Drawing_CreateTextStyle();
+}
+
+// The typography handler takes the paragraph style when it is made, so a direction set needs a new handler.
+void CanvasRenderingContext2DDelegate::recreateTypographyHandler() {
+    if (_typographyCreate) {
+        OH_Drawing_DestroyTypographyHandler(_typographyCreate);
+        _typographyCreate = nullptr;
+    }
+    if (_typographyStyle) {
+        OH_Drawing_DestroyTypographyStyle(_typographyStyle);
+        _typographyStyle = nullptr;
+    }
+
+    _typographyStyle = OH_Drawing_CreateTypographyStyle();
+    // the lines read in the direction that was set, from the left where the platform is left to take its own
+    OH_Drawing_SetTypographyTextDirection(_typographyStyle,
+                                          _textDirection == TextDirection::RTL ? TEXT_DIRECTION_RTL : TEXT_DIRECTION_LTR);
+    OH_Drawing_SetTypographyTextAlign(_typographyStyle, TEXT_ALIGN_LEFT);
+    _typographyCreate = OH_Drawing_CreateTypographyHandler(_typographyStyle, _fontCollection);
 }
 
 CanvasRenderingContext2DDelegate::~CanvasRenderingContext2DDelegate() {
@@ -192,6 +207,9 @@ void CanvasRenderingContext2DDelegate::fillRect(float x, float y, float w, float
     uint8_t a = static_cast<uint8_t>(_fillStyle[3]);
 
     OH_Drawing_Path *path = OH_Drawing_PathCreate();
+    if (!path) {
+        return;
+    }
     OH_Drawing_PathMoveTo(path, x, y);
     OH_Drawing_PathLineTo(path, x + w, y);
     OH_Drawing_PathLineTo(path, x + w, y + h);
@@ -199,9 +217,14 @@ void CanvasRenderingContext2DDelegate::fillRect(float x, float y, float w, float
     OH_Drawing_PathLineTo(path, x, y);
     OH_Drawing_PathClose(path);
     OH_Drawing_Brush *brush = OH_Drawing_BrushCreate();
-    OH_Drawing_BrushSetColor(brush, OH_Drawing_ColorSetArgb(a, r, g, b));
-    OH_Drawing_CanvasAttachBrush(_canvas, brush);
-    OH_Drawing_CanvasDrawPath(_canvas, path);
+    if (brush) {
+        OH_Drawing_BrushSetColor(brush, OH_Drawing_ColorSetArgb(a, r, g, b));
+        OH_Drawing_CanvasAttachBrush(_canvas, brush);
+        OH_Drawing_CanvasDrawPath(_canvas, path);
+        OH_Drawing_CanvasDetachBrush(_canvas);
+        OH_Drawing_BrushDestroy(brush);
+    }
+    OH_Drawing_PathDestroy(path);
 }
 
 void CanvasRenderingContext2DDelegate::setPremultiply(bool multiply) { _premultiply = multiply; }
@@ -268,9 +291,6 @@ void CanvasRenderingContext2DDelegate::updateFont(const ccstd::string &fontName,
     _italic = italic;
     _bold = bold;
 
-    if (_typographyCreate) {
-        OH_Drawing_DestroyTypographyHandler(_typographyCreate);
-    }
     if (_textStyle) {
         OH_Drawing_DestroyTextStyle(_textStyle);
     }
@@ -282,10 +302,7 @@ void CanvasRenderingContext2DDelegate::updateFont(const ccstd::string &fontName,
     } else {
         _fontCollection = fontInfoMap.at(defaultFontKey);
     }
-    _typographyStyle = OH_Drawing_CreateTypographyStyle();
-    OH_Drawing_SetTypographyTextDirection(_typographyStyle, TEXT_DIRECTION_LTR);
-    OH_Drawing_SetTypographyTextAlign(_typographyStyle, TEXT_ALIGN_LEFT);
-    _typographyCreate = OH_Drawing_CreateTypographyHandler(_typographyStyle, _fontCollection);
+    recreateTypographyHandler();
     _textStyle = OH_Drawing_CreateTextStyle();
 
     setTextStyle(_textStyle);
@@ -314,6 +331,19 @@ void CanvasRenderingContext2DDelegate::setTextAlign(TextAlign align) {
 
 void CanvasRenderingContext2DDelegate::setTextBaseline(TextBaseline baseline) {
     _textBaseLine = baseline;
+}
+
+void CanvasRenderingContext2DDelegate::setTextDirection(TextDirection direction) {
+    if (direction == _textDirection) {
+        return;
+    }
+
+    _textDirection = direction;
+    recreateTypographyHandler();
+}
+
+CanvasRenderingContext2DDelegate::TextDirection CanvasRenderingContext2DDelegate::getTextDirection() const {
+    return _textDirection;
 }
 
 void CanvasRenderingContext2DDelegate::setFillStyle(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {

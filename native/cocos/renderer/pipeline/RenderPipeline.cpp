@@ -418,7 +418,7 @@ bool RenderPipeline::prepareCameraCopy(CameraScale &scale) {
     return true;
 }
 
-void RenderPipeline::prepareCameraScales(const ccstd::vector<scene::Camera *> &cameras) {
+void RenderPipeline::prepareCameraScales(const ccstd::vector<scene::Camera *> &cameras, bool resolveShadingScale) {
     // Decide once, before uploading UBOs. A failed copy must never strand an offscreen image.
     _cameraScales.clear();
     _cameraCopyCount = 0;
@@ -450,19 +450,21 @@ void RenderPipeline::prepareCameraScales(const ccstd::vector<scene::Camera *> &c
             prepare(camera, runtime == 1.F ? requested : runtime);
         }
     }
-    if (_cameraScales.empty()) return;
-    // Round both sides of a shared edge, even if only one camera is downsampled.
+    // Forward needs a viewport-local upscale even if no camera opted into screenScale.
+    // Deferred already resolves its own shading scale in the post-process stage.
+    const bool resolveRuntime = resolveShadingScale && runtime > 0.F && runtime < 1.F;
+    if (!resolveRuntime && _cameraScales.empty()) return;
     for (auto *camera : cameras) {
         if (_cameraScales.count(camera)) continue;
-        const bool shared = std::any_of(_cameraScales.begin(), _cameraScales.end(), [camera](const auto &item) {
+        const bool needsOutput = resolveRuntime || std::any_of(_cameraScales.begin(), _cameraScales.end(), [camera](const auto &item) {
             return item.first->getWindow() == camera->getWindow();
         });
-        if (!shared) continue;
-        // A full-window blit would overwrite adjacent viewports. Use the same local copy as scaled UI.
+        if (!needsOutput) continue;
         if (runtime != 1.F && camera->getScreenScale() == 1.F &&
             (camera->getVisibility() & static_cast<uint32_t>(LayerList::DEFAULT)) && prepare(camera, runtime)) {
             continue;
         }
+        // Keep overlays and cameras without a usable copy pass at their full output size.
         auto &direct = _cameraScales[camera];
         direct.area = direct.destination = getOutputViewport(camera);
     }

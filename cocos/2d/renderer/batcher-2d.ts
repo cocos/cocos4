@@ -23,9 +23,12 @@
 */
 
 import { DEBUG, JSB, USE_SORTING_2D } from 'internal:constants';
+import { USE_WORLD_UI } from '../world-ui/feature';
 import { Camera, Model } from '../../render-scene/scene';
 import type { UIStaticBatch } from '../components/ui-static-batch';
 import { Material } from '../../asset/assets/material';
+import { clipWorldCanvas, WorldCanvasStencil } from '../world-ui/queue-hook';
+import { prepareNativeWorldSurfaces, shouldCollectWorldSurface, worldSurfaceOfRoot } from '../world-ui/surface';
 import { RenderRoot2D, UIRenderer } from '../framework';
 import { Texture, Device, Attribute, Sampler, DescriptorSetInfo, Buffer,
     BufferInfo, BufferUsageBit, MemoryUsageBit, DescriptorSet, InputAssembler, deviceManager, PrimitiveMode,
@@ -146,6 +149,7 @@ export class Batcher2D implements IBatcher {
     private _meshDataArray: MeshRenderData[] = [];
 
     // mask use
+    declare private _worldCanvasStencil?: StencilManager;
     private _maskClearModel: Model | null = null;
     private _maskClearMtl: Material | null = null;
     private _maskModelMesh: RenderingSubMesh | null = null;
@@ -197,6 +201,7 @@ export class Batcher2D implements IBatcher {
 
         this._descriptorSetCache.destroy();
 
+        if (clipWorldCanvas) this._worldCanvasStencil?.destroy();
         StencilManager.sharedManager!.destroy();
 
         if (this._maskClearModel && this._maskModelMesh) {
@@ -276,6 +281,8 @@ export class Batcher2D implements IBatcher {
 
     public update (): void {
         if (JSB) {
+            // C++ collects the batches. Only the carriers and RT snapshots live in JS.
+            if (USE_WORLD_UI) prepareNativeWorldSurfaces();
             return;
         }
 
@@ -295,13 +302,40 @@ export class Batcher2D implements IBatcher {
             this._opacityDirty = 0;
             this._pOpacity = 1;
 
-            this.walk(screen.node);
-
-            if (USE_SORTING_2D && sorting2DCount > 0) {
-                this._flushRecordedUIRenderers();
+            let clipped = false;
+            if (USE_WORLD_UI) {
+                const worldSurface = worldSurfaceOfRoot(screen.node);
+                if (worldSurface) {
+                    if (!shouldCollectWorldSurface(worldSurface)) {
+                        worldSurface.skippedCollect = true;
+                        continue;
+                    }
+                    worldSurface.skippedCollect = false;
+                    clipped = clipWorldCanvas;
+                }
             }
-
-            this.autoMergeBatches(this._currComponent!);
+            if (clipped) {
+                const previousStencil = StencilManager.sharedManager;
+                const worldStencil = this._worldCanvasStencil ??= new WorldCanvasStencil();
+                StencilManager.sharedManager = worldStencil;
+                try {
+                    this._insertMaskBatch({ node: screen.node, stencilStage: Stage.ENTER_LEVEL });
+                    this.walk(screen.node);
+                    if (USE_SORTING_2D && sorting2DCount > 0) {
+                        this._flushRecordedUIRenderers();
+                    }
+                    this.autoMergeBatches(this._currComponent!);
+                } finally {
+                    worldStencil.reset();
+                    StencilManager.sharedManager = previousStencil;
+                }
+            } else {
+                this.walk(screen.node);
+                if (USE_SORTING_2D && sorting2DCount > 0) {
+                    this._flushRecordedUIRenderers();
+                }
+                this.autoMergeBatches(this._currComponent!);
+            }
             this.resetRenderStates();
 
             let batchPriority = 0;
@@ -1041,13 +1075,13 @@ export class Batcher2D implements IBatcher {
         }
     }
 
-    private _insertMaskBatch (comp: UIRenderer | UIMeshRenderer): void {
+    private _insertMaskBatch (comp: Pick<UIRenderer, 'node' | 'stencilStage'>): void {
         this.autoMergeBatches(this._currComponent!);
         this.resetRenderStates();
         this._createClearModel();
         this._maskClearModel!.node = this._maskClearModel!.transform = comp.node;
         const stencilManager = StencilManager.sharedManager!;
-        stencilManager.pushMask(1);//not need object，only use length
+        stencilManager.pushMask(1);
         const stage =  stencilManager.clear(comp); //invert
 
         let depthStencil: DepthStencilState | null = null;
