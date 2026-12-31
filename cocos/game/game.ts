@@ -1112,9 +1112,17 @@ export class Game extends EventTarget {
     }
 
     private _onClose (): void {
-        this.emit(Game.EVENT_CLOSE);
         // TODO : Release Resources.
-        systemInfo.exit();
+        if (NATIVE) {
+            try {
+                this.emit(Game.EVENT_CLOSE);
+            } finally {
+                systemInfo.exit();
+            }
+        } else {
+            this.emit(Game.EVENT_CLOSE);
+            systemInfo.exit();
+        }
     }
 
     //  @ Persist root node section

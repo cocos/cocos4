@@ -28,6 +28,8 @@
 #include "platform/interfaces/modules/ISystemWindow.h"
 
 #import <UIKit/UIKit.h>
+#include <dispatch/dispatch.h>
+#include <chrono>
 #include "base/memory/Memory.h"
 #include "modules/Accelerometer.h"
 #include "modules/Battery.h"
@@ -111,13 +113,22 @@ int32_t IOSPlatform::init() {
 }
 
 void IOSPlatform::exit() {
-    if(_requestExit) {
-        // Manual quit requires a call to onDestroy.
+    _quitLoop = true;
+    if (_exitState != ExitState::MANUAL_CLOSE && _exitState != ExitState::AWAITING_MANUAL_ACK) {
+        return;
+    }
+
+    _exitState = ExitState::EXIT_SCHEDULED;
+    [_timer pause];
+    // Let close() return and release its temporary application reference so
+    // onDestroy() can join the render thread before exit() runs static destructors.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (_exitState != ExitState::EXIT_SCHEDULED) {
+            return; // applicationWillTerminate already handled teardown.
+        }
         onDestroy();
         ::exit(0);
-    } else {
-        _quitLoop = true;
-    }
+    });
 }
 
 int32_t IOSPlatform::loop() {
@@ -147,6 +158,9 @@ void IOSPlatform::onPause() {
 }
 
 void IOSPlatform::onResume() {
+    if (_exitState == ExitState::EXIT_SCHEDULED || _exitState == ExitState::DESTROYING) {
+        return;
+    }
     [_timer resume];
 
     cc::WindowEvent ev;
@@ -155,23 +169,45 @@ void IOSPlatform::onResume() {
 }
 
 void IOSPlatform::onClose() {
-    cc::WindowEvent ev;
-    ev.type = cc::WindowEvent::Type::CLOSE;
-    cc::events::WindowEvent::broadcast(ev);
+    beginClose(ExitState::SYSTEM_CLOSE);
 }
 
 void IOSPlatform::requestExit() {
-    _requestExit = true;
-    onClose();
+    beginClose(ExitState::MANUAL_CLOSE);
+}
+
+void IOSPlatform::beginClose(ExitState state) {
+    if (_exitState != ExitState::RUNNING && _exitState != ExitState::AWAITING_MANUAL_ACK) {
+        return;
+    }
+    // A close listener may call game.end() again during the broadcast.
+    _exitState = state;
+    cc::WindowEvent ev;
+    ev.type = cc::WindowEvent::Type::CLOSE;
+    cc::events::WindowEvent::broadcast(ev);
+
+    // An early game.end() can precede registration of the JS close handler.
+    // Allow a fresh request from the game or UIKit, and still accept a late exit().
+    if (_exitState == ExitState::MANUAL_CLOSE) {
+        _exitState = ExitState::AWAITING_MANUAL_ACK;
+    }
 }
 
 void IOSPlatform::onDestroy() {
-    if(!_requestExit) {
-        // ios exit process is special because it needs to wait for ts layer to destroy resources.
-        // The timer cannot be used here.
-        while (!_quitLoop) {
-            runTask();
+    if (_exitState == ExitState::DESTROYING) {
+        return;
+    }
+    _exitState = ExitState::DESTROYING;
+    // UIKit allows about five seconds for the entire termination callback.
+    // Limit the JS wait to leave time for native teardown.
+    constexpr auto JS_CLOSE_TIMEOUT = std::chrono::seconds(2);
+    const auto deadline = std::chrono::steady_clock::now() + JS_CLOSE_TIMEOUT;
+    while (!_quitLoop) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            CC_LOG_WARNING("iOS termination timed out waiting for the JS close handler");
+            break;
         }
+        runTask();
     }
     UniversalPlatform::onDestroy();
 }
