@@ -245,7 +245,7 @@ export class Billboard extends Component {
             attributes: [
                 new Attribute(AttributeName.ATTR_POSITION, Format.RGB32F),
                 new Attribute(AttributeName.ATTR_TEX_COORD, Format.RG32F),
-                new Attribute(AttributeName.ATTR_COLOR, Format.RGBA8UI, true),
+                new Attribute(AttributeName.ATTR_COLOR, Format.RGBA8, true),
             ],
             indices: [0, 1, 2, 1, 2, 3],
         }, undefined, { calculateBounds: false });
