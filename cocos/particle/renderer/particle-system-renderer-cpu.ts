@@ -23,8 +23,6 @@
 */
 
 import { EDITOR_NOT_IN_PREVIEW, USE_PARTICLE_BATCH } from 'internal:constants';
-import { director } from '../../game/director';
-import type { PhysicsSystem } from '../../physics/framework/physics-system';
 import { SubEmitterEvent } from '../sub-emitter';
 import { builtinResMgr } from '../../asset/asset-manager';
 import { Material, Texture2D } from '../../asset/assets';
@@ -480,6 +478,13 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
 
     private noise: ParticleNoise = new ParticleNoise();
 
+    private _removeParticle (ps: ParticleSystem, p: Particle, index: number): void {
+        if (ps._trailModule?.enable) ps._trailModule.removeParticle(p);
+        ps.triggerSubEmitters(SubEmitterEvent.Death, p.position);
+        this._eventOrigins.delete(p);
+        this._particles!.removeAt(index);
+    }
+
     public updateParticles (dt: number): number {
         const ps = this._particleSystem;
         if (!ps) {
@@ -504,7 +509,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             trailModule.update(dt, mat);
         }
 
-        const collision = ps.collisionModule;
+        let collision = ps.collisionModule;
         let collide = dt > 0 && collision.enable && (collision.usePlane || collision.useColliders);
         let world: Mat4 | null = null;
         if (collide && ps.simulationSpace !== ParticleSpace.World) {
@@ -512,8 +517,8 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             collide = Mat4.determinant(world) !== 0;
             if (collide) Mat4.invert(this._collisionInverse, world);
         }
-        if (collide) collision.prepare();
-        const physics = collide && collision.useColliders ? director.getSystem('PHYSICS') as PhysicsSystem | undefined : undefined;
+        if (collide) collision.prepare(ps.scaleSpace === ParticleSpace.Local ? ps.node.scale : ps.node.worldScale);
+        let physics = collide ? ps.getCollisionPhysics() : undefined;
 
         const useGravity = !ps.gravityModifier.isZero();
         if (useGravity) {
@@ -549,12 +554,7 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
             p.resetAnimatedVelocity();
 
             if (p.remainingLifetime < 0.0) {
-                if (trailEnable) {
-                    trailModule.removeParticle(p);
-                }
-                ps.triggerSubEmitters(SubEmitterEvent.Death, p.position);
-                this._eventOrigins.delete(p);
-                this._particles!.removeAt(i);
+                this._removeParticle(ps, p, i);
                 continue;
             }
 
@@ -593,17 +593,39 @@ export default class ParticleSystemRendererCPU extends ParticleSystemRendererBas
 
             if (collide) {
                 this._contactCount = 0;
-                // Custom handlers also need contacts when no collision sub-emitter is configured.
-                collision.move(p, dt, world, this._collisionInverse, physics, this._frameStart, this._recordContact);
-                for (let j = 0; j < this._contactCount && p.remainingLifetime >= 0; ++j) {
-                    ps.onParticleCollision(p, this._contacts[j]);
-                    // A handler can switch processors, re-enter simulation, or clear and
-                    // emit again into the same pool slots. Never resume the stale pass.
-                    if (ps.processor !== this || !this._model) return ps.getParticleCount();
-                    if (updateVersion !== this._updateVersion) {
-                        this._model.enabled = this._particles!.length > 0;
-                        return this._particles!.length;
+                const record = collision.sendCollisionMessages || ps.subEmitters.length ? this._recordContact : undefined;
+                collision.move(p, dt, world, this._collisionInverse, physics, this._frameStart, record);
+                if (this._contactCount) {
+                    // move stops recording at the killing contact. Dispatch it before Death.
+                    const killedByImpact = p.remainingLifetime < 0;
+                    const { mode, usePlane, useColliders, collidesWith } = collision;
+                    for (let j = 0; j < this._contactCount; ++j) {
+                        if (collision.sendCollisionMessages) ps.onParticleCollision(p, this._contacts[j]);
+                        else ps.triggerSubEmitters(SubEmitterEvent.Collision, this._contacts[j], true);
+                        // A handler can switch processors, re-enter simulation, or clear and
+                        // emit again into the same pool slots. Never resume the stale pass.
+                        if (ps.processor !== this || !this._model) return ps.getParticleCount();
+                        if (updateVersion !== this._updateVersion) {
+                            this._model.enabled = this._particles!.length > 0;
+                            return this._particles!.length;
+                        }
+                        if (!killedByImpact && p.remainingLifetime < 0) break;
                     }
+                    // A callback can change the query target for the remaining particles.
+                    if (i > 0) {
+                        const next = ps.collisionModule;
+                        collide = next.enable && (next.usePlane || next.useColliders);
+                        if (collide && (next !== collision || next.mode !== mode || next.usePlane !== usePlane
+                            || next.useColliders !== useColliders || next.collidesWith !== collidesWith)) {
+                            collision = next;
+                            collision.prepare(ps.scaleSpace === ParticleSpace.Local ? ps.node.scale : ps.node.worldScale);
+                            physics = ps.getCollisionPhysics();
+                        }
+                    }
+                }
+                if (p.remainingLifetime < 0) {
+                    this._removeParticle(ps, p, i);
+                    continue;
                 }
             } else {
                 Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);

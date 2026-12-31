@@ -22,7 +22,7 @@ export function includeParticlePlaneProjection (min: Vec3, max: Vec3, ps: Partic
     const origin = shape?.enable
         ? Vec3.transformMat4(planePoint, shape.position, ps.getParticleWorldMatrix(planeTransform))
         : ps.node.worldPosition;
-    let distance = collision.planeDistance - Vec3.dot(n, origin);
+    let distance = collision.planeDistance + maxCollisionRadius(ps) - Vec3.dot(n, origin);
     if (distance > 0) {
         // A sample at the node may already have been pushed onto the plane.
         // In that case only add the extra penetration caused by the event offset.
@@ -72,6 +72,26 @@ function magnitude (range: CurveRange): number {
     default:
         return Math.abs(range.constant);
     }
+}
+
+// An event can spawn a particle already overlapping the plane. Bound its
+// initial correction using the largest rendered size over its lifetime.
+function maxCollisionRadius (ps: ParticleSystem): number {
+    const { radiusScale } = ps.collisionModule;
+    if (!(radiusScale > 0)) return 0;
+    const scale = ps.scaleSpace === ParticleSpace.Local ? ps.node.scale : ps.node.worldScale;
+    const size = ps._sizeOvertimeModule;
+    const width = magnitude(ps.startSizeX);
+    let x = width * Math.abs(scale.x);
+    let y = (ps.startSize3D ? magnitude(ps.startSizeY) : width) * Math.abs(scale.y);
+    let z = ps.renderer.renderMode === ParticleRenderMode.Mesh ? (ps.startSize3D ? magnitude(ps.startSizeZ) : 1) * Math.abs(scale.z) : 0;
+    if (size?.enable && size.separateAxes) {
+        x *= magnitude(size.x);
+        y *= magnitude(size.y);
+        z *= magnitude(size.z);
+    }
+    const multiplier = size?.enable && !size.separateAxes ? magnitude(size.size) : 1;
+    return 0.5 * radiusScale * Math.max(x, y, z) * multiplier;
 }
 
 export function getParticleMeshExtent (ps: ParticleSystem): number {

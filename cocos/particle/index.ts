@@ -43,6 +43,7 @@ export {
 
 export { SubEmitter, SubEmitterEvent } from './sub-emitter';
 export { ParticleCollisionModule } from './animator/particle-collision';
+export { ParticleCollisionType, ParticleCollisionMode, ParticleCollisionQuality } from './enum';
 export { ForceFieldModule, ForceFieldShape } from './animator/force-field';
 export * from './deprecated';
 
