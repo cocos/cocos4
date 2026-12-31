@@ -1475,7 +1475,6 @@ export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuild
         // Inspector colors are sRGB; both the prefilter and the combine use linear RGB.
         const tint = settings.tint;
         this._tint.set((tint.r / 255) ** 2, (tint.g / 255) ** 2, (tint.b / 255) ** 2, 0);
-        this._texelSize.set(1 / cameraConfigs.width, 1 / cameraConfigs.height, 0, 0);
         cameraConfigs.enableLightShaft = true;
         ++cameraConfigs.remainingPasses;
     }
@@ -1492,6 +1491,11 @@ export class BuiltinLightShaftPassBuilder implements rendering.PipelinePassBuild
         --cameraConfigs.remainingPasses;
         assert(cameraConfigs.remainingPasses >= 0);
         const material = cameraConfigs.settings.lightShaft.material!;
+        // Opaque materials can write zero alpha. Only mask it when the camera
+        // actually leaves a transparent background behind the scene.
+        const skybox = (camera.clearFlag & scene.SKYBOX_FLAG) ? ppl.pipelineSceneData.skybox : null;
+        const transparentClear = camera.clearColor.w === 0 && !(skybox?.enabled && skybox.model);
+        this._texelSize.set(1 / cameraConfigs.width, 1 / cameraConfigs.height, transparentClear ? 1 : 0, 0);
         const { divisor } = this._preset;
         const width = downSize(cameraConfigs.width, 1 / divisor);
         const height = downSize(cameraConfigs.height, 1 / divisor);

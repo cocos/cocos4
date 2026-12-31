@@ -33,7 +33,7 @@ CCProgram light-shaft-ubo %{
     vec4 lightShaftSource; // xy: source UV, z: radius, w: viewport aspect ratio
     vec4 lightShaftParams; // x: linear threshold, y: intensity, z: length, w: samples
     vec4 lightShaftTint; // rgb: linear tint
-    vec4 lightShaftTexelSize; // xy: inverse input size
+    vec4 lightShaftTexelSize; // xy: inverse input size, z: protect transparent clear
   };
 }%
 
@@ -51,7 +51,7 @@ CCProgram light-shaft-prefilter-fs %{
   vec3 SampleLinearSource (vec2 uv) {
     vec4 color = texture(sceneColorMap, clamp(uv, vec2(0.0), vec2(1.0)));
     // Transparent clears can contain nonzero RGB; they must not emit shafts.
-    if (color.a <= 0.00001) {
+    if (lightShaftTexelSize.z > 0.5 && color.a <= 0.00001) {
       return vec3(0.0);
     }
     #if !CC_USE_FLOAT_OUTPUT
@@ -154,7 +154,7 @@ CCProgram light-shaft-combine-fs %{
 
   void main () {
     vec4 sceneColor = texture(sceneColorMap, v_uv);
-    if (sceneColor.a <= 0.00001) {
+    if (lightShaftTexelSize.z > 0.5 && sceneColor.a <= 0.00001) {
       fragColor = sceneColor;
       return;
     }
