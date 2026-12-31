@@ -181,7 +181,7 @@ function compileDeserializeNative (_self: _Deserializer, klass: CCClassConstruct
     let simplePropsToRead = simpleProps;
     const advancedProps: string[] = [];
     let advancedPropsToRead = advancedProps;
-    const advancedPropsValueType: Array<SerializableClassConstructor | false> = [];
+    const advancedPropsValueType: any = [];
 
     ((): void => {
         const props: string[] = klass.__values__;
@@ -218,7 +218,7 @@ function compileDeserializeNative (_self: _Deserializer, klass: CCClassConstruct
                 if (advancedPropsToRead !== advancedProps) {
                     advancedPropsToRead.push(propNameToRead);
                 }
-                advancedPropsValueType.push(defaultValue instanceof cclegacy.ValueType && (defaultValue.constructor as SerializableClassConstructor));
+                advancedPropsValueType.push((defaultValue instanceof cclegacy.ValueType) && defaultValue.constructor);
             }
         }
     })();
@@ -240,14 +240,10 @@ function compileDeserializeNative (_self: _Deserializer, klass: CCClassConstruct
                 o[propName] = prop;
             } else {
                 // fastMode (so will not simpleProp) or object
-                const valueTypeCtor = advancedPropsValueType[i];
+                const valueTypeCtor: SerializableClassConstructor | false = advancedPropsValueType[i];
                 if (valueTypeCtor) {
                     if (fastMode || prop) {
-                        s._deserializeFastDefinedObject(
-                            o[propName] as Record<PropertyKey, unknown>,
-                            prop as SerializedGeneralTypedObject,
-                            valueTypeCtor,
-                        );
+                        s._deserializeFastDefinedObject(o[propName] as Record<PropertyKey, unknown>, prop as SerializedGeneralTypedObject, valueTypeCtor);
                     } else {
                         o[propName] = null;
                     }
@@ -319,7 +315,7 @@ type SerializedGeneralTypedObject = {
     __id__: never;
     __uuid__: never;
     __type__?: NotKnownTypeTag;
-} & Record<NotTypeTag, unknown>;
+} & Record<NotTypeTag, SerializedFieldValue>;
 
 interface SerializedObjectReference {
     __type__: never;
@@ -339,6 +335,13 @@ type SerializedObject = SerializedTypedArray | SerializedTypedArrayRef | Seriali
 type SerializedValue = SerializedObject | SerializedValue[] | string | number | boolean | null;
 
 type SerializedPropertyKey = string | number;
+
+// Keep the reference types reachable in the generated declarations even though unknown subsumes them.
+// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
+type SerializedFieldObjectValue = SerializedObjectReference | SerializedUUIDReference | unknown;
+
+// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
+type SerializedFieldValue = string | number | boolean | null | SerializedFieldObjectValue;
 
 type NotA<T, ReservedNames> = T extends ReservedNames ? never : T;
 
@@ -674,8 +677,7 @@ class _Deserializer {
 
             js.value(klass, '__deserialize__', deserialize, true);
         }
-        // The builder uses Details.uuidList before serializing the exported scene.
-        // Check the current request here, outside the per-class deserializer cache.
+        // Filter per export request before the cached deserializer collects UUIDs.
         if ((EDITOR || NODEJS || TEST) && this.ignoreEditorOnly) {
             const strip = getSerializationMetadata(klass)?.stripForExport;
             if (strip) {
@@ -691,7 +693,7 @@ class _Deserializer {
      */
     public _deserializeAndAssignField (
         obj: Record<PropertyKey, unknown> | unknown[],
-        serializedField: unknown,
+        serializedField: SerializedFieldObjectValue,
         propName: string,
     ): boolean {
         const id = (serializedField as Partial<SerializedObjectReference>).__id__;
@@ -723,7 +725,7 @@ class _Deserializer {
         return false;
     }
 
-    private _deserializeObjectField (serializedField: unknown): Record<string, any> | null {
+    private _deserializeObjectField (serializedField: SerializedFieldObjectValue): Record<string, any> | null {
         const id = (serializedField as Partial<SerializedObjectReference>).__id__;
         if (typeof id === 'number') {
             const field = this.deserializedList[id];
