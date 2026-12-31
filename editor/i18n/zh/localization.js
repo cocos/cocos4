@@ -986,6 +986,10 @@ module.exports = link(mixin({
             label: "基于 Bullet 的物理系统",
             description: "基于 Bullet 的物理系统支持。",
         },
+        physics_box2d: {
+            label: "基于Box2D的物理系统",
+            description: "使用 Box2D 在 XZ 平面模拟 3D 物理组件，不考虑高度差。",
+        },
         physics_physx: {
             label: "基于 PhysX 的物理系统",
             description: "基于 PhysX 的物理系统支持。",
