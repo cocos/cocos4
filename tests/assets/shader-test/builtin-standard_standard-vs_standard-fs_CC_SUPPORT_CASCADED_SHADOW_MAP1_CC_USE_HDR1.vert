@@ -566,7 +566,7 @@ layout(set = 0, binding = 2) uniform CCShadow
   highp vec4 cc_shadowProjInfo;
   mediump vec4 cc_shadowNFLSInfo;
   mediump vec4 cc_shadowWHPBInfo;
-  mediump vec4 cc_shadowLPNNInfo;
+  mediump vec4 cc_shadowLPNLInfo;
   lowp vec4 cc_shadowColor;
   mediump vec4 cc_planarNDInfo;
 };
@@ -585,7 +585,7 @@ layout(set = 0, binding = 3) uniform CCCSM
 #endif
 #if CC_RECEIVE_SHADOW
 layout(set = 0, binding = 4) uniform highp sampler2D cc_shadowMap;
-layout(set = 0, binding = 6) uniform highp sampler2D cc_spotShadowMap;
+layout(set = 0, binding = 6) uniform highp sampler2D cc_punctualLightShadowMap;
 #if CC_SUPPORT_CASCADED_SHADOW_MAP
 #if CC_CASCADED_LAYERS_TRANSITION
 int CCGetCSMLevel(layout(location = 2) out bool transitionArea, out float ratio, out vec4 csmPos, out vec4 shadowProjDepthInfo, out vec4 shadowProjInfo, out vec3 shadowViewDir0, out vec3 shadowViewDir1, out vec3 shadowViewDir2, vec3 worldPos)
@@ -647,9 +647,9 @@ int CCGetCSMLevel(out vec4 csmPos, out vec4 shadowProjDepthInfo, out vec4 shadow
 vec2 CCGetShadowBias()
 {
 #if USE_INSTANCING
-  return vec2(a_localShadowBias.x + cc_shadowWHPBInfo.w, a_localShadowBias.y + cc_shadowLPNNInfo.z);
+  return vec2(a_localShadowBias.x + cc_shadowWHPBInfo.w, a_localShadowBias.y + cc_shadowLPNLInfo.z);
 #else
-  return vec2(cc_localShadowBias.x + cc_shadowWHPBInfo.w, cc_localShadowBias.y + cc_shadowLPNNInfo.z);
+  return vec2(cc_localShadowBias.x + cc_shadowWHPBInfo.w, cc_localShadowBias.y + cc_shadowLPNLInfo.z);
 #endif
 }
 #endif

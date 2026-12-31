@@ -22,6 +22,7 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include "renderer/pipeline/shadow/DualParaboloid.h"
 #include "ShadowStage.h"
 #include "../Define.h"
 #include "../PipelineSceneData.h"
@@ -112,6 +113,14 @@ void ShadowStage::render(scene::Camera *camera) {
             }
             break;
         }
+        case scene::LightType::SPHERE:
+        case scene::LightType::POINT: {
+            _renderArea.x = static_cast<int>(_level * shadowMapSize.x);
+            _renderArea.y = 0;
+            _renderArea.width = static_cast<uint32_t>(shadowMapSize.x);
+            _renderArea.height = static_cast<uint32_t>(shadowMapSize.y);
+            break;
+        }
         case scene::LightType::SPOT: {
             _renderArea.x = 0;
             _renderArea.y = 0;
@@ -148,7 +157,7 @@ void ShadowStage::destroy() {
 }
 
 void ShadowStage::clearFramebuffer(const scene::Camera *camera) {
-    if (!_light || !_framebuffer || _isShadowMapCleared) {
+    if (!_light || !_framebuffer) {
         return;
     }
 
@@ -164,6 +173,11 @@ void ShadowStage::clearFramebuffer(const scene::Camera *camera) {
     _renderArea.width = static_cast<uint32_t>(viewport.z * shadowMapSize.x * sceneData->getShadingScale());
     _renderArea.height = static_cast<uint32_t>(viewport.w * shadowMapSize.y * sceneData->getShadingScale());
 
+    if (isOmniLight(_light)) {
+        _renderArea.x = _renderArea.y = 0;
+        _renderArea.width = static_cast<uint32_t>(shadowMapSize.x) * 2U;
+        _renderArea.height = static_cast<uint32_t>(shadowMapSize.y);
+    }
     _clearColors[0] = {1.0F, 1.0F, 1.0F, 1.0F};
     auto *renderPass = _framebuffer->getRenderPass();
 

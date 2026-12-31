@@ -22,6 +22,7 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include "renderer/pipeline/shadow/DualParaboloid.h"
 #include "NativeBuiltinUtils.h"
 #include "cocos/application/ApplicationManager.h"
 #include "cocos/renderer/gfx-base/GFXDef-common.h"
@@ -289,7 +290,7 @@ void setShadowUBOView(
                     vec4ShadowInfo.set(near, far, 0, 1.0F - mainLight.getShadowSaturation());
                     setVec4Impl(data, layoutGraph, "cc_shadowNFLSInfo", vec4ShadowInfo);
                     vec4ShadowInfo.set(static_cast<float>(scene::LightType::DIRECTIONAL), packing, mainLight.getShadowNormalBias(), 0);
-                    setVec4Impl(data, layoutGraph, "cc_shadowLPNNInfo", vec4ShadowInfo);
+                    setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", vec4ShadowInfo);
                 } else {
                     { // CSM
                         const auto layerThreshold = getPCFRadius(shadowInfo, mainLight);
@@ -345,7 +346,7 @@ void setShadowUBOView(
                             packing,
                             mainLight.getShadowNormalBias(),
                             static_cast<float>(mainLight.getCSMLevel()));
-                        setVec4Impl(data, layoutGraph, "cc_shadowLPNNInfo", vec4ShadowInfo);
+                        setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", vec4ShadowInfo);
                     }
                 }
                 { // Shadow
@@ -413,7 +414,7 @@ void setShadowUBOLightView(
                             levelCount = scene::CSMLevel::LEVEL_1;
                         }
                         vec4ShadowInfo.set(static_cast<float>(scene::LightType::DIRECTIONAL), packing, mainLight.getShadowNormalBias(), 0);
-                        setVec4Impl(data, layoutGraph, "cc_shadowLPNNInfo", vec4ShadowInfo);
+                        setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", vec4ShadowInfo);
                     } else {
                         CC_EXPECTS(level < csm->layers.size());
                         const auto &layer = csm->layers[level];
@@ -446,7 +447,7 @@ void setShadowUBOLightView(
                         packing,
                         mainLight.getShadowNormalBias(),
                         static_cast<float>(levelCount));
-                    setVec4Impl(data, layoutGraph, "cc_shadowLPNNInfo", vec4ShadowInfo);
+                    setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", vec4ShadowInfo);
                     vec4ShadowInfo.set(
                         shadowInfo.getSize().x,
                         shadowInfo.getSize().y,
@@ -481,9 +482,22 @@ void setShadowUBOLightView(
                     spotLight.getShadowBias());
                 setVec4Impl(data, layoutGraph, "cc_shadowWHPBInfo", shadowWHPBInfos);
 
-                const Vec4 shadowLPNNInfos(static_cast<float>(scene::LightType::SPOT), packing, spotLight.getShadowNormalBias(), 0.0F);
-                setVec4Impl(data, layoutGraph, "cc_shadowLPNNInfo", shadowLPNNInfos);
+                const Vec4 shadowLPNLInfos(static_cast<float>(scene::LightType::SPOT), packing, spotLight.getShadowNormalBias(), 0.0F);
+                setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", shadowLPNLInfos);
             }
+            break;
+        }
+        case scene::LightType::SPHERE:
+        case scene::LightType::POINT: {
+            const auto info = pipeline::getOmniLightShadowInfo(&light);
+            const auto view = pipeline::getOmniLightShadowView(info);
+            setMat4Impl(data, layoutGraph, "cc_matLightView", view);
+            setMat4Impl(data, layoutGraph, "cc_matLightViewProj", view);
+            setVec4Impl(data, layoutGraph, "cc_shadowNFLSInfo", Vec4{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F});
+            setVec4Impl(data, layoutGraph, "cc_shadowWHPBInfo", Vec4{shadowInfo.getSize().x * 2.F, shadowInfo.getSize().y, info.pcf, info.bias});
+            setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", Vec4{static_cast<float>(light.getType()), packing, info.normalBias, static_cast<float>(level)});
+            setVec4Impl(data, layoutGraph, "cc_shadowProjInfo", Vec4{cap.clipSpaceSignY, 1.F / std::max(info.range, 0.0001F),
+                0.5F / shadowInfo.getSize().x, 1.F / shadowInfo.getSize().y});
             break;
         }
         default:
@@ -552,13 +566,15 @@ void setPunctualLightShadowUBO(
             // noop
             break;
         case scene::LightType::SPHERE: {
-            const auto &shadowSize = shadowInfo.getSize();
-            setVec4Impl(
-                data, layoutGraph, "cc_shadowWHPBInfo",
-                Vec4{shadowSize.x, shadowSize.y, 1.0F, 0.0F});
-            setVec4Impl(
-                data, layoutGraph, "cc_shadowLPNNInfo",
-                Vec4{static_cast<float>(scene::LightType::SPHERE), packing, 0.0F, 0.0F});
+            const auto info = pipeline::getOmniLightShadowInfo(&light);
+            const auto view = pipeline::getOmniLightShadowView(info);
+            setMat4Impl(data, layoutGraph, "cc_matLightView", view);
+            setMat4Impl(data, layoutGraph, "cc_matLightViewProj", view);
+            setVec4Impl(data, layoutGraph, "cc_shadowNFLSInfo", Vec4{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F});
+            setVec4Impl(data, layoutGraph, "cc_shadowWHPBInfo", Vec4{shadowInfo.getSize().x * 2.F, shadowInfo.getSize().y, info.pcf, info.bias});
+            setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", Vec4{static_cast<float>(light.getType()), packing, info.normalBias, 0.F});
+            setVec4Impl(data, layoutGraph, "cc_shadowProjInfo", Vec4{cap.clipSpaceSignY, 1.F / std::max(info.range, 0.0001F),
+                0.5F / shadowInfo.getSize().x, 1.F / shadowInfo.getSize().y});
         } break;
         case scene::LightType::SPOT: {
             const auto &shadowSize = shadowInfo.getSize();
@@ -576,7 +592,7 @@ void setPunctualLightShadowUBO(
                 data, layoutGraph, "cc_shadowWHPBInfo",
                 Vec4{shadowSize.x, shadowSize.y, spotLight.getShadowPcf(), spotLight.getShadowBias()});
             setVec4Impl(
-                data, layoutGraph, "cc_shadowLPNNInfo",
+                data, layoutGraph, "cc_shadowLPNLInfo",
                 Vec4{static_cast<float>(scene::LightType::SPOT), packing, spotLight.getShadowNormalBias(), 0.0F});
             setVec4Impl(
                 data, layoutGraph, "cc_shadowInvProjDepthInfo",
@@ -589,13 +605,15 @@ void setPunctualLightShadowUBO(
                 Vec4{matShadowProj.m[00], matShadowProj.m[05], 1.0F / matShadowProj.m[00], 1.0F / matShadowProj.m[05]});
         } break;
         case scene::LightType::POINT: {
-            const auto &shadowSize = shadowInfo.getSize();
-            setVec4Impl(
-                data, layoutGraph, "cc_shadowWHPBInfo",
-                Vec4{shadowSize.x, shadowSize.y, 1.0F, 0.0F});
-            setVec4Impl(
-                data, layoutGraph, "cc_shadowLPNNInfo",
-                Vec4{static_cast<float>(scene::LightType::POINT), packing, 0.0F, 0.0F});
+            const auto info = pipeline::getOmniLightShadowInfo(&light);
+            const auto view = pipeline::getOmniLightShadowView(info);
+            setMat4Impl(data, layoutGraph, "cc_matLightView", view);
+            setMat4Impl(data, layoutGraph, "cc_matLightViewProj", view);
+            setVec4Impl(data, layoutGraph, "cc_shadowNFLSInfo", Vec4{0.0001F, std::max(info.range, 0.0001F), 0.F, 0.F});
+            setVec4Impl(data, layoutGraph, "cc_shadowWHPBInfo", Vec4{shadowInfo.getSize().x * 2.F, shadowInfo.getSize().y, info.pcf, info.bias});
+            setVec4Impl(data, layoutGraph, "cc_shadowLPNLInfo", Vec4{static_cast<float>(light.getType()), packing, info.normalBias, 0.F});
+            setVec4Impl(data, layoutGraph, "cc_shadowProjInfo", Vec4{cap.clipSpaceSignY, 1.F / std::max(info.range, 0.0001F),
+                0.5F / shadowInfo.getSize().x, 1.F / shadowInfo.getSize().y});
         } break;
         default:
             break;
@@ -645,8 +663,8 @@ void setLegacyTextureUBOView(
     auto *pointSampler = device.getSampler(samplerPointInfo);
     setSamplerImpl(data, layoutGraph, "cc_shadowMap", pointSampler);
     // setTextureImpl(data, layoutGraph, "cc_shadowMap", BuiltinResMgr::getInstance()->get<Texture2D>("default-texture")->getGFXTexture());
-    setSamplerImpl(data, layoutGraph, "cc_spotShadowMap", pointSampler);
-    // setTextureImpl(data, layoutGraph, "cc_spotShadowMap", BuiltinResMgr::getInstance()->get<Texture2D>("default-texture")->getGFXTexture());
+    setSamplerImpl(data, layoutGraph, "cc_punctualLightShadowMap", pointSampler);
+    // setTextureImpl(data, layoutGraph, "cc_punctualLightShadowMap", BuiltinResMgr::getInstance()->get<Texture2D>("default-texture")->getGFXTexture());
 }
 
 namespace {
@@ -739,7 +757,8 @@ void setLightUBO(
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_POS_OFFSET + 3] =
                 static_cast<float>(scene::LightType::SPHERE);
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
-            lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
+            lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
+                shadowInfo && shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && pipeline::getOmniLightShadowInfo(light).allocated ? 1.F : 0.F;
             break;
         case scene::LightType::SPOT: {
             const auto *spotLight = static_cast<const scene::SpotLight *>(light);
@@ -770,7 +789,8 @@ void setLightUBO(
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_BOUNDING_SIZE_VS_OFFSET + 3] = 0;
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::POINT);
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 2] = 0;
-            lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] = 0;
+            lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_SIZE_RANGE_ANGLE_OFFSET + 3] =
+                shadowInfo && shadowInfo->isEnabled() && shadowInfo->getType() == scene::ShadowType::SHADOW_MAP && pipeline::getOmniLightShadowInfo(light).allocated ? 1.F : 0.F;
             break;
         case scene::LightType::RANGED_DIRECTIONAL: {
             lightBufferData[offset + pipeline::UBOForwardLight::LIGHT_POS_OFFSET + 3] = static_cast<float>(scene::LightType::RANGED_DIRECTIONAL);

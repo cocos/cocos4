@@ -22,6 +22,8 @@
  THE SOFTWARE.
 ****************************************************************************/
 
+#include "renderer/pipeline/shadow/DualParaboloid.h"
+#include "scene/RenderScene.h"
 #include "ShadowMapBatchedQueue.h"
 #include "Define.h"
 #include "InstancedBuffer.h"
@@ -97,6 +99,26 @@ void ShadowMapBatchedQueue::gatherLightPasses(const scene::Camera *camera, const
                     }
                 }
             } break;
+            case scene::LightType::SPHERE:
+            case scene::LightType::POINT: {
+                const auto info = getOmniLightShadowInfo(light);
+                if (!info.enabled) break;
+                for (const auto &entry : camera->getScene()->getModels()) {
+                    const auto *model = entry.get();
+                    if (!model->isEnabled() || !model->isCastShadow() || !model->getNode()
+                        || (light->getVisibility() & model->getNode()->getLayer()) != model->getNode()->getLayer()) continue;
+                    const auto *bounds = model->getWorldBounds();
+                    if (bounds) {
+                        const auto delta = bounds->center - info.position;
+                        const auto &half = bounds->halfExtents;
+                        if (std::abs(delta.x) > half.x + info.range || std::abs(delta.y) > half.y + info.range
+                            || std::abs(delta.z) > half.z + info.range) continue;
+                        if (level == 0 ? delta.z + half.z < 0 : delta.z - half.z > 0) continue;
+                    }
+                    add(model);
+                }
+                break;
+            }
             default:
                 break;
         }

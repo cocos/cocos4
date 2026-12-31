@@ -22,6 +22,7 @@
  THE SOFTWARE.
 */
 
+import { isOmniLight } from './shadow/dual-paraboloid';
 import { SubModel } from '../render-scene/scene/submodel';
 import { isEnableEffect, SetIndex } from './define';
 import { Device, RenderPass, Shader, CommandBuffer } from '../gfx';
@@ -113,6 +114,22 @@ export class RenderShadowMapBatchedQueue {
                     }
                 }
                 break;
+            case LightType.SPHERE:
+            case LightType.POINT: {
+                if (!isOmniLight(light) || !light.shadowEnabled) break;
+                for (const model of camera.scene!.models) {
+                    if (!model.enabled || !model.castShadow || !model.node
+                        || (light.visibility & model.node.layer) !== model.node.layer) continue;
+                    const bounds = model.worldBounds;
+                    if (bounds) {
+                        if (!geometry.intersect.aabbWithAABB(bounds, light.aabb)) continue;
+                        const z = bounds.center.z - light.position.z;
+                        if (level === 0 ? z + bounds.halfExtents.z < 0 : z - bounds.halfExtents.z > 0) continue;
+                    }
+                    this.add(model, level);
+                }
+                break;
+            }
             default:
             }
 

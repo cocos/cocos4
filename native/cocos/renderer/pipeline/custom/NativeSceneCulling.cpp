@@ -1,3 +1,4 @@
+#include "renderer/pipeline/shadow/DualParaboloid.h"
 #include "cocos/renderer/pipeline/Define.h"
 #include "cocos/renderer/pipeline/PipelineSceneData.h"
 #include "cocos/renderer/pipeline/custom/LayoutGraphUtils.h"
@@ -391,6 +392,29 @@ void SceneCulling::batchFrustumCulling(const NativePipeline& ppl) {
 
             if (light) {
                 switch (light->getType()) {
+                    case scene::LightType::SPHERE:
+                    case scene::LightType::POINT: {
+                        if (!bCastShadow) {
+                            sceneCulling(skyboxModel, *scene, camera, camera.getFrustum(), false, bProbePass, nullptr, models);
+                            break;
+                        }
+                        const auto info = pipeline::getOmniLightShadowInfo(light);
+                        for (const auto &entry : scene->getModels()) {
+                            const auto *model = entry.get();
+                            if (!model->isEnabled() || !model->getNode() || !model->isCastShadow()
+                                || (light->getVisibility() & model->getNode()->getLayer()) != model->getNode()->getLayer()) continue;
+                            const auto *bounds = model->getWorldBounds();
+                            if (bounds) {
+                                const auto delta = bounds->center - info.position;
+                                const auto &half = bounds->halfExtents;
+                                if (std::abs(delta.x) > half.x + info.range || std::abs(delta.y) > half.y + info.range
+                                    || std::abs(delta.z) > half.z + info.range) continue;
+                                if (level == 0 ? delta.z + half.z < 0 : delta.z - half.z > 0) continue;
+                            }
+                            models.emplace_back(model);
+                        }
+                        break;
+                    }
                     case scene::LightType::SPOT:
                         sceneCulling(
                             skyboxModel,
