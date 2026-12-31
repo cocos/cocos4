@@ -1,0 +1,220 @@
+#pragma rate ssrSceneColor pass
+uniform sampler2D ssrSceneColor;
+#pragma rate ssrSceneDepth pass
+uniform highp sampler2D ssrSceneDepth;
+#pragma rate SSRSpec pass
+uniform SSRSpec {
+  vec4 ssrParams;       // intensity, maximum roughness, trace distance, base thickness (view units)
+  vec4 ssrTraceParams;  // step count, minimum clip-space Z, NDC-to-texture Y sign, MSAA enabled
+};
+
+layout(location = 0) out vec4 fragColor;
+
+// Project into the same UV and depth range as the pass textures.
+vec3 SSRScreenPosition(vec4 clipPos) {
+  vec3 ndc = clipPos.xyz / clipPos.w;
+  vec2 uv = ndc.xy * vec2(0.5, 0.5 * ssrTraceParams.z) + 0.5;
+  return vec3(uv, (ndc.z - ssrTraceParams.y) / (1.0 - ssrTraceParams.y));
+}
+
+float SSRViewDepth(float rawDepth) {
+  float ndc = mix(ssrTraceParams.y, 1.0, rawDepth);
+  return (cc_matProj[3][2] - ndc * cc_matProj[3][3]) / (cc_matProj[2][2] - ndc * cc_matProj[2][3]);
+}
+
+bool SSRIsReceiver(vec2 uv, vec2 receiverUV) {
+  return all(lessThan(abs(uv - receiverUV), cc_nativeSize.zw));
+}
+
+// A screen-space fraction is linear in projected depth. Convert it back to
+// distance along the view-space ray only when validating a potential hit.
+float SSRTravel(float t, float maxTravel, float startW, float endW) {
+  return maxTravel * t * startW / mix(endW, startW, t);
+}
+
+// At a silhouette the depth buffer contains only the front of the object.
+// Allow some depth behind it on short rays. Scale by the height of the view
+// at the receiver, so zooming or switching to orthographic stays predictable.
+float SSRHitWeight(float gap, float travel, float depthInterval, float startW) {
+  float base = ssrParams.w;
+  if (gap <= base) return 1.0;
+  if (gap >= 3.0 * base) return 0.0;
+
+  // Limit contact compensation to 5% of the view height and taper it
+  // to zero over the first eighth of a view height along the ray.
+  float viewHeight = 2.0 * startW / length(cc_matProj[1].xy);
+  float contact = 0.05 * viewHeight - 0.4 * travel;
+  // Bisection can still overshoot by one remaining depth interval. Cap
+  // that allowance at half the base thickness to limit leaks across edges.
+  float uncertainty = min(depthInterval, 0.5 * base);
+  float extra = clamp(contact - base, uncertainty, 2.0 * base);
+  return 1.0 - smoothstep(0.65, 1.0, (gap - base) / max(extra, 1e-6));
+}
+
+float SSRTrace(vec3 origin, vec3 direction, vec2 receiverUV, out vec2 hitUV) {
+  float maxTravel = ssrParams.z;
+  if (direction.z > 0.0) {
+    maxTravel = min(maxTravel, (-cc_nearFar.x - origin.z) / direction.z);
+  } else if (direction.z < 0.0) {
+    maxTravel = min(maxTravel, (-cc_nearFar.y - origin.z) / direction.z);
+  }
+  if (maxTravel <= 0.0) return 0.0;
+
+  vec4 startClip = cc_matProj * vec4(origin, 1.0);
+  vec4 endClip = cc_matProj * vec4(origin + direction * maxTravel, 1.0);
+  if (min(startClip.w, endClip.w) <= 0.0) return 0.0;
+  vec3 start = SSRScreenPosition(startClip);
+  vec3 delta = SSRScreenPosition(endClip) - start;
+  if (any(lessThan(start.xy, vec2(0.0))) || any(greaterThan(start.xy, vec2(1.0)))) return 0.0;
+
+  // Clip to the viewport before distributing the quality tier's step budget.
+  vec2 edge = mix(start.xy, 1.0 - start.xy, step(vec2(0.0), delta.xy));
+  vec2 exitT = (edge - 0.5 * cc_nativeSize.zw) / max(abs(delta.xy), vec2(1e-6));
+  float endT = min(1.0, min(exitT.x, exitT.y));
+  vec2 pixels = abs(delta.xy) * endT * cc_nativeSize.xy;
+  float span = max(pixels.x, pixels.y);
+  if (span < 1.0) return 0.0;
+
+  // Walk short rays one pixel at a time. Spread any excess distance
+  // quadratically so the first few samples stay close to the receiver.
+  float steps = min(span, ssrTraceParams.x);
+  float stepLimit = ceil(steps);
+  float linearWeight = steps / span;
+  float previousT = 0.0;
+  bool wasInFront = true;
+  for (int i = 1; i <= 64; ++i) {
+    if (float(i) > stepLimit) break;
+    float s = min(float(i) / steps, 1.0);
+    float t = endT * mix(s * s, s, linearWeight);
+    vec3 ray = start + delta * t;
+    if (SSRIsReceiver(ray.xy, receiverUV)) {
+      previousT = t;
+      continue;
+    }
+    float depth = texture(ssrSceneDepth, ray.xy).r;
+    bool behind = depth < 1.0 && ray.z >= depth;
+    // Refine only front-to-back crossings. Projected depth is linear here.
+    if (behind && wasInFront) {
+      float lo = previousT;
+      float hi = t;
+      hitUV = ray.xy;
+      for (int j = 0; j < 4; ++j) {
+        float mid = 0.5 * (lo + hi);
+        vec3 candidate = start + delta * mid;
+        float midDepth = texture(ssrSceneDepth, candidate.xy).r;
+        if (midDepth < 1.0 && candidate.z >= midDepth && !SSRIsReceiver(candidate.xy, receiverUV)) {
+          hi = mid;
+          depth = midDepth;
+          hitUV = candidate.xy;
+        } else {
+          lo = mid;
+        }
+      }
+      float travel = SSRTravel(hi, maxTravel, startClip.w, endClip.w);
+      float gap = -(origin.z + direction.z * travel) - SSRViewDepth(depth);
+      float loTravel = SSRTravel(lo, maxTravel, startClip.w, endClip.w);
+      float weight = SSRHitWeight(gap, travel, abs(direction.z) * (travel - loTravel), startClip.w);
+      if (weight > 0.0) {
+        vec2 border = min(hitUV, 1.0 - hitUV);
+        float edgeFade = smoothstep(0.0, 0.05, min(border.x, border.y));
+        return weight * edgeFade * (1.0 - smoothstep(0.8, 1.0, travel / ssrParams.z));
+      }
+    }
+    wasInFront = !behind;
+    previousT = t;
+  }
+  return 0.0;
+}
+
+vec3 SSRDecodeColor(vec3 encoded) {
+#if CC_USE_FLOAT_OUTPUT
+  return encoded;
+#else
+  vec3 linear = SRGBToLinear(encoded);
+  #if CC_USE_HDR && CC_TONE_MAPPING_TYPE == TONE_MAPPING_ACES
+    // Invert the fitted ACES curve in common/color/aces. Highlights already
+    // clipped by an 8-bit target can only be reconstructed up to display white.
+    vec3 a = 2.51 - 2.43 * linear;
+    vec3 b = 0.03 - 0.59 * linear;
+    linear = (sqrt(b * b + 0.56 * a * linear) - b) / (2.0 * a);
+  #endif
+  return linear;
+#endif
+}
+
+void main() {
+#if CC_DISABLE_STRUCTURE_IN_FRAGMENT_SHADER || CC_USE_DEBUG_VIEW || CC_SURFACES_LIGHTING_DISABLE_SPECULAR
+  discard;
+#else
+  vec3 worldPos = FSInput_worldPos;
+  vec4 clipPos = cc_matViewProj * vec4(worldPos, 1.0);
+  vec2 uv = SSRScreenPosition(clipPos).xy;
+  const float depthTolerance = 2.0 / 16777215.0;
+  float depth = texture(ssrSceneDepth, uv).r;
+#if __VERSION__ >= 300
+  if (ssrTraceParams.w > 0.5) {
+    // Resolved depth can come from a sample up to half a pixel away from
+    // the receiver's pixel center. Account for the local depth gradient.
+    float sampleTolerance = 0.5 * fwidth(gl_FragCoord.z) + 2.0 * depthTolerance;
+    if (abs(depth - gl_FragCoord.z) > sampleTolerance) discard;
+
+    // Color averages covered samples but depth represents just one of them.
+    // Preserve the resolved color at silhouettes instead of reflecting across them.
+    vec2 texel = 1.0 / vec2(textureSize(ssrSceneDepth, 0));
+    vec2 before = vec2(texture(ssrSceneDepth, uv - vec2(texel.x, 0.0)).r,
+                       texture(ssrSceneDepth, uv - vec2(0.0, texel.y)).r);
+    vec2 after = vec2(texture(ssrSceneDepth, uv + vec2(texel.x, 0.0)).r,
+                      texture(ssrSceneDepth, uv + vec2(0.0, texel.y)).r);
+    vec2 curvature = abs((before - depth) + (after - depth));
+    if (any(greaterThan(curvature, 4.0 * depthTolerance + 0.2 * abs(after - before)))) discard;
+  } else
+#endif
+  if (abs(depth - gl_FragCoord.z) > depthTolerance) discard;
+
+  SurfacesMaterialData surface;
+  CCSurfacesFragmentGetMaterialData(surface);
+  if (surface.roughness >= ssrParams.y) discard;
+  LightingIntermediateData lighting;
+  CCSurfacesInitializeLightingIntermediateData(lighting, surface);
+  vec3 viewPos = (cc_matView * vec4(worldPos, 1.0)).xyz;
+  vec3 viewNormal = normalize((cc_matView * vec4(lighting.N, 0.0)).xyz);
+  vec3 incident = cc_matProj[2][3] == 0.0 ? vec3(0.0, 0.0, -1.0) : normalize(viewPos);
+  vec3 viewDir = reflect(incident, viewNormal);
+  float normalBias = max(0.001, min(0.05 * ssrParams.w, -viewPos.z * 0.002));
+  vec2 hitUV = vec2(0.0);
+  float confidence = SSRTrace(viewPos + viewNormal * normalBias, viewDir, uv, hitUV);
+  if (confidence <= 0.0) discard;
+  confidence *= ssrParams.x * (1.0 - smoothstep(0.5 * ssrParams.y, ssrParams.y, surface.roughness));
+
+  vec3 specularColor = CCSurfacesGetSpecularColor(surface);
+  vec3 integratedGF, unused;
+  CCSurfaceLightingCalculateEnvironmentFresnel(integratedGF, unused, lighting, specularColor);
+  vec3 response = specularColor * integratedGF * surface.ao;
+  #if CC_SURFACES_LIGHTING_USE_FRESNEL
+    response *= CCSurfaceLightingCalculateExtraFresnel(lighting);
+  #endif
+  #if CC_SURFACES_USE_LIGHT_MAP
+    float shadow, lightmapAO;
+    vec3 irradiance;
+    GetLightMapColor(irradiance, shadow, lightmapAO, cc_lightingMap, FSInput_lightMapUV.xy, FSInput_lightMapUV.z, surface.worldNormal);
+    response *= lightmapAO;
+  #endif
+  #if !CC_USE_FLOAT_OUTPUT && CC_USE_FOG != CC_FOG_NONE
+    float visibility = 1.0;
+    #if CC_USE_ACCURATE_FOG
+      CC_TRANSFER_FOG_BASE(vec4(worldPos, 1.0), visibility);
+    #else
+      visibility = FSInput_fogFactor;
+    #endif
+    response *= visibility;
+  #endif
+  vec3 fallback = CalculateEnvironmentSpecular(lighting, cc_ambientSky.w);
+  vec3 reflected = SSRDecodeColor(texture(ssrSceneColor, hitUV).rgb);
+  vec4 base = texture(ssrSceneColor, uv);
+  vec3 color = max(SSRDecodeColor(base.rgb) + (reflected - fallback) * response * confidence, vec3(0.0));
+  #if !CC_USE_FLOAT_OUTPUT
+    color = LinearToSRGB(HDRToLDR(color));
+  #endif
+  fragColor = vec4(color, base.a);
+#endif
+}

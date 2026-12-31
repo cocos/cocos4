@@ -22,7 +22,6 @@
  THE SOFTWARE.
 */
 
-import { BYTEDANCE } from 'internal:constants';
 import { systemInfo } from 'pal/system-info';
 import { WebGLEXT } from './webgl-define';
 import { WebGLDevice } from './webgl-device';
@@ -610,9 +609,10 @@ export function WebGLCmdFuncCreateTexture (device: WebGLDevice, gpuTexture: IWeb
         if (maxSize > device.capabilities.maxTextureSize) {
             errorID(9100, maxSize, device.capabilities.maxTextureSize);
         }
-        // TODO: The system bug in the TikTok mini-game; once they fix it, a rollback will be necessary.
+        // The RenderTexture depth issue (cocos/cocos-engine#17559) no longer reproduces on Douyin.
+        // Fall back only when the extension is unavailable because SSR cannot sample a renderbuffer.
         if (!device.textureExclusive[gpuTexture.format]
-            && ((!device.extensions.WEBGL_depth_texture || BYTEDANCE) && FormatInfos[gpuTexture.format].hasDepth)) {
+            && !device.extensions.WEBGL_depth_texture && FormatInfos[gpuTexture.format].hasDepth) {
             gpuTexture.glInternalFmt = GFXFormatToWebGLInternalFormat(gpuTexture.format, gl);
             gpuTexture.glRenderbuffer = gl.createRenderbuffer();
             if (gpuTexture.size > 0) {

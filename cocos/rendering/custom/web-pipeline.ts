@@ -1660,13 +1660,34 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
         resetPassMGState();
         if (DEBUG) {
             if (!this._compiler) {
-                this._compiler = new Compiler(this, renderGraph, this._resourceGraph, this._lg);
+                this._compiler = new Compiler(renderGraph, this._resourceGraph, this._lg);
             }
             this._compiler.compile(renderGraph);
         }
+        // Release builds skip the compiler. Track live resources here in both builds,
+        // collecting attachments and resolve targets during the existing hash traversal.
+        const used = this._resourceUses;
+        used.clear();
         for (const v of renderGraph.v()) {
-            if (renderGraph.h(RenderGraphValue.RasterPass, v) && (!DEBUG || renderGraph.getValid(v))) {
-                genHashValue(renderGraph.value(RenderGraphValue.RasterPass, v));
+            const type = renderGraph.w(v);
+            if (type === RenderGraphValue.Copy) {
+                for (const upload of renderGraph.value(type, v).uploadPairs) {
+                    used.add(upload.target);
+                }
+                continue;
+            }
+            if (type !== RenderGraphValue.RasterPass && type !== RenderGraphValue.Compute) {
+                continue;
+            }
+            if (DEBUG && !renderGraph.getValid(v)) {
+                continue;
+            }
+            const pass = renderGraph.value(type, v);
+            for (const name of pass.computeViews.keys()) {
+                used.add(name);
+            }
+            if (type === RenderGraphValue.RasterPass) {
+                genHashValue(renderGraph.value(type, v), this._resourceGraph, used);
             }
         }
     }
@@ -1781,7 +1802,7 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
         return this._lg;
     }
 
-    get resourceUses (): string[] {
+    get resourceUses (): ReadonlySet<string> {
         return this._resourceUses;
     }
 
@@ -1827,7 +1848,7 @@ export class WebPipeline extends WebSetter implements BasicPipeline {
     private _lightingMode = LightingMode.DEFAULT;
     private _profiler: Model | null = null;
     private _cameras: Camera[] = [];
-    private _resourceUses: string[] = [];
+    private readonly _resourceUses = new Set<string>();
 
     private readonly _resourceGraph: ResourceGraph = new ResourceGraph();
     private _renderGraph: RenderGraph | null = null;

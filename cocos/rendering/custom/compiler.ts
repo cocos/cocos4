@@ -21,11 +21,10 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 ****************************************************************************/
-import { Buffer, Framebuffer, Texture, Viewport } from '../../gfx';
+import { Buffer, Framebuffer, LoadOp, Texture, Viewport } from '../../gfx';
 import { VectorGraphColorMap } from './effect';
 import { DefaultVisitor, depthFirstSearch, ReferenceGraphView } from './graph';
 import { LayoutGraphData } from './layout-graph';
-import { BasicPipeline } from './pipeline';
 import {
     Blit, ClearView, ComputePass, ComputeSubpass, CopyPass, Dispatch, FormatView, ManagedBuffer, ManagedResource, ManagedTexture, MovePass,
     RasterPass, RasterSubpass, RaytracePass, RenderGraph, RenderGraphVisitor, RasterView, ComputeView,
@@ -34,7 +33,6 @@ import {
 } from './render-graph';
 import { AccessType, ResourceResidency } from './types';
 
-const readViews = new Set<string>();
 class PassVisitor implements RenderGraphVisitor {
     public queueID = 0xFFFFFFFF;
     public sceneID = 0xFFFFFFFF;
@@ -45,6 +43,8 @@ class PassVisitor implements RenderGraphVisitor {
     public context: CompilerContext;
     private _currPass: RasterPass | CopyPass | ComputePass | null = null;
     private _resVisitor: ResourceVisitor;
+    // Nested resource visits must not clear the caller's pending dependencies.
+    private readonly _readViews = new Set<string>();
     constructor (context: CompilerContext) {
         this.context = context;
         this._resVisitor = new ResourceVisitor(this.context);
@@ -102,6 +102,7 @@ class PassVisitor implements RenderGraphVisitor {
         const resContext = this.context.resourceContext;
         const outputId = this.resID;
         const outputName = this.context.resourceGraph.vertexName(outputId);
+        const readViews = this._readViews;
         readViews.clear();
         const pass = this._currPass! as RasterPass;
         const subpassGraph = pass.subpassGraph;
@@ -125,6 +126,11 @@ class PassVisitor implements RenderGraphVisitor {
                 rg.setValid(this.passID, true);
                 rg.setValid(this.queueID, true);
                 rg.setValid(this.sceneID, true);
+                // A resolve only names the single-sample output. LOAD also consumes
+                // the samples written by earlier passes to the source attachment.
+                if (isSubpassOutput && raster.loadOp === LoadOp.LOAD) {
+                    readViews.add(readName);
+                }
                 continue;
             }
             if (raster.accessType !== AccessType.WRITE) {
@@ -133,9 +139,6 @@ class PassVisitor implements RenderGraphVisitor {
         }
         if (validPass) return;
         if (rg.getValid(this.sceneID)) {
-            for (const readName of pass.rasterViews.keys()) {
-                context.pipeline.resourceUses.push(readName);
-            }
             let resourceGraph;
             let vertID;
             for (const rasterName of readViews) {
@@ -343,12 +346,10 @@ class ResourceUseContext {
 }
 class CompilerContext {
     set (
-        pipeline: BasicPipeline,
         resGraph: ResourceGraph,
         renderGraph: RenderGraph,
         layoutGraph: LayoutGraphData,
     ): void {
-        this.pipeline = pipeline;
         this.resourceGraph = resGraph;
         this.renderGraph = renderGraph;
         this.layoutGraph = layoutGraph;
@@ -358,7 +359,6 @@ class CompilerContext {
         this.resourceContext.clear();
     }
     resourceGraph!: ResourceGraph;
-    pipeline;
     renderGraph!: RenderGraph;
     layoutGraph!: LayoutGraphData;
     resourceContext!: Map<string, ResourceUseContext>;
@@ -366,24 +366,20 @@ class CompilerContext {
 
 export class Compiler {
     private _resourceGraph: ResourceGraph;
-    private _pipeline: BasicPipeline;
     private _layoutGraph: LayoutGraphData;
     private _visitor: ResourceManagerVisitor;
     constructor (
-        pipeline: BasicPipeline,
         renderGraph: RenderGraph,
         resGraph: ResourceGraph,
         layoutGraph: LayoutGraphData,
     ) {
-        this._pipeline = pipeline;
         this._resourceGraph = resGraph;
         this._layoutGraph = layoutGraph;
-        context.set(this._pipeline, this._resourceGraph, renderGraph, this._layoutGraph);
+        context.set(this._resourceGraph, renderGraph, this._layoutGraph);
         this._visitor = new ResourceManagerVisitor(context);
     }
     compile (rg: RenderGraph): void {
-        context.set(this._pipeline, this._resourceGraph, rg, this._layoutGraph);
-        context.pipeline.resourceUses.length = 0;
+        context.set(this._resourceGraph, rg, this._layoutGraph);
         this._visitor.colorMap.colors.length = context.resourceGraph.nv();
         depthFirstSearch(this._resourceGraph, this._visitor, this._visitor.colorMap);
     }

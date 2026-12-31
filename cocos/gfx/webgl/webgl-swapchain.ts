@@ -22,7 +22,7 @@
  THE SOFTWARE.
 */
 
-import { ALIPAY, RUNTIME_BASED, BYTEDANCE, WECHAT, HUAWEI, EDITOR, TAOBAO, TAOBAO_MINIGAME, WECHAT_MINI_PROGRAM } from 'internal:constants';
+import { ALIPAY, RUNTIME_BASED, WECHAT, HUAWEI, EDITOR, TAOBAO, TAOBAO_MINIGAME, WECHAT_MINI_PROGRAM } from 'internal:constants';
 import { systemInfo } from 'pal/system-info';
 import { WebGLStateCache } from './webgl-state-cache';
 import { WebGLTexture } from './webgl-texture';
@@ -142,10 +142,12 @@ export function getExtensions (gl: WebGLRenderingContext): IWebGLExtensions {
             res.ANGLE_instanced_arrays = null;
         }
 
-        // bytedance ios depth texture implementation doesn't work
-        if (BYTEDANCE && systemInfo.os === OS.IOS) {
-            res.WEBGL_depth_texture = null;
-        }
+        // This workaround disabled depth textures on iOS due to a bug in the Douyin runtime.
+        // We verified depth testing and sampling in Douyin on an iPhone.
+        // Leave the workaround disabled so SSR can sample scene depth when the extension is available.
+        // if (BYTEDANCE && systemInfo.os === OS.IOS) {
+        //     res.WEBGL_depth_texture = null;
+        // }
 
         if (RUNTIME_BASED) {
             // VAO implementations doesn't work well on some runtime platforms

@@ -239,6 +239,7 @@ void CCMTLCommandBuffer::beginRenderPass(RenderPass *renderPass, Framebuffer *fb
                 if(color >= colorAttachments.size()) {
                     continue; // depthStencil as output
                 }
+                auto *ccMtlTexture = static_cast<CCMTLTexture *>(colorTextures[color]);
                 if (!subpasses[i].resolves.empty() && subpasses[i].resolves[j] != INVALID_BINDING) {
                     uint32_t resolve = subpasses[i].resolves[j];
                     auto *resolveTex = static_cast<CCMTLTexture *>(colorTextures[resolve]);
@@ -246,13 +247,17 @@ void CCMTLCommandBuffer::beginRenderPass(RenderPass *renderPass, Framebuffer *fb
                     mtlRenderPassDescriptor.colorAttachments[color].resolveLevel = 0;
                     mtlRenderPassDescriptor.colorAttachments[color].resolveSlice = 0;
                     mtlRenderPassDescriptor.colorAttachments[color].resolveDepthPlane = 0;
-                    mtlRenderPassDescriptor.colorAttachments[color].storeAction = MTLStoreActionMultisampleResolve;
+                    // STORE preserves the original samples for a later LOAD (e.g. after SSR).
+                    // Memoryless attachments can only resolve, even when STORE was requested.
+                    const bool memoryless = hasFlag(ccMtlTexture->textureInfo().flags, TextureFlagBit::LAZILY_ALLOCATED);
+                    mtlRenderPassDescriptor.colorAttachments[color].storeAction = memoryless
+                        ? MTLStoreActionMultisampleResolve
+                        : mu::toMTLMSAAStoreAction(colorAttachments[color].storeOp);
                 } else {
                     mtlRenderPassDescriptor.colorAttachments[color].storeAction = mu::isFramebufferFetchSupported() ? mu::toMTLStoreAction(colorAttachments[color].storeOp) : MTLStoreActionStore;
                 }
                 if (visited[color])
                     continue;
-                auto *ccMtlTexture = static_cast<CCMTLTexture *>(colorTextures[color]);
                 ccMtlRenderPass->setColorAttachment(color, ccMtlTexture, 0);
                 mtlRenderPassDescriptor.colorAttachments[color].clearColor = mu::toMTLClearColor(colors[color]);
                 if (!renderingFullFramebuffer) {

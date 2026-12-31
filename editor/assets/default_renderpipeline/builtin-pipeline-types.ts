@@ -54,6 +54,45 @@ export function fillRequiredMSAA(value: MSAA): void {
     }
 }
 
+export enum SSRQuality {
+    Low,
+    Medium,
+    High,
+}
+ccenum(SSRQuality);
+
+export interface SSR {
+    enabled: boolean; /* false */
+    quality: SSRQuality; /* SSRQuality.Medium */
+    intensity: number; /* 1 */
+    maxRoughness: number; /* 0.45 */
+    maxDistance: number; /* 30 */
+    thickness: number; /* 0.15 */
+    [name: string]: unknown;
+}
+
+const defaultSSR: Readonly<SSR> = {
+    enabled: false,
+    quality: SSRQuality.Medium,
+    intensity: 1,
+    maxRoughness: 0.45,
+    maxDistance: 30,
+    thickness: 0.15,
+};
+
+export function makeSSR(): SSR {
+    return { ...defaultSSR };
+}
+
+export function fillRequiredSSR(value: SSR): void {
+    value.enabled ??= defaultSSR.enabled;
+    value.quality ??= defaultSSR.quality;
+    value.intensity ??= defaultSSR.intensity;
+    value.maxRoughness ??= defaultSSR.maxRoughness;
+    value.maxDistance ??= defaultSSR.maxDistance;
+    value.thickness ??= defaultSSR.thickness;
+}
+
 export interface ForwardPassConfigs {
     enableMainLightShadowMap: boolean; /* false */
     enableMainLightPlanarShadowMap: boolean; /* false */
@@ -268,6 +307,7 @@ export function fillRequiredToneMapping(value: ToneMapping): void {
 
 export interface PipelineSettings {
     readonly msaa: MSAA;
+    readonly ssr?: SSR;
     enableShadingScale: boolean; /* false */
     shadingScale: number; /* 0.5 */
     readonly bloom: Bloom;
@@ -278,9 +318,10 @@ export interface PipelineSettings {
     [name: string]: unknown;
 }
 
-export function makePipelineSettings(): PipelineSettings {
+export function makePipelineSettings(): Required<PipelineSettings> {
     return {
         msaa: makeMSAA(),
+        ssr: makeSSR(),
         enableShadingScale: false,
         shadingScale: 0.5,
         bloom: makeBloom(),
@@ -291,11 +332,16 @@ export function makePipelineSettings(): PipelineSettings {
     };
 }
 
-export function fillRequiredPipelineSettings(value: PipelineSettings): void {
+export function fillRequiredPipelineSettings(value: PipelineSettings): asserts value is Required<PipelineSettings> {
     if (!value.msaa) {
         (value.msaa as MSAA) = makeMSAA();
     } else {
         fillRequiredMSAA(value.msaa);
+    }
+    if (!value.ssr) {
+        Object.assign(value, { ssr: makeSSR() });
+    } else {
+        fillRequiredSSR(value.ssr);
     }
     if (value.enableShadingScale === undefined) {
         value.enableShadingScale = false;

@@ -4,7 +4,8 @@ CCEffect %{
   techniques:
   - name: opaque
     passes:
-    - vert: standard-vs
+    - &forward
+      vert: standard-vs
       frag: standard-fs
       properties: &props
         tilingOffset:                     { value: [1.0, 1.0, 0.0, 0.0] }
@@ -117,6 +118,30 @@ CCEffect %{
       propertyIndex: 0
       depthStencilState: *d1
       blendState: *b1
+  - name: opaque-ssr
+    passes:
+    - *forward
+    - *forward-add
+    - *shadow-caster
+    - *reflect-map
+    - *planar-shadow
+    - *deferred
+    # Check visibility against sampled opaque depth in the receiver shader.
+    - vert: standard-vs
+      frag: ssr-receiver-fs
+      pass: cc-ssr
+      phase: ssr-receiver
+      propertyIndex: 0
+      depthStencilState:
+        depthTest: false
+        depthWrite: false
+      blendState:
+        targets:
+        - blend: true
+          blendSrc: one
+          blendDst: zero
+          blendSrcAlpha: zero
+          blendDstAlpha: one
 }%
 
 CCProgram shared-ubos %{
@@ -468,5 +493,57 @@ CCProgram reflect-map-fs %{
   #include <lighting-models/includes/standard>
   #include <surfaces/includes/standard-fs>
   #include <shading-entries/main-functions/render-to-reflectmap/fs>
+}%
+
+CCProgram ssr-receiver-fs %{
+  precision highp float;
+  #include <macro-remapping>
+  #include <surfaces/effect-macros/common-macros>
+  // The opaque pass already applied direct lighting. Leave both shadow
+  // samplers out of this layout to make room for scene color and depth.
+  #pragma define-meta CC_DISABLE_STRUCTURE_IN_FRAGMENT_SHADER range([0, 1])
+  #pragma define CC_PIPELINE_TYPE_FORWARD 0
+  #pragma define CC_PIPELINE_TYPE_DEFERRED 1
+  #pragma define-meta CC_PIPELINE_TYPE range([0, 1])
+  #pragma define-meta CC_FORCE_FORWARD_SHADING
+  #define CC_USE_SURFACE_SHADER 1
+  #include <shading-entries/data-structures/fs-input>
+  #include <builtin/uniforms/cc-global>
+  #include <common/debug/debug-view-define>
+  #include <builtin/uniforms/cc-environment>
+  #if CC_USE_IBL && CC_USE_DIFFUSEMAP
+    #include <builtin/uniforms/cc-diffusemap>
+  #endif
+  #include <common/common-define>
+  #include <common/texture/texture-lod>
+  #include <common/data/packing>
+  #include <common/data/unpack>
+  #include <common/color/tone-mapping>
+  #include <common/color/gamma>
+  #include <common/math/number>
+  #include <common/math/coordinates>
+  #include <common/math/octahedron-transform>
+  #include <common/mesh/material>
+  #include <common/texture/cubemap>
+  #include <builtin/functionalities/fog>
+  #if CC_USE_LIGHT_PROBE
+    #if !USE_INSTANCING
+      #include <builtin/uniforms/cc-sh>
+    #endif
+    #include <builtin/functionalities/sh>
+  #endif
+  #if CC_USE_REFLECTION_PROBE
+    #include <builtin/uniforms/cc-reflection-probe>
+    #include <builtin/functionalities/probe>
+  #endif
+  #if CC_USE_LIGHTMAP && !CC_FORWARD_ADD
+    #include <builtin/uniforms/cc-light-map>
+    #include <common/lighting/light-map>
+  #endif
+  #include <shared-ubos>
+  #include <surface-fragment>
+  #include <lighting-models/includes/standard>
+  #include <surfaces/includes/standard-fs>
+  #include <shading-entries/main-functions/render-to-scene/pipeline/ssr-receiver-fs>
 }%
 
