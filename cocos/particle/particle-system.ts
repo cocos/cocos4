@@ -34,6 +34,7 @@ import ColorOverLifetimeModule from './animator/color-overtime';
 import CurveRange, { Mode } from './animator/curve-range';
 import ForceOvertimeModule from './animator/force-overtime';
 import { ParticleCollisionModule } from './animator/particle-collision';
+import type { ParticlePhysics } from './animator/particle-collision-world';
 import { ForceFieldModule } from './animator/force-field';
 import GradientRange from './animator/gradient-range';
 import LimitVelocityOvertimeModule from './animator/limit-velocity-overtime';
@@ -44,7 +45,7 @@ import VelocityOvertimeModule from './animator/velocity-overtime';
 import Burst from './burst';
 import { SubEmitter, SubEmitterEvent } from './sub-emitter';
 import ShapeModule from './emitter/shape-module';
-import { ParticleCullingMode, ParticleSpace } from './enum';
+import { ParticleCollisionMode, ParticleCullingMode, ParticleSpace } from './enum';
 import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function';
 import ParticleSystemRenderer from './renderer/particle-system-renderer-data';
 import TrailModule from './renderer/trail';
@@ -530,11 +531,20 @@ export class ParticleSystem extends ModelRenderer {
         superMaterials.set!.call(this, val);
     }
 
-    /** Point-particle collisions for CPU simulation. */
+    /** @en CPU particle collisions with planes or world colliders. @zh CPU 粒子与平面或场景碰撞体的碰撞。 */
     @serializable
     @type(ParticleCollisionModule)
+    @displayName('Collision')
+    @tooltip('i18n:particle_system.collisionModule')
     @visible(function isCollisionVisible (this: ParticleSystem) { return !this.renderer.useGPU; })
     public collisionModule = new ParticleCollisionModule();
+
+    /** @engineInternal Look up only the selected optional physics backend. */
+    public getCollisionPhysics (): ParticlePhysics | undefined {
+        if (!this.collisionModule.useColliders) return undefined;
+        const id = this.collisionModule.mode === ParticleCollisionMode.Mode2D ? 'PHYSICS_2D' : 'PHYSICS';
+        return director.getSystem(id) as ParticlePhysics | undefined;
+    }
 
     // color over lifetime module
     @type(ColorOverLifetimeModule)
@@ -1626,7 +1636,9 @@ export class ParticleSystem extends ModelRenderer {
         Vec3.copy(this._curWPos, this._oldWPos);
     }
 
-    /** Called for each live CPU particle impact with its world-space contact position. */
+    /** Called when collision messages are enabled, including the impact that kills a particle.
+     * The default handler dispatches collision sub-emitters at the world-space contact position.
+     */
     public onParticleCollision (particle: Particle, worldPosition: Vec3): void {
         this.triggerSubEmitters(SubEmitterEvent.Collision, worldPosition, true);
     }

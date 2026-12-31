@@ -31,6 +31,27 @@ export enum ParticleSpace {
 }
 Enum(ParticleSpace);
 
+/** Collision targets for CPU particles. */
+export enum ParticleCollisionType {
+    Planes = 0,
+    World = 1,
+}
+Enum(ParticleCollisionType);
+
+/** Physics world queried by the collision module. */
+export enum ParticleCollisionMode {
+    Mode3D = 0,
+    Mode2D = 1,
+}
+Enum(ParticleCollisionMode);
+
+export enum ParticleCollisionQuality {
+    High = 0,
+    Medium = 1,
+    Low = 2,
+}
+Enum(ParticleCollisionQuality);
+
 /**
  * @en Particle emitter culling mode
  * @zh 粒子的剔除模式。
@@ -218,4 +239,5 @@ export enum ParticleModuleRandSeed {
     FORCE_FIELD = 78519,
     FORCE_FIELD_ROTATION_X = 120435,
     FORCE_FIELD_ROTATION_Z = 181037,
+    COLLISION = 63107,
 }

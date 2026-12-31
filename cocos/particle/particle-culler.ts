@@ -30,8 +30,7 @@ import { approx, EPSILON, geometry, Mat4, pseudoRandom, Quat, randomRangeInt, Ve
 import { isCurveTwoValues, particleEmitZAxis } from './particle-general-function';
 import { getParticleMeshExtent, getParticlePadding, includeParticlePlaneProjection } from './particle-bounds';
 import type { ParticleSystem } from './particle-system';
-import { director } from '../game/director';
-import type { PhysicsSystem } from '../physics/framework/physics-system';
+import { ParticleCollisionWorld } from './animator/particle-collision-world';
 import { NoiseModule } from './animator/noise-module';
 
 const _nodeMat = new Mat4();
@@ -60,6 +59,7 @@ const _animModule = [
 ];
 
 export class ParticleCuller {
+    private _previewWorld?: ParticleCollisionWorld;
     private _particleSystem: ParticleSystem;
     private _node: Node;
     private _particlesAll: Particle[];
@@ -222,10 +222,12 @@ export class ParticleCuller {
         const collide = cpu && step > 0 && collision.enable && (collision.usePlane || collision.useColliders)
             && (!local || Mat4.determinant(_nodeMat) !== 0);
         if (collide) {
-            collision.prepare();
+            // Sampling can run inside a collision callback. Keep the live shape limit and cache intact.
+            if (collision.useColliders) this._previewWorld ??= new ParticleCollisionWorld();
+            collision.prepare(_nodeScale, this._previewWorld);
             if (local) Mat4.invert(_inverse, _nodeMat);
         }
-        const physics = collide && collision.useColliders ? director.getSystem('PHYSICS') as PhysicsSystem | undefined : undefined;
+        const physics = collide ? ps.getCollisionPhysics() : undefined;
         if (ps.simulationSpace === ParticleSpace.Local) {
             const r: Quat = ps.node.getRotation();
             Mat4.fromQuat(this._localMat, r);
@@ -283,7 +285,8 @@ export class ParticleCuller {
             });
 
             if (collide) {
-                collision.move(p, dt, local ? _nodeMat : null, _inverse, physics, _start, this._includePosition);
+                // Sample the same impacts as the CPU renderer without applying forces to scene bodies.
+                collision.move(p, dt, local ? _nodeMat : null, _inverse, physics, _start, this._includePosition, this._previewWorld);
             } else {
                 Vec3.scaleAndAdd(p.position, p.position, p.ultimateVelocity, dt);
             }
@@ -295,12 +298,18 @@ export class ParticleCuller {
 
     private _meshExtent = 1;
 
-    private readonly _includePosition = (p: Particle, position: Vec3): void => {
+    private readonly _includePosition = (p: Particle, position: Vec3, impactCenter?: Vec3): void => {
         Vec3.multiply(_extent, _nodeScale, p.size);
         _extent.set(Math.abs(_extent.x), Math.abs(_extent.y), Math.abs(_extent.z));
         _extent.multiplyScalar(this._meshExtent);
-        Vec3.min(this.minPos, this.minPos, Vec3.subtract(_edge, position, _extent));
-        Vec3.max(this.maxPos, this.maxPos, Vec3.add(_edge, position, _extent));
+        if (impactCenter) {
+            // Collision sub-emitters start on the surface. The particle itself stays a radius away.
+            Vec3.min(this.minPos, this.minPos, position);
+            Vec3.max(this.maxPos, this.maxPos, position);
+        }
+        const center = impactCenter ?? position;
+        Vec3.min(this.minPos, this.minPos, Vec3.subtract(_edge, center, _extent));
+        Vec3.max(this.maxPos, this.maxPos, Vec3.add(_edge, center, _extent));
     };
 
     private _resetBounds (): void {

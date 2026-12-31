@@ -188,6 +188,36 @@ exports.template = /* html*/`
             <ui-prop type="dump" key="limitVelocityOvertimeModule.value.multiplyDragByParticleSize" displayName="Multiply by Size"></ui-prop>
             <ui-prop type="dump" key="limitVelocityOvertimeModule.value.multiplyDragByParticleVelocity" displayName="Multiply by Velocity"></ui-prop>
         </ui-section>
+        <ui-section key="collisionModule" showflag="!renderer.value.useGPU" autoExpand cache-expand="particle-system-collisionModule">
+            <ui-prop slot="header" no-label class="header" type="dump" key="collisionModule.value.enable"
+                labelflag="collisionModule" empty="true">
+                <ui-checkbox></ui-checkbox><ui-label></ui-label>
+            </ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.type"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.mode"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.planeNormal"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.planeDistance"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.planeSize"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.dampen"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.bounce"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.lifetimeLoss"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.minKillSpeed"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.maxKillSpeed"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.radiusScale"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.quality" displayName="Collision Quality"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.voxelSize"></ui-prop>
+            <ui-prop type="dump" empty="true" key="collisionModule.value.collidesWith" labelflag="collisionModule.value.collidesWith">
+                <ui-label slot="label"></ui-label>
+                <ui-bit slot="content" id="collidesWith"></ui-bit>
+            </ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.maxCollisionShapes"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.enableDynamicColliders"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.colliderForce"></ui-prop>
+            <ui-prop type="dump" class="indent" key="collisionModule.value.multiplyColliderForceByCollisionAngle" displayName="Multiply by Collision Angle"></ui-prop>
+            <ui-prop type="dump" class="indent" key="collisionModule.value.multiplyColliderForceByParticleSpeed" displayName="Multiply by Particle Speed"></ui-prop>
+            <ui-prop type="dump" class="indent" key="collisionModule.value.multiplyColliderForceByParticleSize" displayName="Multiply by Particle Size"></ui-prop>
+            <ui-prop type="dump" key="collisionModule.value.sendCollisionMessages"></ui-prop>
+        </ui-section>
         <ui-section empty="true" showflag="!renderer.value.useGPU" key="trailModule"
             cache-expand="particle-system-trailModule">
             <ui-prop slot="header" no-label class="header" type="dump" key="trailModule.value.enable" labelflag="trailModule"
@@ -237,6 +267,7 @@ const excludeList = [
     'trailModule', 'renderer', 'renderCulling', 'limitVelocityOvertimeModule', 'cullingMode',
     'aabbHalfX', 'aabbHalfY', 'aabbHalfZ', 'noiseModule',
 ];
+const excludeWithCollision = [...excludeList, 'collisionModule'];
 
 exports.methods = {
     getObjectByKey(target, key) {
@@ -349,6 +380,7 @@ const uiElements = {
             });
         },
         update() {
+            this.showLegacyCollision = false;
             this.$.uiSections.forEach((element) => {
                 const key = element.getAttribute('key');
                 const showflag = element.getAttribute('showflag');
@@ -372,6 +404,15 @@ const uiElements = {
                                 return true;
                             }
                         }
+                    }
+                }
+                if (key === 'collisionModule') {
+                    const collision = this.dump.value.collisionModule;
+                    if (!collision?.visible || !collision.value?.type) {
+                        // An older custom engine may only expose the original plane and collider switches.
+                        this.showLegacyCollision = !!(collision?.visible && collision.value?.usePlane);
+                        element.style = 'display: none;';
+                        return;
                     }
                 }
                 element.style = '';
@@ -493,6 +534,33 @@ const uiElements = {
             this.$.emitFromSelect.replaceChildren(...children);
         },
     },
+    collidesWith: {
+        ready() {
+            this.$.collidesWith.addEventListener('change', (event) => {
+                event.stopPropagation();
+                const prop = this.$.collidesWith.parentElement;
+                // ui-bit uses unsigned 0xffffffff for Everything. Store a signed physics mask.
+                prop.dump.value = event.target.value | 0;
+                prop.dump.values?.fill(prop.dump.value);
+                prop.dispatch('change-dump');
+            });
+            this.$.collidesWith.addEventListener('confirm', (event) => {
+                event.stopPropagation();
+                this.$.collidesWith.parentElement.dispatch('confirm-dump');
+            });
+        },
+        update() {
+            const dump = this.dump.value.collisionModule?.value?.collidesWith;
+            if (!dump?.visible || !Array.isArray(dump.enumList)) {
+                return;
+            }
+            const input = this.$.collidesWith;
+            input.replaceChildren(...dump.enumList.map(({ name, value }) => new Option(name, value)));
+            input.value = dump.value >>> 0;
+            input.invalid = propUtils.isMultipleInvalid(dump);
+            input.readonly = !!dump.readonly;
+        },
+    },
     baseProps: {
         ready() {
             this.$.baseProps = this.$this.shadowRoot.querySelectorAll('ui-prop:not(.customProp)');
@@ -541,10 +609,15 @@ const uiElements = {
                 }
                 const key = element.getAttribute('key');
                 const isEmpty = element.getAttribute('empty');
-                let isShow = !key || this.getObjectByKey(this.dump.value, key).visible;
+                const dump = this.getObjectByKey(this.dump.value, key);
+                if ((!dump && key?.startsWith('collisionModule.'))
+                    || (key === 'collisionModule.value.collidesWith' && !Array.isArray(dump.enumList))) {
+                    element.style = 'display: none;';
+                    return;
+                }
+                let isShow = !key || dump.visible;
                 const isHeader = element.getAttribute('slot') === 'header';
                 const displayName = element.getAttribute('displayName');
-                const dump = this.getObjectByKey(this.dump.value, key);
                 const showflag = element.getAttribute('showflag');
                 const disableflag = element.getAttribute('disableflag');
                 let isDisable = false;
@@ -619,7 +692,12 @@ const uiElements = {
                 dump.displayName = displayName;
                 if (!isEmpty) {
                     if (isShow) {
-                        element.render(dump);
+                        if (key === 'collisionModule.value.mode' && Array.isArray(dump.enumList)) {
+                            const enumList = dump.enumList.map(item => ({ ...item, name: item.name.replace(/^Mode/, '') }));
+                            element.render({ ...dump, enumList });
+                        } else {
+                            element.render(dump);
+                        }
                     }
                     if (typeof disableflag === 'string') {
                         const contentSlot = element.querySelector('[slot=content]');
@@ -657,7 +735,8 @@ const uiElements = {
     },
     customProps: {
         update() {
-            propUtils.updateCustomPropElements(this.$.customProps, excludeList, this.dump, (element, prop) => {
+            const excluded = this.showLegacyCollision ? excludeList : excludeWithCollision;
+            propUtils.updateCustomPropElements(this.$.customProps, excluded, this.dump, (element, prop) => {
                 element.className = 'customProp';
                 if (prop.dump.visible) {
                     element.render(prop.dump);
@@ -715,6 +794,7 @@ const uiElements = {
 exports.$ = {
     customProps: '#customProps',
     emitFromSelect: '#emitFromSelect',
+    collidesWith: '#collidesWith',
     showBounds: '#showBounds',
     resetBounds: '#resetBounds',
     noisePreview: '#noisePreview',
@@ -741,7 +821,8 @@ exports.update = function(dump) {
     }
 };
 exports.style = /* css */`
-    .particle-system-component > .content > .indent {
+    .particle-system-component > .content > .indent,
+    .particle-system-component ui-section > .indent {
         margin-left: calc(var(--ui-prop-margin-left) + 8px);
     }
     .particle-system-component ui-section .header ui-checkbox {

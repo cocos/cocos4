@@ -151,6 +151,7 @@ export class Particle {
 
     public reset (): void {
         this._velocitySampled = false;
+        this.trailDelay = 0;
         this.resetAnimatedVelocity();
         this.rotation.set(0, 0, 0);
         this.startEuler.set(0, 0, 0);
