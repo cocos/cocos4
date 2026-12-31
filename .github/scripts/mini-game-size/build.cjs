@@ -94,6 +94,8 @@ function buildPackage (engine, cli, out, target) {
 if (require.main === module) {
     const [engine, cli, out] = process.argv.slice(2).map(p => path.resolve(p));
     const target = selectPlatform(process.env.MINIGAME_PLATFORM);
+    // A failed compiler never reaches buildPackage to replace the previous measurement.
+    fs.rmSync(path.join(out, 'sizes.json'), { force: true });
     prepareEngine(engine, cli).then(() => buildPackage(engine, cli, out, target)).catch(error => {
         console.error(error);
         process.exitCode = 1;

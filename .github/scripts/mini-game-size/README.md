@@ -52,11 +52,16 @@ The Web npm test workflow runs `node --test .github/scripts/mini-game-size/*.tes
 
 For real builds, prepare two engine checkouts using the external dependency and engine setup steps in `web-mini-game-size.yml`. From a separate workspace containing the shared PR checkout in `checks/`, run the following in Bash with Node 22.17.0 and `CLI_ROOT` pointing to the unpacked CLI.
 
+Each build removes its previous `sizes.json` before compiling the engine. If either engine fails to compile, the subshell stops before generating a comparison.
+
 ```bash
-export MINIGAME_PLATFORM=wechat  # or douyin, taobao
-for target in base head; do
-  PATH="$PWD/$target/node_modules/.bin:$PATH" NODE_OPTIONS=--max-old-space-size=6144 \
-    node checks/.github/scripts/mini-game-size/build.cjs "$target" "$CLI_ROOT" "artifacts/mini-game-size-$target"
-done
-node checks/.github/scripts/mini-game-size/report.cjs artifacts
+(
+  set -e
+  export MINIGAME_PLATFORM=wechat  # or douyin, taobao
+  for target in base head; do
+    PATH="$PWD/$target/node_modules/.bin:$PATH" NODE_OPTIONS=--max-old-space-size=6144 \
+      node checks/.github/scripts/mini-game-size/build.cjs "$target" "$CLI_ROOT" "artifacts/mini-game-size-$target"
+  done
+  node checks/.github/scripts/mini-game-size/report.cjs artifacts
+)
 ```

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const test = require('node:test');
-const { report } = require('./report.cjs');
+const { report, readSizes } = require('./report.cjs');
 
 function fixture (t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mini size-'));
@@ -19,8 +19,12 @@ function fixture (t) {
     const compiler = path.join(cli, 'packages/engine-compiler/dist');
     fs.mkdirSync(compiler, { recursive: true });
     fs.writeFileSync(path.join(compiler, 'index.js'), `
-        exports.compileEngine = (root, web) =>
+        exports.compileEngine = (root, web) => {
+            if (process.env.MOCK_FAILURE === (web ? 'compile-web' : 'compile-editor')) {
+                throw new Error('mock compilation failed');
+            }
             require('node:fs').appendFileSync(root + '/compiled', web ? 'web' : 'editor');
+        };
     `);
     fs.writeFileSync(path.join(cli, 'dist/cli.js'), `
         const fs = require('node:fs');
@@ -58,7 +62,7 @@ function fixture (t) {
             },
         });
     `);
-    const run = (platform, failure) => execFileSync(process.execPath, [path.join(__dirname, 'build.cjs'), engine, cli, output], {
+    const run = (platform, failure, out = output) => execFileSync(process.execPath, [path.join(__dirname, 'build.cjs'), engine, cli, out], {
         env: { ...process.env, MINIGAME_PLATFORM: platform, MOCK_FAILURE: failure },
         encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -92,6 +96,32 @@ test('reject unknown platforms before compiling the engine', t => {
     assert.ok(!fs.existsSync(path.join(engine, 'compiled')));
     assert.ok(!fs.existsSync(output));
 });
+
+for (const failed of [['base'], ['head'], ['base', 'head']]) {
+    test(`discard stale measurements when ${failed.join(' and ')} compilation fails on rerun`, t => {
+        const { run, output } = fixture(t);
+        for (const side of ['base', 'head']) {
+            const dir = path.join(output, 'mini-game-size-' + side);
+            fs.mkdirSync(dir, { recursive: true });
+            const bytes = side === 'base' ? 1000 : 900;
+            fs.writeFileSync(path.join(dir, 'sizes.json'), JSON.stringify({
+                wechatgame: { mainBytes: bytes, engineBytes: 500, totalBytes: bytes },
+            }));
+            if (failed.includes(side)) {
+                const stage = side === 'base' ? 'compile-editor' : 'compile-web';
+                assert.throws(() => run('wechat', stage, dir), { status: 1, stderr: /mock compilation failed/ });
+                assert.equal(readSizes(output, side), null);
+            } else {
+                run('wechat', undefined, dir);
+                assert.equal(readSizes(output, side).wechatgame.engineBytes, 1);
+            }
+        }
+        const text = report(readSizes(output, 'base'), readSizes(output, 'head'));
+        const rows = text.split('\n').filter(line => line.startsWith('| WeChat |'));
+        assert.equal(rows.length, 3);
+        for (const row of rows) assert.ok(row.endsWith('| N/A |'));
+    });
+}
 
 test('CLI failure or an unexpected engine or platform leaves measurements unavailable', t => {
     for (const failure of ['exit', 'engine', 'platform']) {
