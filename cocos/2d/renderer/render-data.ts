@@ -232,14 +232,17 @@ export class RenderData extends BaseRenderData {
     }
 
     public static remove (data: RenderData): void {
-        // const idx = _pool.data.indexOf(data);
-        // if (idx === -1) {
-        //     return;
-        // }
-
-        data.clear();
+        // 销毁时直接归还缓冲块，即使有效数量已清零也要释放预留空间。
+        data.recycleChunk();
+        data.updateSize(0, 0);
+        if (JSB && !data.multiOwner && data._renderDrawInfo) {
+            data._renderDrawInfo.setVBCount(0);
+            data._renderDrawInfo.setIBCount(0);
+        }
+        data.resetState();
+        data._renderDrawInfo = null!;
         data._accessor = null!;
-        // _pool.removeAt(idx);
+        data._batcher = null;
     }
 
     get dataLength (): number {
@@ -329,15 +332,21 @@ export class RenderData extends BaseRenderData {
         this._accessor = accessor;
     }
 
-    public resize (vertexCount: number, indexCount: number): void {
-        if (vertexCount === this._vc && indexCount === this._ic && this.chunk) return;
-        this._vc = vertexCount;
-        this._ic = indexCount;
+    private recycleChunk (): void {
         if (this.chunk) {
             this._accessor.recycleChunk(this.chunk);
             this.chunk = null!;
         }
-        // renderData always have chunk
+    }
+
+    public resize (vertexCount: number, indexCount: number): void {
+        if (vertexCount === this._vc && indexCount === this._ic && this.chunk) {
+            // updateSize(0, 0) 只清空有效数量，显式缩至零时仍需归还预留空间。
+            if (vertexCount !== 0 || indexCount !== 0 || this.chunk.vb.byteLength === 0) return;
+        }
+        this._vc = vertexCount;
+        this._ic = indexCount;
+        this.recycleChunk();
         this.chunk = this._accessor.allocateChunk(vertexCount, indexCount)!;
         this.updateHash();
 
@@ -515,7 +524,13 @@ export class RenderData extends BaseRenderData {
     }
 
     public clear (): void {
+        if (!this._accessor) return;
+        // 重置后组件还会继续使用空缓冲块及其原生绑定。
         this.resize(0, 0);
+        this.resetState();
+    }
+
+    private resetState (): void {
         this._data.length = 0;
         this.indices = null;
         this.vertDirty = true;
@@ -534,6 +549,7 @@ export class RenderData extends BaseRenderData {
             this._renderDrawInfo.clear();
         }
     }
+
     public static createStaticVBAccessor (attributes: Attribute[], vCount?: number, iCount?: number): StaticVBAccessor {
         const device = director.root!.device;
         const accessor = new StaticVBAccessor(device, attributes, vCount, iCount);
