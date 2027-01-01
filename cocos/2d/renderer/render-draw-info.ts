@@ -316,6 +316,10 @@ export class RenderDrawInfo {
 
     public setStride (stride: number): void {
         if (JSB) {
+            // 原生 resetDrawInfo 会同时清空步长和缓冲区指针。
+            if (this._uint8SharedBuffer[AttrUInt8ArrayView.Stride] === 0) {
+                this._render2dBuffer = null;
+            }
             this._uint8SharedBuffer[AttrUInt8ArrayView.Stride] = stride;
         }
         this._stride = stride;
@@ -323,7 +327,12 @@ export class RenderDrawInfo {
 
     public initRender2dBuffer (): void {
         if (JSB) {
-            this._render2dBuffer = new Float32Array(this._vbCount * this._stride);
+            // 顶点数由 _vbCount 单独同步，只有容量不足时才重新分配并绑定。
+            const required = this._vbCount * this._stride;
+            if (!required || (this._render2dBuffer && this._render2dBuffer.length >= required)) {
+                return;
+            }
+            this._render2dBuffer = new Float32Array(required);
             this._nativeObj.setRender2dBufferToNative(this._render2dBuffer);
         }
     }
