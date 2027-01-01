@@ -150,6 +150,10 @@ export class MeshBuffer {
         return this._vData;
     }
     set vData (val: Float32Array) {
+        if (val !== this._vData) {
+            this._vertexUploadView = null;
+            this._fallbackVertexUploadView = null;
+        }
         this._vData = val;
         //还得看是否需要共享.buffer
         if (JSB) {
@@ -167,6 +171,9 @@ export class MeshBuffer {
         return this._iData;
     }
     set iData (val: Uint16Array) {
+        if (val !== this._iData) {
+            this._indexUploadView = null;
+        }
         this._iData = val;
         if (JSB) {
             this._nativeObj.iData = val;
@@ -177,6 +184,9 @@ export class MeshBuffer {
     private _initVDataCount = 0;
     private _initIDataCount = 0;
     private _attributes: Attribute[] = null!;
+    private _vertexUploadView: Float32Array | null = null;
+    private _fallbackVertexUploadView: Float32Array | null = null;
+    private _indexUploadView: Uint16Array | null = null;
 
     // InputAssembler pools for each mesh buffer, array offset correspondent
     private _iaPool: IIARef[] = [];
@@ -393,16 +403,27 @@ export class MeshBuffer {
             }
             this._iaPool.length = count;
         }
+        if (submitCount === 0) {
+            this.dirty = false;
+            return;
+        }
+
         const byteCount = this.byteOffset;
+        const floatCount = byteCount >> 2;
         const indexCount = this.indexOffset;
         const indexBytes = indexCount * 2;
+        // 源数组替换时由 setter 清空缓存，帧间只需检查有效长度。
+        if (this._vertexUploadView?.length !== floatCount) {
+            this._vertexUploadView = new Float32Array(this.vData.buffer, this.vData.byteOffset, floatCount);
+        }
+        if (this._indexUploadView?.length !== indexCount) {
+            this._indexUploadView = new Uint16Array(this.iData.buffer, this.iData.byteOffset, indexCount);
+        }
+        const indicesData = this._indexUploadView;
         let allUploaded = true;
         for (let i = 0; i < submitCount; ++i) {
             const iaRef = this._iaPool[i];
-
-            let verticesData = new Float32Array(this.vData.buffer, 0, byteCount >> 2);
-            const indicesData = new Uint16Array(this.iData.buffer, 0, indexCount);
-
+            let verticesData = this._vertexUploadView;
             let requiredVertexBytes = byteCount;
             const vertexBuffer = iaRef.vertexBuffers[0];
             if (byteCount > vertexBuffer.size) {
@@ -420,7 +441,12 @@ export class MeshBuffer {
                         if (actualByteCount > vertexBuffer.size) {
                             vertexBuffer.resize(actualByteCount);
                         }
-                        verticesData = new Float32Array(this.vData.buffer, 0, actualByteCount >> 2);
+                        // iOS 14 的不同 IA 可能只有部分扩容失败，缩短的视图不能替换完整视图。
+                        const actualFloatCount = actualByteCount >> 2;
+                        if (this._fallbackVertexUploadView?.length !== actualFloatCount) {
+                            this._fallbackVertexUploadView = new Float32Array(this.vData.buffer, this.vData.byteOffset, actualFloatCount);
+                        }
+                        verticesData = this._fallbackVertexUploadView;
                     }
                 }
             }
