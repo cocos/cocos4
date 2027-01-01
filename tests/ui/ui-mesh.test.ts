@@ -233,6 +233,145 @@ function makeDrawnData (vc: number): UIMeshData {
     return data;
 }
 
+describe('UIMesh 共享索引缓冲', () => {
+    test('复用有偏移的源视图，原地改写和缩短索引后只提交有效范围', () => {
+        const { mesh, anyMesh } = createUIMesh();
+        const data = makeMeshData(4);
+        const source = new Uint16Array([99, 0, 1, 2, 2, 1, 3, 99]);
+        data.indexData = new Uint8Array(source.buffer, 2, 13);
+        mesh.setMeshData(data);
+        anyMesh.updateVertexBuffer();
+        const { vertexAccessor, vertexOffset, meshBuffer } = mesh.renderData!.chunk;
+        const append = jest.spyOn(vertexAccessor, 'appendIndices');
+        try {
+            const { startIndex } = anyMesh.appendIndexBuffer();
+            const view = append.mock.calls[0][1];
+            expect(view.buffer).toBe(source.buffer);
+            expect(view.byteOffset).toBe(data.indexData.byteOffset);
+            expect(Array.from(source)).toEqual([99, 0, 1, 2, 2, 1, 3, 99]);
+
+            data.indexCount = 3;
+            data.segments[0].indexCount = 3;
+            source.set([3, 2, 0], 1);
+            mesh.setMeshData(data);
+            meshBuffer.iData[startIndex + 9] = 65535;
+            anyMesh._prepareBuffers();
+            expect(append.mock.calls[1][1]).toBe(view);
+            expect(meshBuffer.indexOffset).toBe(startIndex + 9);
+            expect(Array.from(meshBuffer.iData.slice(startIndex, startIndex + 9)))
+                .toEqual([0, 1, 2, 2, 1, 3, 3, 2, 0].map((i) => i + vertexOffset));
+            expect(meshBuffer.iData[startIndex + 9]).toBe(65535);
+
+            data.indexData = new Uint8Array(source.buffer, 8, 6);
+            mesh.setMeshData(data);
+            anyMesh._prepareBuffers();
+            expect(Array.from(meshBuffer.iData.slice(startIndex + 9, startIndex + 12)))
+                .toEqual([2, 1, 3].map((i) => i + vertexOffset));
+        } finally {
+            append.mockRestore();
+        }
+    });
+
+    test('扩容保留已提交的索引，切换数据源后使用新视图，拒绝无效帧时保留上次结果', () => {
+        const { mesh, anyMesh } = createUIMesh();
+        const data = makeMeshData(4);
+        mesh.setMeshData(data);
+        anyMesh._prepareBuffers();
+        const { vertexAccessor, vertexOffset, meshBuffer, bufferId } = mesh.renderData!.chunk;
+        const source = new Uint16Array([2, 3, 1, 0, 1, 2]);
+        data.indexData = new Uint8Array(source.buffer);
+        mesh.setMeshData(data);
+        const rejected = makeMeshData(4);
+        rejected.segments[0].indexCount++;
+        const watcher = captureErrorIDs();
+        mesh.setMeshData(rejected);
+        expect(watcher.captured).toEqual([[9015, 0, 0, 7, 6]]);
+        watcher.clear();
+
+        const { iData, indexOffset } = meshBuffer;
+        try {
+            meshBuffer.iData = new Uint16Array(4);
+            meshBuffer.indexOffset = 0;
+            vertexAccessor.appendIndices(bufferId, new Uint16Array([11, 12]));
+            expect(anyMesh._prepareBuffers().startIndex).toBe(2);
+            expect(meshBuffer.indexOffset).toBe(8);
+            expect(Array.from(meshBuffer.iData.slice(0, 8)))
+                .toEqual([11, 12, ...Array.from(source, (i) => i + vertexOffset)]);
+        } finally {
+            meshBuffer.iData = iData;
+            meshBuffer.indexOffset = indexOffset;
+        }
+    });
+
+    test('JSB 逐帧读取原生端重置的索引位置，同步写入位置和绘制片段偏移', () => {
+        const { mesh, anyMesh } = createUIMesh();
+        const data = makeDrawnData(4);
+        data.segments[0].indexOffset = 3;
+        data.segments[0].indexCount = 3;
+        mesh.setMeshData(data);
+        anyMesh._prepareBuffers();
+        const { meshBuffer, vertexOffset } = mesh.renderData!.chunk;
+        const shared = new Uint32Array(4);
+        const drawInfo = { setIndexOffset: jest.fn() };
+        anyMesh._drawInfoList.push(drawInfo);
+        const env = mockEnv('JSB', true);
+        try {
+            (meshBuffer as any)._sharedBuffer = shared;
+            for (const start of [9, 0]) {
+                shared[2] = start;
+                shared[3] = 0;
+                expect(anyMesh.appendIndexBuffer().startIndex).toBe(start);
+                expect(shared[2]).toBe(start + 6);
+                expect(shared[3]).toBe(1);
+                expect(meshBuffer.iData[start + 5]).toBe(vertexOffset + 3);
+                expect(drawInfo.setIndexOffset).toHaveBeenLastCalledWith(start + 3);
+            }
+        } finally {
+            env.restore();
+            delete (meshBuffer as any)._sharedBuffer;
+            anyMesh._drawInfoList.pop();
+        }
+    });
+});
+
+test('Web 静态网格逐帧追加索引，仅在数据、合批变换或透明度变化时刷新顶点', () => {
+    const { mesh, anyMesh, node } = createUIMesh();
+    const data = makeDrawnData(4);
+    data.vertexData[23] = 255;
+    mesh.setMeshData(data);
+    const update = jest.spyOn(anyMesh, 'updateVertexBuffer');
+    const batcher = { commitMiddleware: jest.fn() };
+    anyMesh._render(batcher);
+    const { meshBuffer, vb } = mesh.renderData!.chunk;
+    const bytes = new Uint8Array(vb.buffer, vb.byteOffset, vb.byteLength);
+    node.setPosition(2, 0, 0);
+    meshBuffer.indexOffset = 3;
+    anyMesh._render(batcher);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(meshBuffer.indexOffset).toBe(9);
+    expect(batcher.commitMiddleware.mock.calls[1].slice(2, 4)).toEqual([3, 6]);
+    expect(vb[0]).toBe(0);
+
+    mesh.enableBatch = true;
+    anyMesh._render(batcher);
+    expect(vb[0]).toBe(2);
+    node.setPosition(5, 0, 0);
+    anyMesh._render(batcher);
+    expect(vb[0]).toBe(5);
+    node.addComponent(UIOpacity).opacity = 128;
+    anyMesh._render(batcher);
+    expect(bytes[23]).toBe(128);
+    anyMesh._render(batcher);
+    expect(update).toHaveBeenCalledTimes(4);
+    data.vertexData[23] = 100;
+    mesh.setMeshData(data);
+    anyMesh._render(batcher);
+    expect(bytes[23]).toBe(50);
+    expect(update).toHaveBeenCalledTimes(5);
+    expect(batcher.commitMiddleware).toHaveBeenCalledTimes(7);
+    update.mockRestore();
+});
+
 test('UIMesh: unbatched Web draws refresh the local matrix after a hidden frame with no batches', () => {
     const { mesh, node } = createUIMesh();
     const root = node.addComponent(RenderRoot2D);

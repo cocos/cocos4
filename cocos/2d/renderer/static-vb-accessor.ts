@@ -147,22 +147,27 @@ export class StaticVBAccessor extends BufferAccessor {
         }
     }
 
-    public appendIndices (bufferId: number, indices: Uint16Array): void {
+    public appendIndices (bufferId: number, indices: Uint16Array, vertexOffset = 0, indexCount = indices.length): void {
+        if (!indexCount) return;
+        assertIsTrue(indexCount <= indices.length);
         const buf = this._buffers[bufferId];
-        const iCount = indices.length;
-        if (iCount) {
-            //make sure iData length enough
-            const needLength = buf.indexOffset + indices.length;
-            if (buf.iData.length < needLength) {
-                const expansionLength = Math.floor(1.25 * needLength);
-                const newIData = new Uint16Array(expansionLength);
-                newIData.set(buf.iData);
-                buf.iData = newIData;
-            }
-            // Append index buffer
-            buf.iData.set(indices, buf.indexOffset);
-            buf.indexOffset += indices.length;
+        const start = buf.indexOffset;
+        const end = start + indexCount;
+        let target = buf.iData;
+        if (target.length < end) {
+            target = new Uint16Array(Math.floor(1.25 * end));
+            target.set(buf.iData);
+            buf.iData = target;
         }
+        if (vertexOffset === 0 && indexCount === indices.length) {
+            target.set(indices, start);
+        } else {
+            // 直接写入有效索引，避免为顶点偏移或截取有效范围分配临时数组。
+            for (let i = 0; i < indexCount; ++i) {
+                target[start + i] = indices[i] + vertexOffset;
+            }
+        }
+        buf.indexOffset = end;
     }
 
     public allocateChunk (vertexCount: number, indexCount: number): StaticVBChunk | null {

@@ -118,12 +118,14 @@ export class UIMesh extends UIRenderer {
     protected _premultipliedAlpha = false;
 
     protected _meshData: UIMeshData | null = null;
+    private _indexView: Uint16Array | null = null;
     protected _useTint = false;
     private _drawInfoList: RenderDrawInfo[] = [];
 
     // Poll cache (see _submitNative): inputs captured by the last
     // updateVertexBuffer run; drift means the baked transform / folded opacity
     // no longer match. The full matrix is tracked — the bake applies all of it.
+    // Web 和原生共用上次写入顶点时的级联透明度及完整世界矩阵。
     private _pollOpacity = 1;
     private _pollWorldMatrix = new Mat4();
 
@@ -138,12 +140,13 @@ export class UIMesh extends UIRenderer {
 
     /**
      * @en Feeds the pre-baked mesh data for the current frame.
-     * @zh 喂入当前帧的预烘焙网格数据。
+     * @zh 提交当前帧的预烘焙网格数据。原地修改数据后也需重新调用，静态网格可复用上次提交的顶点。
      */
     public setMeshData (data: UIMeshData): void {
         // Reject bad input at the call site; a rejected frame keeps the last
         // accepted mesh.
-        if (!this._validateMeshData(data)) return;
+        const indices = this._validateMeshData(data);
+        if (!indices) return;
         const useTint = data.vertexStride === MESH_STRIDE_TINT_BYTES;
         if (useTint !== this._useTint) {
             this.destroyRenderData();
@@ -153,30 +156,31 @@ export class UIMesh extends UIRenderer {
             this.updateMaterial();
         }
         this._meshData = data;
+        this._indexView = indices;
         this._vertexDirty = true;
         invalidateRT?.(this.node);
     }
 
-    private _validateMeshData (data: UIMeshData): boolean {
+    private _validateMeshData (data: UIMeshData): Uint16Array | null {
         const vc = data.vertexCount;
         const ic = data.indexCount;
         if (data.vertexStride !== MESH_STRIDE_BYTES && data.vertexStride !== MESH_STRIDE_TINT_BYTES) {
             errorID(9010, data.vertexStride, MESH_STRIDE_BYTES, MESH_STRIDE_TINT_BYTES);
-            return false;
+            return null;
         }
         if (vc < 0 || ic < 0) {
             errorID(9011, vc, ic);
-            return false;
+            return null;
         }
         // Capacity limits come from the accessor that will serve the data.
         const accessor = this.ensureAccessor(data.vertexStride === MESH_STRIDE_TINT_BYTES);
         if (vc > accessor.maxVertexCount || ic > accessor.maxIndexCount) {
             errorID(9016, vc, ic, accessor.maxVertexCount, accessor.maxIndexCount);
-            return false;
+            return null;
         }
         if (!data.vertexData || data.vertexData.byteLength < vc * data.vertexStride) {
             errorID(9012, data.vertexData ? data.vertexData.byteLength : 0, vc, data.vertexStride);
-            return false;
+            return null;
         }
         if (!data.indexData || data.indexData.byteOffset % 2 !== 0 || data.indexData.byteLength < ic * 2) {
             errorID(
@@ -186,25 +190,29 @@ export class UIMesh extends UIRenderer {
                 ic,
                 ic * 2,
             );
-            return false;
+            return null;
         }
-        // Indices are mesh-local; anything >= vertexCount would sample vertices
-        // of other chunks in the shared buffer (silent geometry corruption).
-        const indices = new Uint16Array(data.indexData.buffer, data.indexData.byteOffset, ic);
+        // 校验与提交共用源视图。数据提供方可原地更新，只有前 ic 个索引有效。
+        const { buffer, byteOffset, byteLength } = data.indexData;
+        let indices = this._indexView;
+        if (!indices || indices.buffer !== buffer || indices.byteOffset !== byteOffset || indices.length < ic) {
+            indices = new Uint16Array(buffer, byteOffset, Math.floor(byteLength / 2));
+        }
+        // 局部索引越界会读到共享缓冲中其他网格的顶点。
         for (let i = 0; i < ic; ++i) {
             if (indices[i] >= vc) {
                 errorID(9014, i, indices[i], vc);
-                return false;
+                return null;
             }
         }
         for (let i = 0; i < data.segments.length; ++i) {
             const seg = data.segments[i];
             if (seg.indexOffset < 0 || seg.indexCount < 0 || seg.indexOffset + seg.indexCount > ic) {
                 errorID(9015, i, seg.indexOffset, seg.indexOffset + seg.indexCount, ic);
-                return false;
+                return null;
             }
         }
-        return true;
+        return indices;
     }
 
     /**
@@ -301,11 +309,8 @@ export class UIMesh extends UIRenderer {
             this._vertexDirty = true;
             return;
         }
-        if (this._vertexDirty || !wasRenderable
-            || (this._enableBatch && !this.node.worldMatrix.strictEquals(this._pollWorldMatrix))
-            || this._computeCascadedOpacity() !== this._pollOpacity) {
+        if (!wasRenderable || this._needsVertexUpdate()) {
             this._prepareNativeDrawInfos();
-            this._vertexDirty = false;
         } else {
             this.appendIndexBuffer();
         }
@@ -343,10 +348,20 @@ export class UIMesh extends UIRenderer {
         }
     }
 
-    private _prepareBuffers (): { meshBuffer: MeshBuffer, startIndex: number } | null {
-        // Full refresh: the dirty-gated vertex half + the frame-scoped index
-        // half. Shared by the web walk (_render) and _prepareNativeDrawInfos.
-        if (!this.updateVertexBuffer()) return null;
+    private _needsVertexUpdate (): boolean {
+        return this._vertexDirty
+            || (this._enableBatch && !this.node.worldMatrix.strictEquals(this._pollWorldMatrix))
+            || this._computeCascadedOpacity() !== this._pollOpacity;
+    }
+
+    private _prepareBuffers (forceUpdate = false): { meshBuffer: MeshBuffer, startIndex: number } | null {
+        // 共享索引缓冲的写入位置每帧重置，只有顶点可以跨帧复用。
+        if (forceUpdate || !this._renderData?.chunk || this._needsVertexUpdate()) {
+            this._vertexDirty = false;
+            // Full refresh: the dirty-gated vertex half + the frame-scoped index
+            // half. Shared by the web walk (_render) and _prepareNativeDrawInfos.
+            if (!this.updateVertexBuffer()) return null;
+        }
         return this.appendIndexBuffer();
     }
 
@@ -422,20 +437,16 @@ export class UIMesh extends UIRenderer {
     protected appendIndexBuffer (): { meshBuffer: MeshBuffer, startIndex: number } | null {
         const data = this._meshData;
         const rd = this._renderData;
-        if (!rd || !rd.chunk || !data || data.vertexCount < 1 || data.indexCount < 1) {
+        const indices = this._indexView;
+        if (!rd || !rd.chunk || !data || !indices || data.vertexCount < 1 || data.indexCount < 1) {
             return null;
         }
-        const meshBuffer = rd.getMeshBuffer()!;
+        const { meshBuffer, vertexAccessor, bufferId, vertexOffset } = rd.chunk;
         // The native batcher resets indexOffset in shared memory at frame end.
         if (JSB) meshBuffer.indexOffset = meshBuffer.sharedBuffer[2];
         const startIndex = meshBuffer.indexOffset;
-        const ic = data.indexCount;
-        const chunkOffset = rd.chunk.vertexOffset;
-        const offsetIndices = new Uint16Array(ic);
-        new Uint8Array(offsetIndices.buffer).set(data.indexData.subarray(0, ic * 2));
-        for (let i = 0; i < ic; i++) offsetIndices[i] += chunkOffset;
-        rd.chunk.vertexAccessor.appendIndices(rd.chunk.bufferId, offsetIndices);
-        rd.chunk.vertexAccessor.getMeshBuffer(rd.chunk.bufferId).setDirty();
+        vertexAccessor.appendIndices(bufferId, indices, vertexOffset, data.indexCount);
+        meshBuffer.setDirty();
 
         // Static frames never re-run _prepareNativeDrawInfos — keep the cached
         // draw infos' offsets in step (segment mapping mirrors it).
@@ -528,7 +539,7 @@ export class UIMesh extends UIRenderer {
         this._renderEntity.clearDynamicRenderDrawInfos();
         // Vertex refresh + this frame's index submission; a null return means
         // there is nothing drawable this frame.
-        const prepared = this._prepareBuffers();
+        const prepared = this._prepareBuffers(true);
         const data = this._meshData;
         const rd = this._renderData;
         if (!prepared || !data || !rd?.chunk) return;
