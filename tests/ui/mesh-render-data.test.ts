@@ -259,7 +259,6 @@ describe('MeshRenderData.uploadBuffers', () => {
             const mockDevice = {
                 gl,
                 stateCache,
-                getStateCache: () => stateCache,
                 extensions: { useVAO: false },
             };
 
