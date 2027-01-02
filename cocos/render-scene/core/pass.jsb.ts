@@ -21,11 +21,14 @@
  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
  THE SOFTWARE.
 */
-import { MacroRecord, MaterialProperty } from "./pass-utils";
+import {
+    getBindingFromHandle, getOffsetFromHandle, getTypeFromHandle, MacroRecord, MaterialProperty, type2validator, type2writer,
+} from './pass-utils';
 import { EffectAsset } from '../../asset/assets/effect-asset';
 import type { Pass as JsbPass } from './pass';
-import { Mat3, Mat4, Quat, Vec2, Vec3, Vec4 } from '../../core';
+import { bits, Mat3, Mat4, Quat, Vec2, Vec3, Vec4, warnID } from '../../core';
 import { MathType } from '../../core/math/math-native-ext';
+import { GetTypeSize, Type } from '../../gfx';
 
 declare const jsb: any;
 
@@ -51,6 +54,71 @@ export const Pass: typeof JsbPass = jsb.Pass;
 export type Pass = JsbPass;
 
 const proto = Pass.prototype;
+const nativeInitialize = proto.initialize;
+const nativeSetUniform = proto.setUniform;
+const nativeSetUniformArray = proto.setUniformArray;
+
+proto.initialize = function (info): void {
+    // 原生 Pass 重新分配缓冲区时，丢弃 blocks 访问器缓存的旧视图。
+    (this as any)._blocks = undefined;
+    nativeInitialize.call(this, info);
+};
+
+function getUniformBlocks (pass: Pass): Float32Array[] | undefined {
+    // 原生 blocks 访问器会在首次调用时缓存视图。借用其他 Pass 数据的对象没有自己的根缓冲区。
+    const native = pass as any;
+    return native._blocks ?? (native.getRootBlock() && pass.blocks);
+}
+
+function canWriteUniform (type: number, value: MaterialProperty): boolean {
+    // JSB 会先将整数转为 int32，负零和超出范围的数值保留原生转换。
+    if (type === Type.FLOAT) {
+        return typeof value === 'number' && value >= bits.INT_MIN && value <= bits.INT_MAX && !Object.is(value, -0);
+    }
+    const validate = type2validator[type];
+    return type > Type.FLOAT && !!validate && validate(value);
+}
+
+proto.setUniform = function (handle, value): void {
+    const type = getTypeFromHandle(handle);
+    const blocks = canWriteUniform(type, value) && getUniformBlocks(this);
+    if (!blocks) {
+        return nativeSetUniform.call(this, handle, value);
+    }
+    const block = blocks[getBindingFromHandle(handle)];
+    const offset = getOffsetFromHandle(handle);
+    if (!block || offset + (GetTypeSize(type) >> 2) > block.length) {
+        return warnID(12010, offset);
+    }
+    type2writer[type](block, value, offset);
+    // 直接标脏，避免在上传后的首次写入时跨 JSB 先读再写。
+    this.setRootBufferDirty(true);
+};
+
+proto.setUniformArray = function (handle, values): void {
+    const type = getTypeFromHandle(handle);
+    const write = type2writer[type];
+    const blocks = type >= Type.FLOAT && write && Array.isArray(values) && getUniformBlocks(this);
+    if (!blocks) {
+        return nativeSetUniformArray.call(this, handle, values);
+    }
+    const block = blocks[getBindingFromHandle(handle)];
+    const stride = GetTypeSize(type) >> 2;
+    const offset = getOffsetFromHandle(handle);
+    if (!block || offset + stride * values.length > block.length) {
+        return warnID(12010, offset);
+    }
+    // 先检查整个数组，避免回退到原生路径时已写入部分数据。
+    for (let i = 0; i < values.length; ++i) {
+        if (values[i] != null && !canWriteUniform(type, values[i])) {
+            return nativeSetUniformArray.call(this, handle, values);
+        }
+    }
+    for (let i = 0; i < values.length; ++i) {
+        if (values[i] != null) { write(block, values[i], offset + i * stride); }
+    }
+    this.setRootBufferDirty(true);
+};
 
 proto.getUniform = function getUniform<T extends MaterialProperty>(handle: number, out: T): T {
     const val = (this as any)._getUniform(handle);
